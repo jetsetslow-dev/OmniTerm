@@ -4768,24 +4768,11 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Each host's "Attach in control mode" choice as just made, ahead of the hosts list catching up
-     * with the database. Keyed by host id; a host not here has its saved choice or none.
-     */
-    private val hostTmuxControlModes = mutableStateMapOf<Int, Boolean>()
-
-    /**
-     * Whether a new tmux session on [server] starts in control mode: the choice last made for that
-     * host (owner, 2026-11-22: remembered per host), else Settings' default.
+     * Whether a new tmux session on [server] starts in control mode: the choice stored on that
+     * host (its editor's Advanced tab; owner, 2026-11-22: per host), else Settings' default.
      */
     fun tmuxControlModeFor(server: ServerEntity): Boolean =
-        hostTmuxControlModes[server.id] ?: server.tmuxControlMode ?: tmuxControlMode
-
-    /** The control-mode choice on [server]'s connect card or session list: kept for that host. */
-    fun rememberTmuxControlMode(server: ServerEntity, enabled: Boolean) {
-        hostTmuxControlModes[server.id] = enabled
-        // A Quick connect host has no row to keep it in; it lasts as long as this screen.
-        if (server.id > 0) safeScope.launch { repository.updateTmuxControlMode(server.id, enabled) }
-    }
+        server.tmuxControlMode ?: tmuxControlMode
 
     // How tapped links open: true = in-app Chrome Custom Tab (page slides over the terminal, back
     // returns straight to it); false = hand off to the external browser app. Custom Tabs fall back

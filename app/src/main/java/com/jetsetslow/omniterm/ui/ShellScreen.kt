@@ -297,9 +297,6 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
     if (showHostPicker) NewSessionHostPicker(viewModel) { showHostPicker = false }
 }
 
-/** The tmux control-mode choice's row, box and label together. */
-internal const val CONTROL_MODE_ROW_TAG = "term.controlMode"
-
 /** Term's choice of whose sessions its list shows: All hosts or This host ([TermSessionScope]). */
 @Composable
 private fun TermSessionScopeChips(viewModel: AppViewModel, modifier: Modifier = Modifier) {

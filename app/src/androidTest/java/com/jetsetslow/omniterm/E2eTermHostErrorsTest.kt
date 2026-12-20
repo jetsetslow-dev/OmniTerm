@@ -13,7 +13,6 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
-import com.jetsetslow.omniterm.ui.CONTROL_MODE_ROW_TAG
 import com.jetsetslow.omniterm.ui.Screen
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -37,7 +36,7 @@ import org.junit.Test
 class E2eTermHostErrorsTest {
     @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
 
-    @Test fun aFailedConnectStaysWithItsHostAndTheTmuxChoiceIsEverywhere() {
+    @Test fun aFailedConnectStaysWithItsHostAndNoCardOffersTheControlModeChoice() {
         assumeTrue(E2eArgs.on("omniterm_e2e_term_hosts"))
         val user = E2eArgs.require("user")
         val pass = E2eArgs.require("pass")
@@ -70,15 +69,11 @@ class E2eTermHostErrorsTest {
                         composeRule.runOnIdle { vm.isPickableHost(server(a)) && vm.isPickableHost(server(b)) && vm.probedServerIds[c] == true }
                     }
 
-                    // The words tick the box, on A's connect card.
+                    // A's connect card carries no control-mode row: the choice is the host editor's.
                     composeRule.runOnUiThread { vm.selectedServerId = a; vm.navigateTo(Screen.Shell) }
-                    composeRule.waitUntil(15_000) { composeRule.showsNode(hasTestTag(CONTROL_MODE_ROW_TAG)) }
-                    val before = composeRule.runOnIdle { vm.tmuxControlModeFor(server(a)) }
-                    composeRule.onNodeWithText(CHOICE).performClick()
-                    composeRule.waitUntil(5_000) { composeRule.runOnIdle { vm.tmuxControlModeFor(server(a)) } != before }
-                    composeRule.saveScreen("term-control-mode-label-ticks")
-                    composeRule.onNodeWithText(CHOICE).performClick()
-                    composeRule.waitUntil(5_000) { composeRule.runOnIdle { vm.tmuxControlModeFor(server(a)) } == before }
+                    composeRule.waitUntil(15_000) { shows(HOST_A) }
+                    assertFalse("no control-mode row on the connect card", shows(CHOICE))
+                    composeRule.saveScreen("term-connect-card-no-control-mode-row")
 
                     // B's connect fails, and the error is B's.
                     val error = failedConnect(vm, b)
@@ -109,12 +104,13 @@ class E2eTermHostErrorsTest {
                     composeRule.saveScreen("term-offline-host-error-on-its-card")
                     composeRule.runOnUiThread { vm.dismissTerminalConnectError() }
 
-                    // A split pane's picker: the choice for each tmux host under New session.
+                    // A split pane's picker lists the hosts under New session with no control-mode row.
                     composeRule.runOnUiThread { vm.selectedServerId = a; vm.enterMultiSsh() }
                     composeRule.waitUntil(15_000) { shows(PANE_PICKER) }
                     composeRule.onAllNodesWithText(PANE_PICKER)[0].performClick()
-                    composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText(CHOICE).fetchSemanticsNodes().size >= 2 }
-                    composeRule.saveScreen("term-split-pane-tmux-choice")
+                    composeRule.waitUntil(10_000) { shows(HOST_B) }
+                    assertFalse("no control-mode row in the split-pane picker", shows(CHOICE))
+                    composeRule.saveScreen("term-split-pane-no-control-mode-row")
                     Espresso.pressBack()
                 }
             }
