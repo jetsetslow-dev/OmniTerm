@@ -77,7 +77,7 @@ class McpToolsTest {
             runs += Triple(script, servers.map { it.id }, values)
             runBy += by
             this.notRun += notRun
-            val hosts = servers.map { Automation.HostResult(it.id, it.name, 0, "ok from ${it.name}\n") } +
+            val hosts = servers.map { Automation.HostResult(it.id, it.name, 0, "ok from ${it.name}\n") } + notRun +
                 padHostName?.let { listOf(Automation.HostResult(99, it, 0, "")) }.orEmpty()
             return Automation.RunResult(hosts, runKey = "automation-run-1")
         }
@@ -290,6 +290,8 @@ class McpToolsTest {
         val dropped = rows.first { it["name"]!!.jsonPrimitive.content == "pi" }
         assertWithMessage("the dropped host is in the result with its reason").that(dropped["ran"]!!.jsonPrimitive.content).isEqualTo("false")
         assertThat(dropped["note"]!!.jsonPrimitive.content).contains("no longer shared")
+        assertWithMessage("the dropped host is one row, not a second copy of the run's own")
+            .that(rows.count { it["name"]!!.jsonPrimitive.content == "pi" }).isEqualTo(1)
         assertThat(result.text).contains("Not run (no longer shared with AI assistants): pi")
         assertWithMessage("the approved-but-dropped host is named in the record's detail").that(result.detail).contains("pi")
         assertWithMessage("the dropped host is handed to the run as a skipped row")

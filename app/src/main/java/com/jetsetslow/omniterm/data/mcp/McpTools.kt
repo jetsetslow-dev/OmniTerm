@@ -321,7 +321,10 @@ class McpTools(private val backend: McpBackend) {
         }
         val rows = buildJsonArray {
             result.hosts.forEach { h -> add(runHostRow(h.serverId, h.name, h.exit != null, h.exit, tail(h.output), h.note)) }
-            dropped.forEach { srv -> add(runHostRow(srv.id, srv.name, false, null, "", NOT_SHARED_NOTE)) }
+            // The run already carries the hosts dropped before it started as skipped rows: only
+            // add one here if a backend left it out, never a second copy.
+            dropped.filter { srv -> result.hosts.none { it.serverId == srv.id } }
+                .forEach { srv -> add(runHostRow(srv.id, srv.name, false, null, "", NOT_SHARED_NOTE)) }
         }
         val baseText = result.combinedOutput().ifBlank { result.errorMessage ?: "Done; no output." }
         return McpToolResult(
