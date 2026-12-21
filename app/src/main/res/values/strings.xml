@@ -1722,6 +1722,9 @@
     <string name="delete_6">"Delete \"%1$s\"?"</string>
     <string name="remove_this_saved_tunnel_if_it">"Remove this saved tunnel? If it's running it will be stopped."</string>
     <string name="attach_in_control_mode">"Attach in control mode"</string>
+    <string name="start_new_sessions_in_control_mode">"Start new sessions in control mode"</string>
+    <string name="new_session_in_control_mode">"New session in control mode"</string>
+    <string name="new_session_in_normal_mode">"New session in normal mode"</string>
     <string name="term_sessions_all_hosts">"All hosts"</string>
     <string name="term_sessions_this_host">"This host"</string>
     <string name="control_mode_info_title">"Attach in control mode"</string>

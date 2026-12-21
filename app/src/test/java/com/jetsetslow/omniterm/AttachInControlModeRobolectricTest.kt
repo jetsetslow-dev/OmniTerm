@@ -63,15 +63,23 @@ class AttachInControlModeRobolectricTest {
                 val hostA = model.servers.value.first { it.id == a }
                 val hostB = model.servers.value.first { it.id == b }
                 assertEquals("both start at the Settings default", false to false, model.tmuxControlModeFor(hostA) to model.tmuxControlModeFor(hostB))
+            }
 
-                model.rememberTmuxControlMode(hostA, true)
-                assertEquals("ticking it on A leaves B alone", true to false, model.tmuxControlModeFor(hostA) to model.tmuxControlModeFor(hostB))
-
+            repo.updateTmuxControlMode(a, true)
+            waitWhileOnMain(main, 10_000) { model.servers.value.first { it.id == a }.tmuxControlMode != true }
+            withContext(main) {
+                val hostA = model.servers.value.first { it.id == a }
+                val hostB = model.servers.value.first { it.id == b }
+                assertEquals("choosing it on A leaves B alone", true to false, model.tmuxControlModeFor(hostA) to model.tmuxControlModeFor(hostB))
                 model.saveTmuxControlMode(true)
-                model.rememberTmuxControlMode(hostA, false)
+            }
+            repo.updateTmuxControlMode(a, false)
+            waitWhileOnMain(main, 10_000) { model.servers.value.first { it.id == a }.tmuxControlMode != false || !model.tmuxControlMode }
+            withContext(main) {
+                val hostA = model.servers.value.first { it.id == a }
+                val hostB = model.servers.value.first { it.id == b }
                 assertEquals("B follows the new default; A keeps its own", false to true, model.tmuxControlModeFor(hostA) to model.tmuxControlModeFor(hostB))
             }
-            waitWhileOnMain(main, 10_000) { model.servers.value.first { it.id == a }.tmuxControlMode != false }
             assertEquals("B was never chosen for", null, repo.getServerById(b)?.tmuxControlMode)
 
             // OmniTerm restarted: A's choice is still A's.

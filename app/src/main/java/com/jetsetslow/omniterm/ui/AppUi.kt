@@ -4005,6 +4005,11 @@ fun AddServerSheet(
     var keepAlive by rememberSaveable { mutableStateOf(src?.keepAlive?.toString() ?: "30") }
     var compression by rememberSaveable { mutableStateOf(src?.sshCompression ?: false) }
     var persistentSession by rememberSaveable { mutableStateOf(src?.persistentSession ?: false) }
+    // Untouched, a host keeps following Settings' default (its stored null); only a toggle writes a choice.
+    var tmuxControlMode by rememberSaveable {
+        mutableStateOf(src?.let { viewModel.tmuxControlModeFor(it) } ?: viewModel.tmuxControlMode)
+    }
+    var tmuxControlModeTouched by rememberSaveable { mutableStateOf(false) }
     var agentForwarding by rememberSaveable { mutableStateOf(src?.agentForwarding ?: false) }
     var sudoPassword by remember { mutableStateOf("") }
     var forgetSudoPassword by rememberSaveable { mutableStateOf(false) }
@@ -4090,7 +4095,8 @@ fun AddServerSheet(
     val hasChanges = rememberEditorChanges {
         listOf(
             name, host, port, user, group, tags, serverColor, authType, password, forgetPassword, selectedKey,
-            selectedProfileId, saveProfile, notes, keepAlive, compression, persistentSession, agentForwarding,
+            selectedProfileId, saveProfile, notes, keepAlive, compression, persistentSession, tmuxControlMode,
+            tmuxControlModeTouched, agentForwarding,
             sudoPassword, forgetSudoPassword, proxyType, proxyHost, proxyPort, proxyUser, proxyPassword,
             forgetProxyPassword, proxyKeyAlias, tunnelId, tunnelHost,
         )
@@ -4164,6 +4170,7 @@ fun AddServerSheet(
                     keepAlive = keepAlive.toIntOrNull() ?: 30,
                     sshCompression = compression,
                     persistentSession = persistentSession,
+                    tmuxControlMode = if (persistentSession && tmuxControlModeTouched) tmuxControlMode else serverToEdit.tmuxControlMode,
                     agentForwarding = agentForwarding,
                     proxyCommand = "",
                     sudoPassword = effectiveSudoPassword(),
@@ -4219,6 +4226,7 @@ fun AddServerSheet(
                 tags = tags,
                 inFleet = inFleet,
                 autoRefresh = autoRefresh,
+                tmuxControlMode = if (persistentSession && tmuxControlModeTouched) tmuxControlMode else null,
             ) { err ->
                 savingServer = false
                 if (err != null) {
@@ -4575,6 +4583,23 @@ fun AddServerSheet(
                             persistentSession, { persistentSession = it }, stringResource(R.string.persistent_session_tmux),
                             detail = stringResource(R.string.runs_shells_inside_tmux_so_a), tag = "server.persistent",
                         )
+                        if (persistentSession) {
+                            CheckboxRow(
+                                tmuxControlMode,
+                                {
+                                    tmuxControlMode = it
+                                    tmuxControlModeTouched = true
+                                },
+                                stringResource(R.string.start_new_sessions_in_control_mode),
+                                tag = "server.tmuxControlMode",
+                                trailing = {
+                                    InfoHint(
+                                        title = stringResource(R.string.control_mode_info_title),
+                                        text = stringResource(R.string.control_mode_explanation),
+                                    )
+                                },
+                            )
+                        }
                         CheckboxRow(
                             agentForwarding, { agentForwarding = it }, stringResource(R.string.forward_ssh_agent_ssh_a),
                             detail = stringResource(R.string.lets_onward_ssh_hops_from_this), tag = "server.agentForwarding",

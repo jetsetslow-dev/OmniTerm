@@ -48,8 +48,8 @@ class TmuxSessionModeRobolectricTest {
 
     @Test
     fun aSessionStartedInControlModeResumesInControlMode() = withHost { model, main, repo, id ->
+        storeMode(model, main, repo, id, true)
         withContext(main) {
-            model.rememberTmuxControlMode(model.servers.value.first { it.id == id }, true)
             model.selectedServerId = id
             model.connectTerminal()
         }
@@ -58,9 +58,9 @@ class TmuxSessionModeRobolectricTest {
         waitWhileOnMain(main, 10_000) { model.restorablePersistentSessions.isEmpty() }
         assertEquals("and saved so", true, repo.getPersistentSessions().single().controlMode)
 
+        // The host's choice and the default both say plain by the time it is resumed.
+        storeMode(model, main, repo, id, false)
         withContext(main) {
-            // The host's choice and the default both say plain by the time it is resumed.
-            model.rememberTmuxControlMode(model.servers.value.first { it.id == id }, false)
             model.leaveSessionResumable(model.currentSessionId!!)
         }
         waitWhileOnMain(main, 10_000) { model.activeSessions.isNotEmpty() || model.resumableSavedSessions.isEmpty() }
@@ -71,13 +71,19 @@ class TmuxSessionModeRobolectricTest {
     @Test
     fun aSessionSavedBeforeModesWereRecordedResumesInItsHostsMode() = withHost(
         saved = { repo, id -> repo.upsertPersistentSession(PersistentSessionEntity(tmuxName = "omniterm-calm-otter", serverId = id, serverName = HOST)) },
-    ) { model, main, _, id ->
+    ) { model, main, repo, id ->
         waitWhileOnMain(main, 10_000) { model.resumableSavedSessions.isEmpty() }
+        storeMode(model, main, repo, id, true)
         withContext(main) {
-            model.rememberTmuxControlMode(model.servers.value.first { it.id == id }, true)
             model.resumePersistentSession(id, "omniterm-calm-otter")
         }
         assertEquals("omniterm-calm-otter" to true, connected(model, main))
+    }
+
+    /** Stores [enabled] as the host's own choice and waits for the hosts list to carry it. */
+    private suspend fun storeMode(model: AppViewModel, main: CoroutineDispatcher, repo: AppRepository, id: Int, enabled: Boolean) {
+        repo.updateTmuxControlMode(id, enabled)
+        waitWhileOnMain(main, 10_000) { model.servers.value.first { it.id == id }.tmuxControlMode != enabled }
     }
 
     /** Waits for the terminal to show a connected session; its tmux name and mode. */
