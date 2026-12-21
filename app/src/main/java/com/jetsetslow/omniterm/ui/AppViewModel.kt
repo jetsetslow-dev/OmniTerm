@@ -10780,31 +10780,46 @@ class AppViewModel @JvmOverloads constructor(
             srv.host
         }
 
+    /**
+     * Opens the WoL editor for [srv] at once, with its name and address. For an online host that
+     * is not behind a tunnel the MAC is read over SSH in the background, and the editor says so
+     * until it answers; the answer only fills the field if the user has not typed in it, and
+     * never saves anything.
+     */
     fun beginWolSetupForHost(srv: ServerEntity) {
-        if (srv.tunnelId != null) {
-            openWolSetupForHost(srv, macs = emptyList(), note = R.string.wol_host_mac_tunnel)
-            return
+        val lookup = srv.tunnelId == null && isPickableHost(srv)
+        val note = when {
+            srv.tunnelId != null -> R.string.wol_host_mac_tunnel
+            lookup -> R.string.wol_host_mac_reading
+            else -> null
         }
-        if (!isPickableHost(srv)) {
-            openWolSetupForHost(srv, macs = emptyList())
-            return
-        }
+        if (!openWolSetupForHost(srv, note) || !lookup) return
         safeScope.launch {
             val macs = lookupHostMac(srv)
-            openWolSetupForHost(srv, macs, note = if (macs.isEmpty()) R.string.wol_host_mac_not_found else null)
+            val draft = wolDialogDraft
+            if (draft == null || draft.hostId != srv.id) return@launch
+            if (draft.mac.isNotBlank()) {
+                wolDialogDraft = draft.copy(macNote = "")
+                return@launch
+            }
+            val app = getApplication<Application>()
+            wolDialogDraft = when {
+                // Exactly one adapter carries the address: filled in, still for the user to confirm.
+                macs.size == 1 -> draft.copy(mac = macs[0], macNote = "")
+                // Several: never pick one silently. The field stays empty until the user chooses.
+                macs.size > 1 -> draft.copy(macCandidates = macs, macNote = app.getString(R.string.wol_host_mac_several))
+                else -> draft.copy(macNote = app.getString(R.string.wol_host_mac_not_found))
+            }
         }
     }
 
-    /**
-     * Opens the WoL editor for [srv]: its name and address, the first of [macs], and why (a
-     * [note], or several addresses to pick from) when the MAC needs the user's attention.
-     */
-    private fun openWolSetupForHost(srv: ServerEntity, macs: List<String>, note: Int? = null) {
+    /** Opens the WoL editor for [srv] with an optional [note] under the MAC field; false when another editor is open. */
+    private fun openWolSetupForHost(srv: ServerEntity, note: Int?): Boolean {
         val opened = beginWolDialog(
             target = null,
             prefill = ScannedWolDevice(
                 name = srv.name,
-                mac = macs.firstOrNull().orEmpty(),
+                mac = "",
                 ip = srv.host.trim(),
                 isOnline = srv.status == "online",
                 broadcastIp = wolBroadcastFor(srv.host),
@@ -10812,53 +10827,49 @@ class AppViewModel @JvmOverloads constructor(
             ),
         )
         openNetworkTab(NetworkTab.WAKE_ON_LAN)
-        if (!opened) return
-        val several = macs.size > 1
-        val noteText = when {
-            several -> getApplication<Application>().getString(R.string.wol_host_mac_several)
-            note != null -> getApplication<Application>().getString(note)
-            else -> ""
+        if (opened && note != null) {
+            wolDialogDraft = wolDialogDraft?.copy(macNote = getApplication<Application>().getString(note))
         }
-        if (several || noteText.isNotEmpty()) {
-            wolDialogDraft = wolDialogDraft?.copy(
-                macCandidates = if (several) macs else emptyList(),
-                macNote = noteText,
-            )
-        }
+        return opened
     }
 
     /**
-     * The literal address [srv]'s SSH connection dials: its host when that is already an IP,
-     * else the name resolved as the socket resolves it. An IPv6 zone is dropped: the remote
-     * interface lists carry none.
+     * The literal IP address [srv]'s SSH connection dials: its host when that is already an IP,
+     * else the name resolved as the socket resolves it (IPv4 preferred). An IPv6 zone is dropped:
+     * the remote interface lists carry none. Null unless the result is a strict IP literal, so
+     * nothing but an address is ever put into a remote command.
      */
-    private suspend fun hostAddressForLookup(srv: ServerEntity): String {
-        val target = srv.host.trim().removeSurrounding("[", "]")
+    private suspend fun hostAddressForLookup(srv: ServerEntity): String? {
+        val target = srv.host.trim().removeSurrounding("[", "]").substringBefore('%')
         val literal = if (isIpAddress(target)) {
             target
         } else {
             withContext(Dispatchers.IO) {
-                runCatching { java.net.InetAddress.getByName(target).hostAddress }.getOrNull()
-            } ?: target
+                runCatching {
+                    val all = java.net.InetAddress.getAllByName(target)
+                    (all.firstOrNull { it is java.net.Inet4Address } ?: all.firstOrNull())?.hostAddress
+                }.getOrNull()
+            }?.substringBefore('%')
         }
-        return literal.substringBefore('%')
+        return literal?.takeIf { isIpAddress(it) }
     }
 
     /**
-     * [srv]'s own link-layer address, read over the existing SSH command path: the interface
-     * carrying the address the app connects to. Read-only (it lists addresses and links), and
-     * empty when the host cannot be asked or nothing matches. Windows PowerShell is asked
-     * first, and `ipconfig /all` only when it names no adapter.
+     * [srv]'s own link-layer addresses, read over the existing SSH command path: those of the
+     * interfaces carrying the address the app connects to. Read-only (it lists addresses and
+     * links), and empty when the host cannot be asked or nothing matches. Windows PowerShell is
+     * asked first, and `ipconfig /all` only when it names no adapter. The address and every
+     * interface name used in a command are checked first (a strict IP literal, a plain name).
      */
     private suspend fun lookupHostMac(srv: ServerEntity): List<String> = try {
-        val address = hostAddressForLookup(srv)
+        val address = hostAddressForLookup(srv) ?: return emptyList()
         when (hostOs(srv)) {
             "Windows" -> {
                 val fromPowershell = WakeOnLan.powershellMacs(
                     executeSshCommand(
                         srv,
                         RemoteCommands.powershell(
-                            "Get-NetIPAddress -IPAddress '${address.replace("'", "''")}' | Get-NetAdapter | Select-Object -ExpandProperty MacAddress",
+                            "Get-NetIPAddress -IPAddress '$address' | Get-NetAdapter | Select-Object -ExpandProperty MacAddress",
                         ),
                     ),
                 )
@@ -10870,7 +10881,7 @@ class AppViewModel @JvmOverloads constructor(
             }
             "Darwin", "FreeBSD" -> WakeOnLan.ifconfigMacs(executeSshCommand(srv, "ifconfig"), address)
             else -> {
-                val interfaces = WakeOnLan.linuxInterfaces(executeSshCommand(srv, "ip -o -4 addr show"), address)
+                val interfaces = WakeOnLan.linuxInterfaces(executeSshCommand(srv, "ip -o addr show"), address)
                 if (interfaces.isEmpty()) return emptyList()
                 val macs = WakeOnLan.linuxLinkMacs(executeSshCommand(srv, "ip -o link"), interfaces).toMutableList()
                 if (macs.isEmpty()) {
@@ -10879,7 +10890,7 @@ class AppViewModel @JvmOverloads constructor(
                         WakeOnLan.normaliseMac(executeSshCommand(srv, "cat $path"))?.let { macs += it }
                     }
                 }
-                macs
+                macs.distinct()
             }
         }
     } catch (e: CancellationException) {

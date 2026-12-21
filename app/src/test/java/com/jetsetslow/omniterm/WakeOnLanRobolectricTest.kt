@@ -236,7 +236,7 @@ class WakeOnLanRobolectricTest {
             assertTrue("the MAC read over SSH fills the editor (draft=${model.wolDialogDraft})", filled)
             assertEquals("00:11:22:33:44:55", model.wolDialogDraft?.mac)
         }
-        assertTrue(transport.commands.contains("ip -o -4 addr show"))
+        assertTrue(transport.commands.contains("ip -o addr show"))
         assertTrue(transport.commands.contains("ip -o link"))
     }
 
@@ -244,7 +244,7 @@ class WakeOnLanRobolectricTest {
     fun severalMacsArePrefilledForPicking() = withModel(
         transport = MacLookupTransport(listOf(
             "uname" to "Linux\n/bin/bash\n",
-            "ip -o -4 addr show" to (
+            "ip -o addr show" to (
                 "2: eth0    inet 192.168.1.20/24 brd 192.168.1.255 scope global eth0\\       valid_lft forever preferred_lft forever\n" +
                     "4: br0    inet 192.168.1.20/24 brd 192.168.1.255 scope global br0\\       valid_lft forever preferred_lft forever\n"
                 ),
@@ -263,11 +263,55 @@ class WakeOnLanRobolectricTest {
         assertTrue("both MACs are kept for the picker", kept)
         val draft = model.wolDialogDraft
         assertEquals(listOf("00:11:22:33:44:55", "02:42:ac:11:00:02"), draft?.macCandidates)
-        assertEquals("00:11:22:33:44:55", draft?.mac)
+        // Never picked silently: the field waits for the user's choice.
+        assertEquals("", draft?.mac)
         assertEquals(
             ApplicationProvider.getApplicationContext<Application>().getString(R.string.wol_host_mac_several),
             draft?.macNote,
         )
+    }
+
+    @Test
+    fun theEditorOpensAtOnceSayingTheMacIsBeingRead() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val transport = object : SshTransport by MacLookupTransport() {
+            override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
+                gate.await()
+                return ""
+            }
+        }
+        withModel(transport = transport) { model, _ ->
+            withContext(main) {
+                model.beginWolSetupForHost(
+                    ServerEntity(id = 4, name = "desk", host = "192.168.1.20", username = "admin", status = "online"),
+                )
+                assertEquals(
+                    ApplicationProvider.getApplicationContext<Application>().getString(R.string.wol_host_mac_reading),
+                    model.wolDialogDraft?.macNote,
+                )
+                // The user types while the host is still being asked: that is never overwritten.
+                model.updateWolDialogDraft(model.wolDialogDraft!!.copy(mac = "aa:bb:cc:dd:ee:01"))
+            }
+            gate.complete(Unit)
+            val cleared = clearsOnMainWithin(main, 10_000) { model.wolDialogDraft?.macNote.orEmpty().isNotEmpty() }
+            assertTrue("the reading note goes once the lookup ends", cleared)
+            assertEquals("aa:bb:cc:dd:ee:01", model.wolDialogDraft?.mac)
+        }
+    }
+
+    @Test
+    fun aHostNameThatIsNotAnIpAddressIsNeverPutInARemoteCommand() {
+        val transport = MacLookupTransport()
+        withModel(transport = transport) { model, _ ->
+            withContext(main) {
+                model.beginWolSetupForHost(
+                    ServerEntity(id = 4, name = "x", host = "x'; calc #.invalid", username = "admin", status = "online"),
+                )
+            }
+            val said = clearsOnMainWithin(main, 10_000) { model.wolDialogDraft?.macNote.orEmpty().let { it.isEmpty() || it.startsWith("Reading") } }
+            assertTrue("the lookup ends with a reason", said)
+        }
+        assertTrue("nothing is run for a name that is not an IP literal", transport.commands.isEmpty())
     }
 
     @Test
@@ -414,7 +458,7 @@ class WakeOnLanRobolectricTest {
     private class MacLookupTransport(
         private val answers: List<Pair<String, String>> = listOf(
             "uname" to "Linux\n/bin/bash\n",
-            "ip -o -4 addr show" to "2: eth0    inet 192.168.1.20/24 brd 192.168.1.255 scope global eth0\\       valid_lft forever preferred_lft forever\n",
+            "ip -o addr show" to "2: eth0    inet 192.168.1.20/24 brd 192.168.1.255 scope global eth0\\       valid_lft forever preferred_lft forever\n",
             "ip -o link" to "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP\\    link/ether 00:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n",
         ),
     ) : SshTransport {

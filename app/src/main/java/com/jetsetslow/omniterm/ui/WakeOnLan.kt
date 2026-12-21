@@ -81,29 +81,42 @@ internal object WakeOnLan {
 
     /** An address as the parsers compare it: unbracketed, without an IPv6 zone, lowercase. */
     private fun comparableAddress(raw: String): String =
-        raw.trim().removeSurrounding("[", "]").substringBefore('%').lowercase()
+        raw.trim().substringBefore('(').trim().removeSurrounding("[", "]").substringBefore('%').lowercase()
+
+    /**
+     * An interface name that is safe to put in a remote path: what `ip` prints is the remote
+     * host's own output, so a name is used for a follow-up command only when it is plain
+     * (letters, digits, dot, dash, underscore; no `..`).
+     */
+    fun isSafeInterfaceName(name: String): Boolean =
+        name.isNotEmpty() && name.length <= 32 && name != ".." && !name.contains("..") &&
+            name.all { it.isLetterOrDigit() && it.code < 128 || it == '.' || it == '-' || it == '_' }
 
     /**
      * The stored form of a link-layer address: lowercase, colon separated. Null for anything that
-     * is not six hex octets, and for the all-zero address (no adapter carries it).
+     * is not six hex octets, for the all-zero address (no adapter carries it), and for a
+     * multicast or broadcast address (low bit of the first octet set), which no adapter owns.
      */
     fun normaliseMac(raw: String): String? {
         val mac = raw.trim().lowercase().replace('-', ':')
-        return mac.takeIf { isValidMac(it) && it != "00:00:00:00:00:00" }
+        if (!isValidMac(mac) || mac == "00:00:00:00:00:00") return null
+        if (mac.substring(0, 2).toInt(16) and 1 == 1) return null
+        return mac
     }
 
     /**
-     * Interfaces carrying [address] in `ip -o -4 addr show` output. The address is compared
-     * exactly, so 192.168.1.2 never answers for 192.168.1.20.
+     * Interfaces carrying [address] in `ip -o addr show` output (IPv4 or IPv6). The address is
+     * compared exactly, so 192.168.1.2 never answers for 192.168.1.20. Names that are not
+     * plain are dropped (see [isSafeInterfaceName]).
      */
     fun linuxInterfaces(output: String, address: String): List<String> {
         val wanted = comparableAddress(address)
         return output.lineSequence().mapNotNull { line ->
             val tokens = line.trim().split(WHITESPACE)
-            val inet = tokens.indexOf("inet")
+            val inet = tokens.indexOfFirst { it == "inet" || it == "inet6" }
             if (inet < 1 || inet + 1 >= tokens.size) return@mapNotNull null
             if (comparableAddress(tokens[inet + 1].substringBefore('/')) != wanted) return@mapNotNull null
-            tokens[1].trimEnd(':').substringBefore('@')
+            tokens[1].trimEnd(':').substringBefore('@').takeIf { isSafeInterfaceName(it) }
         }.distinct().toList()
     }
 
@@ -154,9 +167,10 @@ internal object WakeOnLan {
         output.lineSequence().mapNotNull { normaliseMac(it) }.distinct().toList()
 
     /**
-     * The link-layer addresses of the adapter carrying [address] in English `ipconfig /all`
-     * output. An adapter block is read whole, so a later adapter's address is never paired with
-     * an earlier one's MAC.
+     * The link-layer addresses of the adapter carrying [address] in `ipconfig /all` output. An
+     * adapter block (an unindented line ending in a colon) is read whole, so a later adapter's
+     * address is never paired with an earlier one's MAC. Lines are recognised by their value
+     * (a MAC, an IP address), not their label, so a localized Windows reads as well as English.
      */
     fun ipconfigMacs(output: String, address: String): List<String> {
         val wanted = comparableAddress(address)
@@ -169,18 +183,17 @@ internal object WakeOnLan {
             carries = false
         }
         for (line in output.lineSequence()) {
-            val trimmed = line.trim()
-            if (trimmed.endsWith(':') && trimmed.contains(" adapter ", ignoreCase = true)) {
+            if (line.isNotEmpty() && !line[0].isWhitespace() && line.trimEnd().endsWith(':')) {
                 endAdapter()
                 continue
             }
-            val label = trimmed.substringBefore(':').trim()
-            val value = trimmed.substringAfter(':', "").trim()
-            when {
-                label.startsWith("Physical Address", ignoreCase = true) -> physical = normaliseMac(value)
-                label.startsWith("IPv4 Address", ignoreCase = true) &&
-                    comparableAddress(value.substringBefore('(')) == wanted -> carries = true
+            // "Label. . . : value", or a bare continuation line holding a further value.
+            val value = line.trim().let { it.substringAfter(" : ", it) }
+            if (value.isEmpty()) continue
+            if (physical == null && value.count { it == '-' } == 5) {
+                normaliseMac(value)?.let { physical = it }
             }
+            if (comparableAddress(value) == wanted) carries = true
         }
         endAdapter()
         return found.distinct()
