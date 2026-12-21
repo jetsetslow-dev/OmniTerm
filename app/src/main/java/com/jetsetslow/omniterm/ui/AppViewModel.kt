@@ -281,6 +281,12 @@ internal fun nextStoppedSleepMs(now: Long, dueTimes: Collection<Long>): Long? {
 }
 
 /**
+ * The waits between the checks that follow a wake packet, three minutes in all: a machine waking
+ * from sleep answers in seconds, one that boots takes a minute or two.
+ */
+internal val WAKE_RECHECK_DELAYS_MS = listOf(5_000L, 5_000L, 10_000L, 10_000L, 15_000L, 15_000L, 30_000L, 30_000L, 30_000L, 30_000L)
+
+/**
  * A phone-side check's due time after its round could not run (alerts off, no network): moved one
  * interval forward, so its past due time does not wake the stopped loop every second.
  */
@@ -11400,6 +11406,40 @@ class AppViewModel @JvmOverloads constructor(
         }.orEmpty()
     }.getOrDefault(emptyMap())
 
+    /** Hosts sent a wake packet that are checked again until they answer, for their cards. */
+    val wakingHosts = mutableStateMapOf<Int, Boolean>()
+    private val wakeRechecks = HashMap<Int, Job>()
+
+    /**
+     * After [target]'s wake packet: checks its hosts that were not online again, at
+     * [WAKE_RECHECK_DELAYS_MS], so their cards turn online by themselves. The user asked for the
+     * wake, so this also checks a host whose auto refresh is off. A second wake starts the checks
+     * over; they wait while the app is in the background. Main thread.
+     */
+    private suspend fun recheckWokenHosts(target: WolTargetEntity) {
+        val hosts = repository.getAllServers().filter { it.status != "online" && wolTargetFor(it, listOf(target)) != null }
+        for (host in hosts) {
+            wakeRechecks.remove(host.id)?.cancel()
+            wakingHosts[host.id] = true
+            wakeRechecks[host.id] = safeScope.launch {
+                try {
+                    for (waitMs in WAKE_RECHECK_DELAYS_MS) {
+                        delay(waitMs)
+                        telemetryProbingStopped.first { !it }
+                        val current = repository.getServerById(host.id) ?: break
+                        if (current.status != "online") withContext(Dispatchers.IO) { probeServer(current, manual = true) }
+                        if (repository.getServerById(host.id)?.status == "online") break
+                    }
+                } finally {
+                    if (wakeRechecks[host.id] === coroutineContext[Job]) {
+                        wakeRechecks.remove(host.id)
+                        wakingHosts.remove(host.id)
+                    }
+                }
+            }
+        }
+    }
+
     // [onResult] is invoked on the main thread with whether the magic packet actually went out, so the
     // caller can show honest user feedback (a Toast) — never claim "sent" when validation or the socket
     // send failed. A wake for a different target while one is in flight is instead reported through
@@ -11450,6 +11490,7 @@ class AppViewModel @JvmOverloads constructor(
                     false
                 }
                 onResult?.invoke(ok)
+                if (ok) recheckWokenHosts(target)
             } finally {
                 wolRunningTargetName = null
                 wolSendRunning = false

@@ -41,15 +41,19 @@ import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.WolTargetEntity
 
 /** The one action a compact card keeps beside its status (Retry, SSH ...). */
-internal class HostCompactAction(val label: String, val color: Color, val onClick: () -> Unit)
+@Composable
+internal fun HostCompactAction(label: String, color: Color, onClick: () -> Unit) {
+    OmniActionButton(label = label, onClick = onClick, containerColor = color, small = true)
+}
 
 /**
  * The body of a Hosts card in [HostListDensity.Compact]: name and `user@host:port` flow on one line
  * (wrapping where they do not fit, never cut), every credential and tag chip in one wrapping row,
  * and the status collapsed to a mark, a short text and the primary action. Tapping the status row
- * opens the full message ([detail]); nothing is ellipsized in either state.
+ * opens the full message ([detail]) and [moreActions]; nothing is ellipsized in either state.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -65,11 +69,13 @@ internal fun HostCompactBody(
     statusColor: Color,
     warning: Boolean,
     detail: String?,
-    action: HostCompactAction?,
+    action: (@Composable () -> Unit)?,
     leading: @Composable () -> Unit,
     trailing: @Composable () -> Unit,
+    moreActions: (@Composable () -> Unit)? = null,
 ) {
     var open by rememberSaveable(server.id) { mutableStateOf(false) }
+    val expandable = detail != null || moreActions != null
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         if (multiSelect) {
             Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.clearAndSetSemantics {})
@@ -99,8 +105,8 @@ internal fun HostCompactBody(
         Row(
             Modifier
                 .weight(1f)
-                .clickable(enabled = detail != null, onClickLabel = toggle) { open = !open }
-                .semantics { if (detail != null) contentDescription = statusText },
+                .clickable(enabled = expandable, onClickLabel = toggle) { open = !open }
+                .semantics { if (expandable) contentDescription = statusText },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (warning) {
@@ -109,11 +115,12 @@ internal fun HostCompactBody(
             }
             Text(statusText, fontSize = 12.sp, color = statusColor, fontWeight = if (warning) FontWeight.Bold else null)
         }
-        action?.let { OmniActionButton(label = it.label, onClick = it.onClick, containerColor = it.color, small = true) }
+        action?.invoke()
     }
     if (open && detail != null) {
         Text(detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth())
     }
+    if (open && moreActions != null) HostStatusActions { moreActions() }
 }
 
 /** The group badge and the first few tags (plus "+N"), shared by both card densities. */
@@ -138,13 +145,20 @@ internal fun HostCompactServerBody(
     viewModel: AppViewModel,
     server: ServerEntity,
     profiles: List<CredentialProfileEntity>,
+    wolTargets: List<WolTargetEntity>,
+    confirm: ConfirmController,
     identity: Color,
     state: DotState,
     onMore: () -> Unit,
 ) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val probed = viewModel.probedServerIds.containsKey(server.id)
-    val retry = HostCompactAction(stringResource(R.string.retry), OmniTheme.status.error) { viewModel.refreshServer(server.id) }
+    val retry: @Composable () -> Unit = {
+        HostCompactAction(stringResource(R.string.retry), OmniTheme.status.error) { viewModel.refreshServer(server.id) }
+    }
+    val wake: @Composable () -> Unit = { HostWakeButton(viewModel, server, wolTargets, confirm, offerSetUp = true) }
+    val canWake = wolTargetFor(server, wolTargets) != null
+    val waking = server.id in viewModel.wakingHosts
     val notes = server.notes.takeIf { it.isNotBlank() }
     val offlineDetail = stringResource(R.string.automatic_ssh_check_failed) + ": " +
         stringResource(R.string.automatic_ssh_check_failed_detail, HostDisplay.host(server), server.port)
@@ -152,28 +166,41 @@ internal fun HostCompactServerBody(
     val color: Color
     val warning: Boolean
     var detail: String? = null
-    var action: HostCompactAction? = null
+    var action: (@Composable () -> Unit)? = null
+    var moreActions: (@Composable () -> Unit)? = null
     when {
         server.status == "online" && server.authStatus == "failed" -> {
             text = stringResource(R.string.online, sshFailureSummary(server.authError)); color = OmniTheme.status.error; warning = true
             detail = server.authError; action = retry
         }
         server.status == "connecting" || (server.autoRefresh && !probed) -> {
-            text = stringResource(R.string.checking_host); color = muted; warning = false
+            text = hostCheckingText(viewModel, server.id); color = muted; warning = false
         }
         server.status == "online" -> {
             text = "${server.lastLatency}ms"; color = if (server.authStatus == "ok") OmniTheme.status.ok else muted; warning = false
         }
         !server.autoRefresh -> {
-            text = stringResource(R.string.auto_refresh_off); color = muted; warning = false
-            action = HostCompactAction(stringResource(R.string.ssh), OmniTheme.status.info) {
-                viewModel.selectedServerId = server.id
-                viewModel.connectTerminal()
+            text = if (waking) stringResource(R.string.wake_sent_checking) else stringResource(R.string.auto_refresh_off)
+            color = muted; warning = false
+            action = {
+                HostCompactAction(stringResource(R.string.ssh), OmniTheme.status.info) {
+                    viewModel.selectedServerId = server.id
+                    viewModel.connectTerminal()
+                }
             }
+            if (canWake) moreActions = wake
         }
         else -> {
-            text = viewModel.offlineLabel(server.id); color = OmniTheme.status.error; warning = false
-            detail = offlineDetail; action = retry
+            text = if (waking) stringResource(R.string.wake_sent_checking) else viewModel.offlineLabel(server.id)
+            color = if (waking) OmniTheme.status.info else OmniTheme.status.error; warning = false
+            detail = offlineDetail
+            // Waking a host that is down comes first; Retry moves into the opened details.
+            action = if (canWake) wake else retry
+            moreActions = when {
+                canWake -> retry
+                viewModel.tunnelDownReasons[server.id] == null -> wake
+                else -> null
+            }
         }
     }
     val full = listOfNotNull(detail, notes).joinToString("\n").ifBlank { null }
@@ -190,6 +217,7 @@ internal fun HostCompactServerBody(
         warning = warning,
         detail = full,
         action = action,
+        moreActions = moreActions,
         leading = { TunnelRouteBadge(server.id, nameMaxWidth = androidx.compose.ui.unit.Dp.Infinity) },
         trailing = { HostGroupAndTagBadges(server) },
     )

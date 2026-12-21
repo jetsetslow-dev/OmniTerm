@@ -192,7 +192,7 @@ class HostCredentialLinesRobolectricTest {
                         state = com.jetsetslow.omniterm.ui.DotState.Offline, multiSelect = false, checked = false, onMore = {},
                         statusText = "Online \u00b7 Host key not trusted and then some more words", statusColor = androidx.compose.ui.graphics.Color.Red,
                         warning = true, detail = "full message",
-                        action = com.jetsetslow.omniterm.ui.HostCompactAction("Retry", androidx.compose.ui.graphics.Color.Red) {},
+                        action = { com.jetsetslow.omniterm.ui.HostCompactAction("Retry", androidx.compose.ui.graphics.Color.Red) {} },
                         leading = {}, trailing = { com.jetsetslow.omniterm.ui.HostGroupAndTagBadges(server) },
                     )
                 }

@@ -1841,6 +1841,7 @@
     <string name="wake_2">"WAKE"</string>
     <string name="wake_wake_on_lan">"Wake (Wake-on-LAN)"</string>
     <string name="set_up_wake_on_lan">"Set up Wake-on-LAN…"</string>
+    <string name="wake_sent_checking">"Wake packet sent — checking…"</string>
     <string name="wol_host_mac_reading">"Reading this host's MAC address…"</string>
     <string name="wol_host_mac_not_found">"Could not read this host's MAC address. Type it in."</string>
     <string name="wol_host_mac_tunnel">"This host is behind a tunnel, so its MAC address was not looked up. Type it in."</string>

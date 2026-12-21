@@ -114,9 +114,9 @@ fun HostStatusActions(modifier: Modifier = Modifier, content: @Composable androi
     )
 }
 
-/** "Online - <reason>" in the error colour, full width, with Retry below it. */
+/** "Online - <reason>" in the error colour, full width, its [detail] right under it, then Retry. */
 @Composable
-fun HostAuthFailedRow(message: String, retryLabel: String, onRetry: () -> Unit) {
+fun HostAuthFailedRow(message: String, retryLabel: String, detail: String? = null, onRetry: () -> Unit) {
     Row(verticalAlignment = Alignment.Top) {
         Icon(Icons.Filled.Warning, contentDescription = null, tint = OmniTheme.status.error, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
@@ -124,6 +124,14 @@ fun HostAuthFailedRow(message: String, retryLabel: String, onRetry: () -> Unit) 
             message,
             color = OmniTheme.status.error, fontSize = 12.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.weight(1f),
+        )
+    }
+    detail?.let {
+        Text(
+            it,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 11.sp, fontFamily = OmniFonts.mono,
+            modifier = Modifier.padding(start = 22.dp, top = 2.dp),
         )
     }
     HostStatusActions {

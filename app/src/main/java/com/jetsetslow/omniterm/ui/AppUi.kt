@@ -2724,7 +2724,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         ) {
                             // Compact is its own body (HostCompactBody); the comfortable body below is unchanged.
                             if (compact) {
-                                HostCompactServerBody(viewModel, server, profiles, identityColor, dotState) { selectedForActionSheet = server }
+                                HostCompactServerBody(viewModel, server, profiles, wolTargets, confirm, identityColor, dotState) { selectedForActionSheet = server }
                             } else {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -2862,16 +2862,9 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             HostAuthFailedRow(
                                                 message = stringResource(R.string.online, sshFailureSummary(server.authError)),
                                                 retryLabel = stringResource(R.string.retry),
+                                                detail = server.authError,
                                                 onRetry = { viewModel.refreshServer(server.id) },
                                             )
-                                            server.authError?.let {
-                                                Text(
-                                                    it,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    fontSize = 11.sp, fontFamily = OmniFonts.mono,
-                                                    modifier = Modifier.padding(start = 22.dp, top = 2.dp),
-                                                )
-                                            }
                                         }
                                     } else if (server.status == "online" && liveMetrics == null) {
                                         Text(viewModel.metricsErrorsById[server.id] ?: "Waiting for verified metrics…", color = OmniTheme.status.muted, fontSize = 12.sp)
@@ -2933,15 +2926,9 @@ fun ServersMainView(viewModel: AppViewModel) {
                                     } else if (server.status != "connecting" && !server.autoRefresh) {
                                         // Auto refresh off: no error from checks the user turned off,
                                         // just the ways to reach it now.
+                                        HostWakeNote(viewModel, server.id)
                                         HostStatusActions(Modifier.testTag("server.paused.${server.id}")) {
-                                            wolTargetFor(server, wolTargets)?.let { target ->
-                                                OmniActionButton(
-                                                    label = stringResource(R.string.wake_2),
-                                                    onClick = { confirmAndWake(confirm, viewModel, target, context) },
-                                                    containerColor = OmniTheme.status.ok,
-                                                    small = true,
-                                                )
-                                            }
+                                            HostWakeButton(viewModel, server, wolTargets, confirm)
                                             OmniActionButton(
                                                 label = stringResource(R.string.ssh),
                                                 onClick = {
@@ -2979,7 +2966,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                                 Spacer(modifier = Modifier.width(8.dp))
-                                                Text(stringResource(R.string.checking_host), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text(hostCheckingText(viewModel, server.id), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
                                             viewModel.tunnelDownReasons[server.id]?.let { tunnelDown ->
                                                 TunnelDownNotice(tunnelDown, "server.tunnelDown.${server.id}") { viewModel.navigateTo(Screen.VpnTunnels) }
@@ -2990,6 +2977,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                         // font sizes neither the text nor a button label is squeezed.
                                         Column(modifier = Modifier.fillMaxWidth()) {
                                             Column(modifier = Modifier.fillMaxWidth()) {
+                                                HostWakeNote(viewModel, server.id)
                                                 val tunnelDown = viewModel.tunnelDownReasons[server.id]
                                                 if (tunnelDown != null) {
                                                     // The host was not tried: its tunnel carries nothing. Say why, and where to fix it.
@@ -3015,14 +3003,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 }
                                             }
                                             HostStatusActions {
-                                                wolTargetFor(server, wolTargets)?.let { target ->
-                                                    OmniActionButton(
-                                                        label = stringResource(R.string.wake_2),
-                                                        onClick = { confirmAndWake(confirm, viewModel, target, context) },
-                                                        containerColor = OmniTheme.status.ok,
-                                                        small = true,
-                                                    )
-                                                }
+                                                HostWakeButton(viewModel, server, wolTargets, confirm, offerSetUp = viewModel.tunnelDownReasons[server.id] == null)
                                                 OmniActionButton(
                                                     label = stringResource(R.string.ssh_anyway),
                                                     onClick = {
