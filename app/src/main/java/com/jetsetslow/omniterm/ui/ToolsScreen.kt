@@ -728,6 +728,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
     val alertHistory by viewModel.alertHistory.collectAsStateWithLifecycle()
     val rules by viewModel.alertRules.collectAsStateWithLifecycle()
     val serversList by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
     val snmpDevices by viewModel.snmpDevices.collectAsStateWithLifecycle()
     val proxmoxServers by viewModel.proxmoxServers.collectAsStateWithLifecycle()
@@ -1254,6 +1255,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                     if (!deviceMetric) HostPickerField(
                         label = if (existing == null) "Hosts" else "Host",
                         servers = serversList,
+                        profiles = profiles,
                         selectedIds = selectedSrvIds.toSet(),
                         singleSelect = existing != null,
                         allHostsOption = true,
@@ -2680,6 +2682,7 @@ private fun SavedHostTargetPicker(
     onPick: (String) -> Unit,
 ) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     if (servers.isEmpty()) return
     // The route now, per saved host ([AppViewModel.effectiveHostAddress] over
     // HostRoute.tunnelNow): the tunnel address only while the tunnel is the way there —
@@ -2701,6 +2704,7 @@ private fun SavedHostTargetPicker(
     HostPickerField(
         label = stringResource(R.string.target_hosts),
         servers = servers,
+        profiles = profiles,
         selectedIds = selectedIds,
         singleSelect = true,
         onToggle = { id ->

@@ -65,6 +65,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AnsiblePlaybookEntity
 import com.jetsetslow.omniterm.data.AnsibleTask
+import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.PlaybookForm
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.TerraformConfigEntity
@@ -174,6 +175,7 @@ internal fun AutomationAlreadyRunningNotice(viewModel: AppViewModel) {
 @Composable
 private fun ControlHostPicker(
     hosts: List<ServerEntity>,
+    profiles: List<CredentialProfileEntity>,
     selectedId: Int?,
     onPick: (ServerEntity) -> Unit,
     testTag: String,
@@ -197,7 +199,7 @@ private fun ControlHostPicker(
             OverflowDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 hosts.forEach { host ->
                     DropdownMenuItem(
-                        text = { Text("${host.name} (${HostDisplay.userAtHost(host)}:${host.port})") },
+                        text = { Text("${host.name} (${HostDisplay.userAtHost(host, profiles)}:${host.port})") },
                         onClick = {
                             onPick(host)
                             open = false
@@ -263,6 +265,7 @@ private fun AutomationNameAndControlFields(
     controlHostId: Int?,
     onControlPick: (ServerEntity) -> Unit,
     hosts: List<ServerEntity>,
+    profiles: List<CredentialProfileEntity>,
     testTagPrefix: String,
     saveAttempted: Boolean,
     nameRequiredText: String,
@@ -275,7 +278,7 @@ private fun AutomationNameAndControlFields(
     )
     Text(stringResource(R.string.automation_control_host), fontWeight = FontWeight.Bold, fontSize = 13.sp)
     ControlHostPicker(
-        hosts, controlHostId, onControlPick, "$testTagPrefix.control",
+        hosts, profiles, controlHostId, onControlPick, "$testTagPrefix.control",
         errorText = if (saveAttempted && controlHostId == null) controlRequiredText else null,
     )
 }
@@ -527,6 +530,7 @@ private fun AnsiblePlaybookEditorDialog(
 ) {
     // Every field below is the draft's own state (see AnsiblePlaybookDraft): rotation
     // rebuilds this dialog around the same draft instead of starting it empty.
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     var name by draft.nameState
     var controlHostId by draft.controlHostIdState
     var group by draft.groupState
@@ -706,7 +710,7 @@ private fun AnsiblePlaybookEditorDialog(
                     AutomationNameAndControlFields(
                         name = effectiveName, onNameChange = { name = it }, nameEnabled = false,
                         controlHostId = controlHostId, onControlPick = { controlHostId = it.id },
-                        hosts = hosts, testTagPrefix = "automation.playbook",
+                        hosts = hosts, profiles = profiles, testTagPrefix = "automation.playbook",
                         saveAttempted = saveAttempted,
                         nameRequiredText = nameRequiredText, controlRequiredText = controlRequiredText,
                     )
@@ -744,7 +748,7 @@ private fun AnsiblePlaybookEditorDialog(
                         AutomationNameAndControlFields(
                             name = name, onNameChange = { name = it }, nameEnabled = true,
                             controlHostId = controlHostId, onControlPick = { controlHostId = it.id },
-                            hosts = hosts, testTagPrefix = "automation.playbook",
+                            hosts = hosts, profiles = profiles, testTagPrefix = "automation.playbook",
                             saveAttempted = saveAttempted,
                             nameRequiredText = nameRequiredText, controlRequiredText = controlRequiredText,
                         )
@@ -1404,6 +1408,7 @@ private fun TerraformConfigEditorDialog(
 ) {
     // Every field below is the draft's own state (see TerraformConfigDraft), as in
     // the playbook editor: rotation rebuilds this dialog around the same draft.
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     var name by draft.nameState
     var controlHostId by draft.controlHostIdState
     var mainTf by draft.mainTfState
@@ -1539,7 +1544,7 @@ private fun TerraformConfigEditorDialog(
                         AutomationNameAndControlFields(
                             name = name, onNameChange = { name = it }, nameEnabled = true,
                             controlHostId = controlHostId, onControlPick = { controlHostId = it.id },
-                            hosts = hosts, testTagPrefix = "automation.terraform",
+                            hosts = hosts, profiles = profiles, testTagPrefix = "automation.terraform",
                             saveAttempted = saveAttempted,
                             nameRequiredText = nameRequiredText, controlRequiredText = controlRequiredText,
                         )

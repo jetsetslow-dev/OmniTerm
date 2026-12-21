@@ -140,6 +140,7 @@ fun MonitorScreen(viewModel: AppViewModel) {
 @Composable
 fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
     val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val metrics = viewModel.hostMetricsById[srv.id]
     var customCommand by remember { mutableStateOf("") }
     var showSaveDialog by remember { mutableStateOf(false) }
@@ -162,7 +163,7 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
             message = buildString {
                 appendLine("$ $command")
                 appendLine()
-                append("Runs on ${HostDisplay.userAtHost(srv)}.")
+                append("Runs on ${HostDisplay.userAtHost(srv, profiles)}.")
                 if (danger.isNotEmpty()) {
                     appendLine()
                     appendLine()
@@ -347,6 +348,7 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
     var editorTarget by remember { mutableStateOf<CronLine?>(null) }
     var createNew by remember { mutableStateOf(false) }
     val cronLines = remember(viewModel.cronText) { parseCronLines(viewModel.cronText) }
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
 
@@ -363,7 +365,7 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(srv.name, fontWeight = FontWeight.Bold)
-                        Text(HostDisplay.userAtHost(srv), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(HostDisplay.userAtHost(srv, profiles), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(onClick = { viewModel.loadCron() }, enabled = !viewModel.cronLoading) {
@@ -403,7 +405,7 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                 else -> {
                     OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                         if (cronLines.isEmpty()) {
-                            Text(stringResource(R.string.no_crontab_entries_for, srv.username), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                            Text(stringResource(R.string.no_crontab_entries_for, HostCredentials.loginName(srv, profiles.find { it.id == srv.authProfileId })), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 cronLines.forEach { line ->
@@ -413,7 +415,7 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                                         onDelete = {
                                             confirm.ask(
                                                 confirm.str(R.string.delete_cron_entry_2),
-                                                confirm.str(R.string.delete_this_crontab_entry_for_this, HostDisplay.userAtHost(srv)),
+                                                confirm.str(R.string.delete_this_crontab_entry_for_this, HostDisplay.userAtHost(srv, profiles)),
                                                 confirmLabel = confirm.str(R.string.delete),
                                             ) {
                                                 val next = cronLines.filterNot { it.index == line.index }.joinToString("\n") { it.raw }

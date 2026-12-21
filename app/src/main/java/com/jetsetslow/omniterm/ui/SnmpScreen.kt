@@ -310,6 +310,7 @@ private fun SnmpSnapshotView(id: Int, snap: SnmpDevices.Snapshot, rates: Map<Int
 @Composable
 internal fun SnmpDeviceDialog(viewModel: AppViewModel, start: SnmpDeviceEntity, onDone: () -> Unit) {
     val savedServers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     var d by remember { mutableStateOf(start) }
     var portText by remember { mutableStateOf(start.port.toString()) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -332,6 +333,7 @@ internal fun SnmpDeviceDialog(viewModel: AppViewModel, start: SnmpDeviceEntity, 
         NameAddressPortFields(
             d.name, { d = d.copy(name = it) }, d.host, { d = d.copy(host = it) }, portText, { portText = it },
             stringResource(R.string.snmp_address), stringResource(R.string.snmp_port), "snmp",
+            profiles = profiles,
             savedServers = savedServers,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
