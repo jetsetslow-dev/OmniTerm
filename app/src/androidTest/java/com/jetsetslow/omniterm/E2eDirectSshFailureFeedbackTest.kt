@@ -40,6 +40,10 @@ class E2eDirectSshFailureFeedbackTest {
                     port = 1,
                     username = "root",
                     status = "offline",
+                    // The background poller retries an offline host by flipping it to
+                    // "connecting" while it probes; connectTerminal then skips the offline
+                    // prompt. Keep the poller off this host so the stored verdict stays put.
+                    autoRefresh = false,
                 ),
             ).toInt()
 
