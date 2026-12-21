@@ -3332,6 +3332,16 @@ fun ServersMainView(viewModel: AppViewModel) {
                         TextButton(
                             onClick = {
                                 selectedForActionSheet = null
+                                viewModel.openAlertsPopup(srv.id)
+                            },
+                        ) {
+                            Icon(Icons.Filled.Notifications, null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.alerts_for_this_host))
+                        }
+                        TextButton(
+                            onClick = {
+                                selectedForActionSheet = null
                                 viewModel.selectedServerId = srv.id
                                 viewModel.navigateTo(Screen.Infra)
                             }

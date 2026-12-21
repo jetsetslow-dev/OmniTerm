@@ -2147,6 +2147,9 @@ class AppViewModel @JvmOverloads constructor(
      */
     var showAlertsPopup by mutableStateOf(false)
         private set
+    /** The host the alerts popup was opened for, or null when it opened with no host in mind. */
+    var alertsPopupServerId by mutableStateOf<Int?>(null)
+        private set
     var showKeepScreenOnBatteryWarning by mutableStateOf(false)
     var pendingDisconnectSessionId by mutableStateOf<String?>(null)
     var pendingDisconnectAllSessions by mutableStateOf(false)
@@ -7852,12 +7855,15 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // MULTI-SCREEN NAVIGATION ENGINE (custom, failsafe backstack)
-    fun openAlertsPopup() {
+    fun openAlertsPopup(serverId: Int? = null) {
+        // An ad-hoc session (negative id) is not a saved host, so no rule can be set for it.
+        alertsPopupServerId = serverId?.takeIf { it > 0 }
         showAlertsPopup = true
     }
 
     fun closeAlertsPopup() {
         showAlertsPopup = false
+        alertsPopupServerId = null
     }
 
     /** Set by the "New host" static launcher shortcut; ServersMainView consumes it to open the add sheet. */

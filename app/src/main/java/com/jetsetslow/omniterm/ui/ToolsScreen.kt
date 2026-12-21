@@ -397,6 +397,10 @@ fun AlertsPopup(
     val active = alerts.filter { OpenAlerts.isFiring(it, now) }
     val muted = alerts.filter { OpenAlerts.isMuted(it, now) }
     val paused = alerts.filter { OpenAlerts.isPaused(it) }
+    // 0: incidents, 1: rules (this host's, or all when the popup opened with no host).
+    var shownTab by remember { mutableStateOf(0) }
+    val hostId = viewModel.alertsPopupServerId
+    val ruleEditor = remember { AlertRuleEditorState() }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -421,35 +425,65 @@ fun AlertsPopup(
 
                 ManualRefreshErrorBanner(viewModel, Modifier.padding(vertical = 6.dp))
 
-                if (active.isEmpty() && muted.isEmpty() && paused.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
-                        contentAlignment = Alignment.Center,
+                PrimaryTabRow(selectedTabIndex = shownTab, containerColor = Color.Transparent) {
+                    Tab(
+                        selected = shownTab == 0,
+                        onClick = { shownTab = 0 },
+                        modifier = Modifier.testTag("alerts.popup.tab.incidents"),
                     ) {
-                        Text(stringResource(R.string.no_active_alert_incidents), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(stringResource(R.string.incidents), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp))
                     }
-                } else {
-                    AlertPopupIncidentList(
-                        active = active,
-                        muted = muted,
-                        paused = paused,
-                        servers = servers,
-                        deviceNames = rememberDeviceNames(viewModel),
-                        measurementSystem = viewModel.measurementSystem,
-                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-                        onAcknowledge = viewModel::acknowledgeAlert,
-                        onMute = viewModel::muteAlertForOneHour,
-                        onUnmute = viewModel::unmuteAlert,
-                        onRefresh = viewModel::refreshAlertSubject,
-                    )
+                    Tab(
+                        selected = shownTab == 1,
+                        onClick = { shownTab = 1 },
+                        modifier = Modifier.testTag("alerts.popup.tab.rules"),
+                    ) {
+                        Text(stringResource(R.string.rules), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp))
+                    }
                 }
 
-                HorizontalDivider(Modifier.padding(top = 12.dp))
-                Text(stringResource(R.string.rules_and_incident_history_are_available),
-                    modifier = Modifier.padding(top = 10.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = OmniTextSize.Meta,
-                )
+                if (shownTab == 1) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { ruleEditor.creating = true }) { Text(stringResource(R.string.add_rule)) }
+                    }
+                    AlertRulesTab(
+                        viewModel,
+                        editor = ruleEditor,
+                        modifier = Modifier.weight(1f),
+                        serverFilter = hostId,
+                        addPreselect = hostId,
+                    )
+                } else {
+                    if (active.isEmpty() && muted.isEmpty() && paused.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(stringResource(R.string.no_active_alert_incidents), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    } else {
+                        AlertPopupIncidentList(
+                            active = active,
+                            muted = muted,
+                            paused = paused,
+                            servers = servers,
+                            deviceNames = rememberDeviceNames(viewModel),
+                            measurementSystem = viewModel.measurementSystem,
+                            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                            onAcknowledge = viewModel::acknowledgeAlert,
+                            onMute = viewModel::muteAlertForOneHour,
+                            onUnmute = viewModel::unmuteAlert,
+                            onRefresh = viewModel::refreshAlertSubject,
+                        )
+                    }
+
+                    HorizontalDivider(Modifier.padding(top = 12.dp))
+                    Text(stringResource(R.string.rules_and_incident_history_are_available),
+                        modifier = Modifier.padding(top = 10.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = OmniTextSize.Meta,
+                    )
+                }
             }
         }
     }
@@ -729,12 +763,9 @@ fun AlertsToolView(viewModel: AppViewModel) {
     val rules by viewModel.alertRules.collectAsStateWithLifecycle()
     val serversList by viewModel.servers.collectAsStateWithLifecycle()
     val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
-    val snmpDevices by viewModel.snmpDevices.collectAsStateWithLifecycle()
-    val proxmoxServers by viewModel.proxmoxServers.collectAsStateWithLifecycle()
     val deviceNames = rememberDeviceNames(viewModel)
     val measurementSystem = viewModel.measurementSystem
-    var showCreateRuleDialog by remember { mutableStateOf(false) }
-    var editRule by remember { mutableStateOf<AlertRuleEntity?>(null) }
+    val ruleEditor = remember { AlertRuleEditorState() }
     // A runbook's run opens here, over the alerts, rather than on Fleet's screen: [shownRun] keeps
     // the history open, [runToOpen] opens that run's details once.
     var shownRun by remember { mutableStateOf<String?>(null) }
@@ -773,7 +804,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
     ToolScaffold(
         viewModel = viewModel,
         title = stringResource(R.string.alerts_center),
-        onAdd = if (shownTab == 1) { { showCreateRuleDialog = true } } else null
+        onAdd = if (shownTab == 1) { { ruleEditor.creating = true } } else null
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
             // Honest scope: rules are evaluated by the in-app telemetry poller, so alerts only
@@ -947,135 +978,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                             }
                         }
                     } else if (activeTab == 1) {
-                        OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                            item {
-                                OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(stringResource(R.string.default_alert_rules), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                            Text(
-                                                stringResource(R.string.cpu_memory_disk_90_latency_250ms, formatTemperature(80f, measurementSystem)),
-                                                fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        Switch(
-                                            checked = viewModel.alertPresetsEnabled,
-                                            onCheckedChange = { on ->
-                                                if (on) {
-                                                    confirm.ask(
-                                                        confirm.str(R.string.enable_default_rules),
-                                                        confirm.str(R.string.this_creates_editable_all_hosts_alert),
-                                                        confirmLabel = confirm.str(R.string.enable),
-                                                        destructive = false,
-                                                    ) {
-                                                        viewModel.toggleAlertPresets(true)
-                                                    }
-                                                } else {
-                                                    confirm.ask(
-                                                        confirm.str(R.string.disable_default_rules),
-                                                        confirm.str(R.string.this_removes_the_default_cpu_memory),
-                                                        confirmLabel = confirm.str(R.string.disable),
-                                                    ) {
-                                                        viewModel.toggleAlertPresets(false)
-                                                    }
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                            if (rules.isEmpty()) item { EmptyState(stringResource(R.string.no_alert_rules)) }
-                            items(rules) { r ->
-                                val srv = serversList.find { it.id == r.serverId }
-                                // A rule for one host carries that host's colour; one for all hosts has none.
-                                OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(r.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                            val targetName = if (r.serverId == 0) "All Hosts" else srv?.name ?: deviceNames[r.serverId] ?: "host"
-                                            val shownThreshold = alertMetricDisplay(r.metricName, r.thresholdValue, measurementSystem, threshold = true)
-                                            Text(
-                                                when (r.metricName) {
-                                                    EndpointChecks.TLS_EXPIRY -> stringResource(R.string.tls_rule_summary, targetName, shownThreshold)
-                                                    // Every timed check alerts the same way: a failure, or a slow reply.
-                                                    EndpointChecks.URL_CHECK, EndpointChecks.PING, EndpointChecks.TCP_PORT, EndpointChecks.DNS_CHECK ->
-                                                        stringResource(R.string.url_rule_summary, targetName, shownThreshold, r.triggerWindow)
-                                                    HostChecks.SCRUB_AGE -> stringResource(R.string.host_check_rule_summary_scrub, targetName, shownThreshold)
-                                                    HostChecks.BACKUP_AGE -> stringResource(R.string.host_check_rule_summary_backup, targetName, shownThreshold)
-                                                    in HostChecks.ALL -> when {
-                                                        !HostChecks.isYesNo(r.metricName) -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
-                                                        r.triggerWindow == "0m" -> stringResource(R.string.host_check_rule_summary_now, targetName)
-                                                        else -> stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
-                                                    }
-                                                    DeviceChecks.SNMP_UPS_BATTERY_LOW -> stringResource(R.string.device_rule_summary_battery, targetName, shownThreshold, r.triggerWindow)
-                                                    in DeviceChecks.ALL ->
-                                                        if (r.triggerWindow == "0m") stringResource(R.string.host_check_rule_summary_now, targetName)
-                                                        else stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
-                                                    else -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
-                                                },
-                                                fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                            if (r.metricName == HostChecks.SCRIPT_CHECK) {
-                                                val name = ScriptChecks.scriptId(r)?.let { id -> scripts.find { it.id == id }?.name }
-                                                Text(
-                                                    stringResource(R.string.script_check_rule_script, name ?: stringResource(R.string.script_check_no_script)),
-                                                    fontSize = 11.sp,
-                                                    color = if (name == null) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                            r.runbookScriptId?.let { id -> scripts.find { it.id == id } }?.let { book ->
-                                                Text(
-                                                    stringResource(if (r.runbookAuto) R.string.alert_rule_runbook_auto else R.string.alert_rule_runbook, book.name),
-                                                    fontSize = 11.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                            if (!r.enabled) {
-                                                Text(stringResource(R.string.alert_rule_off_note), fontSize = 11.sp, color = OmniTheme.status.warn)
-                                            } else if (EndpointChecks.isEndpointMetric(r.metricName)) {
-                                                RuleCheckLines(r, serversList, viewModel.endpointCheckResults) { EndpointChecks.breached(r, it) }
-                                            } else if (HostChecks.isHostCheck(r.metricName)) {
-                                                RuleCheckLines(r, serversList, viewModel.hostCheckResults) { HostChecks.breached(r.metricName, it, r.thresholdValue) }
-                                            } else if (DeviceChecks.isDeviceCheck(r.metricName)) {
-                                                DeviceRuleCheckLine(r, viewModel.hostCheckResults[r.id to r.serverId])
-                                            }
-                                            if (r.notes.isNotBlank()) {
-                                                Text(r.notes, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
-                                            }
-                                        }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            // A rule can be paused, and one restored switched off turned on.
-                                            val onLabel = stringResource(R.string.alert_rule_on)
-                                            Switch(
-                                                checked = r.enabled,
-                                                onCheckedChange = { viewModel.updateAlertRule(r.copy(enabled = it)) },
-                                                modifier = Modifier.testTag("alertRule.enabled.${r.id}").semantics { contentDescription = onLabel },
-                                            )
-                                            IconButton(onClick = { editRule = r }) {
-                                                Icon(Icons.Filled.Edit, "Edit rule", tint = OmniTheme.status.info)
-                                            }
-                                            IconButton(onClick = {
-                                                confirm.ask(confirm.str(R.string.delete_rule), confirm.str(R.string.delete_the_alert_rule_for, r.metricName, srv?.name ?: deviceNames[r.serverId] ?: "this host"), confirmLabel = confirm.str(R.string.delete)) {
-                                                    viewModel.deleteAlertRule(r)
-                                                }
-                                            }) {
-                                                Icon(Icons.Filled.Delete, "Delete rule", tint = OmniTheme.status.error)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        AlertRulesTab(viewModel, editor = ruleEditor, modifier = Modifier.weight(1f))
                     } else if (activeTab == 2) {
                         if (alertHistory.isEmpty()) {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1146,12 +1049,179 @@ fun AlertsToolView(viewModel: AppViewModel) {
             }
         }
     }
+}
 
-    if (showCreateRuleDialog || editRule != null) {
-        val existing = editRule
+/** The rule editor's open state, held by the caller so its Add action can open the editor. */
+internal class AlertRuleEditorState {
+    var creating by mutableStateOf(false)
+    var editing by mutableStateOf<AlertRuleEntity?>(null)
+}
+
+/** The rules that apply to [serverFilter] (0 is every host), or every rule when it is null. */
+internal fun alertRulesForHost(rules: List<AlertRuleEntity>, serverFilter: Int?): List<AlertRuleEntity> =
+    if (serverFilter == null) rules else rules.filter { it.serverId == 0 || it.serverId == serverFilter }
+
+/**
+ * The alert rules list and its editor, shared by the Alerts Center's Rules tab and the alerts
+ * popup: [serverFilter] narrows the list to one host's rules (and the all-hosts ones), and a new
+ * rule starts with [addPreselect] picked.
+ */
+@Composable
+internal fun AlertRulesTab(
+    viewModel: AppViewModel,
+    editor: AlertRuleEditorState,
+    modifier: Modifier = Modifier,
+    serverFilter: Int? = null,
+    addPreselect: Int? = null,
+) {
+    val rules by viewModel.alertRules.collectAsStateWithLifecycle()
+    val serversList by viewModel.servers.collectAsStateWithLifecycle()
+    val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
+    val snmpDevices by viewModel.snmpDevices.collectAsStateWithLifecycle()
+    val proxmoxServers by viewModel.proxmoxServers.collectAsStateWithLifecycle()
+    val deviceNames = rememberDeviceNames(viewModel)
+    val measurementSystem = viewModel.measurementSystem
+    val confirm = rememberConfirm()
+    ConfirmHost(confirm)
+    val shownRules = alertRulesForHost(rules, serverFilter)
+
+    OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = modifier) {
+        if (serverFilter == null) item {
+            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(stringResource(R.string.default_alert_rules), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(
+                            stringResource(R.string.cpu_memory_disk_90_latency_250ms, formatTemperature(80f, measurementSystem)),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = viewModel.alertPresetsEnabled,
+                        onCheckedChange = { on ->
+                            if (on) {
+                                confirm.ask(
+                                    confirm.str(R.string.enable_default_rules),
+                                    confirm.str(R.string.this_creates_editable_all_hosts_alert),
+                                    confirmLabel = confirm.str(R.string.enable),
+                                    destructive = false,
+                                ) {
+                                    viewModel.toggleAlertPresets(true)
+                                }
+                            } else {
+                                confirm.ask(
+                                    confirm.str(R.string.disable_default_rules),
+                                    confirm.str(R.string.this_removes_the_default_cpu_memory),
+                                    confirmLabel = confirm.str(R.string.disable),
+                                ) {
+                                    viewModel.toggleAlertPresets(false)
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        if (shownRules.isEmpty()) item {
+            EmptyState(stringResource(if (serverFilter == null) R.string.no_alert_rules else R.string.no_alert_rules_for_host))
+        }
+        items(shownRules) { r ->
+            val srv = serversList.find { it.id == r.serverId }
+            // A rule for one host carries that host's colour; one for all hosts has none.
+            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(r.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        val targetName = if (r.serverId == 0) "All Hosts" else srv?.name ?: deviceNames[r.serverId] ?: "host"
+                        val shownThreshold = alertMetricDisplay(r.metricName, r.thresholdValue, measurementSystem, threshold = true)
+                        Text(
+                            when (r.metricName) {
+                                EndpointChecks.TLS_EXPIRY -> stringResource(R.string.tls_rule_summary, targetName, shownThreshold)
+                                // Every timed check alerts the same way: a failure, or a slow reply.
+                                EndpointChecks.URL_CHECK, EndpointChecks.PING, EndpointChecks.TCP_PORT, EndpointChecks.DNS_CHECK ->
+                                    stringResource(R.string.url_rule_summary, targetName, shownThreshold, r.triggerWindow)
+                                HostChecks.SCRUB_AGE -> stringResource(R.string.host_check_rule_summary_scrub, targetName, shownThreshold)
+                                HostChecks.BACKUP_AGE -> stringResource(R.string.host_check_rule_summary_backup, targetName, shownThreshold)
+                                in HostChecks.ALL -> when {
+                                    !HostChecks.isYesNo(r.metricName) -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
+                                    r.triggerWindow == "0m" -> stringResource(R.string.host_check_rule_summary_now, targetName)
+                                    else -> stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
+                                }
+                                DeviceChecks.SNMP_UPS_BATTERY_LOW -> stringResource(R.string.device_rule_summary_battery, targetName, shownThreshold, r.triggerWindow)
+                                in DeviceChecks.ALL ->
+                                    if (r.triggerWindow == "0m") stringResource(R.string.host_check_rule_summary_now, targetName)
+                                    else stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
+                                else -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
+                            },
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (r.metricName == HostChecks.SCRIPT_CHECK) {
+                            val name = ScriptChecks.scriptId(r)?.let { id -> scripts.find { it.id == id }?.name }
+                            Text(
+                                stringResource(R.string.script_check_rule_script, name ?: stringResource(R.string.script_check_no_script)),
+                                fontSize = 11.sp,
+                                color = if (name == null) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        r.runbookScriptId?.let { id -> scripts.find { it.id == id } }?.let { book ->
+                            Text(
+                                stringResource(if (r.runbookAuto) R.string.alert_rule_runbook_auto else R.string.alert_rule_runbook, book.name),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (!r.enabled) {
+                            Text(stringResource(R.string.alert_rule_off_note), fontSize = 11.sp, color = OmniTheme.status.warn)
+                        } else if (EndpointChecks.isEndpointMetric(r.metricName)) {
+                            RuleCheckLines(r, serversList, viewModel.endpointCheckResults) { EndpointChecks.breached(r, it) }
+                        } else if (HostChecks.isHostCheck(r.metricName)) {
+                            RuleCheckLines(r, serversList, viewModel.hostCheckResults) { HostChecks.breached(r.metricName, it, r.thresholdValue) }
+                        } else if (DeviceChecks.isDeviceCheck(r.metricName)) {
+                            DeviceRuleCheckLine(r, viewModel.hostCheckResults[r.id to r.serverId])
+                        }
+                        if (r.notes.isNotBlank()) {
+                            Text(r.notes, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // A rule can be paused, and one restored switched off turned on.
+                        val onLabel = stringResource(R.string.alert_rule_on)
+                        Switch(
+                            checked = r.enabled,
+                            onCheckedChange = { viewModel.updateAlertRule(r.copy(enabled = it)) },
+                            modifier = Modifier.testTag("alertRule.enabled.${r.id}").semantics { contentDescription = onLabel },
+                        )
+                        IconButton(onClick = { editor.editing = r }) {
+                            Icon(Icons.Filled.Edit, "Edit rule", tint = OmniTheme.status.info)
+                        }
+                        IconButton(onClick = {
+                            confirm.ask(confirm.str(R.string.delete_rule), confirm.str(R.string.delete_the_alert_rule_for, r.metricName, srv?.name ?: deviceNames[r.serverId] ?: "this host"), confirmLabel = confirm.str(R.string.delete)) {
+                                viewModel.deleteAlertRule(r)
+                            }
+                        }) {
+                            Icon(Icons.Filled.Delete, "Delete rule", tint = OmniTheme.status.error)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val existing = editor.editing
+    if (editor.creating || existing != null) {
         // Creating supports multiple hosts (one rule per host, or id 0 = "All hosts"); editing an
         // existing rule keeps its single-host identity, so the picker becomes single-select.
-        val selectedSrvIds = remember(existing) { mutableStateListOf(existing?.serverId?.takeIf { it >= 0 } ?: 0) }
+        val selectedSrvIds = remember(existing) { mutableStateListOf(if (existing == null) addPreselect ?: 0 else existing.serverId.takeIf { it >= 0 } ?: 0) }
         var metricSelect by remember(existing) { mutableStateOf(existing?.metricName ?: "CPU Usage") }
         val seedThreshInput by remember(existing, measurementSystem) {
             mutableStateOf(
@@ -1225,7 +1295,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
         val runbookError = runbook?.takeIf { runbookAuto }
             ?.let { UnattendedScripts.problem(it, runbookHits, UnattendedScripts.Runner.ALERT) }
         val discardSubject = stringResource(R.string.discard_subject_alert_rule)
-        val alertRuleDirty = selectedSrvIds.toList() != listOf(existing?.serverId?.takeIf { it >= 0 } ?: 0) ||
+        val alertRuleDirty = selectedSrvIds.toList() != listOf(if (existing == null) addPreselect ?: 0 else existing.serverId.takeIf { it >= 0 } ?: 0) ||
             metricSelect != (existing?.metricName ?: "CPU Usage") ||
             threshInput != seedThreshInput ||
             severitySelect != (existing?.severity ?: "CRITICAL") ||
@@ -1243,9 +1313,9 @@ fun AlertsToolView(viewModel: AppViewModel) {
             pickedItems.toList() != seedPickedItems
         fun attemptDismissAlertRule() {
             if (alertRuleDirty) {
-                confirm.askDiscardUnsavedEdits(discardSubject) { showCreateRuleDialog = false; editRule = null }
+                confirm.askDiscardUnsavedEdits(discardSubject) { editor.creating = false; editor.editing = null }
             } else {
-                showCreateRuleDialog = false; editRule = null
+                editor.creating = false; editor.editing = null
             }
         }
 
@@ -1515,8 +1585,8 @@ fun AlertsToolView(viewModel: AppViewModel) {
                         } else {
                             viewModel.updateAlertRule(existing.copy(serverId = selectedSrvIds.first(), metricName = metricSelect, thresholdValue = thresh, severity = severitySelect, triggerWindow = windowSelect, notes = notesInput.trim(), target = target, runbookScriptId = runbookToSave, runbookAuto = autoToSave, runbookNotify = runbookNotify, secret = secret, pingCount = pings))
                         }
-                        showCreateRuleDialog = false
-                        editRule = null
+                        editor.creating = false
+                        editor.editing = null
                     }
                 ) {
                     Text(stringResource(R.string.confirm))
