@@ -63,6 +63,13 @@ internal fun quoted(value: String): String = buildString {
 }
 
 /**
+ * [quoted] under YAML's `!unsafe` tag. Ansible templates inventory host vars when it uses
+ * them, so a password holding Jinja syntax (`{{…}}`, `{%…%}`, `{#…#}`) would otherwise be
+ * evaluated or fail with a template error; `!unsafe` keeps the value literal (U4-8).
+ */
+internal fun unsafeQuoted(value: String): String = "!unsafe " + quoted(value)
+
+/**
  * The escape at [index] in quoted [inner] content (no surrounding quotes): its decoded
  * text and how many chars it spans, or null when no escape starts there. An unrecognized
  * selector decodes to itself, as [unquoted] has always kept it.
@@ -99,6 +106,23 @@ internal fun unquoted(value: String): String {
         }
     }
     return out.toString()
+}
+
+// A play's hosts line: under the play at two spaces, or inline on its own "- hosts:" line.
+private val HOSTS_LINE = Regex("""^(?: {2}|-\s*)hosts:\s*(.*)$""")
+
+// A YAML scalar as written: an optional pair of quotes around the value and a trailing comment.
+private val YAML_SCALAR = Regex("""^(['"]?)(.*?)\1(?:\s+#.*)?$""")
+
+/** [raw] as a YAML scalar: quotes (single or double) removed and a trailing comment dropped. */
+private fun yamlScalar(raw: String): String {
+    val match = YAML_SCALAR.matchEntire(raw.trim()) ?: return raw.trim()
+    val (quote, value) = match.destructured
+    return when (quote) {
+        "'" -> value.replace("''", "'")
+        "\"" -> unquoted("\"$value\"")
+        else -> value
+    }
 }
 
 /** Render [form] as the playbook YAML the visual form and the parser both understand. */
@@ -178,10 +202,6 @@ fun parsePlaybookYaml(yaml: String): ParsedPlaybook {
             }
             line.isBlank() || line == "---" -> Unit
             line.trimStart().startsWith("#") -> complete = false
-            line.startsWith("  hosts:") -> {
-                if (badStyle(line.removePrefix("  hosts:"))) complete = false
-                group = unquoted(line.removePrefix("  hosts:"))
-            }
             line.startsWith("  become_user:") -> {
                 if (badStyle(line.removePrefix("  become_user:"))) complete = false
                 becomeUser = unquoted(line.removePrefix("  become_user:"))
@@ -250,8 +270,16 @@ fun parsePlaybookYaml(yaml: String): ParsedPlaybook {
                     else -> complete = false
                 }
             }
-            // Any other play-level key (vars:, gather_facts:, …) is outside the subset.
-            else -> complete = false
+            // Any other play-level key (vars:, gather_facts:, …) is outside the subset, but the
+            // hosts line is read whatever its spelling: Ansible's usual inline "- hosts: web",
+            // quoted names, and a trailing comment.
+            else -> {
+                val hosts = HOSTS_LINE.matchEntire(line)?.groupValues?.get(1)
+                if (hosts == null) complete = false else {
+                    if (badStyle(hosts)) complete = false
+                    group = yamlScalar(hosts)
+                }
+            }
         }
     }
     // Generated shell commands ride on the module line ("shell: \"...\""); recover them.
@@ -273,7 +301,7 @@ data class InventoryHost(
     val keyPem: String? = null,
     /** OpenSSH certificate line belonging to [keyPem], written beside it. */
     val certPem: String? = null,
-    /** Become password when it differs from the login password, or null to reuse/none. */
+    /** Become (sudo) password, or null for NOPASSWD/none. Sent even when it equals [password]. */
     val becomePassword: String? = null,
     /**
      * True when this host IS the control host: Ansible runs it over a local connection, so
@@ -282,6 +310,31 @@ data class InventoryHost(
      */
     val local: Boolean = false,
 )
+
+/**
+ * Why a target cannot be reached from the control host and must be left out of the
+ * inventory, or null when it can. Ansible runs on the control host itself, so a jump host
+ * or HTTP/SOCKS5 proxy this phone dials for the target does not exist there: the control
+ * host would dial the saved address directly, reaching the wrong place or nothing. Such
+ * targets are refused up front with this reason instead of failing obscurely mid-run.
+ *
+ * A VPN tunnel is not a refusal: it is this phone's way to the host away from home, and
+ * whether the phone uses it right now depends on its Wi-Fi. The control host (on the LAN)
+ * reaches the saved address itself, and the host key is pinned under that saved address
+ * either way, so a tunnelled target stays in the inventory at its saved address.
+ */
+fun ansibleTargetRefusal(name: String, proxyType: String): String? = when {
+    proxyType == "ssh" ->
+        "Skipping $name: it is reached through a jump host. Ansible runs from the control " +
+            "host, which has no such jump, so it is left out of this run."
+    proxyType == "http" || proxyType == "socks5" ->
+        "Skipping $name: it is reached through a ${proxyType.uppercase()} proxy. Ansible runs " +
+            "from the control host, which has no such proxy, so it is left out of this run."
+    proxyType.isNotBlank() && proxyType != "none" ->
+        "Skipping $name: it is reached through a $proxyType proxy. Ansible runs from the " +
+            "control host, which has no such proxy, so it is left out of this run."
+    else -> null
+}
 
 /** The files a run syncs to its control host: [inventoryYaml] plus any key material. */
 data class InventoryFiles(val inventoryYaml: String, val files: Map<String, String>)
@@ -314,13 +367,13 @@ fun buildInventory(group: String, hosts: List<InventoryHost>): InventoryFiles {
         entries.append("        ").append(quoted(alias)).append(":\n")
         if (host.local) {
             entries.append("          ansible_connection: local\n")
-            host.becomePassword?.let { entries.append("          ansible_become_password: ").append(quoted(it)).append('\n') }
+            host.becomePassword?.let { entries.append("          ansible_become_password: ").append(unsafeQuoted(it)).append('\n') }
             continue
         }
         entries.append("          ansible_host: ").append(quoted(host.address)).append('\n')
         if (host.port != 22) entries.append("          ansible_port: ").append(host.port).append('\n')
         entries.append("          ansible_user: ").append(quoted(host.user)).append('\n')
-        host.password?.let { entries.append("          ansible_password: ").append(quoted(it)).append('\n') }
+        host.password?.let { entries.append("          ansible_password: ").append(unsafeQuoted(it)).append('\n') }
         host.keyPem?.let { pem ->
             val keyPath = "keys/$alias.pem"
             files[keyPath] = pem
@@ -336,7 +389,7 @@ fun buildInventory(group: String, hosts: List<InventoryHost>): InventoryFiles {
             if (host.keyPem != null) append(" -o IdentitiesOnly=yes")
         }
         entries.append("          ansible_ssh_common_args: ").append(quoted(commonArgs)).append('\n')
-        host.becomePassword?.let { entries.append("          ansible_become_password: ").append(quoted(it)).append('\n') }
+        host.becomePassword?.let { entries.append("          ansible_become_password: ").append(unsafeQuoted(it)).append('\n') }
     }
     // Ansible forbids a group named "all" under all.children ("can't add group to itself"),
     // so the blank/all case puts hosts directly under all.hosts (the entry indent then

@@ -9,6 +9,7 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.TerraformConfigEntity
 import com.jetsetslow.omniterm.data.HostDependentCounts
+import com.jetsetslow.omniterm.data.MetricHistoryEntity
 import com.jetsetslow.omniterm.data.decodeBookmarkPaths
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.PortForwardEntity
@@ -27,6 +28,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -134,7 +136,7 @@ class HostDeleteCascadeRobolectricTest {
     }
 
     @Test
-    fun deletingAHostListsItsPlaybooksAndTerraformAndRemovesTheirState() = withHosts { model, repository, _, doomed ->
+    fun deletingAHostListsItsPlaybooksAndTerraformAndKeepsTheirStateOnTheHost() = withHosts { model, repository, _, doomed ->
         repository.insertAnsiblePlaybook(
             AnsiblePlaybookEntity(name = "web", controlHostId = doomed, targetGroup = "", rawYaml = "- hosts: all", createdAt = 1, updatedAt = 1),
         )
@@ -150,27 +152,30 @@ class HostDeleteCascadeRobolectricTest {
         assertTrue(message, "• 1 Ansible playbook" in message)
         assertTrue(message, "• 1 Terraform config" in message)
 
-        // The control host answers: its Terraform state dir is removed before the rows go.
+        // U4-2 (owner decision: never auto-delete state): the rows go, the Terraform state dir on
+        // the control host is left alone even when the host answers.
         hosts.pwdReply = "/home/fixture"
         onMain { model.deleteServer(checkNotNull(model.servers.value.first { it.id == doomed })) }
         awaitTrue { repository.getServerById(doomed) == null }
-        assertTrue(hosts.commands.toString(), hosts.commands.any { it.contains("rm -rf") && it.contains("config-$tfId") })
+        assertTrue(hosts.commands.toString(), hosts.commands.none { it.contains("rm -rf") || it.contains("config-$tfId") })
         assertTrue(repository.getAllAnsiblePlaybooks().isEmpty())
         assertTrue(repository.getAllTerraformConfigs().isEmpty())
+        assertFalse(onMain { model.terminalConnectError }.orEmpty().contains("Terraform state"))
     }
 
     @Test
-    fun aHostWithUnreachableTerraformStateIsStillDeletedAndSaysSo() = withHosts { model, repository, _, doomed ->
-        repository.insertTerraformConfig(
-            TerraformConfigEntity(name = "t", controlHostId = doomed, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1),
+    fun aMetricsBatchStoredAfterItsHostIsDeletedKeepsOnlyLiveHosts() = withHosts { _, repository, kept, doomed ->
+        // A flush can snapshot its batch before the delete and store it after it commits.
+        repository.deleteServerAndDependents(doomed)
+        // Current, so the view model's own first-cycle prune cannot remove the live host's row.
+        val now = System.currentTimeMillis()
+        fun sample(serverId: Int) = MetricHistoryEntity(
+            serverId = serverId, timestamp = now, cpuUsage = 1f, ramUsage = 1f, diskUsage = 1f,
+            latency = 1, networkIn = 0f, networkOut = 0f,
         )
-        // pwd answers blank: the remote cleanup cannot run. The host (and its config row) still
-        // go — the failure is reported, never a reason to keep a host the user deleted.
-        onMain { model.deleteServer(checkNotNull(model.servers.value.first { it.id == doomed })) }
-        awaitTrue { repository.getServerById(doomed) == null }
-        assertTrue(repository.getAllTerraformConfigs().isEmpty())
-        awaitTrue { onMain { model.terminalConnectError } != null }
-        assertTrue(onMain { model.terminalConnectError }.orEmpty(), "Terraform state" in onMain { model.terminalConnectError }.orEmpty())
+        repository.insertMetrics(listOf(sample(doomed), sample(kept)))
+        assertTrue("A deleted host's sample must not land as an orphan", repository.getMetricsForServer(doomed).isEmpty())
+        assertEquals("A live host's sample in the same batch is still stored", 1, repository.getMetricsForServer(kept).size)
     }
 
     private val hosts = QuietHosts()

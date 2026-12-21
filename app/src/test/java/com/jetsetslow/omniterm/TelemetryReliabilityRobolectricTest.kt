@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.MetricHistoryEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
@@ -13,6 +14,7 @@ import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +23,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -64,15 +67,172 @@ class TelemetryReliabilityRobolectricTest {
         assertTrue("Historical readings must still be retained", repo.getMetricsForServer(id).isNotEmpty())
     }
 
+    @Test
+    fun theFirstPruneUsesTheStoredRetentionNotTheStartupDefault(): Unit {
+        val oldTimestamp = System.currentTimeMillis() - 10 * 24 * 60 * 60 * 1000L
+        val expiredTimestamp = System.currentTimeMillis() - 40 * 24 * 60 * 60 * 1000L
+        checkTelemetry(
+            initialReply = validMetrics,
+            telemetryIntervalSeconds = 5,
+            seed = { repo, id ->
+                repo.insertSetting("metrics_retention", "30")
+                for (timestamp in listOf(oldTimestamp, expiredTimestamp)) {
+                    repo.insertMetric(
+                        MetricHistoryEntity(
+                            serverId = id,
+                            timestamp = timestamp,
+                            cpuUsage = 10f,
+                            ramUsage = 20f,
+                            diskUsage = 30f,
+                            latency = 5,
+                            networkIn = 0f,
+                            networkOut = 0f,
+                        ),
+                    )
+                }
+            },
+        ) { model, repo, id, _ ->
+            try {
+                // The 40-day row is past any retention, so its removal proves the first prune ran.
+                withTimeout(10_000) {
+                    while (repo.getMetricsForServer(id).any { it.timestamp == expiredTimestamp }) delay(20)
+                }
+                assertTrue(
+                    "10-day-old history survives a 30-day retention",
+                    repo.getMetricsForServer(id).any { it.timestamp == oldTimestamp },
+                )
+            } finally {
+                // The shared database keeps this fixture host for later tests in the class
+                // (their probes key on its host name): take this test's row and retention out.
+                model.setTelemetryProbingStopped(true)
+                repo.deleteServerAndDependents(id)
+                repo.deleteSetting("metrics_retention")
+            }
+        }
+    }
+
+    @Test
+    fun stoppingProbingFlushesBufferedSamplesAndBumpsTheirRevision() = checkTelemetry(
+        initialReply = validMetrics,
+        telemetryIntervalSeconds = 5,
+    ) { model, repo, id, _ ->
+        try {
+            waitWhileOnMain(harnessMain, 10_000) { model.hostMetricsById[id] == null }
+            assertTrue("coalesced: the sample is buffered, not yet stored", repo.getMetricsForServer(id).isEmpty())
+            val revisionBefore = model.metricHistoryRevision(id)
+
+            model.setTelemetryProbingStopped(true)
+
+            withTimeout(10_000) { while (repo.getMetricsForServer(id).isEmpty()) delay(20) }
+            assertTrue(
+                "the flush bumps the history revision",
+                model.metricHistoryRevision(id) > revisionBefore,
+            )
+        } finally {
+            model.setTelemetryProbingStopped(true)
+            repo.deleteServerAndDependents(id)
+        }
+    }
+
+    @Test
+    fun aDeletedHostsBufferedSampleNeverLandsAsAnOrphan() = checkTelemetry(
+        initialReply = validMetrics,
+        telemetryIntervalSeconds = 5,
+    ) { model, repo, id, _ ->
+        var otherId: Int? = null
+        try {
+            waitWhileOnMain(harnessMain, 10_000) { model.hostMetricsById[id] == null }
+            val server = checkNotNull(repo.getServerById(id))
+            withContext(Dispatchers.Main) { model.deleteServer(server) }
+            withTimeout(10_000) { while (repo.getServerById(id) != null) delay(20) }
+
+            otherId = repo.insertServer(
+                ServerEntity(
+                    name = "Flush trigger", host = "flush-trigger.invalid", username = "fixture",
+                    proxyType = "http", proxyHost = "fixture-proxy.invalid", proxyPort = 8080,
+                ),
+            ).toInt()
+            val triggerId = otherId
+            // Past one interval from the deleted host's buffered sample, so the next sample
+            // flushes the whole pending batch, whatever is still in it.
+            delay(6_000)
+            withContext(Dispatchers.Main) { model.refreshServer(triggerId) }
+            withTimeout(10_000) { while (repo.getMetricsForServer(triggerId).isEmpty()) delay(20) }
+            delay(500)
+            assertTrue(
+                "no metric rows remain for the deleted host",
+                repo.getMetricsForServer(id).isEmpty(),
+            )
+        } finally {
+            model.setTelemetryProbingStopped(true)
+            repo.deleteServerAndDependents(id)
+            otherId?.let { repo.deleteServerAndDependents(it) }
+        }
+    }
+
+    /**
+     * A successful sample schedules a metrics-expiry job (max(3x interval, 30s) out). A
+     * failing probe in between invalidates health with the real reason; the pending job
+     * must not later overwrite it with "Metrics are stale". Probing is then stopped, so
+     * nothing but that job could change the message during the wait.
+     */
+    @Test
+    fun aFailureReasonIsNotOverwrittenByTheMetricsExpiryJob() = checkTelemetry(
+        initialReply = validMetrics,
+        telemetryIntervalSeconds = 5,
+    ) { model, repo, id, ssh ->
+        try {
+            waitWhileOnMain(harnessMain, 15_000) { model.hostMetricsById[id] == null }
+            ssh.reply = "SSH Error: command timed out"
+            withContext(Dispatchers.Main) { model.refreshServer(id) }
+            withTimeout(10_000) { ssh.failedMetrics.await() }
+            waitWhileOnMain(harnessMain, 10_000) { model.metricsErrorsById[id] == null }
+            val original = checkNotNull(model.metricsErrorsById[id])
+            model.setTelemetryProbingStopped(true)
+
+            delay(34_000)
+
+            assertEquals(original, model.metricsErrorsById[id])
+        } finally {
+            model.setTelemetryProbingStopped(true)
+            repo.deleteServerAndDependents(id)
+        }
+    }
+
+    /** The running harness's store and Main dispatcher, set by [checkTelemetry]. */
+    private lateinit var harnessStore: ViewModelStore
+    private lateinit var harnessMain: CoroutineDispatcher
+
+    @Test
+    fun clearingTheViewModelFlushesBufferedSamples() = checkTelemetry(
+        initialReply = validMetrics,
+        telemetryIntervalSeconds = 5,
+    ) { model, repo, id, _ ->
+        try {
+            waitWhileOnMain(harnessMain, 10_000) { model.hostMetricsById[id] == null }
+            assertTrue("coalesced: the sample is buffered, not yet stored", repo.getMetricsForServer(id).isEmpty())
+
+            clearViewModelsAndAwaitTerminalJobs(harnessStore, harnessMain)
+
+            withTimeout(10_000) { while (repo.getMetricsForServer(id).isEmpty()) delay(20) }
+        } finally {
+            model.setTelemetryProbingStopped(true)
+            repo.deleteServerAndDependents(id)
+        }
+    }
+
     private fun checkTelemetry(
         initialReply: String,
         telemetryIntervalSeconds: Int? = null,
+        seed: suspend (AppRepository, Int) -> Unit = { _, _ -> },
         check: suspend (AppViewModel, AppRepository, Int, MetricsTransport) -> Unit,
     ) = runBlocking {
         // Production database and probes use IO; keep these integration checks in bounded real time.
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
+        harnessStore = store
+        harnessMain = main
         try {
             TerminalSessionManager.clearAll()
             val application = ApplicationProvider.getApplicationContext<Application>()
@@ -86,6 +246,7 @@ class TelemetryReliabilityRobolectricTest {
             if (telemetryIntervalSeconds != null) {
                 repository.insertSetting("telemetry_interval", telemetryIntervalSeconds.toString())
             }
+            seed(repository, id)
             val transport = MetricsTransport(initialReply)
             val model = withContext(main) { AppViewModel(application, transport) }
             store.put("test", model)

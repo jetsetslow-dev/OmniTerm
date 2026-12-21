@@ -70,26 +70,10 @@ commitment, and it cannot be verified without a self-hosted
 management+signal+relay fixture stack. It should not be faked with
 a stub that accepts settings and cannot dial.
 
-## Recommendation
+## Decision
 
-Defer NetBird. Revisit when one of these becomes true:
-
-1. NetBird publishes a supported library API for userspace dialing
-   (the way `tsnet` is a library), or
-2. the maintainer decides a vendored fork of their client is worth
-   the permanent rebase cost, or
-3. a narrower supported path appears (e.g. an official WireGuard
-   config export that stays valid as peers change — today a static
-   config goes stale as the management server rekeys/redistributes
-   peers).
-
-If it is ever built, it slots into the existing shape: a new carrier
-file plus `StartNetBird`/`CheckNetBird` in `tunnel/omnitunnel`, a
-`TunnelKinds` entry and settings form on the Kotlin side, settings
-JSON along the lines of `tailscaleConf` (management URL, setup key,
-hostname, state store), credentials carried by the existing tunnels
-backup section (no new backup schema needed beyond the kind's
-settings), and a self-hosted NetBird fixture in `scripts/test-hosts`
-for the device sweep. Until then, users reach NetBird networks
-through a WireGuard configuration for the specific peer, with the
-staleness caveat above.
+Dropped. OmniTerm will not build NetBird support. Reach a NetBird peer
+through a WireGuard configuration for that specific peer, with the
+staleness caveat above: a static config goes stale as the management
+server rekeys or redistributes peers, so export a fresh one when the
+connection stops working.

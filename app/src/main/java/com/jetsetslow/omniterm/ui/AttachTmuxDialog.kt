@@ -111,6 +111,7 @@ internal fun tmuxNameProblemText(problem: RemoteCommands.TmuxSessionNameProblem)
     RemoteCommands.TmuxSessionNameProblem.Blank -> stringResource(R.string.tmux_name_blank)
     RemoteCommands.TmuxSessionNameProblem.LeadingDash -> stringResource(R.string.tmux_name_leading_dash)
     RemoteCommands.TmuxSessionNameProblem.InvalidCharacter -> stringResource(R.string.tmux_name_invalid_chars)
+    RemoteCommands.TmuxSessionNameProblem.Reserved -> stringResource(R.string.tmux_name_reserved)
 }
 
 @Composable

@@ -630,6 +630,7 @@ internal fun hostDeleteMessage(confirm: ConfirmController, lead: String, counts:
 @Composable
 internal fun BiometricPromptOnShow(
     viewModel: AppViewModel,
+    key: Any = Unit,
     @StringRes title: Int,
     @StringRes subtitle: Int,
     onAuthenticated: () -> Unit,
@@ -637,7 +638,7 @@ internal fun BiometricPromptOnShow(
     onError: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    SafeLaunchedEffect(Unit) {
+    SafeLaunchedEffect(key) {
         if (viewModel.useBiometrics) {
             context.getActivity()?.let { activity ->
                 BiometricCryptoGate.authenticate(
@@ -711,8 +712,8 @@ fun SudoAuthDialog(viewModel: AppViewModel) {
         question = stringResource(R.string.run_this_with_sudo_on, pending.hostName),
         biometricSubtitle = R.string.confirm_to_run_the_privileged_action,
         noScreenLockText = R.string.sudo_asks_without_a_screen_lock,
-        onCancel = { viewModel.cancelPendingSudoAction() },
-        onAuthenticated = { viewModel.confirmPendingSudoAction() },
+        onCancel = { viewModel.cancelPendingSudoAction(pending) },
+        onAuthenticated = { viewModel.confirmPendingSudoAction(pending) },
         confirmTag = "sudo.confirm.continue",
     )
 }
@@ -738,7 +739,7 @@ internal fun AppLockAuthDialog(
     val unavailableText = stringResource(R.string.device_credential_unavailable)
     val failedText = stringResource(R.string.authentication_failed)
     BiometricPromptOnShow(
-        viewModel, biometricTitle, biometricSubtitle, onAuthenticated,
+        viewModel, key, biometricTitle, biometricSubtitle, onAuthenticated,
         onUnavailable = { error = unavailableText },
         onError = { error = failedText },
     )

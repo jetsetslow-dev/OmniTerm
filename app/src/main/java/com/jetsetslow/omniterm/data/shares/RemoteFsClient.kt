@@ -176,6 +176,18 @@ internal fun copyWithProgress(
     return copied
 }
 
+/**
+ * Whether this entry is the one an operation path's last segment [segment] names. The
+ * comparison is DECODED with decoded: when the listing carries an encoded form
+ * ([SftpFile.encodedName], WebDAV), [segment] is percent-decoded the same way the listing's
+ * [SftpFile.name] was (see decodeWebDavSegment) before comparing — the two sides spell the
+ * same segment differently (hex case, `%25` for a literal `%`, a different encoding charset),
+ * and raw spellings also match the wrong entry when a name contains a literal `%`. Without
+ * an encoded form the plain [SftpFile.name] is compared as is.
+ */
+internal fun SftpFile.matchesSegment(segment: String): Boolean =
+    if (encodedName != null) name == decodeWebDavSegment(segment) else name == segment
+
 /** The waits between tries of [removeStagedFile]: under four seconds in all. */
 internal val STAGED_FILE_RETRY_MS = listOf(250L, 500L, 1_000L, 2_000L)
 
@@ -207,7 +219,7 @@ internal suspend fun RemoteFsClient.removeStagedFile(path: String, retryDelaysMs
         // retried, still listed. false (still listed) and null (unlistable now) both retry;
         // exhausting the retries returns false so the caller keeps the path pending.
         val stillListed = runCatching {
-            list(parent).any { it.name == name || it.encodedName == name }
+            list(parent).any { it.matchesSegment(name) }
         }.getOrNull()
         if (stillListed == false) return true
     }
@@ -314,7 +326,7 @@ internal fun knownStagedFilePaths(dir: String, entries: List<SftpFile>, knownNam
     return entries
         .filter { entry ->
             !entry.isDirectory &&
-                entry.name in knownNames &&
+                knownNames.any { entry.matchesSegment(it) } &&
                 STAGED_FILE_MARKER in entry.name &&
                 !isCommitBackupName(entry.name)
         }

@@ -182,8 +182,11 @@
     <string name="automation_plan">"Plan"</string>
     <string name="automation_apply">"Apply"</string>
     <string name="automation_creds_warning">"Run copies sign-in credentials for %1$d target host(s) to %2$s in a temporary folder (0600) and deletes it afterwards."</string>
-    <string name="automation_apply_warning">"Apply changes real infrastructure on %1$s. Continue?"</string>
+    <string name="automation_apply_warning">"Apply the saved plan on %1$s: only the changes the last Plan showed are applied. If this config changed since that plan, Apply asks you to run Plan again first. Continue?"</string>
     <string name="automation_delete_confirm">"Delete %1$s?"</string>
+    <string name="automation_tf_delete_warning">"Deleting this config does not destroy the infrastructure it created: the real resources keep running, and the Terraform state stays on the control host. Destroy first to tear the resources down, or keep the state on the host and delete only this config."</string>
+    <string name="automation_tf_destroy_first">"Destroy first"</string>
+    <string name="automation_tf_keep_state">"Keep state on host"</string>
     <string name="automation_name">"Name"</string>
     <string name="automation_main_tf">"main.tf"</string>
     <string name="automation_variables">"Variables"</string>
@@ -406,6 +409,7 @@
     <string name="full_buffer">"Full buffer"</string>
     <string name="clear_scrollback">"Clear scrollback"</string>
     <string name="you_re_about_to_paste_a">"You're about to paste a large block of text into the terminal. Confirm to send it."</string>
+    <string name="paste_has_control_characters">"This text has control characters, shown below as ^ and a letter. The terminal may act on them as key presses, for example to run the line. Confirm to send it."</string>
     <string name="paste_has_line_breaks">"This text has a line break. Each line break presses Enter, so the terminal may run it as a command as soon as it arrives. Confirm to send it."</string>
     <string name="paste">"Paste"</string>
     <string name="drag_to_select_or_copy_all">"Drag to select, or Copy all"</string>
@@ -550,6 +554,11 @@
     <string name="tap_backup_to_choose_export_sections">"Tap Backup to choose export sections. Restore shows available sections after the selected file is read."</string>
     <string name="backup">"Backup"</string>
     <string name="backup_sections">"Backup sections"</string>
+    <string name="backup_export_auth_title">"Authenticate to export a backup"</string>
+    <string name="backup_export_auth_question">"Exporting a backup writes your hosts, keys and passwords to a file. Authenticate to continue?"</string>
+    <string name="backup_export_no_screen_lock">"This phone has no screen lock, so OmniTerm cannot check it is you. Anyone holding the phone could export a backup with your keys and passwords."</string>
+    <string name="backup_export_needs_app_lock">"Authenticate with App Lock before exporting a backup."</string>
+    <string name="backup_restore_replaces_pin">"This backup would replace your App Lock PIN. Authenticate with App Lock, then restore again."</string>
     <string name="continue_label">"Continue"</string>
     <string name="encrypt_backup">"Encrypt Backup"</string>
     <string name="sensitive_backup_sections_require_encryption_cho">"Sensitive backup sections require encryption. Choose a passphrase you'll need for restore."</string>
@@ -686,6 +695,8 @@
     <string name="new_name">"New name"</string>
     <string name="paste_here">"Paste here"</string>
     <string name="include_folders_copy_their_contents_recursively">"Include folders (copy their contents recursively)"</string>
+    <string name="cross_paste_skipped_unsafe_names">"Skipped name(s) that escape their folder: %1$s"</string>
+    <string name="cross_paste_unsafe_names_skipped">"%1$d item(s) skipped (name escapes its folder)"</string>
     <string name="custom_name">"Custom name"</string>
     <string name="protocol">"Protocol"</string>
     <string name="address">"Address"</string>
@@ -1241,6 +1252,7 @@
     <string name="tmux_name_blank">"A name is required."</string>
     <string name="tmux_name_leading_dash">"The name must not start with -."</string>
     <string name="tmux_name_invalid_chars">"Use letters, digits, - and _ only: no spaces, dots, colons or slashes."</string>
+    <string name="tmux_name_reserved">"That name is reserved for OmniTerm\'s tmux keepalive session. Choose another name."</string>
     <string name="tmux_name_taken">"A tmux session called \"%1$s\" already exists on %2$s."</string>
     <string name="tmux_name_checking">"Checking the name on %1$s…"</string>
     <string name="tmux_name_host_not_persistent">"That host doesn't keep resumable tmux sessions, so a session name can't be given."</string>
@@ -1876,7 +1888,8 @@
     <string name="kube_view_nodes">"Nodes"</string>
     <string name="kube_could_not_reach_cluster">"Could not reach the cluster"</string>
     <string name="kube_install_hint">"Install kubectl, k3s or MicroK8s on this host, then reload."</string>
-    <string name="kube_k3s_root_only_hint">"k3s lets only root read its cluster config. Copy it for this user once, in a terminal on the host; sudo asks for your password there. Then reload."</string>
+    <string name="kube_k3s_root_only_hint">"k3s lets only root read its cluster config. Copy k3s config reads it with sudo and saves it as your own ~/.kube/config; an existing config is kept as a backup first. Then reload."</string>
+    <string name="kube_k3s_previous_kept">"Previous config kept as %1$s"</string>
     <string name="kube_copy_k3s_config">"Copy k3s config"</string>
     <string name="kube_no_cluster_hint">"kubectl on this host has no cluster set up for this user. Put the cluster's kubeconfig in ~/.kube/config, then reload."</string>
     <string name="kube_no_pods">"No pods here."</string>
@@ -2298,6 +2311,14 @@
     <string name="mcp_enable_question">"Let AI assistants use OmniTerm?"</string>
     <string name="mcp_authenticate">"Authenticate for AI assistants"</string>
     <string name="mcp_no_screen_lock">"This phone has no screen lock, so OmniTerm cannot check it is you. Anyone holding the phone could do this."</string>
+    <string name="mcp_widen_authenticate">"Authenticate to widen what assistants may do"</string>
+    <string name="mcp_widen_question_hosts">"Let assistants also see %1$s?"</string>
+    <string name="mcp_widen_question_any_command">"Let assistants ask to run any command?"</string>
+    <string name="mcp_widen_question_reach">"Let a computer reach the assistant through %1$s?"</string>
+    <string name="mcp_widen_no_screen_lock">"This phone has no screen lock, so OmniTerm cannot check it is you. Anyone holding the phone could widen what assistants may do."</string>
+    <string name="mcp_widen_cancelled">"Assistant scope was not widened because authentication was cancelled or failed."</string>
+    <string name="mcp_scope_changed">"The assistant\'s scope changed since authentication, so it was not widened. Try again."</string>
+    <string name="mcp_widen_already_pending">"Another assistant scope change is already waiting for authentication, so this one was not made."</string>
     <string name="mcp_revoke_title">"Revoke the token?"</string>
     <string name="mcp_revoke_text">"Every assistant using it is refused from now on. Make a new token to connect again."</string>
     <string name="mcp_hosts_header">"Hosts assistants may see"</string>
@@ -2581,6 +2602,7 @@
     <string name="action_skipped_host_or_container_changed">"Action skipped: the host or container changed. Refresh and retry."</string>
     <string name="action_skipped_selected_host_changed">"Action skipped: the selected host changed. Refresh and retry."</string>
     <string name="action_skipped_no_host_selected">"No host is selected. Select a host and retry."</string>
+    <string name="stack_bring_up_host_gone">"The host this stack was recorded on is no longer available, so it cannot be brought up from here."</string>
     <string name="stack_no_working_dir_labels">"This stack does not expose compose working directory labels, so OmniTerm cannot run compose actions for it."</string>
     <string name="service_no_current_containers">"Action skipped: no current containers for this service. Refresh and retry."</string>
     <string name="service_no_compose_metadata">"This service does not expose enough compose metadata for service-level actions."</string>
@@ -2628,4 +2650,12 @@
     <string name="deploy_another_running">"Another deploy is already running. Wait for it to finish before deploying."</string>
     <string name="deploy_same_file_running">"A deploy to %1$s is already running. Wait for it to finish."</string>
     <string name="deploy_host_unavailable">"The Compose file\'s host is no longer available."</string>
+    <string name="sftp_save_is_folder">"\"%1$s\" is a folder here, not a file — nothing was saved."</string>
+    <string name="sftp_save_not_regular_file">"\"%1$s\" is not a regular file here — nothing was saved."</string>
+    <string name="sftp_save_too_many_links">"\"%1$s\" has too many symbolic links — nothing was saved."</string>
+    <string name="sftp_save_link_unresolved">"Could not resolve the symbolic link \"%1$s\" here — nothing was saved."</string>
+    <string name="sftp_save_link_to_folder">"\"%1$s\" points at a folder here — nothing was saved."</string>
+    <string name="sftp_save_in_place_failed">"Writing \"%1$s\" in place failed (%2$s). The copy on the host may be incomplete. Your edits are kept here, so you can save again."</string>
+    <string name="sftp_save_sudo_link_unresolved">"\"%1$s\" is a symbolic link this host could not resolve, so nothing was saved and the link is unchanged."</string>
+    <string name="sftp_save_host_changed">"Host changed since %1$s was opened — save cancelled so it cannot land on the wrong host."</string>
 </resources>

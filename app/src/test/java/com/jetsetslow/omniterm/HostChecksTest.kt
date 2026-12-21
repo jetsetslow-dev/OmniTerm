@@ -93,6 +93,9 @@ class HostChecksTest {
         assertEquals(1f, HostChecks.valueOf(HostChecks.STORAGE_HEALTH, smartOnly, disks, now)?.first)
         assertEquals(0f, HostChecks.valueOf(HostChecks.STORAGE_HEALTH, smartOnly, disks.take(1), now)?.first)
         assertNull(HostChecks.valueOf(HostChecks.STORAGE_HEALTH, smartOnly, disks.takeLast(1), now))
+        // mdstat answered (with no arrays) but no disk's SMART was read: unknown, not healthy.
+        val mdAnswered = HostChecks.Reading(arrayProblems = emptyList())
+        assertNull(HostChecks.valueOf(HostChecks.STORAGE_HEALTH, mdAnswered, disks.takeLast(1), now))
     }
 
     @Test

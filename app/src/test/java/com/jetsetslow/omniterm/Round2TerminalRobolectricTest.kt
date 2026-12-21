@@ -429,6 +429,34 @@ class Round2TerminalRobolectricTest {
         }
     }
 
+    @Test
+    fun pressedMotionWithoutAPressIsRefusedUnderTheLock() = runBlocking {
+        val transport = Round2Transport()
+        withHarness(
+            transport,
+            ServerEntity(name = "MouseNoPress", host = "mousenopress.invalid", username = "fixture"),
+        ) { model, _, id, main, _ ->
+            val (shell, session) = connectShell(model, transport, id, main)
+            withContext(main) {
+                synchronized(session.emulator) {
+                    session.emulator.feed("\u001B[?1002h\u001B[?1003h\u001B[?1006h".toByteArray())
+                }
+                assertTrue(model.terminalMouseReportsFor(session))
+                assertFalse(session.mouseButtonDown)
+                assertFalse(
+                    "pressed motion with no held button must be refused",
+                    model.terminalMouseMotionFor(session, pressed = true, col = 6, row = 3, button = 0),
+                )
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            delay(200)
+            assertTrue(
+                "no motion bytes may reach the channel without a press: ${shell.writtenText()}",
+                shell.writes.isEmpty(),
+            )
+        }
+    }
+
     // ── N11: a cancelled history capture re-arms the dirty flag ──
 
     @Test
