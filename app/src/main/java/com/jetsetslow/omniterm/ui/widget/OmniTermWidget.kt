@@ -63,6 +63,32 @@ internal data class WidgetServerRow(
 )
 
 /**
+ * One launcher-visible row. With hide-sensitive-info on, the host name, health and metric values
+ * are dropped here so they never reach RemoteViews; only the click id and status remain.
+ */
+internal data class WidgetRowModel(
+    val serverId: Int,
+    val serverStatus: String,
+    val name: String?,
+    val healthScore: Int?,
+    val metric: MetricHistoryEntity?,
+    val masked: Boolean,
+)
+
+internal fun widgetRowModel(
+    server: ServerEntity,
+    metric: MetricHistoryEntity?,
+    hideSensitiveInfo: Boolean,
+): WidgetRowModel = WidgetRowModel(
+    serverId = server.id,
+    serverStatus = server.status,
+    name = if (hideSensitiveInfo) null else server.name,
+    healthScore = if (hideSensitiveInfo) null else server.healthScore,
+    metric = if (hideSensitiveInfo) null else metric,
+    masked = hideSensitiveInfo,
+)
+
+/**
  * Renders widgets directly through [AppWidgetManager].
  *
  * Glance 1.1 delegated every update to WorkManager. That made update() return after enqueueing,
@@ -281,7 +307,7 @@ private class OmniTermWidgetRowFactory(
     // binder thread. Without a memory barrier the launcher can pair a fresh getCount() with a stale
     // row, rendering one host's metrics under another's name.
     @Volatile
-    private var rows: List<WidgetServerRow> = emptyList()
+    private var rows: List<WidgetRowModel> = emptyList()
 
     @Volatile
     private var measurementSystem = MeasurementSystem.Metric
@@ -318,9 +344,12 @@ private class OmniTermWidgetRowFactory(
                 val metrics = db.metricHistoryDao()
                     .getLatestMetricsForAllServers()
                     .associateBy { it.serverId }
+                val hideSensitiveInfo = db.appSettingDao()
+                    .getSetting("hide_sensitive_info")?.value
+                    ?.toBooleanStrictOrNull() ?: false
                 val loaded = db.serverDao().getAllServers()
                     .filter { selectedIds.isNullOrEmpty() || it.id in selectedIds }
-                    .map { WidgetServerRow(it, metrics[it.id]) }
+                    .map { widgetRowModel(it, metrics[it.id], hideSensitiveInfo) }
                 val system = MeasurementSystem.fromSetting(
                     db.appSettingDao().getSetting("measurement_system")?.value
                 )
@@ -344,11 +373,10 @@ private class OmniTermWidgetRowFactory(
 
     override fun getViewAt(position: Int): RemoteViews? {
         val row = rows.getOrNull(position) ?: return null
-        val server = row.server
         return RemoteViews(context.packageName, R.layout.omniterm_widget_row).apply {
             setImageViewResource(
                 R.id.widget_status,
-                when (server.status) {
+                when (row.serverStatus) {
                     "online" -> R.drawable.widget_status_online
                     "connecting" -> R.drawable.widget_status_connecting
                     else -> R.drawable.widget_status_offline
@@ -356,26 +384,36 @@ private class OmniTermWidgetRowFactory(
             )
             setTextViewText(
                 R.id.widget_server_name,
-                server.name.takeIf { it.isNotBlank() }
-                    ?: context.getString(R.string.widget_unnamed_host),
-            )
-            setTextViewText(
-                R.id.widget_server_health,
                 when {
-                    server.status == "online" && server.healthScore < 0 -> "Health unavailable"
-                    server.status == "online" ->
-                        context.getString(R.string.widget_health, server.healthScore)
-                    server.status == "connecting" ->
-                        context.getString(R.string.widget_connecting)
-                    else -> context.getString(R.string.widget_offline)
+                    row.name == null ->
+                        context.getString(R.string.widget_host_numbered, position + 1)
+                    row.name.isBlank() -> context.getString(R.string.widget_unnamed_host)
+                    else -> row.name
                 },
             )
-            setTextViewText(R.id.widget_server_metrics, formatMetrics(row.metric))
+            if (row.masked) {
+                setViewVisibility(R.id.widget_server_health, View.GONE)
+                setViewVisibility(R.id.widget_server_metrics, View.GONE)
+            } else {
+                setTextViewText(
+                    R.id.widget_server_health,
+                    when {
+                        row.serverStatus == "online" && (row.healthScore ?: -1) < 0 ->
+                            "Health unavailable"
+                        row.serverStatus == "online" ->
+                            context.getString(R.string.widget_health, row.healthScore ?: 0)
+                        row.serverStatus == "connecting" ->
+                            context.getString(R.string.widget_connecting)
+                        else -> context.getString(R.string.widget_offline)
+                    },
+                )
+                setTextViewText(R.id.widget_server_metrics, formatMetrics(row.metric))
+            }
             setOnClickFillInIntent(
                 R.id.widget_server_row,
                 Intent()
-                    .setData(Uri.parse("omniterm://widget/$appWidgetId/server/${server.id}"))
-                    .putExtra("shortcut_server_id", server.id),
+                    .setData(Uri.parse("omniterm://widget/$appWidgetId/server/${row.serverId}"))
+                    .putExtra("shortcut_server_id", row.serverId),
             )
         }
     }
@@ -397,7 +435,7 @@ private class OmniTermWidgetRowFactory(
     override fun getLoadingView(): RemoteViews? = null
     override fun getViewTypeCount(): Int = 1
     override fun getItemId(position: Int): Long =
-        rows.getOrNull(position)?.server?.id?.toLong() ?: position.toLong()
+        rows.getOrNull(position)?.serverId?.toLong() ?: position.toLong()
     override fun hasStableIds(): Boolean = true
 }
 
