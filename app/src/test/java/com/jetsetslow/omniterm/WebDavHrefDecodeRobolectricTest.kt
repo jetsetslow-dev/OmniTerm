@@ -1,6 +1,8 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.shares.WebDavFsClient
+import com.jetsetslow.omniterm.data.shares.decodeWebDavPathForDisplay
+import com.jetsetslow.omniterm.data.shares.decodeWebDavSegment
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -367,6 +369,51 @@ class WebDavHrefDecodeRobolectricTest {
                 ),
                 synchronized(requestLines) { requestLines.toList() },
             )
+        }
+    }
+}
+
+class WebDavDecodeTest {
+    @Test
+    fun `segments decode percent escapes once without form decoding`() {
+        val cases = listOf(
+            "" to "",
+            "plain.txt" to "plain.txt",
+            "a%20b.txt" to "a b.txt",
+            "a%2Fb.txt" to "a/b.txt",
+            "a+b.txt" to "a+b.txt",
+            "100%25.txt" to "100%.txt",
+            "caf%C3%A9" to "café",
+            "double%2520encoded" to "double%20encoded",
+            "bad%2G.txt" to "bad%2G.txt",
+            "bad%+1.txt" to "bad%+1.txt",
+            "bad%-1.txt" to "bad%-1.txt",
+            "truncated%" to "truncated%",
+            "truncated%2" to "truncated%2",
+            "caf%E9" to "caf%E9",
+        )
+
+        for ((encoded, expected) in cases) {
+            assertEquals("segment <$encoded>", expected, decodeWebDavSegment(encoded))
+        }
+    }
+
+    @Test
+    fun `display paths decode each segment and preserve separators`() {
+        val cases = listOf(
+            "" to "",
+            "/" to "/",
+            "/dav/a%20b.txt" to "/dav/a b.txt",
+            "/dav/a%2Fb.txt" to "/dav/a/b.txt",
+            "/dav/a+b/caf%C3%A9" to "/dav/a+b/café",
+            "/dav/caf%C3%A9/caf%E9" to "/dav/café/caf%E9",
+            "/dav/double%2520encoded" to "/dav/double%20encoded",
+            "/dav/bad%2G/truncated%2" to "/dav/bad%2G/truncated%2",
+            "//a%20b//" to "//a b//",
+        )
+
+        for ((encoded, expected) in cases) {
+            assertEquals("path <$encoded>", expected, decodeWebDavPathForDisplay(encoded))
         }
     }
 }

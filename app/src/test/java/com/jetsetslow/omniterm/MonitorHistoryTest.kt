@@ -10,6 +10,8 @@ import com.jetsetslow.omniterm.ui.chartLayout
 import com.jetsetslow.omniterm.ui.defaultHistoryDays
 import com.jetsetslow.omniterm.ui.nearestTimedChartPoint
 import com.jetsetslow.omniterm.ui.historyRanges
+import com.jetsetslow.omniterm.ui.localHourStart
+import java.time.Instant
 import java.util.Locale
 import java.util.TimeZone
 import org.junit.Assert.assertEquals
@@ -68,6 +70,27 @@ class MonitorHistoryTest {
         }
         assertEquals(listOf(tenIst, tenIst + HOUR), series.cpu.map { it.timestamp })
         assertEquals(listOf(30f, 90f), series.cpu.map { it.value })
+    }
+
+    @Test
+    fun localHourStartsUseTheOffsetAtEachTimestamp() {
+        val cases = listOf(
+            Triple("America/New_York", "2024-01-15T17:34:56Z", "2024-01-15T17:00:00Z"),
+            Triple("Asia/Kolkata", "2024-01-15T04:34:56Z", "2024-01-15T04:30:00Z"),
+            Triple("America/New_York", "2024-03-10T06:30:00Z", "2024-03-10T06:00:00Z"),
+            Triple("America/New_York", "2024-03-10T07:30:00Z", "2024-03-10T07:00:00Z"),
+            Triple("America/New_York", "2024-11-03T05:30:00Z", "2024-11-03T05:00:00Z"),
+            Triple("America/New_York", "2024-11-03T06:30:00Z", "2024-11-03T06:00:00Z"),
+            Triple("UTC", "1969-12-31T23:59:59.999Z", "1969-12-31T23:00:00Z"),
+        )
+
+        for ((zoneId, timestamp, expected) in cases) {
+            assertEquals(
+                "$zoneId at $timestamp",
+                Instant.parse(expected).toEpochMilli(),
+                localHourStart(Instant.parse(timestamp).toEpochMilli(), TimeZone.getTimeZone(zoneId)),
+            )
+        }
     }
 
     /** Points sit at their time, not their index: hours with no data take their room and break the line. */
