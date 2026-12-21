@@ -227,17 +227,41 @@ class AppLockPinFixesRobolectricTest {
         withTimeout(5_000) {
             while (repository.getSetting("pin_failed_attempts") != "3") delay(20)
         }
-        // A neighbouring setting written straight to the database (the stale-list shape the
-        // SettingWrites overlay guards against) must not resurrect the old count.
+        assertEquals("Incorrect PIN", withContext(main) { vm.verifyPinForSensitiveAction("0000") })
+        withTimeout(5_000) {
+            while (repository.getSetting("pin_failed_attempts") != "4") delay(20)
+        }
+        // Hold the locking failure's first throttle insert at the persist gate: the count and
+        // its lockout are recorded in memory and registered in the overlay, while every stored
+        // row still shows the fourth failure. A neighbouring setting written straight to the
+        // database then makes the collector apply that stale list in this window; wait until
+        // it has applied it (the retention day it carries), then let the persist land.
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val gateUsed = AtomicBoolean(false)
+        vm.settingPersistGate = { key ->
+            if (key == "pin_failed_attempts" && gateUsed.compareAndSet(false, true)) {
+                entered.complete(Unit)
+                release.await()
+            }
+        }
+        val fifth = CoroutineScope(main).async { vm.verifyPinForSensitiveAction("0000") }
+        withTimeout(10_000) { entered.await() }
         repository.insertSetting("metrics_retention", "9")
-        delay(300)
-        val fourth = withContext(main) { vm.verifyPinForSensitiveAction("0000") }
-        assertEquals("Incorrect PIN", fourth)
-        val fifth = withContext(main) { vm.verifyPinForSensitiveAction("0000") }
-        assertEquals("Too many attempts — wait 30 seconds", fifth)
+        waitWhileOnMain(main, 10_000) { vm.metricsRetentionDays != 9 }
+        // The stale list has been applied: the overlay must still hold the armed lockout.
+        assertTrue("the stale list must not lapse the lockout", withContext(main) { vm.pinThrottledForTest })
+        release.complete(Unit)
+        assertEquals("Too many attempts — wait 30 seconds", withTimeout(10_000) { fifth.await() })
         withTimeout(5_000) {
             while (repository.getSetting("pin_failed_attempts") != PIN_MAX_ATTEMPTS.toString()) delay(20)
         }
+        // And the lockout the stale list lacked is still in memory: the next attempt is
+        // refused before it can count another failure ("a moment", not "30 seconds").
+        assertEquals(
+            "Too many attempts — wait a moment",
+            withContext(main) { vm.verifyPinForSensitiveAction("0000") },
+        )
     }
 
     @Test

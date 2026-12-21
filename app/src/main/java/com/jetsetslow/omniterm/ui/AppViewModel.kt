@@ -8184,6 +8184,9 @@ class AppViewModel @JvmOverloads constructor(
             appLockGrace.clock.bootCount(),
         )
 
+    /** Test read: whether the throttle is armed right now, as the lock screen sees it. */
+    internal val pinThrottledForTest: Boolean get() = pinThrottledNow
+
     /** Failed attempts and lockout from a stored-settings [list], shared by both start-up reads. */
     private fun applyStoredPinThrottle(list: List<AppSettingEntity>) {
         failedPinAttempts = list.find { it.key == "pin_failed_attempts" }
