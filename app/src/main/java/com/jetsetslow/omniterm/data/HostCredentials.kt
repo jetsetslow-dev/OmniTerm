@@ -117,8 +117,7 @@ object HostCredentials {
         }
         // Through its tunnel, or directly on a Wi-Fi the tunnel is not needed on: decided here, for
         // every connection the app makes to the host.
-        val tunnelNow = com.jetsetslow.omniterm.data.tunnel.HostRoute.tunnelNow(repository, srv.tunnelId)
-        if (tunnelNow != null) com.jetsetslow.omniterm.data.tunnel.TunnelManager.attach(repository)
+        val tunnelNow = com.jetsetslow.omniterm.data.tunnel.HostRoute.routeNow(repository, srv.tunnelId)
         return SshCredentials(
             srv.host, srv.port, user, pass, key?.privateKey,
             proxyType = srv.proxyType,

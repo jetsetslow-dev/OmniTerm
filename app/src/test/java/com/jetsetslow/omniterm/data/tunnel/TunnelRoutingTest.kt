@@ -5,6 +5,8 @@ import com.google.common.truth.Truth.assertWithMessage
 import com.jcraft.jsch.JSchException
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.EndpointChecks
+import com.jetsetslow.omniterm.data.KubeApi
+import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.PingEngine
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
@@ -12,6 +14,8 @@ import com.jetsetslow.omniterm.data.shares.ShareRoute
 import com.jetsetslow.omniterm.data.shares.ShareTunnelSockets
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.socketFactoryFor
+import com.jetsetslow.omniterm.data.telnet.TelnetSession
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertThrows
 import org.junit.Before
@@ -437,6 +441,69 @@ class TunnelRoutingTest {
     }
 
     /**
+     * A saved Telnet host with a tunnel is reached only through it, like an SSH host (OB-1: it used
+     * a plain Socket and always went direct); with none, directly, as before.
+     */
+    @Test
+    fun aTelnetHostWithATunnelIsDialledOnlyThroughIt() = runBlocking<Unit> {
+        Echo().use { direct ->
+            val session = TelnetSession.open("telnet.lan", direct.port, cols = 80, rows = 24, tunnelId = 1)
+            session.close()
+            assertThat(engine.dials).containsExactly("telnet.lan:${direct.port}/${HostRoute.TUNNEL_CONNECT_MS}")
+            assertWithMessage("nothing reached the direct address").that(direct.acceptedSoFar()).isEqualTo(0)
+
+            TelnetSession.open("127.0.0.1", direct.port, cols = 80, rows = 24).close()
+            assertWithMessage("with no tunnel it goes direct").that(direct.acceptedOnce(1)).isEqualTo(1)
+            assertThat(engine.dials).hasSize(1)
+        }
+    }
+
+    /** A tunnel that is down fails the Telnet connection; it never falls back to the direct address. */
+    @Test
+    fun aTelnetHostsTunnelThatIsDownNeverFallsBackToDirect() = runBlocking<Unit> {
+        Echo().use { direct ->
+            engine.failStart = "The peer's Endpoint vpn.example could not be found."
+            assertThrows(IOException::class.java) { runBlocking { TelnetSession.open("127.0.0.1", direct.port, 80, 24, tunnelId = 1) } }
+            assertWithMessage("a selected tunnel never goes direct").that(direct.acceptedSoFar()).isEqualTo(0)
+        }
+    }
+
+    /**
+     * A saved Kubernetes cluster with a tunnel is asked only through it (OB-1: its client was a
+     * plain OkHttpClient() and always went direct), and the phone looks its name up nowhere.
+     */
+    @Test
+    fun aKubernetesClusterWithATunnelIsAskedOnlyThroughIt() = runBlocking<Unit> {
+        Echo().use { direct ->
+            val cluster = KubeClusterEntity(name = "lab", server = "https://kube.lan:${direct.port}", token = "t")
+            // The echo is no Kubernetes API, so the request fails after the connection opened.
+            assertThrows(Exception::class.java) { runBlocking { KubeApi(cluster, tunnelId = 1).namespaces() } }
+            assertThat(engine.dials).isNotEmpty()
+            assertThat(engine.dials.map { it.substringBefore('/') }.toSet()).containsExactly("kube.lan:${direct.port}")
+            assertWithMessage("nothing reached the direct address").that(direct.acceptedSoFar()).isEqualTo(0)
+
+            val directCluster = cluster.copy(server = "https://127.0.0.1:${direct.port}")
+            assertThrows(Exception::class.java) { runBlocking { KubeApi(directCluster, tunnelId = null).namespaces() } }
+            assertWithMessage("with no tunnel it goes direct").that(direct.acceptedOnce(1)).isAtLeast(1)
+            assertThat(engine.dials.map { it.substringBefore('/') }.toSet()).containsExactly("kube.lan:${direct.port}")
+        }
+    }
+
+    /** Cloudflare Access reaches one published SSH service, so neither a Telnet host nor a cluster goes through it. */
+    @Test
+    fun anAccessTunnelCarriesNoTelnetOrKubernetesConnection() = runBlocking<Unit> {
+        tunnels[1] = tunnels.getValue(1).copy(name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS)
+        Echo().use { direct ->
+            assertThrows(TunnelCannotCarry::class.java) { runBlocking { TelnetSession.open("telnet.lan", direct.port, 80, 24, tunnelId = 1) } }
+            val cluster = KubeClusterEntity(name = "lab", server = "https://kube.lan:${direct.port}", token = "t")
+            val refused = assertThrows(Exception::class.java) { runBlocking { KubeApi(cluster, tunnelId = 1).namespaces() } }
+            assertThat(generateSequence(refused) { it.cause }.any { it is TunnelCannotCarry }).isTrue()
+            assertThat(engine.dials).isEmpty()
+            assertWithMessage("nothing reached the direct address").that(direct.acceptedSoFar()).isEqualTo(0)
+        }
+    }
+
+    /**
      * Every place that dials through a host's tunnel, and what it says it carries. A new one must
      * be added here, deciding first whether a Cloudflare Access tunnel can carry it.
      */
@@ -450,8 +517,6 @@ class TunnelRoutingTest {
         assertThat(found).containsExactly(
             // Endpoint checks of a tunnelled host: TCP port and certificate.
             "ui/AppViewModel.kt: javaSocket(id, com.jetsetslow.omniterm.data.tunnel.TunnelUse.OTHER) } },",
-            // Proxmox VE's API.
-            "data/ProxmoxOkHttp.kt: TunnelHttpSocketFactory(tunnelId, HostRoute.rename(server.host.trim(), server.tunnelHost)))",
             // Network shares: smbj, commons-net (control and passive data) and OkHttp for WebDAV, as
             // plain TCP, which Cloudflare Access refuses; and the share list's check, which says per
             // protocol (an SFTP share's is SSH). SFTP itself is the SSH session's, below.
@@ -465,6 +530,11 @@ class TunnelRoutingTest {
             "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, host, port, timeout, use, owner) }",
             "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, rename(host), port, timeout, TunnelUse.OTHER, owner) }",
             "data/tunnel/TunnelSocketFactory.kt: TunnelHttpSocketFactory(",
+            // HostRoute.http: every OkHttp client that takes a tunnel (Proxmox VE, WebDAV shares,
+            // Kubernetes), as plain TCP, which Cloudflare Access refuses.
+            "data/tunnel/TunnelSocketFactory.kt: TunnelHttpSocketFactory(tunnelId, rename(host.trim(), tunnelHost), timeoutMs, owner)).dns(TunnelDns)",
+            // HostRoute.connect: a plain TCP connection (Telnet), which Cloudflare Access refuses.
+            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId, TunnelUse.OTHER, owner) else Socket()",
             // A Nebula configuration's Test, through the tunnel already running it.
             "data/tunnel/TunnelProbe.kt: TunnelManager.dial(id, host.trim(), port, TIMEOUT_MS, TunnelUse.OTHER).close()",
             // The editors' Test buttons, which start their own test tunnel.

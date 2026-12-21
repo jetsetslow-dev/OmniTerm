@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -48,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.data.TelnetHostEntity
 import com.jetsetslow.omniterm.data.serial.SerialParity
 import com.jetsetslow.omniterm.data.serial.SerialSettings
 import com.jetsetslow.omniterm.data.serial.SerialStopBits
@@ -57,12 +59,15 @@ import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 
 /**
- * Telnet from the Terminal: the saved connections, tap one to open it, and a form for another,
- * optionally saved. Telnet sends everything, passwords included, unencrypted, and says so.
+ * Telnet from the Terminal: the saved connections, tap one to open it, edit or remove it, and a
+ * form for another, optionally saved. Telnet sends everything, passwords included, unencrypted,
+ * and says so.
  */
 @Composable
 fun TelnetConnectDialog(viewModel: AppViewModel) {
     val saved by viewModel.telnetHosts.collectAsStateWithLifecycle()
+    val confirm = rememberConfirm()
+    var editingId by rememberSaveable { mutableStateOf<Int?>(null) }
     var host by rememberSaveable { mutableStateOf("") }
     var port by rememberSaveable { mutableStateOf(TelnetSession.DEFAULT_PORT.toString()) }
     var name by rememberSaveable { mutableStateOf("") }
@@ -98,7 +103,19 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
                                 val address = if (entry.port == TelnetSession.DEFAULT_PORT) entry.host else "${entry.host}:${entry.port}"
                                 Text(HostDisplay.sensitive(address), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            IconButton(onClick = { viewModel.deleteTelnetHost(entry) }) {
+                            IconButton(onClick = { editingId = entry.id }, modifier = Modifier.testTag("telnet.edit.${entry.id}")) {
+                                Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit_saved_telnet, entry.name))
+                            }
+                            IconButton(
+                                onClick = {
+                                    confirm.ask(
+                                        confirm.str(R.string.telnet_remove_title),
+                                        confirm.str(R.string.telnet_remove_message, entry.name),
+                                        confirmLabel = confirm.str(R.string.remove),
+                                    ) { viewModel.deleteTelnetHost(entry) }
+                                },
+                                modifier = Modifier.testTag("telnet.remove.${entry.id}"),
+                            ) {
                                 Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.remove_saved_telnet, entry.name))
                             }
                         }
@@ -151,6 +168,37 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
         },
         dismissButton = { TextButton(onClick = ::dismiss) { Text(stringResource(R.string.cancel)) } },
     )
+    // After the sheet, so they open over it.
+    saved.firstOrNull { it.id == editingId }?.let { entry ->
+        TelnetHostEditDialog(viewModel, entry) { editingId = null }
+    }
+    ConfirmHost(confirm)
+}
+
+/** Edits a saved Telnet connection: its name, address, port and the VPN tunnel it goes through. */
+@Composable
+internal fun TelnetHostEditDialog(viewModel: AppViewModel, start: TelnetHostEntity, onDone: () -> Unit) {
+    var name by rememberSaveable(start.id) { mutableStateOf(start.name) }
+    var host by rememberSaveable(start.id) { mutableStateOf(start.host) }
+    var port by rememberSaveable(start.id) { mutableStateOf(start.port.toString()) }
+    var tunnelId by rememberSaveable(start.id) { mutableStateOf(start.tunnelId) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    fun save() {
+        portError(port)?.let { error = it; return }
+        saving = true
+        viewModel.updateTelnetHost(start, name, host, port.trim().toInt(), tunnelId) { why ->
+            saving = false
+            if (why == null) onDone() else error = why
+        }
+    }
+    DeviceFormDialog(stringResource(R.string.telnet_edit_title), "telnet.edit", error, saving, ::save, onDone) {
+        NameAddressPortFields(
+            name, { name = it; error = null }, host, { host = it; error = null }, port, { port = it; error = null },
+            stringResource(R.string.hostname_or_ip), stringResource(R.string.port), "telnet.edit",
+        )
+        TunnelChoice(viewModel, tunnelId, { tunnelId = it }, stringResource(R.string.tunnel_only_note), "telnet.edit", excludeSshOnly = true)
+    }
 }
 
 /**

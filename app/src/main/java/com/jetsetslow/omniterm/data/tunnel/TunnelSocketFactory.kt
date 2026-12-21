@@ -8,6 +8,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import okhttp3.OkHttpClient
 
 /**
  * How the phone reaches a host that has a tunnel. Every client that dials the host asks here, so
@@ -19,6 +20,13 @@ import java.net.Socket
  * its hosts dial their own address. [tunnelNow] decides it for every kind of tunnel.
  */
 object HostRoute {
+    /**
+     * How long a connection through a tunnel may take to open: the first may wait for the tunnel
+     * to start, and a Tailscale one to sign in and find its peer (15 s on the device suite's
+     * Headscale fixture).
+     */
+    const val TUNNEL_CONNECT_MS = 30_000
+
     /** The name of the Wi-Fi the phone is on, or null: the phone's, unless a test sets its own. */
     @Volatile internal var wifiName: suspend () -> String? = { CurrentWifi.name() }
 
@@ -32,6 +40,46 @@ object HostRoute {
         val direct = repository.tunnelDirectWifi(tunnelId)
         if (direct.isNullOrEmpty()) return tunnelId
         return if (TunnelNetworks.goesDirect(direct, wifiName())) null else tunnelId
+    }
+
+    /**
+     * [tunnelNow], with the tunnel manager attached to [repository] when the answer is a tunnel, so
+     * the dial finds and starts it. A client that dials straight after deciding asks here.
+     */
+    suspend fun routeNow(repository: AppRepository, tunnelId: Int?): Int? =
+        tunnelNow(repository, tunnelId)?.also { TunnelManager.attach(repository) }
+
+    /**
+     * [builder] for a server at [host]: with tunnel [tunnelId], every connection goes through it
+     * (at [tunnelHost] when that is set) and the phone looks no name up ([TunnelDns]); with none,
+     * [builder] as it is. Every OkHttp client that can take a tunnel is wired here.
+     */
+    internal fun http(
+        builder: OkHttpClient.Builder,
+        tunnelId: Int?,
+        host: String,
+        tunnelHost: String = "",
+        timeoutMs: Int = TunnelSocket.DEFAULT_TIMEOUT_MS,
+        owner: TunnelOwner = TunnelOwner.HOST,
+    ): OkHttpClient.Builder {
+        tunnelId ?: return builder
+        return builder.socketFactory(TunnelHttpSocketFactory(tunnelId, rename(host.trim(), tunnelHost), timeoutMs, owner)).dns(TunnelDns)
+    }
+
+    /**
+     * A plain TCP connection to [host]:[port]: through tunnel [tunnelId] when set, and then never
+     * directly, even when the tunnel is down; directly when null. Waits up to [timeoutMs].
+     */
+    internal fun connect(tunnelId: Int?, host: String, port: Int, timeoutMs: Int, owner: TunnelOwner = TunnelOwner.HOST): Socket {
+        val socket = if (tunnelId != null) TunnelSocketFactory.javaSocket(tunnelId, TunnelUse.OTHER, owner) else Socket()
+        val address = if (tunnelId != null) InetSocketAddress.createUnresolved(host, port) else InetSocketAddress(host, port)
+        try {
+            socket.connect(address, timeoutMs)
+        } catch (e: IOException) {
+            runCatching { socket.close() }
+            throw e
+        }
+        return socket
     }
 
     /** JSch's dialer for a host, or null when it has no tunnel and dials as before. */

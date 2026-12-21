@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.automirrored.filled.EventNote
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.KubeConfigFile
 import com.jetsetslow.omniterm.data.KubeContextConfig
 import com.jetsetslow.omniterm.data.Kube
@@ -96,7 +98,7 @@ internal fun KubernetesTab(viewModel: AppViewModel, srv: ServerEntity) {
     }
 }
 
-/** Which cluster the tab shows: the host's kubectl or a saved one; also imports and removes saved ones. */
+/** Which cluster the tab shows: the host's kubectl or a saved one; also imports, edits and removes saved ones. */
 @Composable
 private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
     val clusters by viewModel.kubeClusters.collectAsStateWithLifecycle()
@@ -104,6 +106,7 @@ private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
     val confirm = rememberVmConfirm(viewModel, "kube.source")
     ConfirmHost(confirm)
     var open by remember { mutableStateOf(false) }
+    var editingId by rememberSaveable { mutableStateOf<Int?>(null) }
     // The parsed contexts and a parse error live in the view model (memory only — they carry
     // client keys and tokens, so never saved-instance-state; after process death the file is
     // picked again). Holding them there, rather than in a plain remember here, is what lets the
@@ -162,6 +165,15 @@ private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
             )
             if (cluster != null) {
                 DropdownMenuItem(
+                    text = { Text(stringResource(R.string.kube_edit_cluster, cluster.name), fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                    onClick = {
+                        open = false
+                        editingId = cluster.id
+                    },
+                    modifier = Modifier.testTag("kube.source.edit"),
+                )
+                DropdownMenuItem(
                     text = { Text(stringResource(R.string.kube_remove_cluster, cluster.name), color = OmniTheme.status.error, fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = OmniTheme.status.error) },
                     onClick = {
@@ -177,6 +189,9 @@ private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
             }
         }
     }
+    clusters.firstOrNull { it.id == editingId }?.let { saved ->
+        KubeClusterEditDialog(viewModel, saved) { editingId = null }
+    }
     importing?.let { contexts ->
         KubeImportDialog(contexts, onDismiss = { viewModel.clearKubeImport(srv.id) }) { picked ->
             viewModel.clearKubeImport(srv.id)
@@ -190,6 +205,38 @@ private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
             text = { Text(message) },
             confirmButton = { TextButton(onClick = { viewModel.setKubeImportError(srv.id, null) }) { Text(stringResource(R.string.ok)) } },
         )
+    }
+}
+
+/**
+ * Edits a saved cluster: its name, its API server's address and the VPN tunnel it goes through.
+ * Its credentials and namespace stay as imported.
+ */
+@Composable
+internal fun KubeClusterEditDialog(viewModel: AppViewModel, start: KubeClusterEntity, onDone: () -> Unit) {
+    var name by rememberSaveable(start.id) { mutableStateOf(start.name) }
+    var server by rememberSaveable(start.id) { mutableStateOf(start.server) }
+    var tunnelId by rememberSaveable(start.id) { mutableStateOf(start.tunnelId) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    fun save() {
+        saving = true
+        viewModel.updateKubeCluster(start, name, server, tunnelId) { why ->
+            saving = false
+            if (why == null) onDone() else error = why
+        }
+    }
+    DeviceFormDialog(stringResource(R.string.kube_edit_title), "kube.edit", error, saving, ::save, onDone) {
+        OutlinedTextField(
+            name, { name = it; error = null }, label = { Text(stringResource(R.string.snmp_name)) }, singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("kube.edit.field.name"),
+        )
+        OutlinedTextField(
+            server, { server = it.trim(); error = null }, label = { Text(stringResource(R.string.kube_address)) }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            modifier = Modifier.fillMaxWidth().testTag("kube.edit.field.server"),
+        )
+        TunnelChoice(viewModel, tunnelId, { tunnelId = it }, stringResource(R.string.tunnel_only_note), "kube.edit", excludeSshOnly = true)
     }
 }
 

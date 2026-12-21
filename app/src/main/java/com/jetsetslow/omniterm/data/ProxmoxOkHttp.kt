@@ -1,8 +1,6 @@
 package com.jetsetslow.omniterm.data
 
 import com.jetsetslow.omniterm.data.tunnel.HostRoute
-import com.jetsetslow.omniterm.data.tunnel.TunnelDns
-import com.jetsetslow.omniterm.data.tunnel.TunnelHttpSocketFactory
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -40,12 +38,7 @@ class OkHttpProxmoxTransport(private val server: ProxmoxServerEntity, tunnelId: 
             // one to sign in and find its peer: 15 s on the device suite's Headscale fixture.
             .connectTimeout(if (tunnelId != null) TUNNEL_CONNECT_SECONDS else DIRECT_CONNECT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
-            .apply {
-                if (tunnelId != null) {
-                    socketFactory(TunnelHttpSocketFactory(tunnelId, HostRoute.rename(server.host.trim(), server.tunnelHost)))
-                    dns(TunnelDns)
-                }
-            }
+            .let { HostRoute.http(it, tunnelId, server.host, server.tunnelHost) }
             .build()
     }
 
@@ -86,7 +79,7 @@ class OkHttpProxmoxTransport(private val server: ProxmoxServerEntity, tunnelId: 
 
     private companion object {
         const val DIRECT_CONNECT_SECONDS = 10L
-        const val TUNNEL_CONNECT_SECONDS = 30L
+        const val TUNNEL_CONNECT_SECONDS = HostRoute.TUNNEL_CONNECT_MS / 1000L
         val SHARED = OkHttpClient()
         val JSON = Moshi.Builder().build().adapter(Any::class.java)
     }
