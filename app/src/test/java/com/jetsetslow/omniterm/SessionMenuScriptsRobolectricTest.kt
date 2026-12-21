@@ -176,6 +176,7 @@ class SessionMenuScriptsRobolectricTest {
             compose.onAllNodesWithText("Alerts").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("Scripts").assertDoesNotExist()
+        compose.onNodeWithText("Port forwards").assertDoesNotExist()
     }
 
     private fun withShell(
