@@ -37,6 +37,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -860,6 +861,11 @@ internal fun SensitiveActionDialog(
 fun MainAppScreen(viewModel: AppViewModel) {
     val context = LocalContext.current
     val resources = LocalResources.current
+    // The tab and subtabs travel with the activity's saved state: Android closing OmniTerm in the
+    // background reopens it there, not on Hosts. Read before anything returns early.
+    rememberSaveable(
+        saver = Saver<AppViewModel, String>(save = { it.navSnapshot() }, restore = { viewModel.also { vm -> vm.restoreNav(it) } }),
+    ) { viewModel }
     if (!viewModel.securitySettingsLoaded) {
         Box(
             modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
@@ -1568,7 +1574,13 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                         .then(if (allowGlobalGestures) Modifier.swipeTabs(swipeMotion) else Modifier)
                 ) {
                     CompositionLocalProvider(LocalSwipeMotion provides swipeMotion) {
-                    ScreenSwipeHost(viewModel.currentScreen, swipeMotion) { screen ->
+                    // The tabs keep where the user left them; a screen opened on top of one keeps it
+                    // only while Back can still return to it.
+                    ScreenSwipeHost(
+                        viewModel.currentScreen,
+                        swipeMotion,
+                        keep = { it in viewModel.swipeNavOrder || it in viewModel.screenHistory },
+                    ) { screen ->
                     when (screen) {
                         Screen.Servers -> ServersMainView(viewModel)
                         Screen.Fleet -> FleetScreen(viewModel)
@@ -2635,6 +2647,12 @@ fun ServersMainView(viewModel: AppViewModel) {
                 }
             }
 
+            // Outside the empty-list branch: a filter that shows no hosts for a moment (the Online
+            // chip while the last online host is re-checked) must not throw the position away.
+            val hostListState = rememberTopAnchoredLazyListState(
+                order = Triple(HostOrder(viewModel.hostSort, viewModel.hostSortDirection), viewModel.serverSearchText, viewModel.selectedGroupChips),
+                keys = filteredList.map { it.id },
+            )
             if (filteredList.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -2693,10 +2711,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         .weight(1f)
                         .padding(horizontal = 12.dp)
                         .testTag("hosts.list"),
-                    state = rememberTopAnchoredLazyListState(
-                        order = Triple(HostOrder(viewModel.hostSort, viewModel.hostSortDirection), viewModel.serverSearchText, viewModel.selectedGroupChips),
-                        keys = filteredList.map { it.id },
-                    ),
+                    state = hostListState,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // Stable keys: only the cards whose host actually changed recompose on the

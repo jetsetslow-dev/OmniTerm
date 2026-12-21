@@ -1066,6 +1066,43 @@ enum class Screen {
     Snmp,
 }
 
+/**
+ * The back stack after moving to [screen] from [history], [tabs] being the bottom bar's screens.
+ * Hosts is the root. Another tab replaces whatever was open above Hosts, as Android's bottom
+ * navigation does: Back from a tab returns to Hosts, never through every tab a swipe passed. A
+ * screen already on the stack is returned to (what was above it closes); anything else opens on
+ * top of the current screen, so Back returns there.
+ */
+internal fun historyAfterNavigatingTo(history: List<Screen>, screen: Screen, tabs: List<Screen>): List<Screen> {
+    if (screen == Screen.Servers) return listOf(Screen.Servers)
+    val index = history.indexOf(screen)
+    if (index >= 0) return history.subList(0, index + 1).toList()
+    if (screen in tabs) return listOf(Screen.Servers, screen)
+    return history + screen
+}
+
+/**
+ * Which bottom-bar tab and subtabs were shown, kept in the activity's saved state so Android
+ * closing OmniTerm in the background (or "Don't keep activities") reopens it where it was instead
+ * of on Hosts. Only the tab is kept: a screen opened from one may need what died with the process
+ * (an open file, a connection), so it reopens on the tab it was opened from.
+ */
+internal data class NavSnapshot(val tab: Screen, val subtabs: List<Int>) {
+    fun encode(): String = (listOf(tab.name) + subtabs.map { it.toString() }).joinToString(",")
+
+    companion object {
+        fun decode(saved: String?): NavSnapshot? {
+            val parts = saved?.split(",") ?: return null
+            val tab = Screen.entries.firstOrNull { it.name == parts.first() } ?: return null
+            val subtabs = parts.drop(1).map { it.toIntOrNull() ?: return null }
+            return NavSnapshot(tab, subtabs)
+        }
+
+        /** The tab [history] was last on: the shown screen, or the tab it was opened from. */
+        fun tabOf(history: List<Screen>, tabs: List<Screen>): Screen = history.lastOrNull { it in tabs } ?: Screen.Servers
+    }
+}
+
 /** A one-shot action received from a notification, launcher shortcut, or home-screen widget. */
 sealed interface ExternalLaunchRequest {
     data class ResumeSession(val sessionId: String) : ExternalLaunchRequest
@@ -7775,19 +7812,9 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     private fun commitNavigation(screen: Screen) {
-        if (screen == Screen.Servers) {
-            screenHistory.clear()
-            screenHistory.add(Screen.Servers)
-        } else {
-            if (screenHistory.contains(screen)) {
-                val index = screenHistory.indexOf(screen)
-                while (screenHistory.size > index + 1) {
-                    screenHistory.removeAt(screenHistory.size - 1)
-                }
-            } else {
-                screenHistory.add(screen)
-            }
-        }
+        val next = historyAfterNavigatingTo(screenHistory, screen, swipeNavOrder)
+        screenHistory.clear()
+        screenHistory.addAll(next)
         currentScreen = screen
     }
 
@@ -7955,6 +7982,35 @@ class AppViewModel @JvmOverloads constructor(
         showSettingsDiscardDialog = false
         pendingSettingsNavTarget = null
         pendingSettingsBack = false
+    }
+
+    /** What [restoreNav] needs to reopen this tab and its subtabs after the process is restarted. */
+    fun navSnapshot(): String = NavSnapshot(
+        NavSnapshot.tabOf(screenHistory, swipeNavOrder),
+        listOf(fleetTabIndex, activeMonitorTab, activeSftpTab, activeInfraTab, activeNetworkTab, activeAlertsTab, activeScriptsTab),
+    ).encode()
+
+    private var navRestoreOffered = false
+
+    /**
+     * Reopens the tab and subtabs [saved] by [navSnapshot] when this view model is new and still
+     * on Hosts: after a process restart, never over a rotation, and never over a notification or
+     * shortcut that already opened something.
+     */
+    fun restoreNav(saved: String?) {
+        if (navRestoreOffered) return
+        navRestoreOffered = true
+        if (currentScreen != Screen.Servers || screenHistory.toList() != listOf(Screen.Servers)) return
+        val snapshot = NavSnapshot.decode(saved) ?: return
+        if (snapshot.tab !in swipeNavOrder) return
+        snapshot.subtabs.getOrNull(0)?.let { fleetTabIndex = it }
+        snapshot.subtabs.getOrNull(1)?.let { activeMonitorTab = it }
+        snapshot.subtabs.getOrNull(2)?.let { activeSftpTab = it }
+        snapshot.subtabs.getOrNull(3)?.let { activeInfraTab = it }
+        snapshot.subtabs.getOrNull(4)?.let { activeNetworkTab = it }
+        snapshot.subtabs.getOrNull(5)?.let { activeAlertsTab = it }
+        snapshot.subtabs.getOrNull(6)?.let { activeScriptsTab = it }
+        commitNavigation(snapshot.tab)
     }
 
     fun navigateBack(): Boolean {

@@ -511,6 +511,11 @@ fun AlertPopupIncidentList(
 ) {
     OverflowLazyColumn(
         modifier = modifier.testTag("alerts-popup-list"),
+        // An alert that fires while the list is open joins it at the top: shown there, not above.
+        state = rememberTopAnchoredLazyListState(
+            order = Unit,
+            keys = active.map { "active-${it.id}" } + muted.map { "muted-${it.id}" } + paused.map { "paused-${it.id}" },
+        ),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         uniqueItems(active, key = { "active-${it.id}" }) { alert ->
