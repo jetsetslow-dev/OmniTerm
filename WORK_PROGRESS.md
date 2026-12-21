@@ -42,6 +42,9 @@ Branch `app-batch-dec21`: one pull request that carries the next set of app chan
   SSH with read-only commands (Linux, macOS, Windows) for the user to confirm; nothing is saved until Add.
 - Only a strict IP address is interpolated into a remote command; multicast, broadcast and all-zero MACs are refused.
 - Tests: `WakeOnLanTest`, `WakeOnLanRobolectricTest`, `HostListTest`.
+- An offline host's card offers Wake itself (or "Set up Wake-on-LAN…" without a target) in both card sizes. After the
+  packet went out the card says "Wake packet sent — checking…" and the host is checked again for up to three minutes, so
+  the card turns online by itself. Test: `HostCardStatusRobolectricTest`.
 - Untested on real hosts: Windows, macOS, FreeBSD.
 
 ## Home-screen widget (`oc-bg-widget`)
@@ -72,7 +75,29 @@ Branch `app-batch-dec21`: one pull request that carries the next set of app chan
 ## Hosts cards (`hosts-polish`)
 
 - Each host is an `OmniCard`; the credentials line wraps and shows auth method, key or profile, jump host or proxy,
-  tunnel, group and tags. Tests: `HostCredentialLinesRobolectricTest`, `TunnelRouteBadgeRobolectricTest`.
+  tunnel, group and tags. Status messages take the full width with their buttons below; a failed login shows its detail
+  above Retry. Filter and Sort are labelled chips, the Servers header is one line, and bottom-tab names shrink to fit.
+- Optional Compact card size (Hosts toolbar, sort menu, Settings > Display Behavior), saved and part of a backup.
+- Back with hosts selected clears the selection instead of starting the exit prompt.
+- Tests: `HostCredentialLinesRobolectricTest`, `HostSelectionBackRobolectricTest`, `HostCardStatusRobolectricTest`,
+  `TunnelRouteBadgeRobolectricTest`, `HistoryBackupRobolectricTest`.
+
+## Smaller parts
+
+- Tunnel core (`oc-go-recover`, `oc-go-ts-counters`): a crash inside a tunnel's Go goroutine becomes a tunnel error
+  instead of ending the app; the Tailscale counters read stops with its tunnel and starts are free of data races.
+  Checked with `scripts/test-tunnel.sh`.
+- Run notifications (`oc-run-notif-ids`): each run keeps its own notification, so a result is not replaced by another.
+- Port forwards (`oc-bind-warning`): a bind address reachable from the network warns and asks, for local and remote
+  forwards; `localhost`, `127.0.0.0/8` and `::1` in every spelling do not. Test: `InputValidationTest`.
+- Tests with two small fixes (`oc-test-remote-cmds`, `oc-test-kube-snmp-lan`, `oc-test-ui-helpers`): Kubernetes memory
+  such as `129e6` or `1Ei` is shown as a size, and a malformed `%+1` in a WebDAV name is left as it is.
+
+## Merge with main (#225)
+
+- Both sides stopped the paused telemetry loop from spinning; this branch's version stays (no wake-up when nothing is
+  scheduled) and replaces main's `stoppedSleepMs`.
+- Main asks before any control character is pasted; the keyboard-commit rule asks for them too.
 
 ---
 
@@ -86,6 +111,8 @@ Branch `oc-term-copy` (Lane: app). Three owner terminal bugs, reviewed and exten
   lines, bullets and code; `unwrapCopiedTerminalText`.
 - Keyboard commit of a typed line plus one trailing Enter (`/context\n`) is typing, not a paste: no confirm dialog
   (`terminalImeCommitNeedsConfirmation`). Clipboard actions, interior newlines and the length limit still ask.
+  Such a line waits one frame before it is sent: more text in that frame is a paste committed in pieces, which asks as
+  one (`HeldTypedLine`, `TerminalPasteConfirmRobolectricTest`).
 - Links: a URL hard-wrapped at the last column is detected across both rows; OSC 8 hyperlinks are parsed and tappable.
   Review fix: only http(s) OSC 8 URIs ever open (no intent:, file:, content:, tel:, javascript:).
 - New opt-in suite `E2eTerminalCopyLinksTest` (`terminal-copy-links` in `scripts/device-suites.toml`).
