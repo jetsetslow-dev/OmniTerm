@@ -214,6 +214,39 @@ class EndpointChecksTest {
     }
 
     @Test
+    fun aLostAQueryStillLetsTheAaaaAnswer() {
+        // A resolver that drops the A query (ordinary UDP loss) but answers AAAA at once. The
+        // check must ask AAAA within the same deadline instead of reporting "no response".
+        val server = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        val asked = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val worker = thread(isDaemon = true) {
+            val buf = ByteArray(512)
+            repeat(2) {
+                val packet = DatagramPacket(buf, buf.size)
+                runCatching { server.receive(packet) }.getOrElse { return@thread }
+                val query = buf.copyOf(packet.length)
+                val type = ((query[query.size - 4].toInt() and 0xff) shl 8) or (query[query.size - 3].toInt() and 0xff)
+                asked += type
+                if (type != 1) {
+                    query[2] = (query[2].toInt() or 0x80).toByte()
+                    query[3] = 0
+                    query[6] = 0; query[7] = 1
+                    runCatching { server.send(DatagramPacket(query, query.size, packet.address, packet.port)) }
+                }
+            }
+        }
+        try {
+            val (value, problem) = EndpointChecks.dnsLookup("example.com", "127.0.0.1", server.localPort, 1_200)
+            assertNull(problem)
+            assertTrue("a lookup with an AAAA answer succeeds: $value", value >= 0f)
+            assertEquals(listOf(1, 28), asked.toList())
+        } finally {
+            server.close()
+            worker.join(2_000)
+        }
+    }
+
+    @Test
     fun aTargetNamingTheTunnelAddressIsTheHostsOwnAddress() {
         fun rule(metric: String, target: String) =
             AlertRuleEntity(serverId = 1, metricName = metric, thresholdValue = 1f, severity = "WARNING", target = target)

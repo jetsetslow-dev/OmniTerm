@@ -242,6 +242,24 @@ class TmuxRenameRobolectricTest {
         awaitTrue { repository.getPersistentSessions().any { it.serverId == a && it.tmuxName == "work" } }
     }
 
+    /** The shell channel fails after the side-exec creation: the orphan must be killed. */
+    @Test
+    fun aPreCreatedSessionIsKilledWhenTheShellCannotOpen() = withHost { model, _, transport, a ->
+        transport.failNextShellOpen = true
+        onMain { model.connectTerminalTo(a, "work") }
+        waitWhileOnMain(main, 10_000) { model.isTerminalConnecting }
+
+        assertTrue(
+            "the pre-created session was killed, not orphaned: host=${transport.sessionsOnHost}",
+            "work" !in transport.sessionsOnHost,
+        )
+        assertTrue(
+            "cleanup ran the exact kill: ${transport.execCommands}",
+            transport.execCommands.contains(RemoteCommands.tmuxKillCommand("work")),
+        )
+        assertTrue(model.activeSessions.none { it.tmuxName == "work" })
+    }
+
     /** Another client grabs the typed name between the availability check and the creation. */
     @Test
     fun creatingUnderANameGrabbedInBetweenIsRefusedWithoutAShell() = withHost { model, repository, transport, a ->
@@ -478,6 +496,7 @@ class TmuxRenameRobolectricTest {
         @Volatile var grabWorkOnPresenceCheck = false
         /** Pane-dead answer per session name (U1-1): absent means the pane lives. */
         val deadPaneStatus = mutableMapOf<String, Int>()
+        @Volatile var failNextShellOpen = false
         @Volatile var renameGate: CompletableDeferred<Unit>? = null
         @Volatile var killGate: CompletableDeferred<Unit>? = null
         val renameStarted = CompletableDeferred<Unit>()
@@ -510,6 +529,10 @@ class TmuxRenameRobolectricTest {
                             "SSH Error: command timed out"
                         }
                     }
+                }
+                command == RemoteCommands.tmuxKillCommand("work") -> {
+                    sessionsOnHost.remove("work")
+                    ""
                 }
                 command == RemoteCommands.tmuxKillCommand("main") -> {
                     killStarted.complete(Unit)
@@ -564,6 +587,10 @@ class TmuxRenameRobolectricTest {
             onPhaseChange: ((String) -> Unit)?,
         ): TerminalSession {
             shellOpened = true
+            if (failNextShellOpen) {
+                failNextShellOpen = false
+                throw RuntimeException("shell open failed fixture")
+            }
             return shell
         }
     }

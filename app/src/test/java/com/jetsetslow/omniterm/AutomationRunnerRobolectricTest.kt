@@ -376,7 +376,11 @@ class AutomationRunnerRobolectricTest {
 
     private fun withLab(block: suspend CoroutineScope.(FakeHosts) -> Unit) = runBlocking {
         repository = AppRepository(AppDatabase.getDatabase(application))
-        repository.clearFleetRuns()
+        // The history's Clear keeps live runs on purpose; these tests mean a clean history.
+        AppDatabase.getDatabase(application).fleetRunDao().apply {
+            clearHostsExcept(emptyList())
+            clearRunsExcept(emptyList())
+        }
         repository.getAllScripts().filter { it.name == SCRIPT_NAME }.forEach { repository.deleteScript(it) }
         repository.insertSetting(Automation.SETTING_ENABLED, "true")
         nasId = repository.insertServer(ServerEntity(name = "nas", host = NAS, username = "fixture")).toInt()
@@ -717,6 +721,88 @@ class AutomationRunnerRobolectricTest {
         }
     }
 
+    /**
+     * A host repointed while it waits behind the parallel limit is probed, filled and run at
+     * its new address: the fresh row is used, not the one the run started with.
+     */
+    @Test
+    fun aQueuedHostRepointedMidRunIsDialledAtItsNewAddress() = withLab { transport ->
+        val extraIds = mutableListOf<Int>()
+        val extraHosts = (1..8).map { "10.0.2.$it" }
+        extraHosts.forEachIndexed { index, host ->
+            extraIds += repository.insertServer(
+                ServerEntity(name = "extra$index", host = host, username = "fixture"),
+            ).toInt()
+        }
+        // Inserted last, so its id sorts after every other host and it waits behind the permits.
+        val targetId = repository.insertServer(ServerEntity(name = "target", host = TARGET, username = "fixture")).toInt()
+        try {
+            (extraHosts + NAS + PI + TARGET).forEach { transport.heldOsProbes[it] = CompletableDeferred() }
+            val (grant, hash) = grant(script("echo {{host.address}}"), extraIds + listOf(nasId, piId, targetId))
+
+            val running = async { runner(transport).run(grant, hash) }
+            withTimeout(15_000) {
+                while (transport.commands.count { it.second == RemoteCommands.OS_PROBE } < Automation.PARALLEL_HOSTS) delay(20)
+            }
+            delay(300)
+            repository.updateServer(checkNotNull(repository.getServerById(targetId)).copy(host = REPOINTED))
+            transport.heldOsProbes.values.forEach { it.complete(Unit) }
+            val result = withTimeout(30_000) { running.await() }
+
+            assertEquals(0, result.hosts.single { it.name == "target" }.exit)
+            assertTrue(
+                "the target's probe went to its new address",
+                transport.commands.any { it.first.host == REPOINTED && it.second == RemoteCommands.OS_PROBE },
+            )
+            assertTrue(
+                "the target's script was filled and sent to its new address",
+                transport.commands.any { it.first.host == REPOINTED && it.second == "echo $REPOINTED" },
+            )
+            assertTrue(
+                "nothing was sent to the target's old address",
+                transport.commands.none { it.first.host == TARGET },
+            )
+        } finally {
+            extraIds.forEach { id -> repository.getServerById(id)?.let { repository.deleteServer(it) } }
+            repository.getServerById(targetId)?.let { repository.deleteServer(it) }
+        }
+    }
+
+    /**
+     * A host taken out of Fleet while it is being probed is skipped at the post-probe recheck,
+     * saying so, as one left out at the start would be. Unchanged, the same run reaches it.
+     */
+    @Test
+    fun takingAHostOutOfFleetMidRunSkipsIt() = withLab { transport ->
+        transport.heldOsProbes[PI] = CompletableDeferred()
+        val (grant, hash) = grant(script("uptime"), listOf(nasId, piId))
+
+        val running = async { runner(transport).run(grant, hash) }
+        withTimeout(15_000) {
+            while (transport.commands.none { it.first.host == NAS && it.second == "uptime" }) delay(20)
+        }
+        delay(300)
+        repository.updateServer(checkNotNull(repository.getServerById(piId)).copy(inFleet = false))
+        transport.heldOsProbes.values.forEach { it.complete(Unit) }
+        val result = withTimeout(15_000) { running.await() }
+
+        val pi = result.hosts.single { it.name == "pi" }
+        assertTrue("pi was skipped when it left Fleet mid-run", pi.skipped)
+        assertEquals(application.getString(R.string.run_skipped_not_in_fleet), pi.note)
+        assertTrue(
+            "no command was sent to pi",
+            transport.commands.none { it.first.host == PI && it.second == "uptime" },
+        )
+
+        // Unchanged (back in Fleet), the same two-host run reaches every host.
+        repository.updateServer(checkNotNull(repository.getServerById(piId)).copy(inFleet = true))
+        transport.commands.clear()
+        val (controlGrant, controlHash) = grant(script("uptime"), listOf(nasId, piId))
+        val control = runner(transport).run(controlGrant, controlHash)
+        assertTrue(control.hosts.all { it.exit == 0 })
+        assertEquals(2, transport.commands.count { it.second == "uptime" })
+    }
+
     /** The startup sweep ends only stale RUNNING uses, conditional on the row still running. */
     @Test
     fun theStaleRunningUsesSweepFinishesOnlyOldRows() = withLab { _ ->
@@ -750,6 +836,8 @@ class AutomationRunnerRobolectricTest {
         const val NAS = "10.0.0.10"
         const val PI = "10.0.0.11"
         const val THIRD = "10.0.0.12"
+        const val TARGET = "10.0.0.13"
+        const val REPOINTED = "10.0.0.99"
         const val SCRIPT_NAME = "automation fixture"
     }
 }

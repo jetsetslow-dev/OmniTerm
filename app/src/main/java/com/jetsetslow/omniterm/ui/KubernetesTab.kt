@@ -520,11 +520,15 @@ private fun PodList(viewModel: AppViewModel, serverId: Int, pods: List<KubePod>,
                         OmniActionButton(
                             stringResource(R.string.delete),
                             onClick = {
+                                // Bound to this host+cluster at open, as Scale is (U4-9): a
+                                // source switch meanwhile refuses instead of deleting a
+                                // same-named pod on the new source's cluster.
+                                val boundKey = viewModel.kubeKey(serverId)
                                 confirm.ask(
                                     confirm.str(R.string.kube_delete_pod_title),
                                     confirm.str(R.string.kube_delete_pod_message, pod.name, pod.namespace),
                                     confirmLabel = confirm.str(R.string.delete),
-                                ) { viewModel.kubeDeletePod(serverId, pod) }
+                                ) { viewModel.kubeDeletePod(serverId, pod, expectedServerId = serverId, expectedKubeKey = boundKey) }
                             },
                             containerColor = OmniTheme.status.error,
                             small = true,
@@ -622,12 +626,13 @@ private fun DeploymentList(viewModel: AppViewModel, serverId: Int, deployments: 
                         OmniActionButton(
                             stringResource(R.string.restart),
                             onClick = {
+                                val boundKey = viewModel.kubeKey(serverId)
                                 confirm.ask(
                                     confirm.str(R.string.kube_restart_title),
                                     confirm.str(R.string.kube_restart_message, deployment.name),
                                     confirmLabel = confirm.str(R.string.restart),
                                     destructive = false,
-                                ) { viewModel.kubeRestart(serverId, deployment) }
+                                ) { viewModel.kubeRestart(serverId, deployment, expectedServerId = serverId, expectedKubeKey = boundKey) }
                             },
                             containerColor = OmniTheme.status.warn,
                             small = true,
@@ -734,11 +739,12 @@ private fun NodeList(viewModel: AppViewModel, serverId: Int, nodes: List<KubeNod
                             OmniActionButton(
                                 stringResource(R.string.kube_cordon),
                                 onClick = {
+                                    val boundKey = viewModel.kubeKey(serverId)
                                     confirm.ask(
                                         confirm.str(R.string.kube_cordon_title),
                                         confirm.str(R.string.kube_cordon_message, node.name),
                                         confirmLabel = confirm.str(R.string.kube_cordon),
-                                    ) { viewModel.kubeCordon(serverId, node, cordon = true) }
+                                    ) { viewModel.kubeCordon(serverId, node, cordon = true, expectedServerId = serverId, expectedKubeKey = boundKey) }
                                 },
                                 containerColor = OmniTheme.status.warn,
                                 small = true,
@@ -748,12 +754,13 @@ private fun NodeList(viewModel: AppViewModel, serverId: Int, nodes: List<KubeNod
                             OmniActionButton(
                                 stringResource(R.string.kube_uncordon),
                                 onClick = {
+                                    val boundKey = viewModel.kubeKey(serverId)
                                     confirm.ask(
                                         confirm.str(R.string.kube_uncordon_title),
                                         confirm.str(R.string.kube_uncordon_message, node.name),
                                         confirmLabel = confirm.str(R.string.kube_uncordon),
                                         destructive = false,
-                                    ) { viewModel.kubeCordon(serverId, node, cordon = false) }
+                                    ) { viewModel.kubeCordon(serverId, node, cordon = false, expectedServerId = serverId, expectedKubeKey = boundKey) }
                                 },
                                 containerColor = OmniTheme.status.ok,
                                 small = true,

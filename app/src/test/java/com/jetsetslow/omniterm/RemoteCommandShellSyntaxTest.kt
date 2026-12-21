@@ -80,7 +80,8 @@ class RemoteCommandShellSyntaxTest {
             "tmuxAttachCommand" to RemoteCommands.tmuxAttachCommand("work", 5_000),
             "tmuxControlAttachCommand" to RemoteCommands.tmuxControlAttachCommand("work", 5_000),
             "tmuxShowBufferCommand" to RemoteCommands.tmuxShowBufferCommand("omniterm-1"),
-            "tmuxPasteBufferCommand" to RemoteCommands.tmuxPasteBufferCommand("omniterm-1"),
+            "tmuxLoadNamedBufferCommand" to RemoteCommands.tmuxLoadNamedBufferCommand("omniterm-1", "omniterm-paste-x"),
+            "tmuxPasteNamedBufferCommand" to RemoteCommands.tmuxPasteNamedBufferCommand("omniterm-1", "omniterm-paste-x"),
             "tmuxSetBufferCommand" to RemoteCommands.tmuxSetBufferCommand(),
             "tmuxSetBufferCommand(name)" to RemoteCommands.tmuxSetBufferCommand("omniterm-1"),
             "tmuxSetBufferFromBase64Command" to RemoteCommands.tmuxSetBufferFromBase64Command("aMOpbGxvCg==", "omniterm-1"),
@@ -88,8 +89,6 @@ class RemoteCommandShellSyntaxTest {
             "tmuxAttachCommand(adopted)" to RemoteCommands.tmuxAttachCommand("main", adopted = true),
             "TMUX_LIST_SESSIONS" to RemoteCommands.TMUX_LIST_SESSIONS,
             "staleAnsibleRunDirs(space in path)" to RemoteCommands.staleAnsibleRunDirs("/home/o'clock/.omniterm-ansible"),
-            "staleTerraformDirs(space in path)" to RemoteCommands.staleTerraformDirs("/home/o'clock/.omniterm-tf", listOf(7, 42)),
-            "staleTerraformDirs(no live configs)" to RemoteCommands.staleTerraformDirs("/home/tester/.omniterm-tf", emptyList()),
         )
 
         HostTool.entries.forEach { tool ->
@@ -231,11 +230,21 @@ class RemoteCommandShellSyntaxTest {
             shown = run(RemoteCommands.tmuxShowBufferCommand("clipprobe"))
             assertEquals("via base64", RemoteParsers.parseTmuxShowBuffer(shown.output))
 
-            // Paste-buffer inserts the buffer into the pane (server-side, no text transit).
-            assertEquals(0, run(RemoteCommands.tmuxPasteBufferCommand("clipprobe")).exit)
+            // The fetched text goes into a private named buffer and is pasted from it:
+            // changing the default buffer in between cannot alter what lands in the pane.
+            val fetched = checkNotNull(RemoteParsers.parseTmuxShowBuffer(shown.output))
+            assertEquals(
+                0,
+                run(RemoteCommands.tmuxLoadNamedBufferCommand("clipprobe", "omniterm-paste-probe"), stdin = fetched).exit,
+            )
+            assertEquals(0, run(RemoteCommands.tmuxSetBufferCommand("clipprobe"), stdin = "changed default").exit)
+            assertEquals(
+                0,
+                run(RemoteCommands.tmuxPasteNamedBufferCommand("clipprobe", "omniterm-paste-probe")).exit,
+            )
             val screen = run("tmux capture-pane -p -t clipprobe:").output
             assertTrue(screen, screen.contains("via base64"))
-            assertFalse(run("tmux capture-pane -p -t clipprobe:").output.contains("héllo"))
+            assertFalse(screen, screen.contains("changed default"))
         } finally {
             runCatching { TestShell.run("tmux kill-server", shell = sh, tmuxSocket = socket) }
             dir.deleteRecursively()
