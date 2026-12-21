@@ -641,7 +641,7 @@
     <string name="port_forwards">"Port forwards"</string>
     <string name="local_l_remote_r_and_dynamic">"Local (-L), remote (-R) and dynamic SOCKS (-D) forwards over a saved SSH host. Tunnels stay up until you stop them or leave the app."</string>
     <string name="add_an_ssh_host_first">"Add an SSH host first."</string>
-    <string name="no_tunnels_yet_tap_add_to">"No tunnels yet. Tap Add to create one."</string>
+    <string name="no_tunnels_yet_tap_add_to">"No port forwards yet. Tap Add to create one."</string>
     <string name="edit">"Edit"</string>
     <string name="delete">"Delete"</string>
     <string name="name">"Name"</string>

@@ -792,14 +792,16 @@ fun ShellScreen(viewModel: AppViewModel) {
                                         contentDescription = keepScreenOnDescription
                                     },
                                 )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.port_forwards)) },
-                                    enabled = actionSession != null,
-                                    onClick = {
-                                        dismiss()
-                                        actionSession?.let { viewModel.portForwardsPopupServerId = it.serverId }
-                                    },
-                                )
+                                // Forwards belong to a saved host: an ad-hoc session (negative id) has none.
+                                if (srv.id > 0) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.port_forwards)) },
+                                        onClick = {
+                                            dismiss()
+                                            viewModel.portForwardsPopupServerId = srv.id
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.alerts)) },
                                     onClick = {
