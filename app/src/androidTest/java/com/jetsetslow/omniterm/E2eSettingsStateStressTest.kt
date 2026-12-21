@@ -17,12 +17,15 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.BackupSelection
 import com.jetsetslow.omniterm.ui.Screen
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -146,7 +149,8 @@ class E2eSettingsStateStressTest {
             val selection = BackupSelection.NONE.copy(settings = true)
             val passphrase = "e2e-settings-backup-passphrase"
             val export = CompletableDeferred<Boolean>()
-            vm.exportBackup(backupUri, passphrase, context, selection) { ok, _ -> export.complete(ok) }
+            // Stands in for the authenticated UI: while App Lock is on an export asks first.
+            vm.exportBackup(backupUri, passphrase, context, selection, sensitiveActionAuthenticated = true) { ok, _ -> export.complete(ok) }
             assertTrue(withTimeout(30_000) { export.await() })
             await("backup provider flush", 5_000) { SlowTransferContentProvider.payloads[backupUri.toString()]?.isNotEmpty() == true }
             val backup = requireNotNull(SlowTransferContentProvider.payloads[backupUri.toString()]).toString(Charsets.UTF_8)
@@ -168,13 +172,26 @@ class E2eSettingsStateStressTest {
             }
 
             vm.removeSecurityPin(); await("old PIN removed", 5_000) { vm.savedPin == null }
-            vm.savePinConfiguration("4826"); await("test PIN saved", 5_000) { vm.verifyPin("4826") }
+            // The PIN, timeout and relock steps run on the main thread, as Settings and the activity
+            // call them. A setter shows its value at once and registers its pending write
+            // (SettingWrites) in the same main-thread step; called from this test thread, the
+            // write's registration is dispatched to main instead, and a settings list from
+            // removeSecurityPin's deletes handled in between put App Lock off or the old timeout
+            // back, so the relock below found nothing to lock.
+            val pinError = withContext(Dispatchers.Main) { vm.savePinConfiguration("4826") }
+            assertNull(pinError)
+            await("test PIN saved", 5_000) { vm.verifyPin("4826") }
             assertFalse(vm.verifyPin("0000"))
             assertNotNull(vm.verifyPinForSensitiveAction("0000"))
-            vm.saveAppLockBackgroundTimeout(0L)
-            vm.noteAppBackgrounded(nowMs = 1_000L)
-            vm.relockIfNeeded(nowMs = 1_000L)
-            assertTrue(vm.isAppLocked)
+            withContext(Dispatchers.Main) {
+                vm.saveAppLockBackgroundTimeout(0L)
+                vm.noteAppBackgrounded(nowMs = 1_000L)
+                vm.relockIfNeeded(nowMs = 1_000L)
+            }
+            assertTrue(
+                "a zero timeout relocks (lock on=${vm.isAppLockEnabled}, PIN set=${!vm.savedPin.isNullOrBlank()})",
+                vm.isAppLocked,
+            )
             "4826".forEach { vm.handlePinTyping(it.toString()) }
             await("PIN unlock", 5_000) { !vm.isAppLocked }
             vm.saveBiometricsToggle(true); await("biometric setting", 5_000) { vm.useBiometrics }

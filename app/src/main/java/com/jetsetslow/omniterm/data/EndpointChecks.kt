@@ -609,13 +609,27 @@ object EndpointChecks {
                 val remainingMs = ((deadlineNanos - System.nanoTime()) / 1_000_000L).coerceAtLeast(0L)
                 val address = resolveBounded(server, remainingMs)
                     ?: return URL_NO_RESPONSE to "could not resolve DNS server $server"
-                for (type in intArrayOf(DNS_TYPE_A, DNS_TYPE_AAAA)) {
-                    if (System.nanoTime() >= deadlineNanos) throw SocketTimeoutException("timed out")
-                    val (rcode, answers) = dnsExchange(socket, address, port, name, type, deadlineNanos)
+                val types = intArrayOf(DNS_TYPE_A, DNS_TYPE_AAAA)
+                var lost = false
+                for ((index, type) in types.withIndex()) {
+                    val left = deadlineNanos - System.nanoTime()
+                    if (left <= 0L) {
+                        lost = true
+                        break
+                    }
+                    // What is left is split between this query and the ones after it, so a lost
+                    // packet for A cannot use up AAAA's chance.
+                    val exchangeDeadline = System.nanoTime() + left / (types.size - index)
+                    val (rcode, answers) = try {
+                        dnsExchange(socket, address, port, name, type, minOf(deadlineNanos, exchangeDeadline))
+                    } catch (e: SocketTimeoutException) {
+                        lost = true
+                        continue
+                    }
                     if (rcode != 0) return -(100f + rcode) to null
                     if (answers > 0) return (System.nanoTime() - started) / 1_000_000f to null
                 }
-                DNS_NO_ADDRESS to null
+                if (lost) URL_NO_RESPONSE to "timed out" else DNS_NO_ADDRESS to null
             }
         } catch (e: IOException) {
             URL_NO_RESPONSE to (e.message ?: e.javaClass.simpleName)

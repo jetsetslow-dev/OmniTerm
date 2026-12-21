@@ -354,6 +354,44 @@ class TunnelRoutingTest {
         assertWithMessage("idle once the dial finished").that(TunnelManager.statuses.value).doesNotContainKey(1)
     }
 
+    /**
+     * A dial that has its tunnel but has not yet marked itself in flight must keep an idle
+     * stop from closing that tunnel under it. The dial is held in its clock read — where it
+     * marks used and claims its flight — while an idle stop runs: the stop must wait for
+     * the claim, not close the tunnel ahead of it.
+     */
+    @Test
+    fun aDialNotYetMarkedInFlightKeepsItsTunnelFromAnIdleStop() {
+        TunnelManager.start(1)
+        now += TunnelManager.IDLE_STOP_MS * 2
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val armed = AtomicInteger(1)
+        TunnelManager.clock = {
+            if (Thread.currentThread().name == "tunnel-dial-under-test" && armed.getAndSet(0) == 1) {
+                entered.countDown()
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            now
+        }
+        val dialFailure = arrayOfNulls<Throwable>(1)
+        val dialling = thread(name = "tunnel-dial-under-test", isDaemon = true) {
+            runCatching { TunnelManager.dial(1, "10.0.0.5", 22, 1_000, TunnelUse.SSH).close() }
+                .exceptionOrNull()?.let { dialFailure[0] = it }
+        }
+        assertThat(entered.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue()
+        val stopper = thread(name = "tunnel-idle-stopper", isDaemon = true) { TunnelManager.stopIdle() }
+        // Long enough for an unclaimed tunnel's stop to run to completion; a claimed one's
+        // stop is still waiting on the per-tunnel lock when this returns.
+        stopper.join(1_000)
+        release.countDown()
+        dialling.join(10_000)
+        stopper.join(10_000)
+        assertThat(dialFailure[0]).isNull()
+        assertWithMessage("the dial's tunnel was not closed under it").that(engine.closed).isEqualTo(0)
+        assertThat(TunnelManager.statuses.value).containsKey(1)
+    }
+
     @Test
     fun aNonIoStartFailureIsRecordedAsTheTunnelsProblem() {
         engine.failWith = IllegalStateException("gomobile exploded")

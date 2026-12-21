@@ -179,6 +179,8 @@ class TerminalEmulator(
     fun reset() {
         screen = Array(rows) { blankRow() }
         scrollback.clear()
+        // RIS empties the scrollback outside the trim counter, like clearScrollback.
+        generation++
         scrollbackSpanCache.clear()
         softWrapped.clear()
         savedScreen = null
@@ -242,6 +244,7 @@ class TerminalEmulator(
         val nc = newCols.coerceAtLeast(1)
         val nr = newRows.coerceAtLeast(1)
         if (nc == cols && nr == rows) return
+        generation++
 
         // The alternate screen hosts full-screen TUIs (vim, htop, less) that own their own layout and
         // repaint on SIGWINCH. Reflowing it would scramble that, so just clip/grow the grid and let the
@@ -442,6 +445,7 @@ class TerminalEmulator(
             firstRow = 0,
             totalRows = total,
             trimmedRows = trimmedRowCount,
+            generation = generation,
         )
     }
 
@@ -461,6 +465,7 @@ class TerminalEmulator(
             firstRow = start,
             totalRows = total,
             trimmedRows = trimmedRowCount,
+            generation = generation,
         )
     }
 
@@ -489,6 +494,7 @@ class TerminalEmulator(
         scrollback.forEach { softWrapped.remove(it) }
         scrollback.clear()
         scrollbackSpanCache.clear()
+        generation++
     }
 
     /** True while the alternate screen (full-screen TUI) is active. */
@@ -512,6 +518,14 @@ class TerminalEmulator(
         }
         trimScrollbackToLimit(countTrims = false)
     }
+
+    /**
+     * Bumped whenever the row coordinate space is rebuilt wholesale (scrollback adoption or
+     * clear, resize reflow): absolute rows then move with no head trim counted, so consumers
+     * that delta against [trimmedRowCount] (the find rescan) must rebuild fully on a change.
+     */
+    var generation: Long = 0L
+        private set
 
     /**
      * Total scrollback rows ever evicted head-first while the row coordinate space stayed linear
@@ -1734,6 +1748,13 @@ data class TerminalSnapshot(
     val totalRows: Int = rows.size,
     /** Cumulative head-trimmed rows (see [TerminalEmulator.trimmedRowCount]); anchors scrolled-up viewports. */
     val trimmedRows: Long = 0L,
+    /** Wholesale row-space rebuilds (see [TerminalEmulator.generation]); delta consumers rescan fully on a change. */
+    val generation: Long = 0L,
+    /**
+     * The row just above [firstRow] in a published window (null at the oldest row): a drag toward
+     * older rows moves the content down, and the canvas draws this row in the exposed top edge.
+     */
+    val rowAbove: TermRow? = null,
 ) {
     companion object {
         val EMPTY = TerminalSnapshot(emptyList(), 0, 0, true, 80, 0, 0)

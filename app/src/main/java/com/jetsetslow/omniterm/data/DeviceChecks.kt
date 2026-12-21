@@ -66,6 +66,9 @@ object DeviceChecks {
     /** Devices are read once a minute for their rules, and never more often than hosts are polled. */
     const val MIN_INTERVAL_MS = 60_000L
 
+    /** Devices read at once: each poll can wait a minute of its own, as endpoint checks are capped. */
+    const val PARALLEL_READS = 4
+
     /** The items a rule watches, from its target. */
     fun picked(target: String): List<String> = target.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 

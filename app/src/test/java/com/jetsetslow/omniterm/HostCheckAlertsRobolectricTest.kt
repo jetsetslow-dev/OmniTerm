@@ -23,6 +23,7 @@ import com.jetsetslow.omniterm.ui.alertNotificationId
 import com.jetsetslow.omniterm.ui.BackupSelection
 import com.jetsetslow.omniterm.ui.FleetTargetMode
 import com.jetsetslow.omniterm.ui.Screen
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -294,6 +295,64 @@ class HostCheckAlertsRobolectricTest {
                 assertEquals(2, host.probeRuns.get())
             } finally {
                 answer.countDown()
+            }
+        }
+    }
+
+    /**
+     * U4-10: a poll that lands while a host check is being added waits for the add, so the new
+     * rule is probed at once by that poll. Before the shared lock, a poll slipping between the
+     * add's due-time clear and its insert set the due time with the old rules and probed
+     * without the new one, which then waited a whole interval. The seams hold the add between
+     * its clear and its insert, and report the poll that found the lock taken.
+     */
+    @Test
+    fun aPollDuringAHostCheckRuleAddStillChecksTheNewRuleAtOnce() {
+        val host = AnsweringHost()
+        withModel(host) { repository, model, hostId ->
+            val entered = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+            val contended = CompletableDeferred<Unit>()
+            try {
+                withContext(main) { model.addAlertRule(hostId, HostChecks.FAILED_SERVICES, "/", 0f, "WARNING", "0m") }
+                withTimeout(15_000) {
+                    while (true) {
+                        val failedRule = repository.getAllRules().singleOrNull()?.id
+                        if (host.probeRuns.get() == 1 && failedRule != null &&
+                            withContext(main) { model.hostCheckResults[failedRule to hostId] } != null
+                        ) break
+                        withContext(main) { model.refreshServer(hostId) }
+                        delay(200)
+                    }
+                }
+                model.beforeHostCheckRuleInsert = {
+                    entered.complete(Unit)
+                    gate.await()
+                }
+                model.onHostCheckLockContended = { contended.complete(Unit) }
+
+                withContext(main) { model.addAlertRule(hostId, HostChecks.REBOOT_REQUIRED, "/", 0f, "WARNING", "0m") }
+                withTimeout(15_000) { entered.await() }
+
+                withContext(main) { model.refreshServer(hostId) }
+                // The old code probes here with the rules read before the insert; the new one
+                // finds the add holding the lock and waits.
+                withTimeout(15_000) {
+                    while (!contended.isCompleted && host.probeRuns.get() < 2) delay(10)
+                }
+                gate.complete(Unit)
+
+                val rebootRule = withTimeout(5_000) {
+                    while (repository.getAllRules().size < 2) delay(10)
+                    repository.getAllRules().single { it.metricName == HostChecks.REBOOT_REQUIRED }.id
+                }
+                // No refresh: only the poll that waited can read the new rule now.
+                waitWhileOnMain(main, timeoutMillis = 5_000) { model.hostCheckResults[rebootRule to hostId] == null }
+                assertEquals(2, host.probeRuns.get())
+            } finally {
+                gate.complete(Unit)
+                model.beforeHostCheckRuleInsert = null
+                model.onHostCheckLockContended = null
             }
         }
     }

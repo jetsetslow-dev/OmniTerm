@@ -154,7 +154,7 @@ class WebDavFsClient(
                         )
                     }
                     val xml = String(readCappedBytes(respBody.byteStream(), MAX_PROPFIND_BYTES), Charsets.UTF_8)
-                    val self = path.trim('/')
+                    val self = decodeWebDavPathForDisplay(path).trim('/')
                     parseMultistatus(xml)
                         .filter { it.path.trim('/') != self && it.name.isNotBlank() }
                         .map { e ->

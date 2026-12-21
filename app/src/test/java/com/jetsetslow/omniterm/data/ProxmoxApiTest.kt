@@ -187,6 +187,17 @@ class ProxmoxApiTest {
     }
 
     @Test
+    fun anActionStillRunningWhenTheWaitEndsIsNotReportedAsDone() = runBlocking {
+        // The fake task never stops within this short wait, as a rollback or snapshot of a large
+        // VM outlasts the real one. The caller must not be told it finished.
+        val api = ProxmoxApi(OkHttpProxmoxTransport(server(), null), taskWaitMs = 200)
+        val thrown = assertThrows(ProxmoxException::class.java) {
+            runBlocking { api.power(guest, Proxmox.Power.STOP) }
+        }
+        assertThat(thrown.message).contains("still running")
+    }
+
+    @Test
     fun aWrongTokenAndTheServersRefusalsSayWhy() = runBlocking {
         val wrong = assertThrows(ProxmoxException::class.java) { runBlocking { api(server().copy(tokenSecret = "nope")).overview() } }
         assertThat(wrong.message).startsWith("Proxmox refused the token")
