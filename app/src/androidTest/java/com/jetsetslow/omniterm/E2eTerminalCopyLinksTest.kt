@@ -1,0 +1,168 @@
+package com.jetsetslow.omniterm
+
+import android.accessibilityservice.AccessibilityService
+import android.content.ClipboardManager
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.platform.app.InstrumentationRegistry
+import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.CopyDialogKind
+import com.jetsetslow.omniterm.ui.Screen
+import com.jetsetslow.omniterm.ui.ShellSession
+import com.jetsetslow.omniterm.ui.TermKey
+import com.jetsetslow.omniterm.ui.TerminalSessionManager
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+
+/**
+ * Owner bugs, 2026-12: a typed line plus Enter from the keyboard is not a paste (no dialog), the
+ * copy dialog's Copy unwrapped joins a hard-wrapped path, and a hard-wrapped URL and an OSC 8
+ * link open when tapped. Real pastes with line breaks keep asking (E2eTerminalPasteConfirmTest).
+ */
+class E2eTerminalCopyLinksTest {
+    @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun typedLineCopyUnwrappedAndLinkTaps() = runBlocking {
+        assumeTrue(E2eArgs.on("omniterm_e2e_copy_links"))
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = AppRepository(AppDatabase.getDatabase(context))
+        val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
+        await("provisioned repository host") { vm.servers.value.any { it.name == HOST } }
+        val fixture = vm.servers.value.single { it.name == HOST }
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        try {
+            repository.updateServer(fixture.copy(persistentSession = false))
+            await("plain shell fixture published") { vm.servers.value.any { it.id == fixture.id && !it.persistentSession } }
+            composeRule.runOnUiThread {
+                TerminalSessionManager.clearAll()
+                vm.isAppLocked = false
+                vm.navigateTo(Screen.Shell)
+                vm.saveTmuxControlMode(false)
+                vm.selectedServerId = fixture.id
+                vm.connectTerminal()
+            }
+            await("SSH fixture", 40_000) {
+                if (vm.pendingHostKeyApproval != null) vm.approveHostKey(true)
+                if (vm.offlineConnectPromptServer != null) vm.connectTerminalConfirmedOffline()
+                !vm.isTerminalConnecting && vm.currentSession?.serverId == fixture.id && vm.currentSession?.isConnected == true
+            }
+            val shell = checkNotNull(vm.currentSession)
+            composeRule.runOnUiThread { vm.updateTerminalReadOnly(false) }
+            fence(vm, shell, "READY")
+
+            // 1. The keyboard commits a typed line and its Enter in one edit: it runs, no dialog.
+            composeRule.onNodeWithTag("terminal.input.${shell.id}")
+                .performTextInput("printf '%s%s\\n' 'TYPED-' 'RAN'\n")
+            await("typed line ran") { buffer(vm, shell).contains("TYPED-RAN") }
+            assertEquals("no paste dialog for a typed line", 0,
+                composeRule.onAllNodesWithText("Terminal paste").fetchSemanticsNodes().size)
+
+            // 2. Copy unwrapped joins a path a full-screen app hard-wrapped with a 2-space indent.
+            composeRule.runOnUiThread { vm.typeText("clear; printf '%s\\n' 'see /srv/data/very-long-' '  directory-name/file.txt' 'end'"); vm.sendKey(TermKey.ENTER) }
+            fence(vm, shell, "WRAP")
+            composeRule.runOnUiThread {
+                shell.copyDialogKind = CopyDialogKind.Visible
+                shell.copyDialogText = "see /srv/data/very-long-\n  directory-name/file.txt\nend"
+            }
+            composeRule.onNodeWithText("Copy unwrapped").performClick()
+            var copied = ""
+            composeRule.runOnUiThread { copied = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty() }
+            assertEquals("see /srv/data/very-long-directory-name/file.txt\nend", copied)
+
+            // 3. A URL the app hard-wrapped at the last column, and an OSC 8 link, open on tap.
+            val cols = shell.terminalScreen.cols
+            val url = ("https://example.com/" + "a/".repeat(cols)).take(cols + 12)
+            composeRule.runOnUiThread {
+                vm.typeText("clear; printf '%s\\n%s\\n' '${url.take(cols)}' '${url.drop(cols)}'; " +
+                    "printf '\\033]8;;https://example.org/osc8\\033\\\\LINKTEXT\\033]8;;\\033\\\\\\n'")
+                vm.sendKey(TermKey.ENTER)
+            }
+            fence(vm, shell, "LINKS")
+            tapRowAndExpectOpen(shell, rowStartingWith(shell, "https://"), 3, "hard-wrapped URL, first row")
+            tapRowAndExpectOpen(shell, rowStartingWith(shell, "https://") + 1, 2, "hard-wrapped URL, second row")
+            tapRowAndExpectOpen(shell, rowStartingWith(shell, "LINKTEXT"), 3, "OSC 8 link")
+        } finally {
+            composeRule.runOnUiThread {
+                clipboard.clearPrimaryClip()
+                TerminalSessionManager.clearAll()
+            }
+            repository.updateServer(fixture)
+        }
+    }
+
+    private fun rowStartingWith(shell: ShellSession, prefix: String): Int {
+        var row = -1
+        composeRule.runOnUiThread {
+            row = shell.terminalScreen.rows.indexOfFirst { r -> r.spans.joinToString("") { it.text }.startsWith(prefix) }
+        }
+        assertTrue("a row starting with $prefix", row >= 0)
+        return row
+    }
+
+    /** Taps column [col] of [row]; the activity must go to the background behind the opened link. */
+    private suspend fun tapRowAndExpectOpen(shell: ShellSession, row: Int, col: Int, label: String) {
+        val node = composeRule.onNodeWithTag("terminal.canvas.${shell.id}")
+        val bounds = node.fetchSemanticsNode().size
+        val snapshot = shell.terminalScreen
+        val x = (col + 0.5f) * bounds.width / snapshot.cols
+        val y = (row + 0.5f) * bounds.height / snapshot.rows.size
+        node.performTouchInput { click(Offset(x, y)) }
+        try {
+            withTimeout(10_000) {
+                while (composeRule.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) delay(200)
+            }
+        } catch (failure: kotlinx.coroutines.TimeoutCancellationException) {
+            throw AssertionError("$label: tap did not open a link", failure)
+        }
+        InstrumentationRegistry.getInstrumentation().uiAutomation
+            .performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+        await("$label: back in the app") { composeRule.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
+    }
+
+    private suspend fun fence(vm: AppViewModel, shell: ShellSession, name: String) {
+        composeRule.runOnUiThread {
+            vm.typeText("printf '%s%s\\n' 'FENCE-' '$name'")
+            vm.sendKey(TermKey.ENTER)
+        }
+        await("fence $name", 20_000) { buffer(vm, shell).contains("FENCE-$name") }
+    }
+
+    private fun buffer(vm: AppViewModel, shell: ShellSession): String {
+        var text = ""
+        composeRule.runOnUiThread { text = vm.terminalBufferTextFor(shell, true) }
+        return text
+    }
+
+    private suspend fun await(label: String, timeoutMs: Long = 20_000, ready: () -> Boolean) {
+        try {
+            withTimeout(timeoutMs) {
+                var done = false
+                while (!done) {
+                    composeRule.runOnUiThread { done = ready() }
+                    if (!done) delay(100)
+                }
+            }
+        } catch (failure: kotlinx.coroutines.TimeoutCancellationException) {
+            throw AssertionError("$label did not finish within ${timeoutMs}ms", failure)
+        }
+    }
+
+    private companion object { const val HOST = "E2E Foreground Demo" }
+}
