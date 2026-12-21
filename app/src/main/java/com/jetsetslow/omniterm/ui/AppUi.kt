@@ -165,6 +165,7 @@ fun ServerSelectorBar(
     modifier: Modifier = Modifier
 ) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val selectableServers = if (onlineOnly) servers.filter { viewModel.isPickableHost(it) || alsoOffer(it) } else servers
     val srv = overrideServer
         ?: selectableServers.find { it.id == viewModel.selectedServerId }
@@ -264,7 +265,7 @@ fun ServerSelectorBar(
                         // Whether OmniTerm checks this host by itself; a terminal that is no saved host has no such choice.
                         if (srv.id > 0 && subtitle == null) AutoRefreshMark(srv.autoRefresh, Modifier.testTag("hostbar.autoRefresh"))
                         Text(
-                            subtitle ?: "${HostDisplay.userAtHost(srv)} · $latency",
+                            subtitle ?: "${HostDisplay.userAtHost(srv, profiles)} · $latency",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -300,7 +301,7 @@ fun ServerSelectorBar(
             selectableServers.forEach { s ->
                 val checkedForSplit = s.id in splitSelection
                 DropdownMenuItem(
-                    text = { Text("${HostDisplay.name(s)} — ${HostDisplay.userAtHost(s)}", fontFamily = OmniFonts.mono) },
+                    text = { Text("${HostDisplay.name(s)} — ${HostDisplay.userAtHost(s, profiles)}", fontFamily = OmniFonts.mono) },
                     leadingIcon = { HostStatusMark(identity = getServerColor(s), state = if (s.status == "online") DotState.Online else DotState.Offline) },
                     trailingIcon = if (!allowSplitSelection && !viewModel.isPickableHost(s)) {
                         { Text("offline", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -2038,6 +2039,7 @@ private fun SavedSessionRemovalDialog(viewModel: AppViewModel, saved: Persistent
 @Composable
 private fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     var selectedId by remember(servers) { mutableStateOf(servers.firstOrNull()?.id) }
     var endTmuxSessions by remember { mutableStateOf(false) }
     val tmuxCount = viewModel.tmuxSessionsOnHosts(servers.map { it.id }.filter { it != selectedId }.toSet()).size
@@ -2073,7 +2075,7 @@ private fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
                         Column(Modifier.weight(1f)) {
                             Text(server.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                "${HostDisplay.userAtHost(server)}:${server.port}",
+                                "${HostDisplay.userAtHost(server, profiles)}:${server.port}",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -2344,6 +2346,7 @@ fun isToolSubScreen(screen: Screen): Boolean {
 fun ServersMainView(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
     val srvList by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showAddSheet by rememberSaveable { mutableStateOf(false) }
     var sshConfigFile by remember { mutableStateOf<SshConfigFile?>(null) }
@@ -2775,7 +2778,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
                                             Text(
-                                                text = "${HostDisplay.userAtHost(server)}:${server.port}",
+                                                text = "${HostDisplay.userAtHost(server, profiles)}:${server.port}",
                                                 fontSize = 13.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
@@ -4446,7 +4449,7 @@ fun AddServerSheet(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         // Username lives with credentials; a selected profile overrides it.
                         OutlinedTextField(
-                            value = user,
+                            value = if (authType == "profile") savedProfiles.firstOrNull { it.id == selectedProfileId }?.username.orEmpty() else user,
                             onValueChange = { user = it },
                             label = { Text(stringResource(R.string.ssh_username)) },
                             modifier = Modifier.fillMaxWidth(),
@@ -4700,6 +4703,7 @@ fun AddServerSheet(
         HostPickerDialog(
             title = stringResource(R.string.use_a_saved_host),
             servers = proxyHostCandidates,
+            profiles = savedProfiles,
             selectedIds = proxyHostPickedId?.let { setOf(it) } ?: emptySet(),
             onToggle = { id ->
                 proxyHostCandidates.find { it.id == id }?.let { candidate ->

@@ -23,6 +23,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -83,6 +84,7 @@ internal fun NameAddressPortFields(
     addressLabel: String,
     portLabel: String,
     tagPrefix: String,
+    profiles: List<CredentialProfileEntity>,
     savedServers: List<ServerEntity> = emptyList(),
 ) {
     var pickedSavedHostId by remember { mutableStateOf<Int?>(null) }
@@ -90,6 +92,7 @@ internal fun NameAddressPortFields(
         HostPickerField(
             label = stringResource(R.string.use_a_saved_host),
             servers = savedServers,
+            profiles = profiles,
             selectedIds = pickedSavedHostId?.let { setOf(it) } ?: emptySet(),
             singleSelect = true,
             onToggle = { id ->

@@ -51,6 +51,7 @@ fun McpToolView(viewModel: AppViewModel) {
     val config by viewModel.mcpConfig.collectAsStateWithLifecycle()
     val state by viewModel.mcpState.collectAsStateWithLifecycle()
     val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val calls by viewModel.mcpCalls.collectAsStateWithLifecycle()
     var turningOn by remember { mutableStateOf(false) }
     var makingToken by remember { mutableStateOf(false) }
@@ -117,6 +118,7 @@ fun McpToolView(viewModel: AppViewModel) {
                         HostPickerField(
                             label = stringResource(R.string.mcp_hosts_header),
                             servers = servers,
+                            profiles = profiles,
                             selectedIds = config.hostIds,
                             onToggle = { id ->
                                 viewModel.saveMcpHosts(if (id in config.hostIds) config.hostIds - id else config.hostIds + id)

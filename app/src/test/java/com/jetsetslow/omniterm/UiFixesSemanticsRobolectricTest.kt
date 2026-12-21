@@ -270,6 +270,7 @@ class UiFixesSemanticsRobolectricTest {
                         ServerEntity(id = 1, name = "one", host = "one.invalid", username = "u"),
                         ServerEntity(id = 2, name = "two", host = "two.invalid", username = "u"),
                     ),
+                    profiles = emptyList(),
                     selectedIds = setOf(1),
                     onToggle = {},
                     singleSelect = false,

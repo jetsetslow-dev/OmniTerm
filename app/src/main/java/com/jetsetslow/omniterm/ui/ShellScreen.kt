@@ -131,6 +131,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.compose.runtime.rememberUpdatedState
+import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
@@ -397,6 +398,7 @@ fun ShellScreen(viewModel: AppViewModel) {
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val compactIme = typingInLandscape()
     val currentSession = viewModel.currentSession
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     // OSC 10/11 color queries (TerminalEmulator.colorQueryResponder): every active session's
     // emulator answers with the colors this theme actually draws, so a background session (not
     // just the visible pane) replies correctly. Keyed on the palette's resolved background /
@@ -575,7 +577,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                     // Offline hosts are hidden from the picker — force-connect lives on the Hosts tab.
                     onlineOnly = true,
                     overrideServer = headerSession?.let { s -> servers.find { it.id == s.serverId } ?: s.unsavedHost } ?: srv,
-                    subtitle = headerSession?.let { unsavedSessionSubtitle(it) },
+                    subtitle = headerSession?.let { unsavedSessionSubtitle(it, profiles) },
                     // The shown terminal's own way, not the host's other connections'.
                     routeUse = headerSession?.let { LiveRoutes.terminal(it.id) },
                     onServerChange = {
@@ -1215,6 +1217,7 @@ internal fun TerminalOpenPicker(
 private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit) {
     val chrome = shellChromePalette()
     val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val hosts = servers.filter { it.id > 0 }
     // An optional typed tmux name for the new session: blank keeps today's automatic name.
     // Rotation-safe (not a secret); a refused name is explained here and nothing is created.
@@ -1336,7 +1339,7 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
                             Column(Modifier.weight(1f)) {
                                 Text(srv.name, fontFamily = OmniFonts.mono, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 Text(
-                                    HostDisplay.userAtHost(srv),
+                                    HostDisplay.userAtHost(srv, profiles),
                                     fontSize = 11.sp,
                                     color = chrome.mutedText,
                                     maxLines = 1,
@@ -1394,10 +1397,10 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
  * Null for a saved host, whose header shows its user, address and latency.
  */
 @Composable
-private fun unsavedSessionSubtitle(session: ShellSession): String? {
+private fun unsavedSessionSubtitle(session: ShellSession, profiles: List<CredentialProfileEntity>): String? {
     val shown = session.unsavedHost ?: return null
     return when (session.transport) {
-        TerminalTransport.Ssh -> "${HostDisplay.userAtHost(shown)} · ${stringResource(R.string.not_saved)}"
+        TerminalTransport.Ssh -> "${HostDisplay.userAtHost(shown, profiles)} · ${stringResource(R.string.not_saved)}"
         TerminalTransport.Telnet, TerminalTransport.Kubernetes -> "${session.transport.label} · ${HostDisplay.sensitive("${shown.host}:${shown.port}")}"
         // A serial session's "host" is its line settings.
         TerminalTransport.Serial -> "${session.transport.label} · ${shown.host}"
@@ -1407,6 +1410,7 @@ private fun unsavedSessionSubtitle(session: ShellSession): String? {
 @Composable
 private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
     val chrome = shellChromePalette()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1420,7 +1424,7 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
             Spacer(Modifier.height(14.dp))
             Text(srv.name, color = chrome.text, fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = OmniFonts.mono)
             Text(
-                "${HostDisplay.userAtHost(srv)}:${srv.port}",
+                "${HostDisplay.userAtHost(srv, profiles)}:${srv.port}",
                 color = chrome.mutedText,
                 fontSize = 14.sp,
                 modifier = Modifier.padding(vertical = 4.dp),
@@ -1577,7 +1581,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                             ) {
                                 Text(candidate.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 Text(
-                                    "${HostDisplay.userAtHost(candidate)}:${candidate.port}",
+                                    "${HostDisplay.userAtHost(candidate, savedProfiles)}:${candidate.port}",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -2144,6 +2148,7 @@ private fun MultiSshPanePicker(
     modifier: Modifier = Modifier,
 ) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val scheme = MaterialTheme.colorScheme
     val onlineServers = servers.filter { it.status == "online" }
     val otherSessionId = if (paneIndex == 1) viewModel.multiSshSessionId2 else viewModel.multiSshSessionId1
@@ -2236,7 +2241,7 @@ private fun MultiSshPanePicker(
                             Column {
                                 Text(server.name, fontFamily = OmniFonts.mono, fontSize = 12.sp)
                                 Text(
-                                    HostDisplay.userAtHost(server),
+                                    HostDisplay.userAtHost(server, profiles),
                                     fontSize = 10.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
