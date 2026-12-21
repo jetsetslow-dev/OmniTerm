@@ -212,8 +212,9 @@ internal fun terminalClipboardTooLargeMessage(
  * Captures the whole buffer (scrollback + live screen) in [chunkRows]-row chunks through
  * [fetchChunk], so the emulator lock is held for one chunk at a time instead of for a whole-
  * scrollback snapshot, and stops at [maxBytes] of UTF-8 text with [TerminalBufferCapture.truncated]
- * set. [scrollbackRowsAtStart] is where the live screen began when the capture started (the
- * boundary de-duplication's anchor); [fetchChunk] returns absolute-range snapshots whose
+ * set. The rows are one continuous buffer, so no boundary de-duplication runs: identical
+ * adjacent lines at the scrollback/screen seam are genuine output. [fetchChunk] returns
+ * absolute-range snapshots whose
  * trimmed-row counters expose head trims mid-capture — observed trim restarts the capture from
  * the new head (bounded by [maxRestarts], then a truncated prefix), never appending a stale
  * chunk that would skip or duplicate ranges (piecemeal N7).
@@ -228,8 +229,6 @@ internal fun captureFullTerminalBuffer(
     val rows = ArrayList<com.jetsetslow.omniterm.data.term.TermRow>()
     var totalRows = 0
     var truncated = false
-    var boundary = scrollbackRowsAtStart.coerceAtLeast(0)
-    var baselineTrimmed: Long? = null
     var restarts = 0
     attempt@ while (true) {
         rows.clear()
@@ -240,7 +239,6 @@ internal fun captureFullTerminalBuffer(
         while (true) {
             val snap = fetchChunk(nextAbsolute.coerceAtLeast(0), chunkRows.coerceAtLeast(1))
             totalRows = snap.totalRows
-            if (baselineTrimmed == null) baselineTrimmed = snap.trimmedRows
             val trimmedDelta = trimmedAtLastFetch?.let { (snap.trimmedRows - it).toInt().coerceAtLeast(0) } ?: 0
             trimmedAtLastFetch = snap.trimmedRows
             if (trimmedDelta > 0 && rows.isNotEmpty()) {
@@ -255,7 +253,6 @@ internal fun captureFullTerminalBuffer(
                 restarts++
                 continue@attempt
             }
-            boundary = (scrollbackRowsAtStart - (snap.trimmedRows - baselineTrimmed).toInt()).coerceAtLeast(0)
             if (snap.rows.isEmpty()) break@attempt
             var stop = false
             for (row in snap.rows) {
@@ -278,14 +275,7 @@ internal fun captureFullTerminalBuffer(
             if (stop || nextAbsolute >= totalRows) break@attempt
         }
     }
-    val deduped = if (!truncated) {
-        dropBoundaryDuplication(rows, boundary.coerceAtMost(rows.size)) { row ->
-            row.spans.joinToString("") { it.text }.trimEnd()
-        }
-    } else {
-        rows
-    }
-    var text = joinRowsRespectingWraps(deduped)
+    var text = joinRowsRespectingWraps(rows)
     if (text.toByteArray(Charsets.UTF_8).size > maxBytes) {
         text = takeUtf8Prefix(text, maxBytes)
     }
@@ -293,7 +283,7 @@ internal fun captureFullTerminalBuffer(
         text = text,
         truncated = truncated,
         totalRows = totalRows,
-        capturedRows = deduped.size,
+        capturedRows = rows.size,
         capturedBytes = text.toByteArray(Charsets.UTF_8).size,
     )
 }

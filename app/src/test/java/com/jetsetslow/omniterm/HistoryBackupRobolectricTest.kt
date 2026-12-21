@@ -946,7 +946,8 @@ class HistoryBackupRobolectricTest {
         val bytes = ByteArrayOutputStream()
         shadowOf(application.contentResolver).registerOutputStream(uri, bytes)
         val done = CompletableDeferred<Pair<Boolean, String>>()
-        withContext(main) { model.exportBackup(uri, PASSPHRASE, application, selection) { ok, message -> done.complete(ok to message) } }
+        // Stands in for the authenticated UI: while App Lock is on an export asks first.
+        withContext(main) { model.exportBackup(uri, PASSPHRASE, application, selection, sensitiveActionAuthenticated = true) { ok, message -> done.complete(ok to message) } }
         val (ok, message) = withTimeout(20_000) { done.await() }
         assertTrue(message, ok)
         waitWhileOnMain(main) { model.backupExportRunning }

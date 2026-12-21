@@ -59,6 +59,22 @@ fun McpToolView(viewModel: AppViewModel) {
 
     ToolScaffold(viewModel, stringResource(R.string.tools_ai_assistants)) {
         ToolCardColumn {
+            viewModel.mcpScopeNotice?.let { notice ->
+                OmniCard(modifier = Modifier.fillMaxWidth().testTag("mcp.scope.notice")) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Text(
+                            notice,
+                            modifier = Modifier.weight(1f),
+                            fontSize = 12.sp,
+                            color = OmniTheme.status.error,
+                        )
+                        TextButton(onClick = viewModel::dismissMcpScopeNotice) {
+                            Text(stringResource(R.string.dismiss))
+                        }
+                    }
+                }
+            }
+
             ToolSwitchCard(
                 title = stringResource(R.string.mcp_switch),
                 help = stringResource(R.string.mcp_switch_help),
@@ -220,6 +236,35 @@ fun McpToolView(viewModel: AppViewModel) {
                 else if (enable) viewModel.saveMcpEnabled(true)
             },
             confirmTag = "mcp.confirm",
+        )
+    }
+    viewModel.pendingMcpScope?.let { pending ->
+        val question = buildList {
+            pending.hosts?.let { hosts ->
+                add(
+                    stringResource(
+                        R.string.mcp_widen_question_hosts,
+                        servers.filter { it.id in hosts && it.id !in pending.storedHosts }.joinToString(", ") { it.name },
+                    ),
+                )
+            }
+            if (pending.anyCommand == true) add(stringResource(R.string.mcp_widen_question_any_command))
+            pending.tunnelHostId?.let { id ->
+                servers.find { it.id == id }?.let { srv ->
+                    add(stringResource(R.string.mcp_widen_question_reach, srv.name))
+                }
+            }
+        }.joinToString("\n")
+        SensitiveActionDialog(
+            viewModel = viewModel,
+            key = "mcp.widen.${pending.generation}",
+            title = R.string.mcp_widen_authenticate,
+            question = question,
+            biometricSubtitle = R.string.confirm_it_s_you,
+            noScreenLockText = R.string.mcp_widen_no_screen_lock,
+            onCancel = viewModel::cancelPendingMcpScope,
+            onAuthenticated = viewModel::confirmPendingMcpScope,
+            confirmTag = "mcp.widen.confirm",
         )
     }
     newToken?.let { token ->

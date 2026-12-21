@@ -507,9 +507,27 @@ object Kube {
     /**
      * Copies k3s's cluster config to where this user's kubectl looks, readable by this user only.
      * Written to a temp file beside it and moved over: a truncating `>` would empty the existing
-     * config before sudo has even answered.
+     * config before sudo has even answered. Only the read runs under sudo, so `mkdir`, the
+     * redirect, `chmod` and `mv` run as the user and the file lands in the user's ~/.kube.
      */
-    const val K3S_COPY_CONFIG =
-        "mkdir -p ~/.kube && sudo k3s kubectl config view --raw > ~/.kube/.config.omniterm-tmp && " +
-            "chmod 600 ~/.kube/.config.omniterm-tmp && mv ~/.kube/.config.omniterm-tmp ~/.kube/config"
+    private const val K3S_COPY_PREFIX = "umask 077 && mkdir -p ~/.kube && "
+    private const val K3S_COPY_SUFFIX =
+        " > ~/.kube/.config.omniterm-tmp && chmod 600 ~/.kube/.config.omniterm-tmp && " +
+            // An existing config is kept as config.omniterm-<time>.bak (mode 600, plain user) before
+            // it is replaced; if that fails nothing is replaced and the temp file is removed.
+            // `\$b` and the groups are the same in sh, bash and zsh.
+            "{ [ ! -e ~/.kube/config ] || { b=config.omniterm-\$(date +%Y%m%d-%H%M%S).bak && " +
+            "cp -p ~/.kube/config ~/.kube/\$b && chmod 600 ~/.kube/\$b && printf 'OMNITERM_BACKUP=%s\\n' \"\$b\" || " +
+            "{ echo \"Could not keep the previous ~/.kube/config; it was left as it was.\"; false; }; }; } && " +
+            "mv ~/.kube/.config.omniterm-tmp ~/.kube/config || { rm -f ~/.kube/.config.omniterm-tmp; false; }"
+
+    /** The line the copy prints when it kept the previous config; the rest of the line is the backup's file name. */
+    const val K3S_BACKUP_MARKER = "OMNITERM_BACKUP="
+
+    /** The copy to run by hand in a terminal, where plain `sudo` asks interactively. */
+    const val K3S_COPY_CONFIG = K3S_COPY_PREFIX + "sudo k3s kubectl config view --raw" + K3S_COPY_SUFFIX
+
+    /** The same copy run over SSH, the password fed on stdin ([RemoteCommands.sudoStdin]). */
+    fun k3sCopyConfigCommand(sudoPassword: String): String =
+        K3S_COPY_PREFIX + RemoteCommands.sudoWrap("k3s kubectl config view --raw", sudoPassword) + K3S_COPY_SUFFIX
 }

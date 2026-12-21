@@ -178,7 +178,7 @@ internal fun buildJschSession(
     applyProxy(session, creds)
     session.setConfig(Properties().apply {
         put("StrictHostKeyChecking", "yes")
-        put("KexAlgorithms", KEX_ALGORITHMS)
+        put("kex", KEX_ALGORITHMS)
         if (algorithms.isNotEmpty()) put("PubkeyAcceptedAlgorithms", acceptedAlgorithms(algorithms))
         put("PreferredAuthentications", preferredAuthentications(creds))
         put(
@@ -302,7 +302,7 @@ internal fun buildJumpedJschSession(
     jump.userInfo = jumpSignIn
     jump.setConfig(Properties().apply {
         put("StrictHostKeyChecking", "yes")
-        put("KexAlgorithms", KEX_ALGORITHMS)
+        put("kex", KEX_ALGORITHMS)
         if (jumpAlgorithms.isNotEmpty()) put("PubkeyAcceptedAlgorithms", acceptedAlgorithms(jumpAlgorithms))
         put(
             "PreferredAuthentications",

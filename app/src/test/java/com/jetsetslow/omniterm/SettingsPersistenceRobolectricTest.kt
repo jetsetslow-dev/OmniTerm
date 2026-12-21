@@ -8,7 +8,11 @@ import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.mcp.McpSettings
+import com.jetsetslow.omniterm.data.term.TerminalEmulator
+import com.jetsetslow.omniterm.mcp.McpService
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.ShellSession
+import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -27,6 +31,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.concurrent.Executors
 
@@ -91,13 +96,22 @@ class SettingsPersistenceRobolectricTest {
             withTimeout(5_000) { while (repo.getSetting("biometrics_enabled") != "false") delay(20) }
 
             // MCP: every setter persists through saveSetting, and mcpConfig (from the overlaid
-            // settings) shows the new values once the writes land.
+            // settings) shows the new values once the writes land. The three widenings stage
+            // for re-authentication (U3-3), so each is confirmed as the dialog would.
+            withContext(main) { model.saveMcpHosts(listOf(id)) }
+            waitWhileOnMain(main, 10_000) { model.pendingMcpScope == null }
+            withContext(main) { model.confirmPendingMcpScope() }
+            withContext(main) { model.saveMcpAnyCommand(true) }
+            waitWhileOnMain(main, 10_000) { model.pendingMcpScope == null }
+            withContext(main) { model.confirmPendingMcpScope() }
             withContext(main) {
-                model.saveMcpHosts(listOf(id))
-                model.saveMcpAnyCommand(true)
                 model.saveMcpPort(47822)
                 model.saveMcpNotify("always")
-                model.saveMcpTunnel(id, 47823)
+            }
+            withContext(main) { model.saveMcpTunnel(id, 47823) }
+            waitWhileOnMain(main, 10_000) { model.pendingMcpScope == null }
+            withContext(main) {
+                model.confirmPendingMcpScope()
                 model.saveMcpEnabled(false)
             }
             withTimeout(10_000) {
@@ -158,6 +172,157 @@ class SettingsPersistenceRobolectricTest {
             try {
                 clearViewModelsAndAwaitTerminalJobs(store, main)
             } finally {
+                withContext(Dispatchers.IO) { AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()).clearAllTables() }
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    /**
+     * U3-6: turning the MCP server on must store `mcp_enabled=true` before the service
+     * starts, or the service's first settings emission can read the old row, stop itself,
+     * and leave the switch on with no server running. Holds the database write lock so the
+     * enabled write cannot land, and checks no start was requested while it is held.
+     */
+    @Test
+    fun mcpServerStartsOnlyAfterTheEnabledRowIsStored() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        try {
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            val db = AppDatabase.getDatabase(application)
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val repo = AppRepository(db)
+            val model = withContext(main) { AppViewModel(application, QuietHosts()) }
+            store.put("test", model)
+            waitWhileOnMain(main, 10_000) { !model.securitySettingsLoaded }
+            shadowOf(application).clearStartedServices()
+
+            val gate = CompletableDeferred<Unit>()
+            val inTransaction = CompletableDeferred<Unit>()
+            val holding = async(Dispatchers.IO) {
+                repo.inTransaction { inTransaction.complete(Unit); gate.await() }
+            }
+            withTimeout(10_000) { inTransaction.await() }
+            try {
+                withContext(main) { model.saveMcpEnabled(true) }
+                delay(700)
+                val startedWhileHeld = shadowOf(application).allStartedServices
+                    .mapNotNull { it.component?.className }
+                assertTrue(
+                    "the MCP service must not start before mcp_enabled is stored: $startedWhileHeld",
+                    startedWhileHeld.none { it == McpService::class.java.name },
+                )
+            } finally {
+                gate.complete(Unit)
+            }
+            holding.await()
+            withTimeout(10_000) {
+                while (repo.getSetting(McpSettings.ENABLED) != "true" ||
+                    shadowOf(application).allStartedServices.none { it.component?.className == McpService::class.java.name }
+                ) delay(20)
+            }
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+            } finally {
+                withContext(Dispatchers.IO) { AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()).clearAllTables() }
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    /**
+     * U3-6: turning the MCP server off must stop it at once. The enabled write can be held
+     * behind a transaction; the service must not keep running until the row lands.
+     */
+    @Test
+    fun mcpServerStopsBeforeTheEnabledRowIsStored() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        try {
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            val db = AppDatabase.getDatabase(application)
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val repo = AppRepository(db)
+            val model = withContext(main) { AppViewModel(application, QuietHosts()) }
+            store.put("test", model)
+            waitWhileOnMain(main, 10_000) { !model.securitySettingsLoaded }
+            // The stopped-service queue has no clear method; drop stops earlier tests recorded.
+            while (shadowOf(application).nextStoppedService != null) { }
+
+            val gate = CompletableDeferred<Unit>()
+            val inTransaction = CompletableDeferred<Unit>()
+            val holding = async(Dispatchers.IO) {
+                repo.inTransaction { inTransaction.complete(Unit); gate.await() }
+            }
+            withTimeout(10_000) { inTransaction.await() }
+            try {
+                withContext(main) { model.saveMcpEnabled(false) }
+                assertEquals(
+                    "the MCP service must stop while the enabled write is held",
+                    McpService::class.java.name,
+                    shadowOf(application).nextStoppedService?.component?.className,
+                )
+            } finally {
+                gate.complete(Unit)
+            }
+            holding.await()
+            withTimeout(10_000) {
+                while (repo.getSetting(McpSettings.ENABLED) != "false") delay(20)
+            }
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+            } finally {
+                withContext(Dispatchers.IO) { AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()).clearAllTables() }
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    /**
+     * A recreated ViewModel must apply a stored clipboard opt-out to live sessions by the
+     * time its startup read completes — its clipboardSyncFromHost field starts at the
+     * default (on), so anything applying the gate from that default before the load
+     * would briefly re-enable sync the user turned off.
+     */
+    @Test
+    fun restartedVmAppliesStoredClipboardOptOutToLiveSessionsByStartupLoad() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        try {
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            val db = AppDatabase.getDatabase(application)
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            AppRepository(db).insertSetting("clipboard_sync_from_host", "false")
+
+            TerminalSessionManager.clearAll()
+            val shell = ShellSession(0, "Clipboard fixture", IdleShell(), TerminalEmulator())
+            TerminalSessionManager.addSession(shell)
+            TerminalSessionManager.applyClipboardSyncGate(true)
+            org.junit.Assert.assertNotNull(shell.emulator.clipboardSetResponder)
+
+            val restarted = withContext(main) { AppViewModel(application, QuietHosts()) }
+            store.put("restarted-clipboard", restarted)
+            waitWhileOnMain(main, 10_000) { !restarted.securitySettingsLoaded }
+
+            org.junit.Assert.assertFalse("the stored opt-out loaded", restarted.clipboardSyncFromHost)
+            org.junit.Assert.assertNull(
+                "the startup read turned the gate off on live sessions",
+                shell.emulator.clipboardSetResponder,
+            )
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+            } finally {
+                TerminalSessionManager.clearAll()
                 withContext(Dispatchers.IO) { AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()).clearAllTables() }
                 Dispatchers.resetMain()
                 main.close()

@@ -61,6 +61,7 @@ data class HourlyMetricRow(
     val avgCpu: Float,
     val avgRam: Float,
     val avgTemp: Float?,
+    val samples: Int,
 )
 
 @Dao
@@ -91,7 +92,8 @@ interface MetricHistoryDao {
     @Query(
         """
         SELECT ((ts + off) - ((ts + off) % 3600) - off) * 1000 AS bucketStart,
-        AVG(cpuUsage) AS avgCpu, AVG(ramUsage) AS avgRam, AVG(cpuTemperatureC) AS avgTemp
+        AVG(cpuUsage) AS avgCpu, AVG(ramUsage) AS avgRam, AVG(cpuTemperatureC) AS avgTemp,
+        COUNT(*) AS samples
         FROM (
             SELECT timestamp / 1000 AS ts, cpuUsage, ramUsage, cpuTemperatureC,
             CAST(strftime('%s', datetime(timestamp / 1000, 'unixepoch', 'localtime')) AS INTEGER)
@@ -648,11 +650,15 @@ interface FleetRunDao {
     @Query("SELECT id FROM fleet_runs ORDER BY startedAt DESC, id DESC LIMIT -1 OFFSET :keep")
     suspend fun idsBeyond(keep: Int): List<Int>
 
-    @Query("DELETE FROM fleet_run_hosts")
-    suspend fun clearHosts()
+    /** Runs with a host still running: clearing the history keeps them, they would save themselves again. */
+    @Query("SELECT DISTINCT runId FROM fleet_run_hosts WHERE status = 'Running'")
+    suspend fun runningRunIds(): List<Int>
 
-    @Query("DELETE FROM fleet_runs")
-    suspend fun clearRuns()
+    @Query("DELETE FROM fleet_run_hosts WHERE runId NOT IN (:keepRunIds)")
+    suspend fun clearHostsExcept(keepRunIds: List<Int>)
+
+    @Query("DELETE FROM fleet_runs WHERE id NOT IN (:keepRunIds)")
+    suspend fun clearRunsExcept(keepRunIds: List<Int>)
 }
 
 @Dao

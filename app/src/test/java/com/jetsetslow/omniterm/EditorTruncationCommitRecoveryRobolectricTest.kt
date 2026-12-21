@@ -4,12 +4,16 @@ import android.app.Application
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
+import com.jcraft.jsch.ChannelSftp
+import com.jcraft.jsch.SftpException
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.SftpFile
 import com.jetsetslow.omniterm.data.shares.RemoteFsClient
+import com.jetsetslow.omniterm.data.shares.decodeWebDavSegment
 import com.jetsetslow.omniterm.data.ssh.JschSftp
+import com.jetsetslow.omniterm.data.ssh.SftpAttrsInfo
 import com.jetsetslow.omniterm.ui.AppViewModel
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -45,6 +49,8 @@ class EditorTruncationCommitRecoveryRobolectricTest {
     private class CommitFake(val files: MutableMap<String, ByteArray>) : RemoteFsClient {
         var failInstall = false
         var failRestore = false
+        /** Listings in WebDAV shape: decoded display name plus the raw encoded segment. */
+        var webDavEncodedListings = false
         /** Paths whose delete fails; [onDelete] runs first (the sweep-race seam). */
         var failDeletePaths = mutableSetOf<String>()
         var onDelete: ((String) -> Unit)? = null
@@ -55,7 +61,11 @@ class EditorTruncationCommitRecoveryRobolectricTest {
             return files.keys.mapNotNull { key ->
                 val rest = key.removePrefix(prefix)
                 if (key.startsWith(prefix) && rest.isNotEmpty() && '/' !in rest) {
-                    SftpFile(rest, false, files[key]!!.size.toLong(), "")
+                    if (webDavEncodedListings) {
+                        SftpFile(decodeWebDavSegment(rest), false, files[key]!!.size.toLong(), "", encodedName = rest)
+                    } else {
+                        SftpFile(rest, false, files[key]!!.size.toLong(), "")
+                    }
                 } else {
                     null
                 }
@@ -228,6 +238,61 @@ class EditorTruncationCommitRecoveryRobolectricTest {
     }
 
     /**
+     * U2-3: a WebDAV staged sibling's operation path ends in the ENCODED segment
+     * (`.my%20notes.txt.omniterm-part-…`) while its listing entry's name is decoded, so the
+     * pre-commit size verification must match either form or every save of a name needing
+     * encoding fails as "not found". A short encoded staged copy still refuses on size.
+     */
+    @Test
+    fun stagedSizePreVerifyFindsAnEncodedStagedFile() = withModel { model, _, _ ->
+        val encodedStaged = "/f/.my%20notes.txt.omniterm-part-staged"
+        val exact = CommitFake(mutableMapOf(encodedStaged to "abcde".toByteArray())).apply { webDavEncodedListings = true }
+        model.verifyStagedSize(exact, encodedStaged, expectedBytes = 5L)
+
+        val short = CommitFake(mutableMapOf(encodedStaged to "abc".toByteArray())).apply { webDavEncodedListings = true }
+        val shortFailure = runCatching { model.verifyStagedSize(short, encodedStaged, expectedBytes = 5L) }.exceptionOrNull()
+        assertThat(shortFailure).isInstanceOf(IOException::class.java)
+        assertThat(shortFailure!!.message).contains("Staged copy shows 3 bytes, expected 5")
+    }
+
+    /** U2-5: the known-staged sweep must find and delete a pending file listed by decoded name. */
+    @Test
+    fun knownStagedSweepDeletesAnEncodedPendingStagingFile() = withModel { model, _, _ ->
+        val encodedKnown = "/f/.my%20notes.txt.omniterm-part-known"
+        val fake = CommitFake(mutableMapOf(encodedKnown to "x".toByteArray())).apply { webDavEncodedListings = true }
+        val pending = pendingCleanups(model)
+        pending.add(encodedKnown)
+
+        val after = model.sweepKnownStagedFiles(fake, "/f", fake.list("/f"))
+        assertThat(after.map { it.name }).isEmpty()
+        assertThat(fake.files.keys).isEmpty()
+        assertThat(pending).doesNotContain(encodedKnown)
+    }
+
+    /**
+     * U2-5, the leak half: when the sweep's delete FAILS, the pending path must stay pending
+     * (the file is still listed, under its decoded name) so the background retry still owns it.
+     */
+    @Test
+    fun knownStagedSweepKeepsAnEncodedPendingPathWhoseDeleteFails() = withModel { model, _, _ ->
+        val encodedKnown = "/f/.my%20notes.txt.omniterm-part-known"
+        val fake = CommitFake(mutableMapOf(encodedKnown to "x".toByteArray())).apply { webDavEncodedListings = true }
+        fake.failDeletePaths.add(encodedKnown)
+        val pending = pendingCleanups(model)
+        pending.add(encodedKnown)
+
+        val after = model.sweepKnownStagedFiles(fake, "/f", fake.list("/f"))
+        assertThat(pending).contains(encodedKnown)
+        assertThat(after.map { it.name }).containsExactly(".my notes.txt.omniterm-part-known")
+        assertThat(fake.files.keys).containsExactly(encodedKnown)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun pendingCleanups(model: AppViewModel): MutableSet<String> =
+        AppViewModel::class.java.getDeclaredField("pendingStagedCleanups")
+            .apply { isAccessible = true }.get(model) as MutableSet<String>
+
+    /**
      * The known-staged sweep must only drop pending paths that were pending BEFORE its
      * listing: a discard failing concurrently during the sweep adds a new pending path
      * (absent from the sweep's stale listing) — dropping it there lost the only record of
@@ -384,6 +449,222 @@ class EditorTruncationCommitRecoveryRobolectricTest {
             assertThat(model.edittingSftpFile).isNull()
             assertThat(model.sftpError).contains("binary")
         }
+    }
+
+    /**
+     * Opens [name] in folder /f on a fresh fixture host and returns the editing file. Every
+     * JschSftp call the save path may make is stubbed before the host is selected, so the
+     * selection-triggered listing answers too.
+     */
+    private suspend fun openFixtureEditor(
+        model: AppViewModel,
+        main: kotlinx.coroutines.ExecutorCoroutineDispatcher,
+        repository: AppRepository,
+        name: String,
+    ): SftpFile {
+        val id = repository.insertServer(
+            ServerEntity(name = "Fixture", host = "127.0.0.1", port = 1, username = "fixture"),
+        ).toInt()
+        waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id } }
+        withContext(main) { model.selectedServerId = id }
+        withContext(main) { model.loadSftp("/f") }.join()
+        val opened = withContext(main) {
+            model.openSftpFileForEdit(SftpFile(name, false, 3L, ""))
+        }
+        opened?.join()
+        return checkNotNull(withContext(main) { model.edittingSftpFile })
+    }
+
+    private fun stubSaveTransport(content: String, entries: List<SftpFile>) {
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        coEvery { anyConstructed<JschSftp>().home() } returns "/f"
+        coEvery { anyConstructed<JschSftp>().list(any()) } returns entries
+        coEvery { anyConstructed<JschSftp>().rename(any(), any(), any()) } returns Unit
+        coEvery { anyConstructed<JschSftp>().delete(any(), any()) } returns Unit
+        coEvery { anyConstructed<JschSftp>().chmod(any(), any()) } returns Unit
+        coEvery { anyConstructed<JschSftp>().chown(any(), any()) } returns Unit
+        coEvery { anyConstructed<JschSftp>().chgrp(any(), any()) } returns Unit
+        coEvery { anyConstructed<JschSftp>().followedSize(any()) } returns bytes.size.toLong()
+        coEvery { anyConstructed<JschSftp>().downloadTo(any(), any(), any()) } coAnswers {
+            arg<OutputStream>(1).write(bytes)
+            bytes.size.toLong()
+        }
+    }
+
+    private fun isStage(path: String) = path.contains(".omniterm-part-")
+
+    private fun regular(mode: Int, uid: Int, gid: Int = uid) =
+        SftpAttrsInfo(0x8000 or mode, uid = uid, gid = gid, isLink = false, isDir = false, isReg = true)
+
+    private suspend fun saveAndWait(model: AppViewModel, main: kotlinx.coroutines.ExecutorCoroutineDispatcher, file: SftpFile, content: String): Boolean {
+        var saved = false
+        withContext(main) { model.sftpSaveText(file, content) { saved = true } }
+        waitWhileOnMain(main, 10_000) { !saved && model.sftpError == null }
+        return saved
+    }
+
+    @Test
+    fun sftpEditorSaveStagesAnOwnFileWithItsModeAndRenamesItIntoPlace() = withModel(mockSftp = true) { model, main, repository ->
+        // Own 0755 file in a writable folder: the new text goes to a stage carrying the
+        // original mode, and only a complete, matching stage is renamed over the file. The
+        // original is never truncated by an in-place write.
+        val content = "edited\n"
+        val dest = "/f/deploy.sh"
+        val attrs = regular(0b111101101, uid = 1000)
+        coEvery { anyConstructed<JschSftp>().readText(any(), any()) } returns "old"
+        coEvery { anyConstructed<JschSftp>().lstatAttrs(dest) } returns attrs
+        coEvery { anyConstructed<JschSftp>().lstatAttrs(match { isStage(it) }) } returns attrs
+        coEvery { anyConstructed<JschSftp>().writeText(any(), any()) } returns content.toByteArray().size.toLong()
+        stubSaveTransport(content, listOf(SftpFile("deploy.sh", false, content.length.toLong(), "")))
+        val editingFile = openFixtureEditor(model, main, repository, "deploy.sh")
+        val saved = saveAndWait(model, main, editingFile, content)
+        withContext(main) {
+            assertThat(model.sftpError).isNull()
+            assertThat(saved).isTrue()
+        }
+        coVerify(exactly = 1) { anyConstructed<JschSftp>().chmod(match { it.startsWith("/f/.deploy.sh.omniterm-part-") }, 0b111101101) }
+        coVerify(exactly = 1) { anyConstructed<JschSftp>().rename(match { it.startsWith("/f/.deploy.sh.omniterm-part-") }, dest, false) }
+        coVerify(exactly = 0) { anyConstructed<JschSftp>().writeText(dest, any()) }
+    }
+
+    @Test
+    fun sftpEditorSaveWritesInPlaceWhenTheStageCannotTakeTheOwner() = withModel(mockSftp = true) { model, main, repository ->
+        // Another user's 0600 file: chown of the stage is refused, so the stage would hand
+        // the file to the login. It is discarded and never renamed over the file; the last
+        // resort is an in-place write, and when the server refuses that too the save fails
+        // with the editor still holding the text.
+        val content = "edited\n"
+        val dest = "/f/.env"
+        coEvery { anyConstructed<JschSftp>().readText(any(), any()) } returns "old"
+        coEvery { anyConstructed<JschSftp>().lstatAttrs(dest) } returns regular(0b110000000, uid = 1001)
+        coEvery { anyConstructed<JschSftp>().lstatAttrs(match { isStage(it) }) } returns regular(0b110000000, uid = 1000)
+        coEvery { anyConstructed<JschSftp>().writeText(any(), any()) } coAnswers {
+            if (arg<String>(0) == dest) throw IOException("Permission denied")
+            arg<String>(1).toByteArray(Charsets.UTF_8).size.toLong()
+        }
+        stubSaveTransport(content, listOf(SftpFile(".env", false, content.length.toLong(), "")))
+        coEvery { anyConstructed<JschSftp>().chown(any(), any()) } throws IOException("Permission denied")
+        val editingFile = openFixtureEditor(model, main, repository, ".env")
+        val saved = saveAndWait(model, main, editingFile, content)
+        withContext(main) {
+            assertThat(saved).isFalse()
+            assertThat(model.sftpError).isNotNull()
+        }
+        coVerify(exactly = 0) { anyConstructed<JschSftp>().rename(any(), dest, any()) }
+        coVerify(atLeast = 1) { anyConstructed<JschSftp>().delete(match { it.startsWith("/f/..env.omniterm-part-") }, false) }
+        coVerify(exactly = 1) { anyConstructed<JschSftp>().writeText(dest, content) }
+    }
+
+    @Test
+    fun sftpEditorSaveWritesInPlaceWhenTheFolderRefusesTheStage() = withModel(mockSftp = true) { model, main, repository ->
+        // A writable file in a folder the login cannot create files in: the stage is refused
+        // with SSH_FX_PERMISSION_DENIED, so the file is written in place and nothing is renamed.
+        val content = "edited\n"
+        val dest = "/f/app.conf"
+        coEvery { anyConstructed<JschSftp>().readText(any(), any()) } returns "old"
+        coEvery { anyConstructed<JschSftp>().lstatAttrs(dest) } returns regular(0b110100100, uid = 1000)
+        coEvery { anyConstructed<JschSftp>().writeText(any(), any()) } coAnswers {
+            if (isStage(arg(0))) throw SftpException(ChannelSftp.SSH_FX_PERMISSION_DENIED, "Permission denied")
+            arg<String>(1).toByteArray(Charsets.UTF_8).size.toLong()
+        }
+        stubSaveTransport(content, listOf(SftpFile("app.conf", false, content.length.toLong(), "")))
+        val editingFile = openFixtureEditor(model, main, repository, "app.conf")
+        val saved = saveAndWait(model, main, editingFile, content)
+        withContext(main) {
+            assertThat(model.sftpError).isNull()
+            assertThat(saved).isTrue()
+        }
+        coVerify(exactly = 1) { anyConstructed<JschSftp>().writeText(dest, content) }
+        coVerify(exactly = 0) { anyConstructed<JschSftp>().rename(any(), any(), any()) }
+    }
+
+    @Test
+    fun sftpEditorSaveLeavesTheOriginalAloneWhenTheStageUploadDrops() = withModel(mockSftp = true) { model, main, repository ->
+        // A dropped connection while the stage uploads is not a reason to write in place:
+        // the stage is discarded and the original stays untouched.
+        val content = "edited\n"
+        val dest = "/f/app.conf"
+        coEvery { anyConstructed<JschSftp>().readText(any(), any()) } returns "old"
+        coEvery { anyConstructed<JschSftp>().lstatAttrs(dest) } returns regular(0b110100100, uid = 1000)
+        coEvery { anyConstructed<JschSftp>().writeText(any(), any()) } coAnswers {
+            if (isStage(arg(0))) throw IOException("Connection reset")
+            arg<String>(1).toByteArray(Charsets.UTF_8).size.toLong()
+        }
+        stubSaveTransport(content, listOf(SftpFile("app.conf", false, content.length.toLong(), "")))
+        val editingFile = openFixtureEditor(model, main, repository, "app.conf")
+        val saved = saveAndWait(model, main, editingFile, content)
+        withContext(main) {
+            assertThat(saved).isFalse()
+            assertThat(model.sftpError).isNotNull()
+        }
+        coVerify(exactly = 0) { anyConstructed<JschSftp>().writeText(dest, any()) }
+        coVerify(exactly = 0) { anyConstructed<JschSftp>().rename(any(), any(), any()) }
+    }
+
+    @Test
+    fun sftpEditorSaveThroughASymlinkStagesBesideTheTargetAndKeepsTheLink() = withModel(mockSftp = true) { model, main, repository ->
+        // Nothing is forced to fail. The link is resolved first, the stage goes beside the
+        // target and is renamed over the target; the link is neither written nor replaced.
+        // writeText reports lstat's size, which for a link is the length of its target path.
+        val content = "edited\n"
+        val dest = "/f/sites-enabled/x"
+        val target = "/f/sites-available/x"
+        val attrs = regular(0b110100100, uid = 1002)
+        coEvery { anyConstructed<JschSftp>().readText(any(), any()) } returns "old"
+        coEvery { anyConstructed<JschSftp>().lstatAttrs(dest) } returns
+            SftpAttrsInfo(0xA000 or 0b111111111, uid = 1000, gid = 1000, isLink = true, isDir = false, isReg = false)
+        coEvery { anyConstructed<JschSftp>().lstatAttrs(target) } returns attrs
+        coEvery { anyConstructed<JschSftp>().lstatAttrs(match { isStage(it) }) } returns attrs
+        coEvery { anyConstructed<JschSftp>().readLinkTarget(dest) } returns target
+        coEvery { anyConstructed<JschSftp>().writeText(any(), any()) } coAnswers {
+            if (arg<String>(0) == dest) target.length.toLong() else arg<String>(1).toByteArray(Charsets.UTF_8).size.toLong()
+        }
+        stubSaveTransport(content, listOf(SftpFile("x", false, content.length.toLong(), "")))
+        val editingFile = openFixtureEditor(model, main, repository, "x")
+        // openFixtureEditor opened /f/x; pin the path this scenario is about.
+        withContext(main) { model.edittingSftpFilePath = dest }
+        val saved = saveAndWait(model, main, editingFile, content)
+        withContext(main) {
+            assertThat(model.sftpError).isNull()
+            assertThat(saved).isTrue()
+        }
+        coVerify(exactly = 1) {
+            anyConstructed<JschSftp>().rename(match { it.startsWith("/f/sites-available/.x.omniterm-part-") }, target, false)
+        }
+        coVerify(exactly = 1) {
+            anyConstructed<JschSftp>().chmod(match { it.startsWith("/f/sites-available/.x.omniterm-part-") }, 0b110100100)
+        }
+        coVerify(exactly = 0) { anyConstructed<JschSftp>().rename(any(), dest, any()) }
+        coVerify(exactly = 0) { anyConstructed<JschSftp>().writeText(dest, any()) }
+    }
+
+    @Test
+    fun sftpEditorSaveRefusesWhenTheSelectedHostChangedSinceTheFileWasOpened() = withModel(mockSftp = true) { model, main, repository ->
+        // The editor pins its path at open; it must also pin the host. With another host
+        // selected at save time, the opened host's content must not be written anywhere.
+        val content = "edited\n"
+        val dest = "/f/deploy.sh"
+        coEvery { anyConstructed<JschSftp>().readText(any(), any()) } returns "old"
+        coEvery { anyConstructed<JschSftp>().lstatAttrs(dest) } returns
+            regular(0b111101101, uid = 1000)
+        coEvery { anyConstructed<JschSftp>().writeText(any(), any()) } returns content.toByteArray().size.toLong()
+        stubSaveTransport(content, listOf(SftpFile("deploy.sh", false, content.length.toLong(), "")))
+        val editingFile = openFixtureEditor(model, main, repository, "deploy.sh")
+        val otherId = repository.insertServer(
+            ServerEntity(name = "Other", host = "127.0.0.2", port = 1, username = "fixture"),
+        ).toInt()
+        waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == otherId } }
+        withContext(main) { model.selectedServerId = otherId }
+        var saved = false
+        withContext(main) { model.sftpSaveText(editingFile, content) { saved = true } }
+        waitWhileOnMain(main, 10_000) { !saved && model.sftpError == null }
+        withContext(main) {
+            assertThat(saved).isFalse()
+            assertThat(model.sftpError).isEqualTo(
+                ApplicationProvider.getApplicationContext<Application>().getString(R.string.sftp_save_host_changed, editingFile.name),
+            )
+        }
+        coVerify(exactly = 0) { anyConstructed<JschSftp>().writeText(dest, content) }
     }
 
     private fun withModel(

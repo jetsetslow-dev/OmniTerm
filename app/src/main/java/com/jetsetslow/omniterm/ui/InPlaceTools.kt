@@ -29,6 +29,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.data.FleetRunHistory
 import com.jetsetslow.omniterm.data.ProxmoxServerEntity
 import com.jetsetslow.omniterm.data.SnmpDeviceEntity
 
@@ -87,7 +88,14 @@ internal fun RunbookPopup(viewModel: AppViewModel) {
     val host = servers.firstOrNull { it.id == id } ?: return
     ToolPopup(stringResource(R.string.alert_runbook_title, host.name), "alert.runbookPopup", onDismiss = viewModel::closeRunbook) {
         Box(Modifier.fillMaxWidth().fillMaxHeight()) {
-            FleetBroadcastView(viewModel, listOf(host).filter(viewModel::isFleetPickable), allHosts = listOf(host))
+            FleetBroadcastView(
+                viewModel,
+                listOf(host).filter(viewModel::isFleetPickable),
+                allHosts = listOf(host),
+                // The manual Run button must carry the runbook source too (U4-11), not only
+                // the automatic confirm: a host left out of Fleet is filtered from a Fleet run.
+                runSource = FleetRunHistory.SOURCE_RUNBOOK,
+            )
         }
     }
 }

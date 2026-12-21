@@ -1376,26 +1376,43 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
         AlertDialog(
             onDismissRequest = { viewModel.cancelTerraformDelete() },
             title = { Text(stringResource(R.string.automation_delete_confirm, config.name)) },
-            text = viewModel.terraformDeleteError?.let { message ->
-                {
+            text = {
+                val message = viewModel.terraformDeleteError
+                if (message != null) {
                     Text(
                         message,
                         fontSize = 13.sp,
                         color = OmniTheme.status.error,
                         modifier = Modifier.testTag("automation.terraform.delete.error"),
                     )
+                } else {
+                    Text(
+                        stringResource(R.string.automation_tf_delete_warning),
+                        fontSize = 13.sp,
+                        modifier = Modifier.testTag("automation.terraform.delete.warning"),
+                    )
                 }
             },
             confirmButton = {
-                // ViewModel scope, as for playbooks: a refusal (its run is in flight, or
-                // its remote state could not be removed) stays in this dialog.
+                // ViewModel scope, as for playbooks: a refusal (its run is in flight, or a
+                // destroy that could not run) stays in this dialog. Both choices wait while
+                // any run (this destroy included) holds the one-run lock.
                 TextButton(
-                    onClick = { viewModel.confirmTerraformDelete() },
-                    modifier = Modifier.testTag("automation.terraform.delete.confirm"),
-                ) { Text(stringResource(R.string.delete)) }
+                    onClick = { viewModel.confirmTerraformDestroy() },
+                    enabled = !viewModel.automationBusy,
+                    modifier = Modifier.testTag("automation.terraform.delete.destroy"),
+                ) { Text(stringResource(R.string.automation_tf_destroy_first)) }
             },
             dismissButton = {
-                TextButton(onClick = { viewModel.cancelTerraformDelete() }) { Text(stringResource(R.string.cancel)) }
+                Row {
+                    TextButton(onClick = { viewModel.cancelTerraformDelete() }) { Text(stringResource(R.string.cancel)) }
+                    // The plain delete: only this config goes; its state stays on the host.
+                    TextButton(
+                        onClick = { viewModel.confirmTerraformDelete() },
+                        enabled = !viewModel.automationBusy,
+                        modifier = Modifier.testTag("automation.terraform.delete.confirm"),
+                    ) { Text(stringResource(R.string.automation_tf_keep_state)) }
+                }
             },
         )
     }

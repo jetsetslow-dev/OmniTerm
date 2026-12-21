@@ -70,7 +70,7 @@ object TerminalSessionManager {
         if (!enabled) {
             null
         } else {
-            { text -> scope.launch { hostClipboardWriter(text) } }
+            { text -> scope.launch(Dispatchers.Main) { hostClipboardWriter(text) } }
         }
 
     /** Applies the clipboard-sync gate to every live session's emulator at once. */
@@ -81,11 +81,10 @@ object TerminalSessionManager {
 
     /**
      * Writes [text] with the application-context ClipboardManager and toasts only after
-     * the write lands. Platform restriction, stated plainly: since Android 10 clipboard
-     * access is restricted to the foreground app (and the default IME), so a set arriving
-     * while OmniTerm is backgrounded may be refused by the clipboard service — or, on
-     * some builds, dropped without an exception. A refusal is logged here, never
-     * swallowed silently; the attempt itself never depends on a composition being alive.
+     * the write lands. It runs on Main (the responder launches it there), because Toast
+     * needs a Looper thread. Since Android 10 only clipboard reads are focus-gated, so a
+     * backgrounded session's set still lands; a refusal is logged here, never swallowed
+     * silently, and the attempt itself never depends on a composition being alive.
      * The application-context toast may likewise be suppressed without a foreground
      * activity; that failure is logged separately and does not undo a landed write.
      */
@@ -143,12 +142,12 @@ object TerminalSessionManager {
      * refuses. A path that settles a session's state calls [refreshKeepAlive] instead.
      */
     fun updateKeepaliveCount() {
-        activeKeepaliveSessionsCount = activeSessions.count { it.isConnected || it.reconnecting }
+        activeKeepaliveSessionsCount = activeSessions.count { it.keepAliveEligible }
     }
 
     fun startKeepAliveService() {
         val context = app ?: return
-        val eligible = activeSessions.filter { it.isConnected || it.reconnecting }
+        val eligible = activeSessions.filter { it.keepAliveEligible }
         if (!isBackgroundKeepAlive || eligible.isEmpty()) return
         val sessionData = encodeSessionNotificationPayload(eligible)
         if (sessionData.isEmpty()) return
@@ -296,7 +295,12 @@ object TerminalSessionManager {
             val first = if (view.followTail) maxFirst else view.firstRow.coerceIn(0, maxFirst)
             // Only if the screen has not moved the viewport since: its own publish follows.
             if (first != view.firstRow) session.viewport.compareAndSet(view, view.copy(firstRow = first))
-            generation to session.emulator.snapshotRange(first, count)
+            // One row past the visible window (first stays anchored on it): during a
+            // fractional drag the canvas translates rows, and the exposed edge then
+            // draws this adjacent row instead of a background strip.
+            // And the row above it, for a drag toward older rows (the top edge then shows).
+            val above = if (first > 0) session.emulator.snapshotRange(first - 1, 1).rows.firstOrNull() else null
+            generation to session.emulator.snapshotRange(first, count + 1).copy(rowAbove = above)
         }
         // Mutation of SnapshotState must happen on Main thread.
         scope.launch(Dispatchers.Main.immediate) {

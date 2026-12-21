@@ -448,23 +448,12 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
     // row scrolls out of the LazyColumn viewport, so an expanded stack collapsed itself as soon as
     // the user scrolled past it.
     val host = viewModel.selectedServer?.id
-    val imageUpdates = host?.let { viewModel.imageUpdateReports[it] }?.updates?.size ?: 0
+    val imageUpdateReport = host?.let { viewModel.imageUpdateReports[it] }
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // The last image check found updates: say so here too, and lead to Images.
-        if (imageUpdates > 0) {
+        if (imageUpdateReport != null) {
             item {
-                Text(
-                    pluralStringResource(R.plurals.image_updates_banner, imageUpdates, imageUpdates),
-                    fontSize = 13.sp,
-                    color = OmniTheme.status.warn,
-                    modifier = Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(OmniTheme.status.warn.copy(alpha = 0.12f))
-                        .heightIn(min = 48.dp)
-                        .clickable(role = Role.Button) { viewModel.activeInfraTab = 2 }
-                        .padding(12.dp)
-                        .testTag("stacks.imageUpdates"),
-                )
+                ImageUpdatesBanner(imageUpdateReport) { viewModel.activeInfraTab = 2 }
             }
         }
         editBuilderError?.let { msg ->
@@ -846,7 +835,7 @@ private fun StackHealthSummary(stack: StackSummary, onPortsClick: () -> Unit) {
 
 /** Long container names and confirmation text scroll; actions remain outside the viewport. */
 @Composable
-private fun ContainerActionConfirmHost(controller: ConfirmController) {
+internal fun ContainerActionConfirmHost(controller: ConfirmController) {
     val request = controller.pending ?: return
     val scroll = rememberScrollState()
     AlertDialog(
@@ -859,7 +848,7 @@ private fun ContainerActionConfirmHost(controller: ConfirmController) {
             }
         },
         confirmButton = {
-            TextButton(onClick = { controller.dismiss(); request.onConfirm() }) {
+            TextButton(onClick = { controller.confirm() }) {
                 Text(request.confirmLabel, color = OmniTheme.status.error)
             }
         },
@@ -1116,7 +1105,13 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
 
     val updates = server?.id?.let { viewModel.imageUpdateReports[it] }
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item { ImageUpdatesHeader(viewModel, updates, checking = server?.id in viewModel.imageUpdatesChecking) }
+        item {
+            ImageUpdatesHeader(
+                updates,
+                checking = server?.id in viewModel.imageUpdatesChecking,
+                onCheck = viewModel::checkImageUpdates,
+            )
+        }
         item {
             PruneListHeader(
                 confirm = confirm,
@@ -1201,7 +1196,27 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
  * the button is busy while a check runs and enabled otherwise.
  */
 @Composable
-private fun ImageUpdatesHeader(viewModel: AppViewModel, report: ImageUpdates.Report?, checking: Boolean) {
+internal fun ImageUpdatesBanner(report: ImageUpdates.Report, onClick: () -> Unit) {
+    val imageUpdates = ImageUpdates.count(report).toInt()
+    if (imageUpdates > 0) {
+        Text(
+            pluralStringResource(R.plurals.image_updates_banner, imageUpdates, imageUpdates),
+            fontSize = 13.sp,
+            color = OmniTheme.status.warn,
+            modifier = Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(OmniTheme.status.warn.copy(alpha = 0.12f))
+                .heightIn(min = 48.dp)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(12.dp)
+                .testTag("stacks.imageUpdates"),
+        )
+    }
+}
+
+@Composable
+internal fun ImageUpdatesHeader(report: ImageUpdates.Report?, checking: Boolean, onCheck: () -> Unit) {
+    val imageUpdates = report?.let(ImageUpdates::count)?.toInt() ?: 0
     OmniCard(modifier = Modifier.fillMaxWidth().testTag("images.updates")) {
         Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -1209,9 +1224,9 @@ private fun ImageUpdatesHeader(viewModel: AppViewModel, report: ImageUpdates.Rep
                     checking -> stringResource(R.string.image_updates_checking)
                     report == null -> stringResource(R.string.image_updates_not_checked_yet)
                     report.problem != null -> stringResource(R.string.image_not_checked, report.problem)
-                    else -> pluralStringResource(R.plurals.image_updates_found, report.updates.size, report.updates.size)
+                    else -> pluralStringResource(R.plurals.image_updates_found, imageUpdates, imageUpdates)
                 }
-                Text(line, fontSize = 13.sp, color = if ((report?.updates?.size ?: 0) > 0) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurface)
+                Text(line, fontSize = 13.sp, color = if (imageUpdates > 0) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurface)
                 if (report != null && !checking) {
                     Text(
                         ageText(R.string.image_updates_checked_ago, R.string.image_updates_checked_just_now, report.checkedAt),
@@ -1222,7 +1237,7 @@ private fun ImageUpdatesHeader(viewModel: AppViewModel, report: ImageUpdates.Rep
             }
             OmniActionButton(
                 label = stringResource(R.string.image_updates_check),
-                onClick = viewModel::checkImageUpdates,
+                onClick = onCheck,
                 enabled = !checking,
                 small = true,
                 modifier = Modifier.testTag("images.updates.check"),

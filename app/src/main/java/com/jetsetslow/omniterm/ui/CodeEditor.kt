@@ -134,6 +134,7 @@ fun CodeEditor(
     // A field that loses the focus collapses its selection, which would also scroll to the collapsed
     // cursor. While hidden, a change that leaves the text as it is (that collapse) is ignored.
     val hiddenNow by rememberUpdatedState(hidden)
+    val currentValue by rememberUpdatedState(value)
     val inputFocus = remember { FocusRequester() }
     var inputFocused by remember { mutableStateOf(false) }
     var refocus by remember { mutableStateOf(false) }
@@ -239,7 +240,7 @@ fun CodeEditor(
                 )
                 when {
                     next == null -> regexError = findTimedOutText
-                    value == textAtStart -> onValueChange(next)
+                    currentValue == textAtStart -> onValueChange(next)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -353,6 +354,14 @@ private fun NativeLargeEditorBody(
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
     val windowStart = requestedWindowStart.coerceIn(0, field.text.length)
     val windowEnd = largeEditorWindowEnd(field.text, windowStart)
+    // A selection moved by anything other than the Previous/Next buttons (find, go-to-line,
+    // replace, typing at a page end) brings its window with it; paging alone leaves the
+    // selection where it is, so the buttons still page freely.
+    SafeLaunchedEffect(field.selection, scrollToCursorTrigger) {
+        requestedWindowStart = largeEditorWindowStartForSelection(
+            field.text.length, requestedWindowStart, field.selection.start,
+        )
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -472,6 +481,20 @@ private const val LARGE_EDITOR_WINDOW_CHARS = 4_096
 
 internal fun largeEditorWindowEnd(text: String, start: Int): Int =
     (start.coerceIn(0, text.length) + LARGE_EDITOR_WINDOW_CHARS).coerceAtMost(text.length)
+
+/**
+ * The window start that shows [selectionStart]: [requestedStart] unchanged while the selection
+ * sits inside its page (a cursor at the very end of the text counts as inside the last page),
+ * otherwise a page with the selection mid-page.
+ */
+internal fun largeEditorWindowStartForSelection(textLength: Int, requestedStart: Int, selectionStart: Int): Int {
+    val requested = requestedStart.coerceIn(0, textLength)
+    val selection = selectionStart.coerceIn(0, textLength)
+    val end = (requested + LARGE_EDITOR_WINDOW_CHARS).coerceAtMost(textLength)
+    if (selection in requested until end || (selection == textLength && end == textLength)) return requested
+    val latestStart = (textLength - LARGE_EDITOR_WINDOW_CHARS).coerceAtLeast(0)
+    return (selection - LARGE_EDITOR_WINDOW_CHARS / 2).coerceIn(0, latestStart)
+}
 
 /**
  * Full-screen editor chrome around [CodeEditor]: a top bar (close + title/subtitle + dirty dot +
