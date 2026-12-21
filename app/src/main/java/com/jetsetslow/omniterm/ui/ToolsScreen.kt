@@ -1118,14 +1118,14 @@ fun AlertsToolView(viewModel: AppViewModel) {
                                                 modifier = Modifier.testTag("alertRule.enabled.${r.id}").semantics { contentDescription = onLabel },
                                             )
                                             IconButton(onClick = { viewModel.openAlertRuleEditor(r) }) {
-                                                Icon(Icons.Filled.Edit, "Edit rule", tint = OmniTheme.status.info)
+                                                Icon(Icons.Filled.Edit, stringResource(R.string.edit_rule_cd), tint = OmniTheme.status.info)
                                             }
                                             IconButton(onClick = {
                                                 confirm.ask(confirm.str(R.string.delete_rule), confirm.str(R.string.delete_the_alert_rule_for, r.metricName, srv?.name ?: deviceNames[r.serverId] ?: "this host"), confirmLabel = confirm.str(R.string.delete)) {
                                                     viewModel.deleteAlertRule(r)
                                                 }
                                             }) {
-                                                Icon(Icons.Filled.Delete, "Delete rule", tint = OmniTheme.status.error)
+                                                Icon(Icons.Filled.Delete, stringResource(R.string.delete_rule_cd), tint = OmniTheme.status.error)
                                             }
                                         }
                                     }
@@ -1922,9 +1922,9 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = if (activeScriptTab == 0) {
-                                "Quick scripts run on the currently selected host and can be filtered by OS or platform."
+                                stringResource(R.string.quick_scripts_explanation)
                             } else {
-                                "Fleet commands are broadcast commands for multiple hosts or groups from the Fleet screen."
+                                stringResource(R.string.fleet_commands_explanation)
                             },
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2048,7 +2048,7 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                                         onClick = { editScriptId = s.id },
                                                         modifier = Modifier.size(48.dp)
                                                     ) {
-                                                        Icon(Icons.Filled.Edit, "Edit script", tint = OmniTheme.status.info, modifier = Modifier.size(16.dp))
+                                                        Icon(Icons.Filled.Edit, stringResource(R.string.edit_script), tint = OmniTheme.status.info, modifier = Modifier.size(16.dp))
                                                     }
                                                     IconButton(
                                                         onClick = {
@@ -2058,7 +2058,7 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                                         },
                                                         modifier = Modifier.size(48.dp)
                                                     ) {
-                                                        Icon(Icons.Filled.Delete, "Delete script", tint = OmniTheme.status.error, modifier = Modifier.size(16.dp))
+                                                        Icon(Icons.Filled.Delete, stringResource(R.string.delete_script_cd), tint = OmniTheme.status.error, modifier = Modifier.size(16.dp))
                                                     }
                                                 }
                                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2160,10 +2160,10 @@ fun NetworkToolView(viewModel: AppViewModel) {
     // Subtab index lives in the VM so the app's global horizontal-swipe gesture (swipeNavigate) can
     // page between these tabs the same way it does Monitor/Infra/SFTP/Fleet.
     val tab = viewModel.activeNetworkTab
-    val tabs = listOf("Host Scan", "Wake-on-LAN", "Ping", "Traceroute", "Port Scan", "DNS Lookup", "WHOIS", "Speed Test", "Tunnels")
+    val tabs = listOf(stringResource(R.string.network_tab_host_scan), stringResource(R.string.network_tab_wake_on_lan), stringResource(R.string.ping), stringResource(R.string.traceroute), stringResource(R.string.network_tab_port_scan), stringResource(R.string.network_tab_dns_lookup), stringResource(R.string.network_tab_whois), stringResource(R.string.network_tab_speed_test), stringResource(R.string.network_tab_tunnels))
     val pages = rememberSubtabPages(tab, tabs.size) { viewModel.activeNetworkTab = it }
 
-    ToolScaffold(viewModel, "Network tools") {
+    ToolScaffold(viewModel, stringResource(R.string.tools_network_tools)) {
         Column(modifier = Modifier.fillMaxSize()) {
             SubtabRow(pages, scrollable = true, edgePadding = 0.dp, containerColor = Color.Transparent) {
                 tabs.forEachIndexed { i, label ->
@@ -3085,7 +3085,7 @@ private fun WolTab(viewModel: AppViewModel) {
                         label = { Text(stringResource(R.string.mac_address_target)) },
                         modifier = Modifier.fillMaxWidth(),
                         isError = mac.isNotEmpty() && macError != null,
-                        supportingText = (macError?.takeIf { mac.isNotEmpty() } ?: draft.macNote.takeIf { it.isNotEmpty() })
+                        supportingText = (macError?.takeIf { mac.isNotEmpty() }?.resolve() ?: draft.macNote.takeIf { it.isNotEmpty() })
                             ?.let { { Text(it) } },
                         trailingIcon = if (draft.macCandidates.size > 1) {
                             {
@@ -3123,7 +3123,7 @@ private fun WolTab(viewModel: AppViewModel) {
                         isError = broadcastIp.isNotEmpty() && broadcastError != null,
                         supportingText = {
                             Text(
-                                broadcastError?.takeIf { broadcastIp.isNotEmpty() }
+                                broadcastError?.takeIf { broadcastIp.isNotEmpty() }?.resolve()
                                     ?: stringResource(R.string.wol_broadcast_hint),
                             )
                         },
@@ -3137,7 +3137,7 @@ private fun WolTab(viewModel: AppViewModel) {
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         isError = wolPortError != null,
-                        supportingText = wolPortError?.let { { Text(it) } },
+                        supportingText = wolPortError?.let { { Text(it.resolve()) } },
                     )
                     OmniPasswordField(
                         value = secureOnPassword,
@@ -3145,7 +3145,7 @@ private fun WolTab(viewModel: AppViewModel) {
                         label = stringResource(R.string.wol_secure_on_password),
                         modifier = Modifier.fillMaxWidth(),
                         isError = secureOnFieldError != null,
-                        supportingText = secureOnFieldError?.let { error -> { Text(error) } },
+                        supportingText = secureOnFieldError?.let { error -> { Text(error.resolve()) } },
                     )
                     OutlinedTextField(value = notes, onValueChange = { viewModel.updateWolDialogDraft(draft.copy(notes = it)) }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2)
                     saveError?.let { error ->
@@ -3263,10 +3263,11 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
     // For the delete dialogs' dependent-host counts: deleting stays allowed after the warning,
     // and the hosts left behind then fail naming the missing credential (HostCredentials.build).
     val serversList by viewModel.servers.collectAsStateWithLifecycle()
+    val authResources = LocalResources.current
     fun usingSuffix(count: Int): String = when (count) {
-        0 -> " No saved host uses it."
-        1 -> " 1 saved host uses it."
-        else -> " $count saved hosts use it."
+        0 -> authResources.getString(R.string.no_saved_host_uses_it)
+        1 -> authResources.getString(R.string.one_saved_host_uses_it)
+        else -> authResources.getString(R.string.saved_hosts_use_it_count, count)
     }
     var showCreateKey by remember { mutableStateOf(false) }
     var showCreateProfile by remember { mutableStateOf(false) }
@@ -3335,7 +3336,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                             }
                             Row {
                                 IconButton(modifier = Modifier.testTag("profile.edit.${profile.id}"), onClick = { editProfile = profile }) {
-                                    Icon(Icons.Filled.Edit, "Edit profile", tint = OmniTheme.status.info)
+                                    Icon(Icons.Filled.Edit, stringResource(R.string.edit_profile_cd), tint = OmniTheme.status.info)
                                 }
                                 IconButton(onClick = {
                                     val detail = confirm.str(R.string.delete_credential_profile_hosts_using_it, profile.profileName) +
@@ -3344,7 +3345,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                                         viewModel.deleteProfile(profile)
                                     }
                                 }) {
-                                    Icon(Icons.Filled.Delete, "Delete profile", tint = OmniTheme.status.error)
+                                    Icon(Icons.Filled.Delete, stringResource(R.string.delete_profile_cd), tint = OmniTheme.status.error)
                                 }
                             }
                         }
@@ -3377,7 +3378,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                                     Icon(Icons.Filled.Upload, stringResource(R.string.key_install_on_hosts), tint = OmniTheme.status.accent)
                                 }
                                 IconButton(onClick = { editKey = key }) {
-                                    Icon(Icons.Filled.Edit, "Edit key", tint = OmniTheme.status.accent)
+                                    Icon(Icons.Filled.Edit, stringResource(R.string.edit_key_cd), tint = OmniTheme.status.accent)
                                 }
                                 IconButton(onClick = {
                                     val detail = confirm.str(R.string.delete_ssh_key_from_omniterm_hosts, key.alias) +
@@ -3386,7 +3387,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                                         viewModel.deleteKey(key)
                                     }
                                 }) {
-                                    Icon(Icons.Filled.Delete, "Delete key", tint = OmniTheme.status.error)
+                                    Icon(Icons.Filled.Delete, stringResource(R.string.delete_key_cd), tint = OmniTheme.status.error)
                                 }
                             }
                         }
@@ -3414,7 +3415,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                                                 viewModel.removeKnownHost(kh.host)
                                             }
                                         }) {
-                                            Icon(Icons.Filled.Delete, "Remove trusted key", tint = OmniTheme.status.error)
+                                            Icon(Icons.Filled.Delete, stringResource(R.string.remove_trusted_key_cd), tint = OmniTheme.status.error)
                                         }
                                     }
                                 }
@@ -3825,7 +3826,7 @@ fun BackupToolView(viewModel: AppViewModel) {
         viewModel.reportBackupFeedback("Restore cancelled. Nothing was changed.")
     }
 
-    ToolScaffold(viewModel, "App backup") {
+    ToolScaffold(viewModel, stringResource(R.string.tools_app_backup)) {
         Column(
             modifier = Modifier.fillMaxSize().verticalScrollWithIndicators(rememberScrollState()).padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -4591,7 +4592,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         if (draftHideSensitive != viewModel.hideSensitiveInfo) viewModel.saveHideSensitiveInfo(draftHideSensitive)
     }
 
-    ToolScaffold(viewModel, "App settings") {
+    ToolScaffold(viewModel, stringResource(R.string.tools_app_settings)) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
             Column(
                 modifier = Modifier.fillMaxWidth().weight(1f).verticalScrollWithIndicators(rememberScrollState()),
@@ -4601,8 +4602,8 @@ fun SettingsToolView(viewModel: AppViewModel) {
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         SettingsCardHeader(
-                            "Security gate app lock",
-                            "Require a PIN or biometrics at startup and after time away.",
+                            stringResource(R.string.settings_security_gate_title),
+                            stringResource(R.string.settings_security_gate_subtitle),
                             OmniTheme.status.info,
                         )
 
@@ -5471,8 +5472,10 @@ fun AboutToolView(viewModel: AppViewModel) {
     // Advertising ID is flavor-resolved (Play Services in playStore; "N/A" in source-available) and the
     // lookup is a background IPC call, so fetch it once and hold the result for display + copy.
     var advertisingId by remember { mutableStateOf("…") }
+    val noBrowserText = stringResource(R.string.no_browser_app_found)
+    val diagnosticsCopiedText = stringResource(R.string.diagnostics_copied)
     SafeLaunchedEffect(Unit) { advertisingId = flavorAdvertisingId(context) }
-    ToolScaffold(viewModel, "About OmniTerm") {
+    ToolScaffold(viewModel, stringResource(R.string.tools_about_omniterm)) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -5499,9 +5502,9 @@ fun AboutToolView(viewModel: AppViewModel) {
             Text(
                 stringResource(R.string.build_source_available_for_noncommercial_use, com.jetsetslow.omniterm.BuildConfig.DISTRIBUTION_NAME) +
                     if (com.jetsetslow.omniterm.BuildConfig.FLAVOR == "playStore") {
-                        "Play Store builds may contact Google for billing, consent, ads, and in-app review."
+                        stringResource(R.string.about_play_store_builds_text)
                     } else {
-                        "Source builds do not include Google billing, ads, consent, or in-app review services."
+                        stringResource(R.string.about_source_builds_text)
                     },
                 fontSize = 14.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -5525,7 +5528,7 @@ fun AboutToolView(viewModel: AppViewModel) {
                     Button(
                         onClick = {
                             if (!openLink(context, GITHUB_URL, viewModel.linkOpenInApp, aboutToolbarColor)) {
-                                linkFeedback = "No browser app found."
+                                linkFeedback = noBrowserText
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -5537,7 +5540,7 @@ fun AboutToolView(viewModel: AppViewModel) {
                     OutlinedButton(
                         onClick = {
                             if (!openLink(context, CODEBERG_URL, viewModel.linkOpenInApp, aboutToolbarColor)) {
-                                linkFeedback = "No browser app found."
+                                linkFeedback = noBrowserText
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -5549,7 +5552,7 @@ fun AboutToolView(viewModel: AppViewModel) {
                     OutlinedButton(
                         onClick = {
                             if (!openLink(context, "https://github.com/jetsetslow-dev/OmniTerm/blob/main/PRIVACY.md", viewModel.linkOpenInApp, aboutToolbarColor)) {
-                                linkFeedback = "No browser app found."
+                                linkFeedback = noBrowserText
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -5561,7 +5564,7 @@ fun AboutToolView(viewModel: AppViewModel) {
                     OutlinedButton(
                         onClick = {
                             if (!openLink(context, USER_GUIDE_URL, viewModel.linkOpenInApp, aboutToolbarColor)) {
-                                linkFeedback = "No browser app found."
+                                linkFeedback = noBrowserText
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -5585,20 +5588,20 @@ fun AboutToolView(viewModel: AppViewModel) {
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SectionHeader("Device & diagnostics")
+                    SectionHeader(stringResource(R.string.device_diagnostics_heading))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
-                    DiagnosticRow("App version", com.jetsetslow.omniterm.BuildConfig.VERSION_NAME)
-                    DiagnosticRow("Build", com.jetsetslow.omniterm.BuildConfig.VERSION_CODE.toString())
-                    DiagnosticRow("Distribution", com.jetsetslow.omniterm.BuildConfig.DISTRIBUTION_NAME)
-                    DiagnosticRow("Device", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
-                    DiagnosticRow("Android", "${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
-                    DiagnosticRow("ABI", android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown")
-                    DiagnosticRow("Ad ID", advertisingId)
+                    DiagnosticRow(stringResource(R.string.about_diag_app_version), com.jetsetslow.omniterm.BuildConfig.VERSION_NAME)
+                    DiagnosticRow(stringResource(R.string.about_diag_build), com.jetsetslow.omniterm.BuildConfig.VERSION_CODE.toString())
+                    DiagnosticRow(stringResource(R.string.about_diag_distribution), com.jetsetslow.omniterm.BuildConfig.DISTRIBUTION_NAME)
+                    DiagnosticRow(stringResource(R.string.about_diag_device), "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+                    DiagnosticRow(stringResource(R.string.about_diag_android), "${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
+                    DiagnosticRow(stringResource(R.string.about_diag_abi), android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: stringResource(R.string.unknown_value))
+                    DiagnosticRow(stringResource(R.string.about_diag_ad_id), advertisingId)
                     Spacer(modifier = Modifier.height(2.dp))
                     OutlinedButton(
                         onClick = {
                             copyToClipboard(deviceDiagnostics() + "\nAd ID: " + advertisingId)
-                            diagFeedback = "Diagnostics copied to clipboard."
+                            diagFeedback = diagnosticsCopiedText
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -5928,13 +5931,13 @@ private class TierErrors(f: TierFields, isPercent: Boolean) {
         else if (w > h || h > c) "Thresholds must increase: warn <= high <= crit" else null
     }
 
-    val firstError: String? = warn ?: high ?: crit ?: warnPen ?: highPen ?: critPen ?: order
+    val firstError: UiText? = warn ?: high ?: crit ?: warnPen ?: highPen ?: critPen
 }
 
 /** Dedicated Tools section hosting the health-scoring editor. */
 @Composable
 fun HealthScoringToolView(viewModel: AppViewModel) {
-    ToolScaffold(viewModel, "Health scoring") {
+    ToolScaffold(viewModel, stringResource(R.string.health_scoring)) {
         Column(
             modifier = Modifier.fillMaxSize().verticalScrollWithIndicators(rememberScrollState()).padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -5971,21 +5974,23 @@ private fun HealthScoringCard(viewModel: AppViewModel) {
             val latErrors = TierErrors(lat, isPercent = false)
             val scoringError = cpuErrors.firstError ?: memErrors.firstError
                 ?: diskErrors.firstError ?: latErrors.firstError
+            val scoringOrderError = cpuErrors.order ?: memErrors.order
+                ?: diskErrors.order ?: latErrors.order
 
             @Composable
             fun block(name: String, unit: String, f: TierFields, e: TierErrors) {
                 Text(stringResource(R.string.threshold_then_penalty, name, unit), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ScoreField("warn ≥", f.warn, error = e.warn ?: e.order) { f.warn = it }
-                    ScoreField("high ≥", f.high, error = e.high ?: e.order) { f.high = it }
-                    ScoreField("crit ≥", f.crit, error = e.crit ?: e.order) { f.crit = it }
+                    ScoreField("warn ≥", f.warn, error = e.warn?.resolve() ?: e.order) { f.warn = it }
+                    ScoreField("high ≥", f.high, error = e.high?.resolve() ?: e.order) { f.high = it }
+                    ScoreField("crit ≥", f.crit, error = e.crit?.resolve() ?: e.order) { f.crit = it }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ScoreField("-pts", f.warnPen, error = e.warnPen) { f.warnPen = it }
-                    ScoreField("-pts", f.highPen, error = e.highPen) { f.highPen = it }
-                    ScoreField("-pts", f.critPen, error = e.critPen) { f.critPen = it }
+                    ScoreField("-pts", f.warnPen, error = e.warnPen?.resolve()) { f.warnPen = it }
+                    ScoreField("-pts", f.highPen, error = e.highPen?.resolve()) { f.highPen = it }
+                    ScoreField("-pts", f.critPen, error = e.critPen?.resolve()) { f.critPen = it }
                 }
-                e.firstError?.let {
+                (e.firstError?.resolve() ?: e.order)?.let {
                     Text(it, color = OmniTheme.status.error, fontSize = 11.sp)
                 }
             }
@@ -5996,7 +6001,7 @@ private fun HealthScoringCard(viewModel: AppViewModel) {
             block("Latency", "ms", lat, latErrors)
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = scoringError == null, onClick = {
+                Button(enabled = scoringError == null && scoringOrderError == null, onClick = {
                     confirm.ask(
                         confirm.str(R.string.save_scoring_config),
                         confirm.str(R.string.replace_the_current_health_scoring_thresholds),
@@ -6054,7 +6059,7 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
                 modifier = Modifier.fillMaxWidth(),
                 trailingIcon = {
                     IconButton(onClick = { dropdownExpanded = true }) {
-                        Icon(Icons.Filled.ArrowDropDown, "Pick Type")
+                        Icon(Icons.Filled.ArrowDropDown, stringResource(R.string.pick_type_cd))
                     }
                 }
             )
@@ -6209,7 +6214,7 @@ private fun SpeedTestTab(viewModel: AppViewModel) {
                 modifier = Modifier.fillMaxWidth(),
                 trailingIcon = {
                     IconButton(onClick = { serverMenuOpen = true }) {
-                        Icon(Icons.Filled.ArrowDropDown, "Pick test server")
+                        Icon(Icons.Filled.ArrowDropDown, stringResource(R.string.pick_test_server_cd))
                     }
                 },
             )
@@ -6440,7 +6445,7 @@ private fun TunnelEditorDialog(
     // instead of letting a tap fail. A dynamic (SOCKS) forward has no destination.
     val bindPortError = portError(bindPort)
     val destPortError = if (kind == "dynamic") null else portError(destPort)
-    val destHostError = if (kind == "dynamic" || destHost.isNotBlank()) null else "Required"
+    val destHostError = if (kind == "dynamic" || destHost.isNotBlank()) null else stringResource(R.string.field_required_label)
     val tunnelValid = name.isNotBlank() && bindPortError == null &&
         destPortError == null && destHostError == null
 
@@ -6457,13 +6462,13 @@ private fun TunnelEditorDialog(
                 // Kind picker.
                 Box {
                     OutlinedTextField(
-                        value = when (kind) { "remote" -> "Remote (-R)"; "dynamic" -> "Dynamic SOCKS (-D)"; else -> "Local (-L)" },
+                        value = when (kind) { "remote" -> stringResource(R.string.tunnel_kind_remote); "dynamic" -> stringResource(R.string.tunnel_kind_dynamic); else -> stringResource(R.string.tunnel_kind_local) },
                         onValueChange = {}, readOnly = true, label = { Text(stringResource(R.string.type)) },
-                        trailingIcon = { IconButton(onClick = { kindMenu = true }) { Icon(Icons.Filled.ArrowDropDown, "Pick ${stringResource(R.string.type)}") } },
+                        trailingIcon = { IconButton(onClick = { kindMenu = true }) { Icon(Icons.Filled.ArrowDropDown, stringResource(R.string.pick_format, stringResource(R.string.type))) } },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OverflowDropdownMenu(expanded = kindMenu, onDismissRequest = { kindMenu = false }) {
-                        listOf("local" to "Local (-L)", "remote" to "Remote (-R)", "dynamic" to "Dynamic SOCKS (-D)").forEach { (k, label) ->
+                        listOf("local" to stringResource(R.string.tunnel_kind_local), "remote" to stringResource(R.string.tunnel_kind_remote), "dynamic" to stringResource(R.string.tunnel_kind_dynamic)).forEach { (k, label) ->
                             DropdownMenuItem(text = { Text(label) }, onClick = { kind = k; kindMenu = false })
                         }
                     }
@@ -6472,9 +6477,9 @@ private fun TunnelEditorDialog(
                 // Server picker.
                 Box {
                     OutlinedTextField(
-                        value = servers.find { it.id == serverId }?.name ?: "Select host",
+                        value = servers.find { it.id == serverId }?.name ?: stringResource(R.string.select_host),
                         onValueChange = {}, readOnly = true, label = { Text(stringResource(R.string.ssh_host)) },
-                        trailingIcon = { IconButton(onClick = { serverMenu = true }) { Icon(Icons.Filled.ArrowDropDown, "Pick ${stringResource(R.string.ssh_host)}") } },
+                        trailingIcon = { IconButton(onClick = { serverMenu = true }) { Icon(Icons.Filled.ArrowDropDown, stringResource(R.string.pick_format, stringResource(R.string.ssh_host))) } },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OverflowDropdownMenu(expanded = serverMenu, onDismissRequest = { serverMenu = false }) {
@@ -6494,7 +6499,7 @@ private fun TunnelEditorDialog(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f),
                         isError = bindPortError != null,
-                        supportingText = bindPortError?.let { { Text(it) } },
+                        supportingText = bindPortError?.let { { Text(it.resolve()) } },
                     )
                 }
                 if (!isLoopbackBind(bindHost)) {
@@ -6523,15 +6528,15 @@ private fun TunnelEditorDialog(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f),
                             isError = destPortError != null,
-                            supportingText = destPortError?.let { { Text(it) } },
+                            supportingText = destPortError?.let { { Text(it.resolve()) } },
                         )
                     }
                 }
                 Text(
                     when (kind) {
-                        "remote" -> "The remote host listens on its bind port and forwards connections back to dest host:port reachable from this device."
-                        "dynamic" -> "Opens a SOCKS5 proxy on the bind host:port; point apps at it to route through the SSH host."
-                        else -> "This device listens on bind host:port and forwards to dest host:port reachable from the SSH host."
+                        "remote" -> stringResource(R.string.tunnel_help_remote)
+                        "dynamic" -> stringResource(R.string.tunnel_help_dynamic)
+                        else -> stringResource(R.string.tunnel_help_local)
                     },
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

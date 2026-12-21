@@ -57,7 +57,7 @@ fun McpToolView(viewModel: AppViewModel) {
     var newToken by remember { mutableStateOf<String?>(null) }
     var revoking by remember { mutableStateOf(false) }
 
-    ToolScaffold(viewModel, "AI assistants") {
+    ToolScaffold(viewModel, stringResource(R.string.tools_ai_assistants)) {
         ToolCardColumn {
             ToolSwitchCard(
                 title = stringResource(R.string.mcp_switch),

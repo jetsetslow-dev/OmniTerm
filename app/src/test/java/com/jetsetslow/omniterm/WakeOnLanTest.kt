@@ -1,12 +1,12 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.ui.UiText
 import com.jetsetslow.omniterm.ui.WakeOnLan
 import com.jetsetslow.omniterm.ui.wolTargetError
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The magic-packet bytes and broadcast derivation Wake-on-LAN sends and prefills. */
@@ -71,12 +71,12 @@ class WakeOnLanTest {
 
     @Test
     fun wolTargetErrorNamesTheFirstProblemInFieldOrder() {
-        assertNotNull(wolTargetError("", "00:11:22:33:44:55", "192.168.1.255", 9, ""))
-        assertTrue(wolTargetError("pc", "bad", "192.168.1.255", 9, "")!!.contains("MAC"))
+        assertEquals(UiText.Res(R.string.validation_wol_name), wolTargetError("", "00:11:22:33:44:55", "192.168.1.255", 9, ""))
+        assertEquals(UiText.Res(R.string.validation_wol_mac), wolTargetError("pc", "bad", "192.168.1.255", 9, ""))
         assertNotNull(wolTargetError("pc", "00:11:22:33:44:55", "", 9, ""))
-        assertTrue(wolTargetError("pc", "00:11:22:33:44:55", "nas.lan", 9, "")!!.contains("IPv4 broadcast"))
-        assertNotNull(wolTargetError("pc", "00:11:22:33:44:55", "192.168.1.255", 0, ""))
-        assertTrue(wolTargetError("pc", "00:11:22:33:44:55", "192.168.1.255", 9, "a1b2")!!.contains("SecureOn"))
+        assertEquals(UiText.Res(R.string.validation_wol_broadcast), wolTargetError("pc", "00:11:22:33:44:55", "nas.lan", 9, ""))
+        assertEquals(UiText.Res(R.string.validation_wol_port), wolTargetError("pc", "00:11:22:33:44:55", "192.168.1.255", 0, ""))
+        assertEquals(UiText.Res(R.string.validation_wol_secure_on), wolTargetError("pc", "00:11:22:33:44:55", "192.168.1.255", 9, "a1b2"))
         assertNull(wolTargetError("pc", "00:11:22:33:44:55", "192.168.1.255", 9, ""))
         assertNull(wolTargetError("pc", "00:11:22:33:44:55", "192.168.1.255", 9, "a1b2c3d4e5f6"))
     }

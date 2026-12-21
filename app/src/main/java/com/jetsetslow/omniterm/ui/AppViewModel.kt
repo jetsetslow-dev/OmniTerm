@@ -1183,13 +1183,13 @@ class PendingSecurityKey(
 }
 
 sealed interface SshConnectionPhase {
-    val label: String
+    @get:StringRes val label: Int
 
-    data object Connecting : SshConnectionPhase { override val label = "Connecting…" }
-    data object Resolving : SshConnectionPhase { override val label = "Resolving target…" }
-    data object AuthenticatingBastion : SshConnectionPhase { override val label = "Authenticating bastion…" }
-    data object AuthenticatingTarget : SshConnectionPhase { override val label = "Authenticating target…" }
-    data object OpeningChannel : SshConnectionPhase { override val label = "Opening channel…" }
+    data object Connecting : SshConnectionPhase { override val label = R.string.ssh_phase_connecting }
+    data object Resolving : SshConnectionPhase { override val label = R.string.ssh_phase_resolving }
+    data object AuthenticatingBastion : SshConnectionPhase { override val label = R.string.ssh_phase_authenticating_bastion }
+    data object AuthenticatingTarget : SshConnectionPhase { override val label = R.string.ssh_phase_authenticating_target }
+    data object OpeningChannel : SshConnectionPhase { override val label = R.string.ssh_phase_opening_channel }
 }
 
 sealed interface SshConnectionFailure {
@@ -4770,7 +4770,7 @@ class AppViewModel @JvmOverloads constructor(
     @Volatile private var acceptsHostKeyApprovals = true
     /** Set in [onCleared]: a process-scope kill finishing afterwards reports via the manager's pending notice instead (round-2 N3). */
     @Volatile private var viewModelCleared = false
-    var terminalConnectionPhase by mutableStateOf("Connecting…")
+    var terminalConnectionPhase by mutableStateOf(R.string.ssh_phase_connecting)
     private var terminalConnectJob: kotlinx.coroutines.Job? = null
     // Monotonic ownership token: a cancelled blocking JSch attempt may unwind after a newer attempt
     // has started, but it must never clear or overwrite the newer attempt's UI/session state.
@@ -9063,7 +9063,7 @@ class AppViewModel @JvmOverloads constructor(
                     draft.proxyType, draft.proxyHost, draft.proxyPort.toString(),
                 ).firstOrNull()
                 if (problem != null) {
-                    notAdded += "${host.alias}: ${problem.message}"
+                    notAdded += "${host.alias}: ${problem.message.resolve(getApplication())}"
                     continue
                 }
                 val existing = repository.findMatchingServer(draft)
@@ -10471,7 +10471,7 @@ class AppViewModel @JvmOverloads constructor(
                     draft.name, draft.mac, draft.broadcastIp, port, draft.secureOnPassword,
                 )
                 if (validation != null) {
-                    validation
+                    validation.resolve(getApplication())
                 } else {
                     // Inserted here, not through addWolTarget's own launch: the caller offering
                     // an immediate wake needs the saved row and its id before the draft clears.
@@ -10504,7 +10504,7 @@ class AppViewModel @JvmOverloads constructor(
         name: String, mac: String, broadcast: String, ip: String, port: Int, notes: String,
         secureOnPassword: String = "",
     ): String? {
-        wolTargetError(name, mac, broadcast, port, secureOnPassword)?.let { return it }
+        wolTargetError(name, mac, broadcast, port, secureOnPassword)?.let { return it.resolve(getApplication()) }
         val tar = wolTargetRow(name, mac, broadcast, ip, port, notes, secureOnPassword)
         safeScope.launch { repository.insertWolTarget(tar) }
         return null
@@ -10529,7 +10529,7 @@ class AppViewModel @JvmOverloads constructor(
         target: WolTargetEntity, name: String, mac: String, broadcast: String, ip: String, port: Int, notes: String,
         secureOnPassword: String = "",
     ): String? {
-        wolTargetError(name, mac, broadcast, port, secureOnPassword)?.let { return it }
+        wolTargetError(name, mac, broadcast, port, secureOnPassword)?.let { return it.resolve(getApplication()) }
         safeScope.launch {
             repository.insertWolTarget(
                 target.copy(
@@ -11930,7 +11930,7 @@ class AppViewModel @JvmOverloads constructor(
         terminalConnectJob?.cancel()
         terminalConnectJob = null
         isTerminalConnecting = false
-        terminalConnectionPhase = "Connecting…"
+        terminalConnectionPhase = R.string.ssh_phase_connecting
         terminalConnectionFailure = null
         _terminalConnectionState.value = TerminalConnectionState.Idle
     }
@@ -12311,7 +12311,7 @@ class AppViewModel @JvmOverloads constructor(
         isTerminalConnecting = true
         setConnectError(null, null)
         terminalConnectionFailure = null
-        terminalConnectionPhase = "Connecting…"
+        terminalConnectionPhase = R.string.ssh_phase_connecting
         _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
         val attemptGeneration = ++terminalConnectGeneration
 
@@ -12350,7 +12350,7 @@ class AppViewModel @JvmOverloads constructor(
                 if (attemptGeneration == terminalConnectGeneration) {
                     isTerminalConnecting = false
                     terminalConnectJob = null
-                    terminalConnectionPhase = "Connecting…"
+                    terminalConnectionPhase = R.string.ssh_phase_connecting
                 }
             }
         }
@@ -12424,7 +12424,7 @@ class AppViewModel @JvmOverloads constructor(
         isTerminalConnecting = true
         setConnectError(srv.id, null)
         terminalConnectionFailure = null
-        terminalConnectionPhase = "Connecting…"
+        terminalConnectionPhase = R.string.ssh_phase_connecting
         _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
         val attemptGeneration = ++terminalConnectGeneration
 
@@ -12444,7 +12444,7 @@ class AppViewModel @JvmOverloads constructor(
                 // non-surviving shell). Checked once per host per [TMUX_VERIFIED_TTL_MS] to avoid a
                 // round-trip on every connect; the "Install tmux" action re-runs connect afterwards.
                 if (usePersistence && !tmuxVerifiedRecently(srv.id)) {
-                    terminalConnectionPhase = "Checking tmux…"
+                    terminalConnectionPhase = R.string.ssh_phase_checking_tmux
                     // On probe failure, don't block the connect. exec reports one as "SSH Error: …"
                     // rather than throwing, which once read as "tmux missing" and offered to install it.
                     // An SSH-error reply proves nothing about tmux, so it lets this connect through
@@ -12616,7 +12616,7 @@ class AppViewModel @JvmOverloads constructor(
                 if (attemptGeneration == terminalConnectGeneration) {
                     isTerminalConnecting = false
                     terminalConnectJob = null
-                    terminalConnectionPhase = "Connecting…"
+                    terminalConnectionPhase = R.string.ssh_phase_connecting
                 }
                 // Fire even when superseded: onFinished is the split-view queue's advance, and
                 // skipping it here strands pending panes that no later attempt will start (the
@@ -13196,7 +13196,7 @@ class AppViewModel @JvmOverloads constructor(
         isTerminalConnecting = true
         setConnectError(srv.id, null)
         terminalConnectionFailure = null
-        terminalConnectionPhase = "Connecting…"
+        terminalConnectionPhase = R.string.ssh_phase_connecting
         _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
         val attemptGeneration = ++terminalConnectGeneration
 
@@ -13323,7 +13323,7 @@ class AppViewModel @JvmOverloads constructor(
                 if (attemptGeneration == terminalConnectGeneration) {
                     isTerminalConnecting = false
                     terminalConnectJob = null
-                    terminalConnectionPhase = "Connecting…"
+                    terminalConnectionPhase = R.string.ssh_phase_connecting
                 }
             }
         }
@@ -15861,7 +15861,7 @@ class AppViewModel @JvmOverloads constructor(
         val alreadyShowing = isMultiSsh || currentSession != null
         if (!alreadyShowing) {
             isTerminalConnecting = true
-            terminalConnectionPhase = "Checking tmux session…"
+            terminalConnectionPhase = R.string.ssh_phase_checking_tmux_session
             _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
         }
         setConnectError(srv.id, null)
@@ -15920,7 +15920,7 @@ class AppViewModel @JvmOverloads constructor(
                 if (generation == terminalConnectGeneration) {
                     if (!alreadyShowing) {
                         isTerminalConnecting = false
-                        terminalConnectionPhase = "Connecting…"
+                        terminalConnectionPhase = R.string.ssh_phase_connecting
                     }
                     terminalConnectJob = null
                 }

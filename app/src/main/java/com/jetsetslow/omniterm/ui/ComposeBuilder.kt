@@ -2531,7 +2531,7 @@ private fun ComposeServiceEditorCard(
                         Switch(checked = svc.isCommentedOut, onCheckedChange = { v -> onUpdate { it.copy(isCommentedOut = v) } })
                     }
                     IconButton(onClick = onRemove) {
-                        Icon(Icons.Filled.Delete, "Delete service", tint = OmniTheme.status.error)
+                        Icon(Icons.Filled.Delete, stringResource(R.string.delete_service_cd), tint = OmniTheme.status.error)
                     }
                 }
                 Field("Service name", svc.serviceName, "web, db, api") { v -> onUpdate { it.copy(serviceName = v) } }
@@ -2733,7 +2733,7 @@ fun ListEditor(title: String, items: List<String>, placeholderText: String, modi
                     )
                     IconButton(onClick = {
                         val n = items.toMutableList(); n.removeAt(i); onChange(n)
-                    }) { Icon(Icons.Filled.Delete, "Remove", tint = OmniTheme.status.error, modifier = Modifier.size(20.dp)) }
+                    }) { Icon(Icons.Filled.Delete, stringResource(R.string.remove), tint = OmniTheme.status.error, modifier = Modifier.size(20.dp)) }
                 }
             }
             val addTitleDescription = stringResource(R.string.add_item, title)

@@ -1020,6 +1020,12 @@ private fun TaskEditorRow(
     val packageRequiredText = stringResource(R.string.automation_task_package_required)
     val stateInvalidText = stringResource(R.string.automation_task_state_invalid)
     val module = ansibleTaskModuleName(task)
+    val moduleLabels = mapOf(
+        "shell" to stringResource(R.string.automation_module_shell),
+        "copy" to stringResource(R.string.automation_module_copy),
+        "service" to stringResource(R.string.automation_module_service),
+        "package" to stringResource(R.string.automation_module_package),
+    )
     val shown = { problem: TaskProblem -> showProblems && problem in problems }
     SafeLaunchedEffect(bringIntoViewRequester) {
         bringIntoViewRequester?.bringIntoView()
@@ -1045,8 +1051,8 @@ private fun TaskEditorRow(
                 confirm.str(R.string.automation_switch_module),
                 confirm.str(
                     R.string.automation_switch_task_module,
-                    task.name.ifBlank { module },
-                    candidate,
+                    task.name.ifBlank { moduleLabels[module] ?: module },
+                    moduleLabels[candidate] ?: candidate,
                 ),
                 confirmLabel = confirm.str(R.string.automation_switch_module),
             ) { applySwitch() }
@@ -1073,7 +1079,7 @@ private fun TaskEditorRow(
                 modifier = Modifier.padding(end = 8.dp),
             )
             Text(
-                task.name.ifBlank { module },
+                task.name.ifBlank { moduleLabels[module] ?: module },
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1095,7 +1101,7 @@ private fun TaskEditorRow(
                     modifier = Modifier.fillMaxWidth().testTag("$testTagPrefix.module"),
                 ) {
                     Text(
-                        stringResource(R.string.automation_task_module, module),
+                        stringResource(R.string.automation_task_module, moduleLabels[module] ?: module),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1104,7 +1110,7 @@ private fun TaskEditorRow(
                 OverflowDropdownMenu(expanded = pickingModule, onDismissRequest = { pickingModule = false }) {
                     listOf("shell", "copy", "service", "package").forEach { candidate ->
                         DropdownMenuItem(
-                            text = { Text(candidate) },
+                            text = { Text(moduleLabels[candidate] ?: candidate) },
                             onClick = { switchModule(candidate) },
                         )
                     }

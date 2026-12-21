@@ -751,7 +751,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                     colors = omniTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                     isError = replicasError != null,
-                    supportingText = replicasError?.let { { Text(it) } },
+                    supportingText = replicasError?.let { { Text(it.resolve()) } },
                 )
             },
             confirmButton = {
