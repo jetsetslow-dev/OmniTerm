@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
@@ -52,11 +53,12 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun rememberTailFollowingScrollState(): ScrollState {
     val scroll = rememberScrollState()
-    var following by remember { mutableStateOf(true) }
+    // Saved with the position: someone reading further up who leaves and comes back is still there.
+    var following by rememberSaveable { mutableStateOf(true) }
     // Where this last scrolled to by itself. Arriving there is not the user scrolling away, even when
     // the extent has moved on: unknown before the first layout, or grown again by newer output. Read
     // as the user's, either stopped following at the top, where nothing moved the box again.
-    var followedTo by remember { mutableIntStateOf(0) }
+    var followedTo by rememberSaveable { mutableIntStateOf(0) }
     SafeLaunchedEffect(scroll) {
         snapshotFlow { scroll.value }.collect { position ->
             following = position >= scroll.maxValue || (following && position == followedTo)
@@ -83,8 +85,14 @@ fun rememberTailFollowingScrollState(): ScrollState {
 @Composable
 fun rememberTailFollowingLazyListState(items: List<*>): LazyListState {
     val state = rememberLazyListState()
-    var previousCount by remember { mutableIntStateOf(0) }
+    // Saved with the list's position: a screen coming back to the same list (Back, or its tab
+    // tapped again) has nothing new to follow and stays where the user was reading.
+    var previousCount by rememberSaveable { mutableIntStateOf(0) }
+    val returning = remember { booleanArrayOf(previousCount > 0) }
     SafeLaunchedEffect(items) {
+        val unchangedSinceLeft = returning[0] && items.size == previousCount
+        returning[0] = false
+        if (unchangedSinceLeft) return@SafeLaunchedEffect
         // The layout still describes the previous list here, which is the one the user was reading.
         val lastVisible = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index
         val wasAtEnd = previousCount == 0 || lastVisible == null || lastVisible >= previousCount - 1
@@ -116,6 +124,22 @@ fun rememberTopAnchoredLazyListState(order: Any?, keys: List<Any>): LazyListStat
         shown[1] = keys
     }
     return state
+}
+
+/**
+ * Shows the top of [state] each time [key] (a folder path) changes. Only a change does: a screen
+ * that comes back with its saved position (Back, or its tab tapped again) composes once more with
+ * the same [key], and that must leave the list where the user left it.
+ */
+@Composable
+fun ScrollToTopOnChange(state: LazyListState, key: String) {
+    var shownFor by rememberSaveable { mutableStateOf(key) }
+    SafeLaunchedEffect(state, key) {
+        if (shownFor != key) {
+            state.scrollToItem(0)
+            shownFor = key
+        }
+    }
 }
 
 /** Persistent viewport-edge cues, including before the first drag and after content changes. */

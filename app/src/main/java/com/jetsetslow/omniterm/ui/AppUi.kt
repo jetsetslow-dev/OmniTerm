@@ -1568,7 +1568,13 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                         .then(if (allowGlobalGestures) Modifier.swipeTabs(swipeMotion) else Modifier)
                 ) {
                     CompositionLocalProvider(LocalSwipeMotion provides swipeMotion) {
-                    ScreenSwipeHost(viewModel.currentScreen, swipeMotion) { screen ->
+                    // The tabs keep where the user left them; a screen opened on top of one keeps it
+                    // only while Back can still return to it.
+                    ScreenSwipeHost(
+                        viewModel.currentScreen,
+                        swipeMotion,
+                        keep = { it in viewModel.swipeNavOrder || it in viewModel.screenHistory },
+                    ) { screen ->
                     when (screen) {
                         Screen.Servers -> ServersMainView(viewModel)
                         Screen.Fleet -> FleetScreen(viewModel)

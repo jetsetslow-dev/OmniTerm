@@ -759,7 +759,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
     }
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    SafeLaunchedEffect(viewModel.sharePath) { listState.scrollToItem(0) }
+    ScrollToTopOnChange(listState, viewModel.sharePath)
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (selectionMode) {
@@ -1865,7 +1865,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     // Compose reuses the prior scroll offset because common entry names (bin, etc, var…) collide
     // across folders, leaving the new listing scrolled partway down.
     val fileListState = androidx.compose.foundation.lazy.rememberLazyListState()
-    SafeLaunchedEffect(viewModel.sftpPath) { fileListState.scrollToItem(0) }
+    ScrollToTopOnChange(fileListState, viewModel.sftpPath)
 
     // Saved by name and re-resolved from the VM's listing, as in the shares pane above.
     var renameTargetName by rememberSaveable { mutableStateOf<String?>(null) }
