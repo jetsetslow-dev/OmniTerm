@@ -121,6 +121,9 @@ class HostCheckAlertsRobolectricTest {
             withContext(main) { model.refreshServer(hostId) }
             delay(300)
         }
+        // The status poll proves a row landed, not that its evaluation ran (the same gap
+        // awaitAlertSampleApplied covers above): wait for the last evaluation to end.
+        withContext(main) { model.awaitAlertSampleApplied() }
         assertTrue(repository.getActiveAlerts().isEmpty())
     }
 
