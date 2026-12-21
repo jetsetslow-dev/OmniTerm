@@ -1290,7 +1290,7 @@ internal fun AlertRulesTab(
         val runbookError = runbook?.takeIf { runbookAuto }
             ?.let { UnattendedScripts.problem(it, runbookHits, UnattendedScripts.Runner.ALERT) }
         val discardSubject = stringResource(R.string.discard_subject_alert_rule)
-        val alertRuleDirty = selectedSrvIds.toList() != listOf(existing?.serverId?.takeIf { it >= 0 } ?: 0) ||
+        val alertRuleDirty = selectedSrvIds.toList() != listOf(if (existing == null) addPreselect ?: 0 else existing.serverId.takeIf { it >= 0 } ?: 0) ||
             metricSelect != (existing?.metricName ?: "CPU Usage") ||
             threshInput != seedThreshInput ||
             severitySelect != (existing?.severity ?: "CRITICAL") ||

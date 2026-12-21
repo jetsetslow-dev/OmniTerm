@@ -20,6 +20,7 @@ import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import org.junit.Assert.assertNull
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
@@ -57,6 +58,20 @@ class AlertsPopupRulesRobolectricTest {
         composeTestRule.onNodeWithText("Disk Usage").assertExists()
         composeTestRule.onNodeWithText("Add rule").performClick()
         composeTestRule.onNodeWithText("1 selected: alpha").assertExists()
+    }
+
+    @Test
+    fun anUntouchedPreselectedRuleClosesWithoutADiscardQuestion() = withPopup(host = "alpha") { _ ->
+        composeTestRule.onNodeWithTag("alerts.popup.tab.rules").performClick()
+        composeTestRule.onNodeWithText("Add rule").performClick()
+        composeTestRule.onNodeWithText("Cancel").performClick()
+        composeTestRule.onNodeWithText("Add Alert Rule Trigger").assertDoesNotExist()
+    }
+
+    @Test
+    fun anAdHocSessionOpensTheUnfilteredRules() = withPopup { model ->
+        model.openAlertsPopup(-5)
+        assertNull(model.alertsPopupServerId)
     }
 
     /**

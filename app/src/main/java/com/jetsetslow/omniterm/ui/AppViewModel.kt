@@ -7713,7 +7713,8 @@ class AppViewModel @JvmOverloads constructor(
 
     // MULTI-SCREEN NAVIGATION ENGINE (custom, failsafe backstack)
     fun openAlertsPopup(serverId: Int? = null) {
-        alertsPopupServerId = serverId
+        // An ad-hoc session (negative id) is not a saved host, so no rule can be set for it.
+        alertsPopupServerId = serverId?.takeIf { it > 0 }
         showAlertsPopup = true
     }
 
