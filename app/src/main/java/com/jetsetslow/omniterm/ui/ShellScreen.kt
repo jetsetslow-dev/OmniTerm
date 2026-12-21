@@ -638,10 +638,10 @@ fun ShellScreen(viewModel: AppViewModel) {
                         // Split, Read-only and Reconnect (owner, 2026-12-12, no
                         // duplication), carrying the exact content descriptions the old
                         // menu items had (tests drive those descriptions). The ⋮ menu
-                        // keeps only Terminal options, Keep screen on and Alerts (plus
-                        // Return to single terminal in split view). The quick row scrolls
-                        // horizontally rather than squeezing the host line, which is a
-                        // separate row in ServerSelectorBar and unaffected.
+                        // keeps only Terminal options, Keep screen on, Scripts and Alerts
+                        // (plus Return to single terminal in split view). The quick row
+                        // scrolls horizontally rather than squeezing the host line, which
+                        // is a separate row in ServerSelectorBar and unaffected.
                         // In split view every session action must target the *focused pane's*
                         // session — currentSession can be the other pane (or a background session),
                         // and Disconnect/Background/Reconnect acting on it silently hit the wrong terminal.
@@ -652,6 +652,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                         val reconnecting = actionSession?.reconnecting == true
                         val persistent = actionSession?.persistent == true
                         var showSessionMenu by remember { mutableStateOf(false) }
+                        var scriptsPopupHost by remember { mutableStateOf<ServerEntity?>(null) }
                         val keepScreenOnDescription = stringResource(
                             if (viewModel.isKeepScreenOnEnabled) R.string.disable_keep_screen_on else R.string.enable_keep_screen_on,
                         )
@@ -792,6 +793,17 @@ fun ShellScreen(viewModel: AppViewModel) {
                                         contentDescription = keepScreenOnDescription
                                     },
                                 )
+                                // Runs go through the selected host, which an ad-hoc session
+                                // (negative id, no saved host) never is: only saved hosts.
+                                if (srv.id > 0) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.scripts)) },
+                                        onClick = {
+                                            dismiss()
+                                            scriptsPopupHost = srv
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.alerts)) },
                                     onClick = {
@@ -802,6 +814,11 @@ fun ShellScreen(viewModel: AppViewModel) {
                                         contentDescription = if (visibleAlertCount > 0) "Open alerts popup, $visibleAlertCount active" else "Open alerts popup"
                                     },
                                 )
+                            }
+                        }
+                        scriptsPopupHost?.let { host ->
+                            ToolPopup(stringResource(R.string.scripts), "term.scriptsPopup", onDismiss = { scriptsPopupHost = null }) {
+                                Box(Modifier.fillMaxWidth().fillMaxHeight()) { QuickScriptsMonitorTab(viewModel, host) }
                             }
                         }
                     }
