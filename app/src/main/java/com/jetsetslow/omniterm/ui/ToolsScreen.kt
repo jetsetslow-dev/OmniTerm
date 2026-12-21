@@ -6319,11 +6319,8 @@ private fun TunnelsTab(viewModel: AppViewModel) {
     }
 }
 
-/** True when [host] binds only this phone (loopback), so no other device can reach the forward. */
-private fun isLoopbackBind(host: String): Boolean {
-    val h = host.trim().lowercase()
-    return h == "localhost" || h == "::1" || h.startsWith("127.")
-}
+internal fun bindHostLanWarningRes(kind: String): Int =
+    if (kind == "remote") R.string.bind_host_lan_warning_remote else R.string.bind_host_lan_warning
 
 private fun tunnelSummary(pf: PortForwardEntity): String = when (pf.kind) {
     "remote" -> "-R ${pf.bindHost}:${pf.bindPort} → ${HostDisplay.sensitive(pf.destHost)}:${pf.destPort}"
@@ -6415,7 +6412,7 @@ private fun TunnelEditorDialog(
                 }
                 if (!isLoopbackBind(bindHost)) {
                     Text(
-                        stringResource(R.string.bind_host_lan_warning, bindHost.trim()),
+                        stringResource(bindHostLanWarningRes(kind), bindHost.trim()),
                         color = OmniTheme.status.warn,
                         fontSize = 12.sp,
                     )
@@ -6493,7 +6490,7 @@ private fun TunnelEditorDialog(
                 if (!isLoopbackBind(h)) {
                     confirm.ask(
                         title = confirm.str(R.string.bind_host_lan_confirm_title),
-                        message = confirm.str(R.string.bind_host_lan_warning, h),
+                        message = confirm.str(bindHostLanWarningRes(kind), h),
                         confirmLabel = confirm.str(R.string.save),
                     ) { doSave() }
                 } else {

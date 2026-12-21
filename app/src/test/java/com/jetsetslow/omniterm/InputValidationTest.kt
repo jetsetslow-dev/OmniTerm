@@ -5,8 +5,10 @@ import com.jetsetslow.omniterm.ui.MeasurementSystem
 import com.jetsetslow.omniterm.ui.alertPingCountError
 import com.jetsetslow.omniterm.ui.alertTargetError
 import com.jetsetslow.omniterm.ui.alertThresholdError
+import com.jetsetslow.omniterm.ui.bindHostLanWarningRes
 import com.jetsetslow.omniterm.ui.broadcastIpError
 import com.jetsetslow.omniterm.ui.countError
+import com.jetsetslow.omniterm.ui.isLoopbackBind
 import com.jetsetslow.omniterm.ui.macAddressError
 import com.jetsetslow.omniterm.ui.percentError
 import com.jetsetslow.omniterm.ui.portError
@@ -42,6 +44,35 @@ class InputValidationTest {
         assertNotNull(portError("-1"))
         assertNotNull(portError("22.5"))
         assertNotNull(portError("abc"))
+    }
+
+    @Test
+    fun `loopback bind accepts blank and loopback addresses only`() {
+        val cases = listOf(
+            "" to true,
+            "  localhost  " to true,
+            "127.0.0.0" to true,
+            "127.0.0.2" to true,
+            "127.255.255.255" to true,
+            "::1" to true,
+            "[::1]" to true,
+            "0:0:0:0:0:0:0:1" to true,
+            "0.0.0.0" to false,
+            "192.168.1.20" to false,
+            "example.com" to false,
+            "::" to false,
+            "2001:db8::1" to false,
+        )
+        for ((host, expected) in cases) {
+            assertEquals(host, expected, isLoopbackBind(host))
+        }
+    }
+
+    @Test
+    fun `bind warning matches the forward kind`() {
+        assertEquals(R.string.bind_host_lan_warning, bindHostLanWarningRes("local"))
+        assertEquals(R.string.bind_host_lan_warning, bindHostLanWarningRes("dynamic"))
+        assertEquals(R.string.bind_host_lan_warning_remote, bindHostLanWarningRes("remote"))
     }
 
     @Test

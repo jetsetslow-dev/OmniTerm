@@ -43,6 +43,14 @@ fun percentError(input: String): String? {
     }
 }
 
+/** True when [host] binds only the listening side. Blank is saved and started as 127.0.0.1. */
+internal fun isLoopbackBind(host: String): Boolean {
+    val h = host.trim()
+    if (h.isEmpty() || h.equals("localhost", ignoreCase = true)) return true
+    if (LanNetwork.isIpv4Address(h)) return h.substringBefore('.').toInt() == 127
+    return LanNetwork.ipv6Groups(h) == listOf(0, 0, 0, 0, 0, 0, 0, 1)
+}
+
 /**
  * A Wake-on-LAN target address: where the magic packet is sent. Two shapes are usable:
  *
