@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
+	"tailscale.com/client/local"
 	"tailscale.com/derp/derpserver"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/store/mem"
@@ -463,6 +464,28 @@ func TestClosingATailscaleTunnelEndsItsConnections(t *testing.T) {
 	}
 	if _, err := tun.DialFd(peer, 22, 1_000); err == nil {
 		t.Fatal("a closed tunnel dials nothing")
+	}
+}
+
+func TestClosingATailscaleTunnelCancelsCounterReads(t *testing.T) {
+	control := startTestControl(t, func(c *testcontrol.Server) { c.RequireAuthKey = testKey })
+	tun, err := StartTailscale(tsConf(control, testKey), t.TempDir(), &memoryStore{}, 60_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := tun.carrier.(*tailscale)
+	ts.lc = &local.Client{Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	ts.mu.Lock()
+	ts.readAt = time.Time{}
+	ts.mu.Unlock()
+	tun.Close()
+	started := time.Now()
+	tun.BytesIn()
+	if elapsed := time.Since(started); elapsed >= time.Second {
+		t.Fatalf("counter read after close took %v", elapsed)
 	}
 }
 

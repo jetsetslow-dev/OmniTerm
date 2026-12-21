@@ -95,6 +95,7 @@ type tailscale struct {
 	srv     *tsnet.Server
 	lc      *local.Client
 	dialer  *tsdial.Dialer
+	ctx     context.Context
 	cancel  context.CancelFunc
 	control string
 
@@ -178,7 +179,7 @@ func StartTailscale(conf string, dir string, store StateStore, waitMs int) (*Tun
 		srv.Close()
 		return nil, fmt.Errorf("Tailscale could not start: %v", err)
 	}
-	ts := &tailscale{srv: srv, lc: lc, dialer: dialer, cancel: cancel, control: control,
+	ts := &tailscale{srv: srv, lc: lc, dialer: dialer, ctx: ctx, cancel: cancel, control: control,
 		changed: make(chan struct{}, 1), wake: make(chan struct{}, 1)}
 	if state.unreadable {
 		ts.note = "This tunnel's saved sign-in could not be read, so it signs in again."
@@ -360,7 +361,7 @@ func (ts *tailscale) counters() (rx, tx, shake int64) {
 	stale := time.Since(ts.readAt) > countersFor
 	ts.mu.Unlock()
 	if stale {
-		ts.read(context.Background())
+		ts.read(ts.ctx)
 	}
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
