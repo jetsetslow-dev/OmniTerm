@@ -2344,6 +2344,11 @@ fun isToolSubScreen(screen: Screen): Boolean {
 @Composable
 fun ServersMainView(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
+    // Back with hosts selected clears the selection (one press); it never reaches the exit prompt.
+    // Composed inside MainAppScreen's handler, so it is asked first.
+    BackHandler(enabled = viewModel.isMultiSelectMode || viewModel.selectedServerIdsForBulk.isNotEmpty()) {
+        viewModel.clearBulkSelect()
+    }
     val srvList by viewModel.servers.collectAsStateWithLifecycle()
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val context = LocalContext.current
