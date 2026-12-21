@@ -1041,6 +1041,12 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
 
         OverflowLazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f),
+            // A refresh re-sorts by use: pulled at the top, the list showed wherever the old top
+            // process had moved to and hid the new busiest ones above it.
+            state = rememberTopAnchoredLazyListState(
+                order = Triple(srv.id, viewModel.shownProcessSort, viewModel.processSortDirection),
+                keys = simProcesses.map { it.pid },
+            ),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             uniqueItems(simProcesses, key = { it.pid }) { proc ->
