@@ -10298,6 +10298,12 @@ class AppViewModel @JvmOverloads constructor(
         val portText: String,
         val notes: String,
         val secureOnPassword: String,
+        /** The saved host this editor was opened for (0 when opened from Tools). Fixed at open. */
+        val hostId: Int = 0,
+        /** Every MAC a host lookup found, when there was more than one to pick from. */
+        val macCandidates: List<String> = emptyList(),
+        /** What the MAC lookup has to say (nothing found, a tunnel, several to pick from); shown under the field. */
+        val macNote: String = "",
         /** Which target this draft is for: its id, or 'new' + the seeded mac/ip. Fixed at open. */
         val draftKey: String = if (editingId > 0) "wol:$editingId" else "wol:new:$mac:$ipAddress",
         val initial: WolDialogDraft? = null,
@@ -10326,6 +10332,7 @@ class AppViewModel @JvmOverloads constructor(
                     portText = (target?.port ?: 9).toString(),
                     notes = target?.notes ?: "",
                     secureOnPassword = target?.secureOnPassword ?: "",
+                    hostId = prefill?.hostId ?: 0,
                 )
                 return base.copy(initial = base)
             }
@@ -10372,7 +10379,7 @@ class AppViewModel @JvmOverloads constructor(
      * (password included) and [onResult] true; a refusal leaves draft and dialog untouched
      * with [wolDialogSaveError] on screen, so typed edits are never lost to a failed save.
      */
-    fun saveWolDialogDraft(onResult: (Boolean) -> Unit) {
+    fun saveWolDialogDraft(onNewTarget: (WolTargetEntity) -> Unit = {}, onResult: (Boolean) -> Unit) {
         val draft = wolDialogDraft
         if (draft == null) {
             onResult(false)
@@ -10385,6 +10392,7 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         safeScope.launch {
+            var newTarget: WolTargetEntity? = null
             val error = if (draft.editingId > 0) {
                 // The row is re-read, not taken from the flow snapshot (which can lag a
                 // just-saved target): the edit lands on the row as it stands, preserving
@@ -10400,14 +10408,26 @@ class AppViewModel @JvmOverloads constructor(
                     port, draft.notes, draft.secureOnPassword,
                 )
             } else {
-                addWolTarget(
-                    draft.name, draft.mac, draft.broadcastIp, draft.ipAddress,
-                    port, draft.notes, draft.secureOnPassword,
+                val validation = wolTargetError(
+                    draft.name, draft.mac, draft.broadcastIp, port, draft.secureOnPassword,
                 )
+                if (validation != null) {
+                    validation
+                } else {
+                    // Inserted here, not through addWolTarget's own launch: the caller offering
+                    // an immediate wake needs the saved row and its id before the draft clears.
+                    val target = wolTargetRow(
+                        draft.name, draft.mac, draft.broadcastIp, draft.ipAddress,
+                        port, draft.notes, draft.secureOnPassword,
+                    )
+                    newTarget = target.copy(id = repository.insertWolTarget(target).toInt())
+                    null
+                }
             }
             if (error == null) {
                 wolDialogDraft = null
                 wolDialogSaveError = null
+                newTarget?.let(onNewTarget)
                 onResult(true)
             } else {
                 wolDialogSaveError = error
@@ -10426,18 +10446,24 @@ class AppViewModel @JvmOverloads constructor(
         secureOnPassword: String = "",
     ): String? {
         wolTargetError(name, mac, broadcast, port, secureOnPassword)?.let { return it }
-        val tar = WolTargetEntity(
-            name = name.trim(),
-            macAddress = mac.trim(),
-            broadcastIp = broadcast.trim(),
-            ipAddress = ip.trim(),
-            port = port,
-            notes = notes,
-            secureOnPassword = WakeOnLan.normalizeSecureOn(secureOnPassword),
-        )
+        val tar = wolTargetRow(name, mac, broadcast, ip, port, notes, secureOnPassword)
         safeScope.launch { repository.insertWolTarget(tar) }
         return null
     }
+
+    /** The target row an editor's fields describe, trimmed and with its SecureOn password normalised. */
+    private fun wolTargetRow(
+        name: String, mac: String, broadcast: String, ip: String, port: Int, notes: String,
+        secureOnPassword: String,
+    ): WolTargetEntity = WolTargetEntity(
+        name = name.trim(),
+        macAddress = mac.trim(),
+        broadcastIp = broadcast.trim(),
+        ipAddress = ip.trim(),
+        port = port,
+        notes = notes,
+        secureOnPassword = WakeOnLan.normalizeSecureOn(secureOnPassword),
+    )
 
     /** Edits [target] in place (same id, same last-woken time), or returns why it cannot. */
     fun updateWolTarget(
@@ -10738,6 +10764,7 @@ class AppViewModel @JvmOverloads constructor(
     data class ScannedWolDevice(
         val name: String, val mac: String, val ip: String, val isOnline: Boolean,
         val broadcastIp: String = "",
+        val hostId: Int = 0,
     )
 
     /**
@@ -10893,6 +10920,125 @@ class AppViewModel @JvmOverloads constructor(
         } else {
             srv.host
         }
+
+    /**
+     * Opens the WoL editor for [srv] at once, with its name and address. For an online host that
+     * is not behind a tunnel the MAC is read over SSH in the background, and the editor says so
+     * until it answers; the answer only fills the field if the user has not typed in it, and
+     * never saves anything.
+     */
+    fun beginWolSetupForHost(srv: ServerEntity) {
+        val lookup = srv.tunnelId == null && isPickableHost(srv)
+        val note = when {
+            srv.tunnelId != null -> R.string.wol_host_mac_tunnel
+            lookup -> R.string.wol_host_mac_reading
+            else -> null
+        }
+        if (!openWolSetupForHost(srv, note) || !lookup) return
+        safeScope.launch {
+            val macs = lookupHostMac(srv)
+            val draft = wolDialogDraft
+            if (draft == null || draft.hostId != srv.id) return@launch
+            if (draft.mac.isNotBlank()) {
+                wolDialogDraft = draft.copy(macNote = "")
+                return@launch
+            }
+            val app = getApplication<Application>()
+            wolDialogDraft = when {
+                // Exactly one adapter carries the address: filled in, still for the user to confirm.
+                macs.size == 1 -> draft.copy(mac = macs[0], macNote = "")
+                // Several: never pick one silently. The field stays empty until the user chooses.
+                macs.size > 1 -> draft.copy(macCandidates = macs, macNote = app.getString(R.string.wol_host_mac_several))
+                else -> draft.copy(macNote = app.getString(R.string.wol_host_mac_not_found))
+            }
+        }
+    }
+
+    /** Opens the WoL editor for [srv] with an optional [note] under the MAC field; false when another editor is open. */
+    private fun openWolSetupForHost(srv: ServerEntity, note: Int?): Boolean {
+        val opened = beginWolDialog(
+            target = null,
+            prefill = ScannedWolDevice(
+                name = srv.name,
+                mac = "",
+                ip = srv.host.trim(),
+                isOnline = srv.status == "online",
+                broadcastIp = wolBroadcastFor(srv.host),
+                hostId = srv.id,
+            ),
+        )
+        openNetworkTab(NetworkTab.WAKE_ON_LAN)
+        if (opened && note != null) {
+            wolDialogDraft = wolDialogDraft?.copy(macNote = getApplication<Application>().getString(note))
+        }
+        return opened
+    }
+
+    /**
+     * The literal IP address [srv]'s SSH connection dials: its host when that is already an IP,
+     * else the name resolved as the socket resolves it (IPv4 preferred). An IPv6 zone is dropped:
+     * the remote interface lists carry none. Null unless the result is a strict IP literal, so
+     * nothing but an address is ever put into a remote command.
+     */
+    private suspend fun hostAddressForLookup(srv: ServerEntity): String? {
+        val target = srv.host.trim().removeSurrounding("[", "]").substringBefore('%')
+        val literal = if (isIpAddress(target)) {
+            target
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val all = java.net.InetAddress.getAllByName(target)
+                    (all.firstOrNull { it is java.net.Inet4Address } ?: all.firstOrNull())?.hostAddress
+                }.getOrNull()
+            }?.substringBefore('%')
+        }
+        return literal?.takeIf { isIpAddress(it) }
+    }
+
+    /**
+     * [srv]'s own link-layer addresses, read over the existing SSH command path: those of the
+     * interfaces carrying the address the app connects to. Read-only (it lists addresses and
+     * links), and empty when the host cannot be asked or nothing matches. Windows PowerShell is
+     * asked first, and `ipconfig /all` only when it names no adapter. The address and every
+     * interface name used in a command are checked first (a strict IP literal, a plain name).
+     */
+    private suspend fun lookupHostMac(srv: ServerEntity): List<String> = try {
+        val address = hostAddressForLookup(srv) ?: return emptyList()
+        when (hostOs(srv)) {
+            "Windows" -> {
+                val fromPowershell = WakeOnLan.powershellMacs(
+                    executeSshCommand(
+                        srv,
+                        RemoteCommands.powershell(
+                            "Get-NetIPAddress -IPAddress '$address' | Get-NetAdapter | Select-Object -ExpandProperty MacAddress",
+                        ),
+                    ),
+                )
+                if (fromPowershell.isEmpty()) {
+                    WakeOnLan.ipconfigMacs(executeSshCommand(srv, "ipconfig /all"), address)
+                } else {
+                    fromPowershell
+                }
+            }
+            "Darwin", "FreeBSD" -> WakeOnLan.ifconfigMacs(executeSshCommand(srv, "ifconfig"), address)
+            else -> {
+                val interfaces = WakeOnLan.linuxInterfaces(executeSshCommand(srv, "ip -o addr show"), address)
+                if (interfaces.isEmpty()) return emptyList()
+                val macs = WakeOnLan.linuxLinkMacs(executeSshCommand(srv, "ip -o link"), interfaces).toMutableList()
+                if (macs.isEmpty()) {
+                    for (interfaceName in interfaces) {
+                        val path = RemoteCommands.shellQuote("/sys/class/net/$interfaceName/address")
+                        WakeOnLan.normaliseMac(executeSshCommand(srv, "cat $path"))?.let { macs += it }
+                    }
+                }
+                macs.distinct()
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
+    }
 
     /** Send a scanned host to the WoL tab's Add dialog. Only meaningful when its MAC is known. */
     fun addWolTargetFromScan(host: ScannedHost) {

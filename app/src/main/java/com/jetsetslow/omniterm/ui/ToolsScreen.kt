@@ -3048,6 +3048,7 @@ private fun WolTab(viewModel: AppViewModel) {
         }
         val discardSubject = stringResource(R.string.discard_subject_wol_target)
         val dirty = draft.isDirty()
+        var macMenuOpen by remember { mutableStateOf(false) }
         fun attemptDismissEditor() {
             if (dirty) {
                 confirm.askDiscardUnsavedEdits(discardSubject) { dismissEditor() }
@@ -3071,7 +3072,33 @@ private fun WolTab(viewModel: AppViewModel) {
                         label = { Text(stringResource(R.string.mac_address_target)) },
                         modifier = Modifier.fillMaxWidth(),
                         isError = mac.isNotEmpty() && macError != null,
-                        supportingText = macError?.takeIf { mac.isNotEmpty() }?.let { { Text(it) } },
+                        supportingText = (macError?.takeIf { mac.isNotEmpty() } ?: draft.macNote.takeIf { it.isNotEmpty() })
+                            ?.let { { Text(it) } },
+                        trailingIcon = if (draft.macCandidates.size > 1) {
+                            {
+                                Box {
+                                    IconButton(onClick = { macMenuOpen = true }) {
+                                        Icon(
+                                            Icons.Filled.ArrowDropDown,
+                                            contentDescription = stringResource(R.string.wol_host_mac_candidates),
+                                        )
+                                    }
+                                    OverflowDropdownMenu(expanded = macMenuOpen, onDismissRequest = { macMenuOpen = false }) {
+                                        draft.macCandidates.forEach { candidate ->
+                                            DropdownMenuItem(
+                                                text = { Text(candidate) },
+                                                onClick = {
+                                                    viewModel.updateWolDialogDraft(draft.copy(mac = candidate, macNote = ""))
+                                                    macMenuOpen = false
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            null
+                        },
                     )
                     OutlinedTextField(
                         value = broadcastIp,
@@ -3118,8 +3145,14 @@ private fun WolTab(viewModel: AppViewModel) {
                     onClick = {
                         // Only a save the view model accepted dismisses (it clears the draft,
                         // password included): a refusal stays open on the reason instead of
-                        // pretending the target saved.
-                        viewModel.saveWolDialogDraft { }
+                        // pretending the target saved. A target set up from a saved host is
+                        // offered a wake straight away, through the one wake flow.
+                        val fromHost = !editing && draft.hostId > 0
+                        viewModel.saveWolDialogDraft(
+                            onNewTarget = { target ->
+                                if (fromHost) confirmAndWake(confirm, viewModel, target, context)
+                            },
+                        ) { }
                     },
                     enabled = name.isNotBlank() && broadcastIp.isNotBlank() &&
                         macError == null && broadcastError == null && wolPortError == null && secureOnFieldError == null,

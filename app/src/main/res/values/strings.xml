@@ -1824,6 +1824,13 @@
     <string name="check_skipped_auto_refresh_off">"skipped: auto refresh off"</string>
     <string name="connection_lost_auto_refresh_off">"Connection lost. Auto refresh is off for this host, so it does not reconnect by itself: tap Reconnect."</string>
     <string name="wake_2">"WAKE"</string>
+    <string name="wake_wake_on_lan">"Wake (Wake-on-LAN)"</string>
+    <string name="set_up_wake_on_lan">"Set up Wake-on-LAN…"</string>
+    <string name="wol_host_mac_reading">"Reading this host's MAC address…"</string>
+    <string name="wol_host_mac_not_found">"Could not read this host's MAC address. Type it in."</string>
+    <string name="wol_host_mac_tunnel">"This host is behind a tunnel, so its MAC address was not looked up. Type it in."</string>
+    <string name="wol_host_mac_several">"Several MAC addresses were found. Pick the right one or type it."</string>
+    <string name="wol_host_mac_candidates">"Found MAC addresses"</string>
     <string name="magic_packet_sent_to">"Magic packet sent to %1$s"</string>
     <string name="failed_to_send_magic_packet_to">"Failed to send magic packet to %1$s"</string>
     <string name="wol_already_sending_to">"Already sending a wake packet to %1$s. Wait for it to finish."</string>

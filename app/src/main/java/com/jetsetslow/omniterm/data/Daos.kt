@@ -450,7 +450,7 @@ interface WolTargetDao {
     suspend fun getAllWolTargets(): List<WolTargetEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertWolTarget(target: WolTargetEntity)
+    suspend fun insertWolTarget(target: WolTargetEntity): Long
 
     @Query("UPDATE wol_targets SET lastWokenTime = :time WHERE id = :id")
     suspend fun updateLastWoken(id: Int, time: Long)
