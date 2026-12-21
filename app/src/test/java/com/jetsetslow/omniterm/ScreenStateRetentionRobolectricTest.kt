@@ -11,7 +11,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.junit4.createComposeRule
 import com.jetsetslow.omniterm.ui.ScreenSwipeHost
 import com.jetsetslow.omniterm.ui.ScrollToTopOnChange
 import com.jetsetslow.omniterm.ui.rememberSwipeMotion
