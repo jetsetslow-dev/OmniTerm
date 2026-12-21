@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.WolTargetEntity
 
