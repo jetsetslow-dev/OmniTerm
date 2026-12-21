@@ -5164,7 +5164,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                                 Text(stringResource(R.string.background_checks_run_while_closed))
                                 Text(
                                     stringResource(R.string.background_checks_summary),
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
