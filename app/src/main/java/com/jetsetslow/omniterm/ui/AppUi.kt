@@ -1584,7 +1584,8 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                         Screen.Network -> NetworkToolView(viewModel)
                         Screen.AuthKeys -> AuthKeysToolView(viewModel)
                         Screen.Backup -> BackupToolView(viewModel)
-                        Screen.HealthScoring -> HealthScoringToolView(viewModel)
+                        // Health scoring is a tab of Alerts & rules now; its old route redirects there.
+                        Screen.HealthScoring -> AlertsToolView(viewModel)
                         Screen.Settings -> SettingsToolView(viewModel)
                         Screen.About -> AboutToolView(viewModel)
                         Screen.Automation -> AutomationToolView(viewModel)
