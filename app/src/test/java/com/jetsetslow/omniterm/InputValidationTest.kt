@@ -1,7 +1,11 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.EndpointChecks
+import com.jetsetslow.omniterm.data.HealthScoringConfig
+import com.jetsetslow.omniterm.data.MetricTiers
+import com.jetsetslow.omniterm.ui.AlertHealthTiers
 import com.jetsetslow.omniterm.ui.MeasurementSystem
+import com.jetsetslow.omniterm.ui.alertHealthTiers
 import com.jetsetslow.omniterm.ui.alertPingCountError
 import com.jetsetslow.omniterm.ui.alertTargetError
 import com.jetsetslow.omniterm.ui.alertThresholdError
@@ -201,5 +205,34 @@ class InputValidationTest {
     fun `temperature error messages do not leak the wrong unit`() {
         // Imperial 80F is ~26.7C: valid, so no message at all.
         assertEquals(null, alertThresholdError("80", "Temperature", MeasurementSystem.Imperial))
+    }
+
+    @Test
+    fun `health tiers beside an alert threshold come from the edited health config`() {
+        // The built-in CPU tiers: amber at the high tier, red at the critical one.
+        assertEquals(
+            AlertHealthTiers("75%", "90%"),
+            alertHealthTiers("CPU Usage", HealthScoringConfig.DEFAULT, MeasurementSystem.Metric),
+        )
+
+        val edited = HealthScoringConfig(
+            cpu = MetricTiers(55f, 70f, 85f, 5, 15, 30),
+            mem = MetricTiers(60.5f, 71f, 82f, 5, 12, 25),
+            disk = MetricTiers(65f, 76f, 87f, 10, 25, 30),
+            latency = MetricTiers(40f, 90f, 180f, 3, 7, 15),
+        )
+        val cases = listOf(
+            Triple("CPU Usage", "70%", "85%"),
+            Triple("Memory Usage", "71%", "82%"),
+            Triple("Disk Usage", "76%", "87%"),
+            Triple("Latency", "90ms", "180ms"),
+        )
+        for ((metric, amber, red) in cases) {
+            assertEquals(metric, AlertHealthTiers(amber, red), alertHealthTiers(metric, edited, MeasurementSystem.Metric))
+        }
+        // Temperature, the endpoint checks and the host checks are not part of the health score.
+        for (metric in listOf("Temperature", "Ping", "URL Check", "Host Offline")) {
+            assertNull(metric, alertHealthTiers(metric, edited, MeasurementSystem.Metric))
+        }
     }
 }

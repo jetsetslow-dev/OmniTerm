@@ -81,6 +81,29 @@ private fun alertMetricUnit(metricName: String, system: MeasurementSystem): Stri
     else -> "%"
 }
 
+/** Health-scoring tiers shown beside an alert threshold, in the metric's own unit. */
+internal data class AlertHealthTiers(val amberAt: String, val redAt: String)
+
+/**
+ * The health-scoring thresholds a host card's colour follows for [metricName], or null when the
+ * metric is not part of the health score: amber at the high tier, red at the critical one.
+ */
+internal fun alertHealthTiers(
+    metricName: String,
+    config: HealthScoringConfig,
+    system: MeasurementSystem,
+): AlertHealthTiers? {
+    val tiers = when (metricName) {
+        "CPU Usage" -> config.cpu
+        "Memory Usage" -> config.mem
+        "Disk Usage" -> config.disk
+        "Latency" -> config.latency
+        else -> return null
+    }
+    val unit = alertMetricUnit(metricName, system)
+    return AlertHealthTiers("${tiers.highAt.fmtTier()}$unit", "${tiers.criticalAt.fmtTier()}$unit")
+}
+
 /**
  * Validates a typed alert threshold, in the unit currently shown to the user.
  *
@@ -1403,6 +1426,13 @@ fun AlertsToolView(viewModel: AppViewModel) {
                             isError = thresholdError != null,
                             supportingText = thresholdError?.let { { Text(it) } },
                         )
+                        alertHealthTiers(metricSelect, viewModel.healthConfig, measurementSystem)?.let { tiers ->
+                            Text(
+                                stringResource(R.string.alert_health_tiers, tiers.amberAt, tiers.redAt),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     // Facts that hold until fixed (an old scrub, a pending reboot) alert at once.
                     if (metricSelect != EndpointChecks.TLS_EXPIRY && !(HostChecks.isHostCheck(metricSelect) && HostChecks.defaultWindow(metricSelect) == "0m") &&
