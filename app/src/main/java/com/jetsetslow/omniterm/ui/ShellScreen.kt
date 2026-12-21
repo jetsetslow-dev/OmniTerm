@@ -796,7 +796,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     text = { Text(stringResource(R.string.alerts)) },
                                     onClick = {
                                         dismiss()
-                                        viewModel.openAlertsPopup()
+                                        viewModel.openAlertsPopup(actionSession?.serverId)
                                     },
                                     modifier = Modifier.semantics {
                                         contentDescription = if (visibleAlertCount > 0) "Open alerts popup, $visibleAlertCount active" else "Open alerts popup"

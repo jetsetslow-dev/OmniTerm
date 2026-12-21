@@ -413,12 +413,14 @@
     <string name="no_active_alert_incidents">"No active alert incidents."</string>
     <string name="rules_and_incident_history_are_available">"Rules and incident history are available in Tools → Alerts &amp; rules."</string>
     <string name="active_alerts">"Active alerts"</string>
+    <string name="incidents">"Incidents"</string>
     <string name="acknowledge_all">"ACKNOWLEDGE ALL"</string>
     <string name="muted_incidents">"Muted incidents"</string>
     <string name="refresh">"REFRESH"</string>
     <string name="acknowledge">"ACKNOWLEDGE"</string>
     <string name="in_app_monitoring">"In-app monitoring"</string>
     <string name="rules">"Rules"</string>
+    <string name="add_rule">"Add rule"</string>
     <string name="history">"History"</string>
     <string name="ack_all">"Ack All"</string>
     <string name="mute_1h">"MUTE 1H"</string>
@@ -434,6 +436,7 @@
     <string name="no_alert_history_yet">"No alert history yet."</string>
     <string name="no_wol_targets">"No Wake-on-LAN targets yet. Add a target above to wake it later."</string>
     <string name="no_alert_rules">"No alert rules yet. Add one to be told when a host crosses a threshold."</string>
+    <string name="no_alert_rules_for_host">"No alert rules for this host yet."</string>
     <string name="no_credential_profiles">"No credential profiles yet."</string>
     <string name="no_ssh_keys_stored">"No SSH keys stored yet."</string>
     <string name="no_services_returned">"The host returned no services."</string>
@@ -1206,6 +1209,7 @@
     <string name="servers_home">"Servers home"</string>
     <string name="awake">"Awake"</string>
     <string name="alerts">"Alerts"</string>
+    <string name="alerts_for_this_host">"Alerts for this host"</string>
     <string name="term_menu_leave_resumable">"Leave resumable"</string>
     <string name="term_menu_send_background">"Send to background"</string>
     <string name="term_menu_stack_panes">"Stack panes"</string>
