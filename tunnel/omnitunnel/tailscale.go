@@ -140,10 +140,6 @@ func StartTailscale(conf string, dir string, store StateStore, waitMs int) (*Tun
 	if control == "" {
 		control = "Tailscale"
 	}
-	// The library asks where to keep logs even though this build keeps none (ts_omit_logtail), and
-	// on Android, which offers it no home, cache or temporary directory, that question panics. The
-	// tunnel's own folder answers it; nothing is written there.
-	os.Setenv("TS_LOGS_DIR", dir)
 	state := newAppStore(store)
 	srv := &tsnet.Server{
 		Dir:        dir,

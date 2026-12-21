@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 
 	"tailscale.com/net/netmon"
 )
@@ -18,10 +19,15 @@ type Network interface {
 	Interfaces() string
 }
 
-// SetNetwork makes every Tailscale tunnel ask network for the interfaces.
+var networkOnce sync.Once
+
+// SetNetwork makes every Tailscale tunnel ask the first network it is given for the interfaces;
+// later calls do nothing.
 func SetNetwork(network Network) {
-	netmon.RegisterInterfaceGetter(func() ([]netmon.Interface, error) {
-		return parseInterfaces(network.Interfaces()), nil
+	networkOnce.Do(func() {
+		netmon.RegisterInterfaceGetter(func() ([]netmon.Interface, error) {
+			return parseInterfaces(network.Interfaces()), nil
+		})
 	})
 }
 
