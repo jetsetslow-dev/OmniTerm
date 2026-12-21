@@ -38,10 +38,30 @@ internal class RunNotifications(
     }
 
     companion object {
-        private const val ID_BASE = 7_300
+        private const val ID_BASE = 1_000_000
+        private const val ID_END = 2_000_000
+        private val idsByRun = mutableMapOf<String, Int>()
+        private val releasedIds = mutableListOf<Int>()
+        private var nextId = ID_BASE
 
         /** One notification per run: its progress, then its result, under the same id. */
-        fun idFor(runKey: String): Int = ID_BASE + Math.floorMod(runKey.hashCode(), 1_000)
+        fun idFor(runKey: String): Int = synchronized(idsByRun) {
+            idsByRun[runKey]?.let { return@synchronized it }
+            val id = if (releasedIds.isEmpty()) {
+                check(nextId < ID_END) { "Run notification ids exhausted" }
+                nextId++
+            } else {
+                releasedIds.removeAt(releasedIds.lastIndex)
+            }
+            idsByRun[runKey] = id
+            id
+        }
+
+        private fun release(runKey: String) {
+            synchronized(idsByRun) {
+                idsByRun.remove(runKey)?.let(releasedIds::add)
+            }
+        }
     }
 
     private val context = context.applicationContext
@@ -66,6 +86,7 @@ internal class RunNotifications(
         val nothingWrong = result.succeeded || result.allSkipped
         if (!RunNotify.keepsResult(policy, nothingWrong)) {
             runCatching { manager?.cancel(id) }
+            release(runKey)
             return
         }
         val text = when {
@@ -85,6 +106,7 @@ internal class RunNotifications(
                 // A failure is worth a sound; a success the user asked to see is not.
                 .setSilent(nothingWrong),
         )
+        release(runKey)
     }
 
     private fun builder(title: String): NotificationCompat.Builder {
