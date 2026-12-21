@@ -59,17 +59,30 @@ class SettingsPersistenceRobolectricTest {
             val id = repo.insertServer(
                 ServerEntity(name = "Settings fixture", host = "settings-fixture.invalid", username = "fixture"),
             ).toInt()
+            // A pre-existing interval row, so a stale emission has an old value to revert to.
+            repo.insertSetting("telemetry_interval", "30")
             val model = withContext(main) { AppViewModel(application, QuietHosts()) }
             store.put("test", model)
             waitWhileOnMain(main, 10_000) { !model.securitySettingsLoaded }
 
+            // Hold the interval insert at the persist gate, then let a neighbouring write
+            // make the collector apply a list that still holds the old interval row.
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val gateUsed = AtomicBoolean(false)
+            model.settingPersistGate = { key ->
+                if (key == "telemetry_interval" && gateUsed.compareAndSet(false, true)) {
+                    entered.complete(Unit)
+                    release.await()
+                }
+            }
             withContext(main) { model.saveTelemetryInterval(17) }
             assertEquals("applied at once, not after the insert", 17_000L, model.telemetryIntervalMs)
-            // A neighbouring write makes the collector re-read settings: a list read before the
-            // interval write landed must not revert it.
+            withTimeout(10_000) { entered.await() }
             repo.insertSetting("metrics_retention", "9")
-            delay(300)
+            waitWhileOnMain(main, 10_000) { model.metricsRetentionDays != 9 }
             assertEquals(17_000L, withContext(main) { model.telemetryIntervalMs })
+            release.complete(Unit)
             withTimeout(5_000) { while (repo.getSetting("telemetry_interval") != "17") delay(20) }
 
             withContext(main) { model.saveRetentionSetting(3) }
