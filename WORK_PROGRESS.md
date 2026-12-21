@@ -31,13 +31,37 @@ the k3s config copy fixes, and the NetBird assessment marked dropped.
 
 ## Validation
 
-- Failing first, on main with the branch's test classes copied in (tests that need new API removed
-  or minimally adapted): RESULTS_PENDING
+- Failing first, on main `2bb394e2` with the branch's test classes copied in (tests that need new
+  API removed or minimally adapted): 19 run, 13 failed, each for the expected reason. U2-1: the
+  escaping entry was copied (`expected:<1> but was:<2>`, `<4>` for encoded dot names; no failure
+  reported). U2-2: the save renamed over the link instead of its target (SFTP and sudo). U3-1: a
+  restore replaced the local PIN without App Lock. U3-3: a widened host scope was stored before
+  re-authentication (`<6>` vs `<6,7>`). U4-2: host delete still removed Terraform state, and a run
+  swept other configs' state with `find ... ! -name config-1`. U1-4: a control byte paste was sent
+  without asking (`SEND`), and embedded bracketed-paste markers stayed in the body. The U2-2 mode and
+  owner test and the U3-1 tests that use new strings need new API, so on main they only fail to
+  compile.
 - Branch unit suites: `./gradlew testOpenSourceDebugUnitTest testPlayStoreDebugUnitTest
-  :shared:testAndroidHostTest`: RESULTS_PENDING
-- Gate: `./scripts/local-pr-check.sh`: RESULTS_PENDING
-- Device: sweep of the suites `scripts/device-suites.toml` maps to the changed paths, crash smoke
-  last; touched screens opened on an API 35 emulator: RESULTS_PENDING
+  :shared:testAndroidHostTest -Dorg.gradle.jvmargs=-Xmx4g -Proborazzi.test.verify=true`: 2476
+  tests per flavour, 0 failed, 10 skipped; `:shared:testAndroidHostTest` passed. The first run
+  failed 6 tests per flavour that main had changed underneath the branch (quoted tmux session
+  name, Main-thread polling rule, Terraform state now kept on host delete); fixed in the test
+  commits, then rerun green.
+- Gate: `./scripts/local-pr-check.sh`: total passed. Device step: API 35 emulator, 169 tests, 53
+  passed, 116 skipped (E2e suites without their opt-in), 0 failed. Suites: 73 mapped suites all
+  passed (the gate reran the 11 that failed or could not run the first time, plus the changed
+  Compose deploy suite). Crash smoke last: no FATAL exception or ANR.
+- First sweep failures and causes: `E2eDirectSshFailureFeedbackTest` raced the background poller
+  (it also failed 2 of 3 runs on a main build), and `E2eComposeDeployStressTest` left its Podman
+  host saved, which made `E2eImageUpdatesTest` refuse its own; both fixed in the tests. The k3s
+  lab VM, gesture navigation with predictive back, and the Nebula, SNMP, Proxmox and Access
+  fixtures were not up the first time; they were started and the suites passed.
+- Device: touched screens opened by hand on the API 35 emulator with the disposable lab host:
+  Files SFTP browser and text editor, Tools App backup (export sections and passphrase, restore
+  picker), AI assistants host picker (asks to authenticate before widening; Cancel keeps "None"),
+  Infra Terraform new config and delete dialog ("Destroy first" / "Keep state on host"),
+  Kubernetes, Containers builder, Fleet, Monitor, terminal connect and disconnect, Alerts Center
+  and Alert forwarding setup. No crash or ANR.
 
 ## Pending
 
