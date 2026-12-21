@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -35,6 +36,32 @@ class LatestRunTest {
             val again = CompletableDeferred<Unit>()
             runner.request { again.complete(Unit) }
             withTimeout(5_000) { again.await() }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    /** The stopped telemetry loop waits on [LatestRun.busy] to read the due times a round sets when it ends. */
+    @Test
+    fun busyLastsThroughTheRunAndTheOneQueuedBehindIt() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, _ -> })
+        try {
+            val runner = LatestRun(scope)
+            assertEquals("idle before any request", false, runner.busy.value)
+            val started = CompletableDeferred<Unit>()
+            val finish = CompletableDeferred<Unit>()
+            val queuedRan = CompletableDeferred<Unit>()
+            runner.request { started.complete(Unit); finish.await() }
+            started.await()
+            runner.request { delay(100); queuedRan.complete(Unit) }
+            assertEquals(true, runner.busy.value)
+            finish.complete(Unit)
+            withTimeout(5_000) { runner.busy.first { !it } }
+            assertEquals("not idle before the queued request ran", true, queuedRan.isCompleted)
+
+            runner.request { error("the check crashed") }
+            withTimeout(5_000) { runner.busy.first { !it } }
+            Unit
         } finally {
             scope.cancel()
         }

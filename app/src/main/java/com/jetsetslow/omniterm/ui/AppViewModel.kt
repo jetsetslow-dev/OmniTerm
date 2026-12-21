@@ -5749,6 +5749,13 @@ class AppViewModel @JvmOverloads constructor(
                 if (telemetryProbingStopped.value) {
                     startEndpointChecks()
                     startDeviceChecks()
+                    // The rounds just offered set their due times when they end: read those, not
+                    // the times before them (a check never run yet has none, and one in flight
+                    // is still past due), unless the app comes back first.
+                    combine(telemetryProbingStopped, endpointCheckRounds.busy, deviceCheckRounds.busy) { stopped, endpoints, devices ->
+                        !stopped || (!endpoints && !devices)
+                    }.first { it }
+                    if (!telemetryProbingStopped.value) continue
                     // Sleep until the next due phone-side check; with none scheduled, wait for
                     // the app to come back instead of waking up every interval for nothing.
                     val next = nextStoppedSleep()
