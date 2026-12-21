@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Pins scripts/generate-release-sboms.sh: both release graphs are built, and every Gradle
+# invocation carries Gradle's own HTTP retry settings with room for a Maven Central 429.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+fail() { echo "test-generate-release-sboms: $*" >&2; exit 1; }
+
+# The script resolves its checkout from its own path, so run a copy in a throwaway tree with the
+# real helper scripts and version catalog, and a stub gradlew that records its arguments.
+repo="$WORK/repo"
+mkdir -p "$repo/scripts" "$repo/gradle"
+cp "$ROOT/scripts/generate-release-sboms.sh" "$ROOT/scripts/gradle-with-offline-fallback.sh" \
+  "$ROOT/scripts/verify-native-sbom-baselines.py" "$repo/scripts/"
+cp "$ROOT/gradle/libs.versions.toml" "$repo/gradle/"
+
+cat >"$repo/gradlew" <<'EOF'
+#!/usr/bin/env bash
+{ echo '<invocation>'; echo "config=$SBOM_CONFIGURATION"; printf '%s\n' "$@"; echo '</invocation>'; } >>"$STUB_CALLS"
+mkdir -p build/reports/cyclonedx
+bcprov="$(sed -n 's/^bcprov = "\(.*\)"/\1/p' gradle/libs.versions.toml)"
+printf '{"components":[{"group":"org.bouncycastle","name":"bcprov-jdk18on","version":"%s"}]}\n' "$bcprov" \
+  >build/reports/cyclonedx/bom.json
+EOF
+chmod +x "$repo/gradlew"
+export OMNITERM_GRADLEW="$repo/gradlew" STUB_CALLS="$WORK/calls"
+
+"$repo/scripts/generate-release-sboms.sh" >"$WORK/out" 2>&1 || fail "the script failed: $(cat "$WORK/out")"
+
+[[ "$(grep -c '^<invocation>$' "$STUB_CALLS")" -eq 2 ]] ||
+  fail "expected 2 Gradle invocations, got $(grep -c '^<invocation>$' "$STUB_CALLS")"
+for config in playStoreReleaseRuntimeClasspath openSourceReleaseRuntimeClasspath; do
+  grep -Fqx "config=$config" "$STUB_CALLS" || fail "no Gradle invocation for $config"
+  [[ -s "$repo/build/reports/cyclonedx/$config.bom.json" ]] || fail "no SBOM kept for $config"
+done
+for arg in \
+  -Dorg.gradle.internal.repository.max.tentatives=8 \
+  -Dorg.gradle.internal.repository.initial.backoff=2000; do
+  [[ "$(grep -cFx -- "$arg" "$STUB_CALLS")" -eq 2 ]] || fail "'$arg' is not on both Gradle invocations"
+done
+
+echo "test-generate-release-sboms: retry settings and both release graphs checked"
