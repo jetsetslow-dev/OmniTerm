@@ -3043,6 +3043,7 @@ private fun WolTab(viewModel: AppViewModel) {
         }
         val discardSubject = stringResource(R.string.discard_subject_wol_target)
         val dirty = draft.isDirty()
+        var macMenuOpen by remember { mutableStateOf(false) }
         fun attemptDismissEditor() {
             if (dirty) {
                 confirm.askDiscardUnsavedEdits(discardSubject) { dismissEditor() }
@@ -3066,7 +3067,33 @@ private fun WolTab(viewModel: AppViewModel) {
                         label = { Text(stringResource(R.string.mac_address_target)) },
                         modifier = Modifier.fillMaxWidth(),
                         isError = mac.isNotEmpty() && macError != null,
-                        supportingText = macError?.takeIf { mac.isNotEmpty() }?.let { { Text(it) } },
+                        supportingText = (macError?.takeIf { mac.isNotEmpty() } ?: draft.macNote.takeIf { it.isNotEmpty() })
+                            ?.let { { Text(it) } },
+                        trailingIcon = if (draft.macCandidates.size > 1) {
+                            {
+                                Box {
+                                    IconButton(onClick = { macMenuOpen = true }) {
+                                        Icon(
+                                            Icons.Filled.ArrowDropDown,
+                                            contentDescription = stringResource(R.string.wol_host_mac_candidates),
+                                        )
+                                    }
+                                    OverflowDropdownMenu(expanded = macMenuOpen, onDismissRequest = { macMenuOpen = false }) {
+                                        draft.macCandidates.forEach { candidate ->
+                                            DropdownMenuItem(
+                                                text = { Text(candidate) },
+                                                onClick = {
+                                                    viewModel.updateWolDialogDraft(draft.copy(mac = candidate, macNote = ""))
+                                                    macMenuOpen = false
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            null
+                        },
                     )
                     OutlinedTextField(
                         value = broadcastIp,

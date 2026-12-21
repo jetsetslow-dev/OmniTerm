@@ -10159,6 +10159,10 @@ class AppViewModel @JvmOverloads constructor(
         val secureOnPassword: String,
         /** The saved host this editor was opened for (0 when opened from Tools). Fixed at open. */
         val hostId: Int = 0,
+        /** Every MAC a host lookup found, when there was more than one to pick from. */
+        val macCandidates: List<String> = emptyList(),
+        /** What the MAC lookup has to say (nothing found, a tunnel, several to pick from); shown under the field. */
+        val macNote: String = "",
         /** Which target this draft is for: its id, or 'new' + the seeded mac/ip. Fixed at open. */
         val draftKey: String = if (editingId > 0) "wol:$editingId" else "wol:new:$mac:$ipAddress",
         val initial: WolDialogDraft? = null,
@@ -10777,11 +10781,30 @@ class AppViewModel @JvmOverloads constructor(
         }
 
     fun beginWolSetupForHost(srv: ServerEntity) {
-        beginWolDialog(
+        if (srv.tunnelId != null) {
+            openWolSetupForHost(srv, macs = emptyList(), note = R.string.wol_host_mac_tunnel)
+            return
+        }
+        if (!isPickableHost(srv)) {
+            openWolSetupForHost(srv, macs = emptyList())
+            return
+        }
+        safeScope.launch {
+            val macs = lookupHostMac(srv)
+            openWolSetupForHost(srv, macs, note = if (macs.isEmpty()) R.string.wol_host_mac_not_found else null)
+        }
+    }
+
+    /**
+     * Opens the WoL editor for [srv]: its name and address, the first of [macs], and why (a
+     * [note], or several addresses to pick from) when the MAC needs the user's attention.
+     */
+    private fun openWolSetupForHost(srv: ServerEntity, macs: List<String>, note: Int? = null) {
+        val opened = beginWolDialog(
             target = null,
             prefill = ScannedWolDevice(
                 name = srv.name,
-                mac = "",
+                mac = macs.firstOrNull().orEmpty(),
                 ip = srv.host.trim(),
                 isOnline = srv.status == "online",
                 broadcastIp = wolBroadcastFor(srv.host),
@@ -10789,6 +10812,80 @@ class AppViewModel @JvmOverloads constructor(
             ),
         )
         openNetworkTab(NetworkTab.WAKE_ON_LAN)
+        if (!opened) return
+        val several = macs.size > 1
+        val noteText = when {
+            several -> getApplication<Application>().getString(R.string.wol_host_mac_several)
+            note != null -> getApplication<Application>().getString(note)
+            else -> ""
+        }
+        if (several || noteText.isNotEmpty()) {
+            wolDialogDraft = wolDialogDraft?.copy(
+                macCandidates = if (several) macs else emptyList(),
+                macNote = noteText,
+            )
+        }
+    }
+
+    /**
+     * The literal address [srv]'s SSH connection dials: its host when that is already an IP,
+     * else the name resolved as the socket resolves it. An IPv6 zone is dropped: the remote
+     * interface lists carry none.
+     */
+    private suspend fun hostAddressForLookup(srv: ServerEntity): String {
+        val target = srv.host.trim().removeSurrounding("[", "]")
+        val literal = if (isIpAddress(target)) {
+            target
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching { java.net.InetAddress.getByName(target).hostAddress }.getOrNull()
+            } ?: target
+        }
+        return literal.substringBefore('%')
+    }
+
+    /**
+     * [srv]'s own link-layer address, read over the existing SSH command path: the interface
+     * carrying the address the app connects to. Read-only (it lists addresses and links), and
+     * empty when the host cannot be asked or nothing matches. Windows PowerShell is asked
+     * first, and `ipconfig /all` only when it names no adapter.
+     */
+    private suspend fun lookupHostMac(srv: ServerEntity): List<String> = try {
+        val address = hostAddressForLookup(srv)
+        when (hostOs(srv)) {
+            "Windows" -> {
+                val fromPowershell = WakeOnLan.powershellMacs(
+                    executeSshCommand(
+                        srv,
+                        RemoteCommands.powershell(
+                            "Get-NetIPAddress -IPAddress '${address.replace("'", "''")}' | Get-NetAdapter | Select-Object -ExpandProperty MacAddress",
+                        ),
+                    ),
+                )
+                if (fromPowershell.isEmpty()) {
+                    WakeOnLan.ipconfigMacs(executeSshCommand(srv, "ipconfig /all"), address)
+                } else {
+                    fromPowershell
+                }
+            }
+            "Darwin", "FreeBSD" -> WakeOnLan.ifconfigMacs(executeSshCommand(srv, "ifconfig"), address)
+            else -> {
+                val interfaces = WakeOnLan.linuxInterfaces(executeSshCommand(srv, "ip -o -4 addr show"), address)
+                if (interfaces.isEmpty()) return emptyList()
+                val macs = WakeOnLan.linuxLinkMacs(executeSshCommand(srv, "ip -o link"), interfaces).toMutableList()
+                if (macs.isEmpty()) {
+                    for (interfaceName in interfaces) {
+                        val path = RemoteCommands.shellQuote("/sys/class/net/$interfaceName/address")
+                        WakeOnLan.normaliseMac(executeSshCommand(srv, "cat $path"))?.let { macs += it }
+                    }
+                }
+                macs
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
     }
 
     /** Send a scanned host to the WoL tab's Add dialog. Only meaningful when its MAC is known. */
