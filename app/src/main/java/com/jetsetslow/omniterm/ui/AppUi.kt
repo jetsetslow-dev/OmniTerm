@@ -2641,6 +2641,12 @@ fun ServersMainView(viewModel: AppViewModel) {
                 }
             }
 
+            // Outside the empty-list branch: a filter that shows no hosts for a moment (the Online
+            // chip while the last online host is re-checked) must not throw the position away.
+            val hostListState = rememberTopAnchoredLazyListState(
+                order = Triple(HostOrder(viewModel.hostSort, viewModel.hostSortDirection), viewModel.serverSearchText, viewModel.selectedGroupChips),
+                keys = filteredList.map { it.id },
+            )
             if (filteredList.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -2699,10 +2705,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         .weight(1f)
                         .padding(horizontal = 12.dp)
                         .testTag("hosts.list"),
-                    state = rememberTopAnchoredLazyListState(
-                        order = Triple(HostOrder(viewModel.hostSort, viewModel.hostSortDirection), viewModel.serverSearchText, viewModel.selectedGroupChips),
-                        keys = filteredList.map { it.id },
-                    ),
+                    state = hostListState,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // Stable keys: only the cards whose host actually changed recompose on the
