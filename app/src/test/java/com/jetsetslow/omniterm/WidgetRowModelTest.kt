@@ -3,6 +3,9 @@ package com.jetsetslow.omniterm
 import com.google.common.truth.Truth.assertThat
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.ui.widget.WIDGET_STALE_AFTER_MS
+import com.jetsetslow.omniterm.ui.widget.WidgetRowLook
+import com.jetsetslow.omniterm.ui.widget.widgetRowLook
 import com.jetsetslow.omniterm.ui.widget.widgetRowModel
 import org.junit.Test
 
@@ -53,5 +56,38 @@ class WidgetRowModelTest {
         assertThat(row.healthScore).isEqualTo(93)
         assertThat(row.metric).isEqualTo(sample)
         assertThat(row.masked).isFalse()
+    }
+
+    @Test
+    fun `hide sensitive keeps the sample time so the row can still show its age`() {
+        val row = widgetRowModel(host, sample, hideSensitiveInfo = true)
+
+        assertThat(row.sampledAt).isEqualTo(sample.timestamp)
+    }
+
+    @Test
+    fun `a sample older than the threshold is stale and never online`() {
+        val now = sample.timestamp + WIDGET_STALE_AFTER_MS + 1
+
+        assertThat(widgetRowLook("online", sample.timestamp, now))
+            .isEqualTo(WidgetRowLook.STALE)
+    }
+
+    @Test
+    fun `a sample at the threshold is still live`() {
+        val now = sample.timestamp + WIDGET_STALE_AFTER_MS
+
+        assertThat(widgetRowLook("online", sample.timestamp, now))
+            .isEqualTo(WidgetRowLook.ONLINE)
+        assertThat(widgetRowLook("offline", sample.timestamp, now))
+            .isEqualTo(WidgetRowLook.OFFLINE)
+        assertThat(widgetRowLook("connecting", sample.timestamp, now))
+            .isEqualTo(WidgetRowLook.CONNECTING)
+    }
+
+    @Test
+    fun `a row with no sample is never online`() {
+        assertThat(widgetRowLook("online", sampledAtMs = null, nowMs = 1_800_000_000_000L))
+            .isEqualTo(WidgetRowLook.NO_DATA)
     }
 }

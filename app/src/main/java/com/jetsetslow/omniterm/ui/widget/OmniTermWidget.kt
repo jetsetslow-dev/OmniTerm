@@ -18,6 +18,7 @@ import com.jetsetslow.omniterm.data.MetricHistoryEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.MeasurementSystem
 import com.jetsetslow.omniterm.ui.OperationGeneration
+import com.jetsetslow.omniterm.ui.formatAge
 import com.jetsetslow.omniterm.ui.formatTemperature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,9 @@ import kotlinx.coroutines.withTimeout
 
 /** Bound on every widget data load, so a slow database can never wedge the launcher's binder call. */
 private const val WIDGET_LOAD_TIMEOUT_MS = 8_000L
+
+/** Text and dot colour for a row whose sample is stale (or missing), so it never reads as live. */
+private val WIDGET_STALE_GREY = 0xFF9CA3AF.toInt()
 
 /**
  * Run a widget render and classify its outcome: returns the failure to report, or null on success.
@@ -63,8 +67,15 @@ internal data class WidgetServerRow(
 )
 
 /**
+ * How old a widget sample may be and still count as live: two 30-minute widget update periods.
+ * Past it, at least one scheduled refresh saw nothing newer, so the row is stale, not live.
+ */
+internal const val WIDGET_STALE_AFTER_MS = 2 * 30 * 60 * 1000L
+
+/**
  * One launcher-visible row. With hide-sensitive-info on, the host name, health and metric values
- * are dropped here so they never reach RemoteViews; only the click id and status remain.
+ * are dropped here so they never reach RemoteViews; only the click id, status and sample time
+ * remain.
  */
 internal data class WidgetRowModel(
     val serverId: Int,
@@ -72,6 +83,7 @@ internal data class WidgetRowModel(
     val name: String?,
     val healthScore: Int?,
     val metric: MetricHistoryEntity?,
+    val sampledAt: Long?,
     val masked: Boolean,
 )
 
@@ -85,8 +97,24 @@ internal fun widgetRowModel(
     name = if (hideSensitiveInfo) null else server.name,
     healthScore = if (hideSensitiveInfo) null else server.healthScore,
     metric = if (hideSensitiveInfo) null else metric,
+    sampledAt = metric?.timestamp,
     masked = hideSensitiveInfo,
 )
+
+/** What a row may claim; only [ONLINE] gets the green status dot. */
+internal enum class WidgetRowLook { ONLINE, CONNECTING, OFFLINE, STALE, NO_DATA }
+
+internal fun widgetRowLook(
+    serverStatus: String,
+    sampledAtMs: Long?,
+    nowMs: Long,
+): WidgetRowLook = when {
+    sampledAtMs == null -> WidgetRowLook.NO_DATA
+    nowMs - sampledAtMs > WIDGET_STALE_AFTER_MS -> WidgetRowLook.STALE
+    serverStatus == "online" -> WidgetRowLook.ONLINE
+    serverStatus == "connecting" -> WidgetRowLook.CONNECTING
+    else -> WidgetRowLook.OFFLINE
+}
 
 /**
  * Renders widgets directly through [AppWidgetManager].
@@ -373,15 +401,19 @@ private class OmniTermWidgetRowFactory(
 
     override fun getViewAt(position: Int): RemoteViews? {
         val row = rows.getOrNull(position) ?: return null
+        val now = System.currentTimeMillis()
+        val look = widgetRowLook(row.serverStatus, row.sampledAt, now)
+        val stale = look == WidgetRowLook.STALE || look == WidgetRowLook.NO_DATA
         return RemoteViews(context.packageName, R.layout.omniterm_widget_row).apply {
             setImageViewResource(
                 R.id.widget_status,
-                when (row.serverStatus) {
-                    "online" -> R.drawable.widget_status_online
-                    "connecting" -> R.drawable.widget_status_connecting
+                when (look) {
+                    WidgetRowLook.ONLINE -> R.drawable.widget_status_online
+                    WidgetRowLook.CONNECTING -> R.drawable.widget_status_connecting
                     else -> R.drawable.widget_status_offline
                 },
             )
+            if (stale) setInt(R.id.widget_status, "setColorFilter", WIDGET_STALE_GREY)
             setTextViewText(
                 R.id.widget_server_name,
                 when {
@@ -397,18 +429,34 @@ private class OmniTermWidgetRowFactory(
             } else {
                 setTextViewText(
                     R.id.widget_server_health,
-                    when {
-                        row.serverStatus == "online" && (row.healthScore ?: -1) < 0 ->
-                            "Health unavailable"
-                        row.serverStatus == "online" ->
-                            context.getString(R.string.widget_health, row.healthScore ?: 0)
-                        row.serverStatus == "connecting" ->
-                            context.getString(R.string.widget_connecting)
-                        else -> context.getString(R.string.widget_offline)
+                    when (look) {
+                        WidgetRowLook.ONLINE -> row.healthScore
+                            ?.takeIf { it >= 0 }
+                            ?.let { context.getString(R.string.widget_health, it) }
+                            ?: "Health unavailable"
+                        WidgetRowLook.CONNECTING -> context.getString(R.string.widget_connecting)
+                        WidgetRowLook.STALE -> context.getString(R.string.widget_stale)
+                        WidgetRowLook.NO_DATA -> context.getString(R.string.widget_no_data)
+                        WidgetRowLook.OFFLINE -> context.getString(R.string.widget_offline)
                     },
                 )
                 setTextViewText(R.id.widget_server_metrics, formatMetrics(row.metric))
+                if (stale) {
+                    setTextColor(R.id.widget_server_health, WIDGET_STALE_GREY)
+                    setTextColor(R.id.widget_server_metrics, WIDGET_STALE_GREY)
+                }
             }
+            val age = row.sampledAt?.let { formatAge(it, now) }
+            setTextViewText(
+                R.id.widget_server_age,
+                when {
+                    row.sampledAt == null -> context.getString(R.string.widget_no_data)
+                    age == null -> context.getString(R.string.widget_data_just_now)
+                    stale -> context.getString(R.string.widget_data_age_stale, age)
+                    else -> context.getString(R.string.widget_data_age, age)
+                },
+            )
+            if (stale) setTextColor(R.id.widget_server_age, WIDGET_STALE_GREY)
             setOnClickFillInIntent(
                 R.id.widget_server_row,
                 Intent()
