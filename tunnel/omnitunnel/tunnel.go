@@ -395,6 +395,11 @@ func isHostName(s string) bool {
 // itself (the phone's DNS over gomobile) cannot be cancelled, so it runs in a goroutine whose
 // result nobody reads after a deadline; the buffered channel keeps that goroutine from blocking.
 func resolveText(ctx context.Context, host string, resolver Resolver) (string, error) {
+	// A pass whose budget is spent asks the phone's DNS nothing more: each ask is a lookup, and a
+	// goroutine, that nobody would read.
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	type result struct {
 		text string
 		err  error

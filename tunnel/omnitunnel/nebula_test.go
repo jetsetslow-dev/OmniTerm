@@ -618,6 +618,40 @@ func TestAResolverThatNeverAnswersStopsNebulaResolution(t *testing.T) {
 	})
 }
 
+// A pass whose budget is spent stops asking the phone's DNS: every further name used to start one
+// more lookup that nobody would read, up to the whole map (64 hosts).
+func TestANebulaResolutionPassOutOfTimeAsksNoMoreNames(t *testing.T) {
+	old := wireGuardResolveTimeout
+	wireGuardResolveTimeout = 50 * time.Millisecond
+	defer func() { wireGuardResolveTimeout = old }()
+	endpoints := make([]string, 8)
+	for i := range endpoints {
+		endpoints[i] = "lighthouse" + strconv.Itoa(i) + ".nebula.invalid:4242"
+	}
+	c := &nebulaConfig{input: nebulaInput{StaticHostMap: map[string][]string{"10.88.0.1": endpoints}}, named: true}
+	release := make(chan struct{})
+	defer close(release)
+	resolver := &countingBlockingResolver{release: release}
+	if _, err := c.staticHosts(resolver); err == nil {
+		t.Fatal("no name was answered, yet the pass did not fail")
+	}
+	time.Sleep(100 * time.Millisecond) // a late lookup would have started by now
+	if got := resolver.calls.Load(); got != 1 {
+		t.Fatalf("the resolver was asked %d times; only the lookup that ran out of time should have been asked", got)
+	}
+}
+
+type countingBlockingResolver struct {
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (r *countingBlockingResolver) Resolve(host string) (string, error) {
+	r.calls.Add(1)
+	<-r.release
+	return "127.0.0.1", nil
+}
+
 // A node with a v1 and a v2 certificate reaches peers that have either, as Nebula's own does.
 func TestNebulaWithV1AndV2CertificatesReachesPeersOfEitherVersion(t *testing.T) {
 	ca, key := nebulaCA()
