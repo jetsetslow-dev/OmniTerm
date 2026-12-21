@@ -10753,6 +10753,20 @@ class AppViewModel @JvmOverloads constructor(
             srv.host
         }
 
+    fun beginWolSetupForHost(srv: ServerEntity) {
+        beginWolDialog(
+            target = null,
+            prefill = ScannedWolDevice(
+                name = srv.name,
+                mac = "",
+                ip = srv.host.trim(),
+                isOnline = srv.status == "online",
+                broadcastIp = wolBroadcastFor(srv.host),
+            ),
+        )
+        openNetworkTab(NetworkTab.WAKE_ON_LAN)
+    }
+
     /** Send a scanned host to the WoL tab's Add dialog. Only meaningful when its MAC is known. */
     fun addWolTargetFromScan(host: ScannedHost) {
         pendingWolPrefill = ScannedWolDevice(

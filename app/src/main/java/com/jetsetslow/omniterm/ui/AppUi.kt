@@ -3280,6 +3280,25 @@ fun ServersMainView(viewModel: AppViewModel) {
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.traceroute_from_this_device))
                         }
+                        val wolAction = hostWolMenuAction(srv, wolTargets)
+                        TextButton(
+                            onClick = {
+                                selectedForActionSheet = null
+                                when (wolAction) {
+                                    is HostWolMenuAction.Wake -> confirmAndWake(confirm, viewModel, wolAction.target, context)
+                                    HostWolMenuAction.SetUp -> viewModel.beginWolSetupForHost(srv)
+                                }
+                            },
+                            modifier = Modifier.testTag("hosts.wake_on_lan"),
+                        ) {
+                            Icon(Icons.Filled.PowerSettingsNew, null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                stringResource(
+                                    if (wolAction is HostWolMenuAction.Wake) R.string.wake_wake_on_lan else R.string.set_up_wake_on_lan,
+                                ),
+                            )
+                        }
                         // Read over SSH, so only while the host answers.
                         TextButton(
                             onClick = {
