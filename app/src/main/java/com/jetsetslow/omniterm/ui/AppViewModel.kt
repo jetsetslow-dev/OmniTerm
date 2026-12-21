@@ -2733,6 +2733,8 @@ class AppViewModel @JvmOverloads constructor(
     /**
      * Keeps [serverId] and deletes every other host. As with [deleteServer], the removed hosts'
      * tmux sessions keep running on their servers unless the user ticked [endTmuxSessions].
+     * Nothing but the hosts and what belongs to them goes: SSH keys, credential profiles,
+     * tunnels and shares are kept, since the free build limits hosts and nothing else.
      */
     fun keepOnlyHostAfterLimitChange(serverId: Int, endTmuxSessions: Boolean = false) {
         safeScope.launch {
@@ -2769,20 +2771,9 @@ class AppViewModel @JvmOverloads constructor(
             }
             repository.keepOnlyServers(setOf(keep.id))
             restorablePersistentSessions = restorablePersistentSessions.filter { it.serverId == keep.id }
-
-            // Clean out SSH keys of the unused hosts when they are not tied to the kept host
-            val usedKeys = mutableSetOf<String>()
-            keep.authKeyAlias?.let { usedKeys.add(it) }
-            keep.proxyKeyAlias?.let { usedKeys.add(it) }
-            if (keep.authProfileId != null) {
-                val profile = repository.getAllProfiles().find { it.id == keep.authProfileId }
-                profile?.keyAlias?.let { usedKeys.add(it) }
-            }
-            repository.getAllKeys().forEach { key ->
-                if (key.alias !in usedKeys) {
-                    repository.deleteKey(key)
-                }
-            }
+            // SSH keys, credential profiles, tunnels and shares all stay: the limit is on hosts
+            // only. Keys used to be deleted here unless the kept host used them, which destroyed
+            // keys that profiles, shares or the user still needed, and generated keys for good.
 
             selectedServerId = keep.id
             currentScreen = Screen.Servers
