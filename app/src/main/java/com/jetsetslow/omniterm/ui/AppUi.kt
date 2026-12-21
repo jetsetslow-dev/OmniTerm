@@ -4616,6 +4616,7 @@ fun AddServerSheet(
                             onSelect = { tunnelId = it },
                             tunnelHost = tunnelHost,
                             onTunnelHostChange = { tunnelHost = it },
+                            onManageTunnels = { viewModel.tunnelsPopupOpen = true },
                         )
 
                         Spacer(Modifier.height(12.dp))

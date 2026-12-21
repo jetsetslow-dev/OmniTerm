@@ -127,6 +127,16 @@ class HostEditorActionsRobolectricTest {
     }
 
     @Test
+    fun theTunnelPickerOpensTheTunnelPopupWithoutLeavingTheEditor() = withEditor { model, _ ->
+        field("Display Name (Unique)").performTextInput("Tunnel fixture")
+        composeTestRule.onNodeWithText("Advanced").performClick()
+        composeTestRule.onNodeWithTag("host.tunnel.manage").performScrollTo().performClick()
+        check(model.tunnelsPopupOpen) { "Manage tunnels did not open the VPN tunnels popup" }
+        composeTestRule.onNodeWithText("Connection").performScrollTo().performClick()
+        org.junit.Assert.assertEquals("Tunnel fixture", editableText("Display Name (Unique)"))
+    }
+
+    @Test
     fun backWithUnsavedChangesAsksBeforeItDiscardsThem() = withEditor { _, _ ->
         // Nothing typed: Back closes it straight away.
         backOnEditor()
