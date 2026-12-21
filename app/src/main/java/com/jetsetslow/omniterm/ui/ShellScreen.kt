@@ -427,18 +427,23 @@ fun ShellScreen(viewModel: AppViewModel) {
     // vanishes with the screen, which used to swallow background-session sets silently
     // while the user was on another tab.
     val clipboardSyncFromHost = viewModel.clipboardSyncFromHost
+    // Until the startup settings read lands, clipboardSyncFromHost is still its
+    // default (on) on a recreated ViewModel: applying the gate then would briefly
+    // re-enable sync the user turned off. The read applies the stored value itself.
+    val securitySettingsLoaded = viewModel.securitySettingsLoaded
     SafeLaunchedEffect(
         colorQueryBgArgb,
         colorQueryFgArgb,
         sessionsForColorQueries.map { it.id },
         clipboardSyncFromHost,
+        securitySettingsLoaded,
     ) {
         sessionsForColorQueries.forEach { session ->
             session.emulator.colorQueryResponder = { background ->
                 if (background) colorQueryBgArgb else colorQueryFgArgb
             }
         }
-        TerminalSessionManager.applyClipboardSyncGate(clipboardSyncFromHost)
+        if (securitySettingsLoaded) TerminalSessionManager.applyClipboardSyncGate(clipboardSyncFromHost)
     }
     // The header identifies exactly the focused terminal. Do not fall back to the other split pane
     // when the focused pane is empty; that made the top host name actively misleading.
@@ -1229,10 +1234,12 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
     val blankProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.Blank)
     val dashProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.LeadingDash)
     val charsProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.InvalidCharacter)
+    val reservedProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.Reserved)
     fun problemText(problem: RemoteCommands.TmuxSessionNameProblem): String = when (problem) {
         RemoteCommands.TmuxSessionNameProblem.Blank -> blankProblemText
         RemoteCommands.TmuxSessionNameProblem.LeadingDash -> dashProblemText
         RemoteCommands.TmuxSessionNameProblem.InvalidCharacter -> charsProblemText
+        RemoteCommands.TmuxSessionNameProblem.Reserved -> reservedProblemText
     }
     val notPersistentText = stringResource(R.string.tmux_name_host_not_persistent)
     AlertDialog(
@@ -2752,9 +2759,11 @@ private fun PaneTerminalContent(
                 }
             }
 
-            val visibleFindMatches = remember(currentSession.find.matches, snapshot.firstRow, snapshot.rows.size) {
+            val visibleFindMatches = remember(currentSession.find.matches, snapshot.firstRow, snapshot.rows.size, snapshot.rowAbove != null) {
+                // From the row above the window too: a drag toward older rows draws it.
+                val top = snapshot.firstRow - (if (snapshot.rowAbove != null) 1 else 0)
                 val last = snapshot.firstRow + snapshot.rows.size
-                currentSession.find.matches.filter { it.endRow >= snapshot.firstRow && it.row < last }
+                currentSession.find.matches.filter { it.endRow >= top && it.row < last }
             }
             // Memoized on the snapshot's row list: recompositions that keep the same published
             // snapshot (focus, font, cursor) skip the join; a new published snapshot rebuilds it,
@@ -3102,13 +3111,14 @@ private fun PaneTerminalContent(
                     if (now === searched) continue
                     val trimmed = (now.trimmedRows - searched.trimmedRows).toInt()
                     val previousTotal = searched.totalRows
-                    searched = now
                     // Delta rescan: matches in rows that cannot have changed (above the live
                     // screen window, less the trim) are kept, shifted by the trim; only the
-                    // tail window that may have been rewritten is re-searched. A shrink beyond
-                    // the trim (scrollback cleared/replaced) falls back to a full rescan.
-                    val shrankBeyondTrim = trimmed < 0 || now.totalRows < previousTotal - trimmed
-                    if (shrankBeyondTrim) {
+                    // tail window that may have been rewritten is re-searched. A generation
+                    // change (scrollback adopted/cleared, resize reflowed) or a shrink beyond
+                    // the trim falls back to a full rescan.
+                    val needsFullRescan = findDeltaNeedsFullRescan(searched, now)
+                    searched = now
+                    if (needsFullRescan) {
                         find.beginSearch()
                         find.refresh(
                             withContext(Dispatchers.Default) { viewModel.terminalMatchesFor(currentSession, findQuery) },
@@ -3830,11 +3840,14 @@ private fun PaneTerminalContent(
                 title = { Text(pluralStringResource(R.plurals.paste_characters, characters, characters)) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(when {
-                            !pending.tmuxBufferPaste && (pending.target.receivers.orEmpty().size > 1 || viewModel.terminalTyping.enabled) ->
+                        val severalTerminals = !pending.tmuxBufferPaste &&
+                            (pending.target.receivers.orEmpty().size > 1 || viewModel.terminalTyping.enabled)
+                        Text(when (terminalPasteConfirmReason(pending.text, severalTerminals)) {
+                            TerminalPasteConfirmReason.SEVERAL_TERMINALS ->
                                 pending.target.receivers.orEmpty().size.let { pluralStringResource(R.plurals.typing_paste_confirmation, it, it) }
-                            pending.text.any { it == '\n' || it == '\r' } -> stringResource(R.string.paste_has_line_breaks)
-                            else -> stringResource(R.string.you_re_about_to_paste_a)
+                            TerminalPasteConfirmReason.LINE_BREAK -> stringResource(R.string.paste_has_line_breaks)
+                            TerminalPasteConfirmReason.CONTROL_CHARACTERS -> stringResource(R.string.paste_has_control_characters)
+                            TerminalPasteConfirmReason.LONG -> stringResource(R.string.you_re_about_to_paste_a)
                         })
                         Text(stringResource(R.string.paste_preview_label), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         Box(
@@ -3845,7 +3858,7 @@ private fun PaneTerminalContent(
                                 .testTag("terminal.paste.preview"),
                         ) {
                             Text(
-                                previewLines.joinToString("\n"),
+                                terminalPastePreviewText(previewLines.joinToString("\n")),
                                 fontFamily = OmniFonts.mono,
                                 fontSize = 11.sp,
                             )
@@ -4180,6 +4193,9 @@ private fun TerminalCanvas(
         val rowsToDraw = ceil(size.height / cellHeightPx).toInt()
             .plus(if (scrollOffsetPx != 0f) 1 else 0).coerceAtLeast(1)
         val end = rowsToDraw.coerceAtMost(snapshot.rows.size)
+        // A drag toward older rows (negative offset) moves the content down and exposes the top
+        // edge instead: the published row above the window fills it, drawn at row -1.
+        val start = if (scrollOffsetPx < 0f && snapshot.rowAbove != null) -1 else 0
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
             // CENTER alignment so each glyph can be pinned to the centre of its grid cell (see the
@@ -4190,9 +4206,9 @@ private fun TerminalCanvas(
             native.save()
             native.translate(0f, -scrollOffsetPx)
 
-            for (rowIndex in 0 until end) {
+            for (rowIndex in start until end) {
                 val absoluteRow = snapshot.firstRow + rowIndex
-                val row = snapshot.rows[rowIndex]
+                val row = if (rowIndex < 0) snapshot.rowAbove ?: continue else snapshot.rows[rowIndex]
                 val yTop = rowIndex * cellHeightPx
                 bgPaint.color = backgroundArgb
                 native.drawRect(0f, yTop, size.width, yTop + cellHeightPx, bgPaint)

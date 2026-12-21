@@ -3824,6 +3824,13 @@ fun BackupToolView(viewModel: AppViewModel) {
     var importPassword by remember { mutableStateOf("") }
     var exportPassword by remember { mutableStateOf("") }
     var pendingExportPassword by remember { mutableStateOf("") }
+    // A confirmed restore waiting on its App Lock check (U3-1): held here, between the
+    // plain restore confirmation and the restore itself, only while this phone has a PIN.
+    var pendingLockAuthenticatedRestore by remember { mutableStateOf<PendingAuthenticatedRestore?>(null) }
+    // While App Lock is on, an export first asks for App Lock / the device lock; this
+    // remembers that the check passed between the ask and the file being written.
+    var showExportAuthDialog by remember { mutableStateOf(false) }
+    var exportAuthenticated by remember { mutableStateOf(false) }
     val exportSelection = viewModel.backupExportSelection
     fun setExportSelection(selection: BackupSelection) {
         viewModel.updateBackupExportSelection(selection)
@@ -3832,6 +3839,8 @@ fun BackupToolView(viewModel: AppViewModel) {
     fun cancelExport() {
         showExportSelectionDialog = false
         showExportPasswordDialog = false
+        showExportAuthDialog = false
+        exportAuthenticated = false
         exportPassword = ""
         pendingExportPassword = ""
         pendingExportSelection = BackupSelection()
@@ -3926,13 +3935,31 @@ fun BackupToolView(viewModel: AppViewModel) {
                         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")
                     ) { uri ->
                         if (uri != null) {
-                            viewModel.exportBackup(uri, pendingExportPassword, context, pendingExportSelection) { ok, msg ->
+                            viewModel.exportBackup(
+                                uri, pendingExportPassword, context, pendingExportSelection,
+                                sensitiveActionAuthenticated = exportAuthenticated,
+                            ) { ok, msg ->
                                 viewModel.reportBackupFeedback(msg, ok)
                                 pendingExportPassword = ""
                                 pendingExportSelection = BackupSelection()
+                                exportAuthenticated = false
                             }
                         } else {
                             cancelExport()
+                        }
+                    }
+
+                    // While App Lock is on the export asks for App Lock / the device
+                    // lock before the file picker opens; cancelling it writes nothing.
+                    fun startExportPicker() {
+                        if (viewModel.isAppLockEnabled) {
+                            showExportAuthDialog = true
+                        } else {
+                            launcher.launchOrTell(
+                                "omniterm_backup_${System.currentTimeMillis() / 1000}.json",
+                                context,
+                                R.string.no_app_saves_files,
+                            )
                         }
                     }
 
@@ -4039,7 +4066,7 @@ fun BackupToolView(viewModel: AppViewModel) {
                                             showExportPasswordDialog = true
                                         } else {
                                             pendingExportPassword = ""
-                                            launcher.launchOrTell("omniterm_backup_${System.currentTimeMillis() / 1000}.json", context, R.string.no_app_saves_files)
+                                            startExportPicker()
                                         }
                                     }
                                 ) {
@@ -4081,13 +4108,35 @@ fun BackupToolView(viewModel: AppViewModel) {
                                         pendingExportPassword = exportPassword
                                         exportPassword = ""
                                         showExportPasswordDialog = false
-                                        launcher.launchOrTell("omniterm_backup_${System.currentTimeMillis() / 1000}.json", context, R.string.no_app_saves_files)
+                                        startExportPicker()
                                     }
                                 ) { Text(stringResource(R.string.choose_location)) }
                             },
                             dismissButton = {
                                 TextButton(onClick = { cancelExport() }) { Text(stringResource(R.string.cancel)) }
                             }
+                        )
+                    }
+
+                    if (showExportAuthDialog) {
+                        SensitiveActionDialog(
+                            viewModel = viewModel,
+                            key = "backup.export",
+                            title = R.string.backup_export_auth_title,
+                            question = stringResource(R.string.backup_export_auth_question),
+                            biometricSubtitle = R.string.confirm_it_s_you,
+                            noScreenLockText = R.string.backup_export_no_screen_lock,
+                            onCancel = { cancelExport() },
+                            onAuthenticated = {
+                                showExportAuthDialog = false
+                                exportAuthenticated = true
+                                launcher.launchOrTell(
+                                    "omniterm_backup_${System.currentTimeMillis() / 1000}.json",
+                                    context,
+                                    R.string.no_app_saves_files,
+                                )
+                            },
+                            confirmTag = "backup.export.confirm",
                         )
                     }
                 }
@@ -4209,8 +4258,19 @@ fun BackupToolView(viewModel: AppViewModel) {
                                     confirmLabel = confirm.str(R.string.restore),
                                     onCancel = { cancelRestore() },
                                 ) {
-                                    viewModel.restoreEncryptedBackup(content, pwd, selection, selectedHostIds) { ok, msg ->
-                                        viewModel.reportBackupFeedback(msg, ok)
+                                    // U3-1: a PIN or the phone's screen lock (for an unreadable
+                                    // PIN) is asked before the restore can replace this phone's
+                                    // lock PIN; the ViewModel refuses an unauthenticated replacement too.
+                                    when {
+                                        viewModel.pinStorageUnreadable ->
+                                            pendingLockAuthenticatedRestore =
+                                                PendingAuthenticatedRestore(content, pwd, selection, selectedHostIds)
+                                        viewModel.hasUsablePin ->
+                                            pendingLockAuthenticatedRestore =
+                                                PendingAuthenticatedRestore(content, pwd, selection, selectedHostIds)
+                                        else -> viewModel.restoreEncryptedBackup(content, pwd, selection, selectedHostIds) { ok, msg ->
+                                            viewModel.reportBackupFeedback(msg, ok)
+                                        }
                                     }
                                 }
                             }
@@ -4225,9 +4285,52 @@ fun BackupToolView(viewModel: AppViewModel) {
                     }
                 )
             }
+            // U3-1: the check before the restore applies. An unreadable PIN needs the
+            // phone's screen lock: no PIN entry can match it.
+            pendingLockAuthenticatedRestore?.let { pending ->
+                val onCancelRestore = {
+                    pendingLockAuthenticatedRestore = null
+                    cancelRestore()
+                }
+                val onAuthenticatedRestore = {
+                    pendingLockAuthenticatedRestore = null
+                    viewModel.restoreEncryptedBackup(
+                        pending.content, pending.password, pending.selection, pending.selectedHostIds,
+                        sensitiveActionAuthenticated = true,
+                    ) { ok, msg ->
+                        viewModel.reportBackupFeedback(msg, ok)
+                    }
+                }
+                if (viewModel.pinStorageUnreadable) {
+                    SensitiveActionDialog(
+                        viewModel = viewModel,
+                        key = "backup.restoreDevice",
+                        title = R.string.authenticate_to_save,
+                        question = stringResource(R.string.pin_storage_unreadable),
+                        biometricSubtitle = R.string.confirm_it_s_you,
+                        noScreenLockText = R.string.pin_reset_no_screen_lock,
+                        onCancel = onCancelRestore,
+                        onAuthenticated = onAuthenticatedRestore,
+                    )
+                } else {
+                    SettingsSaveAuthDialog(
+                        viewModel = viewModel,
+                        onCancel = onCancelRestore,
+                        onAuthenticated = onAuthenticatedRestore,
+                    )
+                }
+            }
         }
     }
 }
+
+/** A restore confirmed on screen but not yet started, waiting on its App Lock check (U3-1). */
+private class PendingAuthenticatedRestore(
+    val content: String,
+    val password: String,
+    val selection: BackupSelection,
+    val selectedHostIds: Set<Int>,
+)
 
 @Composable
 internal fun BackupReadProgressDialog(decrypting: Boolean) {

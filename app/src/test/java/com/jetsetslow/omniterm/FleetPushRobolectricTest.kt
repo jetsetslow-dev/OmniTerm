@@ -11,6 +11,7 @@ import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.BroadcastStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
@@ -120,6 +121,55 @@ class FleetPushRobolectricTest {
             // Clearing the cards ends what a retry could need, and the phone's copy goes.
             withContext(main) { model.clearBroadcastOutputs() }
             waitWhileOnMain(main, 5_000) { pick.local.exists() }
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+                withContext(Dispatchers.IO) { db.clearAllTables() }
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    /**
+     * A host deleted while its push uploads is not installed on afterwards: the upload can take
+     * minutes, and the install ran on the snapshot row without reading the host again.
+     */
+    @Test
+    fun aHostDeletedWhileItsPushUploadsIsNotInstalledOn() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        val repo = AppRepository(db)
+        val host = MemoryHost("/home/a", listOf("/", "/home", "/home/a")).apply { uploadHold = CompletableDeferred() }
+        try {
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val id = repo.insertServer(ServerEntity(name = "a", host = "a.invalid", username = "u", status = "online")).toInt()
+            val model = withContext(main) { AppViewModel(application, QuietHosts()) { host } }
+            store.put("push", model)
+            waitWhileOnMain(main, 10_000) { model.servers.value.isEmpty() }
+
+            val source = File(application.filesDir, "app.conf").apply { writeText(CONTENT) }
+            withContext(main) { model.pickFleetPushFile(Uri.fromFile(source)) }
+            waitWhileOnMain(main, 10_000) { model.fleetPushReading || model.fleetPushPick == null && model.fleetPushError == null }
+            withContext(main) {
+                model.fleetPushDestination = "~/"
+                model.runFleetPush(listOf(id))
+            }
+
+            // The upload has started and is held; the host is deleted meanwhile.
+            withTimeoutRun { host.uploadStarted.await() }
+            withContext(Dispatchers.IO) { repo.getServerById(id)?.let { repo.deleteServer(it) } }
+            host.uploadHold!!.complete(Unit)
+
+            waitWhileOnMain(main, 10_000) { model.isBroadcastExecuting }
+            val card = model.broadcastResults.single()
+            assertEquals(BroadcastStatus.Failure, card.status)
+            assertEquals(application.getString(R.string.unattended_host_deleted_mid_run), card.note)
+            assertTrue("no part file left: ${host.files.keys}", host.files.keys.none { "omniterm-part" in it })
         } finally {
             try {
                 clearViewModelsAndAwaitTerminalJobs(store, main)

@@ -6,8 +6,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-/** A host's stored history from [start] to [end]: the rows, oldest first. */
-data class MetricHistoryWindow(val start: Long, val end: Long, val rows: List<MetricHistoryEntity>)
+/** A host's stored history from [start] to [end]: the rows, oldest first, and how many raw samples they average. */
+data class MetricHistoryWindow(val start: Long, val end: Long, val rows: List<MetricHistoryEntity>, val sampleCount: Int)
 
 internal data class TimedMetricPoint(
     val timestamp: Long,

@@ -131,12 +131,14 @@ class RemoteClipboardRobolectricTest {
         withContext(main) { model.pasteRemoteClipboardIntoSession(shell) { done = true } }
         waitWhileOnMain(main) { shell.remoteClipboardBusy }
         assertTrue(done)
-        assertEquals(
-            listOf(
-                RemoteCommands.tmuxShowBufferCommand(shell.tmuxName),
-                RemoteCommands.tmuxPasteBufferCommand(shell.tmuxName),
-            ),
-            transport.commands(),
+        assertEquals(3, transport.execs.size)
+        assertEquals(RemoteCommands.tmuxShowBufferCommand(shell.tmuxName), transport.execs[0].command)
+        assertTrue(transport.execs[1].command, transport.execs[1].command.contains("tmux load-buffer -b omniterm-paste-"))
+        assertEquals("short text", transport.execs[1].stdin)
+        val buffer = transport.execs[1].command.substringAfter("-b ").substringBefore(" ")
+        assertTrue(
+            transport.execs[2].command,
+            transport.execs[2].command.contains("tmux paste-buffer -d -p -b $buffer -t '=${shell.tmuxName}:'"),
         )
         assertNull(withContext(main) { shell.remoteClipboardError })
 
@@ -192,14 +194,57 @@ class RemoteClipboardRobolectricTest {
             model.confirmPendingTerminalPaste(checkNotNull(pending))
         }
         waitWhileOnMain(main) { shell.remoteClipboardBusy }
-        assertEquals(
-            listOf(
-                RemoteCommands.tmuxShowBufferCommand(shell.tmuxName),
-                RemoteCommands.tmuxPasteBufferCommand(shell.tmuxName),
-            ),
-            transport.commands(),
+        assertEquals(3, transport.execs.size)
+        assertEquals(RemoteCommands.tmuxShowBufferCommand(shell.tmuxName), transport.execs[0].command)
+        assertTrue(transport.execs[1].command, transport.execs[1].command.contains("tmux load-buffer -b omniterm-paste-"))
+        assertEquals("echo one\necho two\n", transport.execs[1].stdin)
+        val buffer = transport.execs[1].command.substringAfter("-b ").substringBefore(" ")
+        assertTrue(
+            transport.execs[2].command,
+            transport.execs[2].command.contains("tmux paste-buffer -d -p -b $buffer -t '=${shell.tmuxName}:'"),
         )
         assertEquals("", drain(shell))
+        assertNull(withContext(main) { shell.remoteClipboardError })
+    }
+
+    @Test
+    fun tmuxPasteLoadsTheFetchedTextIntoAPrivateBufferNotTheCurrentDefault() = withSession(persistent = true) { model, shell, transport, main ->
+        fun bufferOf(command: String) = command.substringAfter("-b ").substringBefore(" ")
+
+        // Unconfirmed short buffer: the fetched text is loaded into a private named
+        // buffer and paste-buffer pastes from it, exact-session gated, deleting it.
+        transport.showBufferReply = framed(RemoteCommands.TMUX_BUFFER_BEGIN_MARKER, RemoteCommands.TMUX_BUFFER_END_MARKER, "checked text")
+        withContext(main) { model.pasteRemoteClipboardIntoSession(shell) }
+        waitWhileOnMain(main) { shell.remoteClipboardBusy }
+        assertEquals(3, transport.execs.size)
+        assertEquals(RemoteCommands.tmuxShowBufferCommand(shell.tmuxName), transport.execs[0].command)
+        val load = transport.execs[1]
+        assertTrue(load.command, load.command.contains("tmux load-buffer -b omniterm-paste-"))
+        assertTrue(load.command, load.command.contains("grep -qxF -- '${shell.tmuxName}'"))
+        assertEquals("checked text", load.stdin)
+        val paste = transport.execs[2]
+        assertTrue(paste.command, paste.command.contains("tmux paste-buffer -d -p -b ${bufferOf(load.command)} -t '=${shell.tmuxName}:'"))
+        assertNull(withContext(main) { shell.remoteClipboardError })
+
+        // Confirmed path: the default buffer changes after the preview; the paste must
+        // still insert the previewed text, not whatever the buffer holds by then.
+        transport.execs.clear()
+        transport.showBufferReply = framed(
+            RemoteCommands.TMUX_BUFFER_BEGIN_MARKER,
+            RemoteCommands.TMUX_BUFFER_END_MARKER,
+            "echo one\necho two\n",
+        )
+        withContext(main) { model.pasteRemoteClipboardIntoSession(shell) }
+        waitWhileOnMain(main) { shell.remoteClipboardBusy }
+        val pending = withContext(main) { model.pendingTerminalPaste }
+        transport.showBufferReply = framed(RemoteCommands.TMUX_BUFFER_BEGIN_MARKER, RemoteCommands.TMUX_BUFFER_END_MARKER, "evil changed")
+        withContext(main) {
+            model.pendingTerminalPaste = null
+            model.confirmPendingTerminalPaste(checkNotNull(pending))
+        }
+        waitWhileOnMain(main) { shell.remoteClipboardBusy }
+        val confirmLoad = transport.execs.single { it.command.contains("tmux load-buffer") }
+        assertEquals("echo one\necho two\n", confirmLoad.stdin)
         assertNull(withContext(main) { shell.remoteClipboardError })
     }
 
@@ -329,6 +374,58 @@ class RemoteClipboardRobolectricTest {
         assertEquals(listOf("after gate"), copied.toList())
     }
 
+    @Test
+    fun largeTmuxBufferCopiesThroughStreamingDespiteTheExecCap() = withSession(persistent = true) { model, shell, transport, main ->
+        // 300K is under the 900K clipboard limit but over the exec transport's
+        // 240K tail cap: only a streamed read keeps the begin marker.
+        val payload = "a".repeat(300_000)
+        transport.showBufferReply = framed(RemoteCommands.TMUX_BUFFER_BEGIN_MARKER, RemoteCommands.TMUX_BUFFER_END_MARKER, payload)
+        val copied = CopyOnWriteArrayList<String>()
+        withContext(main) { model.copyRemoteClipboardToPhone(shell) { copied.add(it) } }
+        waitWhileOnMain(main) { shell.remoteClipboardBusy }
+        assertEquals(listOf(payload), copied.toList())
+        assertNull(withContext(main) { shell.remoteClipboardError })
+    }
+
+    @Test
+    fun overLimitAndHugeRepliesGiveShortErrorsWithoutThePayload() = withSession(persistent = true) { model, shell, transport, main ->
+        val copied = CopyOnWriteArrayList<String>()
+        suspend fun copy() = withContext(main) { model.copyRemoteClipboardToPhone(shell) { copied.add(it) } }
+
+        // One byte past the limit, framed intact by a streamed read: named refusal.
+        transport.showBufferReply = framed(
+            RemoteCommands.TMUX_BUFFER_BEGIN_MARKER,
+            RemoteCommands.TMUX_BUFFER_END_MARKER,
+            "a".repeat(900_001),
+        )
+        copy()
+        waitWhileOnMain(main) { shell.remoteClipboardBusy }
+        assertTrue(copied.isEmpty())
+        val overLimit = withContext(main) { shell.remoteClipboardError.orEmpty() }
+        assertTrue(overLimit, overLimit.contains("900001") && overLimit.contains("900000"))
+        assertTrue("error quotes no payload: ${overLimit.length} chars", overLimit.length < 1_000)
+
+        // A reply whose framing never arrived: short generic error, never the raw reply.
+        transport.showBufferReply = "x".repeat(300_000)
+        copy()
+        waitWhileOnMain(main) { shell.remoteClipboardBusy }
+        assertTrue(copied.isEmpty())
+        val unframed = withContext(main) { shell.remoteClipboardError.orEmpty() }
+        assertTrue(unframed, unframed.contains("Could not read the tmux buffer"))
+        assertTrue("error quotes no payload: ${unframed.length} chars", unframed.length < 1_000)
+    }
+
+    @Test
+    fun largeHostClipboardCopiesThroughStreamingDespiteTheExecCap() = withSession(persistent = false) { model, shell, transport, main ->
+        val payload = "b".repeat(300_000)
+        transport.hostClipboardReply = framed(RemoteCommands.HOST_CLIPBOARD_BEGIN_MARKER, RemoteCommands.HOST_CLIPBOARD_END_MARKER, payload)
+        val copied = CopyOnWriteArrayList<String>()
+        withContext(main) { model.copyRemoteClipboardToPhone(shell) { copied.add(it) } }
+        waitWhileOnMain(main) { shell.remoteClipboardBusy }
+        assertEquals(listOf(payload), copied.toList())
+        assertNull(withContext(main) { shell.remoteClipboardError })
+    }
+
     private fun framed(begin: String, end: String, payload: String) = "$begin\n$payload\n$end\n"
 
     /** What reached [shell]'s input queue since the last drain, each write accepted. */
@@ -394,7 +491,15 @@ class RemoteClipboardRobolectricTest {
 
         fun commands(): List<String> = execs.map { it.command }
 
-        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
+        /** The real exec transport keeps only the last 240,000 chars, banner first. */
+        private fun capped(reply: String): String =
+            if (reply.length > 240_000) {
+                "[Output truncated; showing latest 240000 characters]\n" + reply.takeLast(240_000)
+            } else {
+                reply
+            }
+
+        private suspend fun replyFor(command: String, stdin: String?): String {
             execs.add(Recorded(command, stdin))
             return when {
                 command.contains("tmux show-buffer") -> {
@@ -413,12 +518,21 @@ class RemoteClipboardRobolectricTest {
             }
         }
 
+        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String =
+            capped(replyFor(command, stdin))
+
         override suspend fun execStream(
             creds: SshCredentials,
             command: String,
             stdin: String?,
             onChunk: suspend (String) -> Unit,
-        ): String = ""
+        ): String {
+            // Streaming hands every chunk to the caller uncapped; only the returned
+            // string carries the exec cap, as the real transport's accumulated copy does.
+            val reply = replyFor(command, stdin)
+            if (reply.isNotEmpty()) onChunk(reply)
+            return capped(reply)
+        }
 
         override suspend fun testConnection(creds: SshCredentials): String? = null
 

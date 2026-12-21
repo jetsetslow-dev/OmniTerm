@@ -163,6 +163,41 @@ class SudoCheckAndToolInstallRobolectricTest {
         assertEquals(RemoteCommands.tmuxInstallCommand(withSudoPassword = false), transport.streamed.first().first)
     }
 
+    /**
+     * U3-5: authentication completing for the action that was staged when its dialog opened
+     * must not run a different action restaged afterwards. Confirming the first staged
+     * action runs nothing and leaves the second staged; confirming the second runs it.
+     */
+    @Test
+    fun confirmingTheStagedSudoActionDoesNotRunTheOneRestagedAfterIt() = withModel { model, transport, main, _ ->
+        transport.toolAnswers = true
+        lateinit var first: AppViewModel.PendingSudoAction
+        lateinit var second: AppViewModel.PendingSudoAction
+        withContext(main) {
+            model.installHostTool(model.selectedServer!!, HostTool.Smartmontools) {}
+            first = checkNotNull(model.pendingSudoAction)
+            model.installHostTool(model.selectedServer!!, HostTool.Dmidecode) {}
+            second = checkNotNull(model.pendingSudoAction)
+            assertTrue("restaging replaces the staged action object", first !== second)
+            // The dialog opened for the first action authenticates: it must not run the second.
+            model.confirmPendingSudoAction(first)
+        }
+        delay(300)
+        assertTrue(
+            "confirming the first staged action must not run the restaged one: ${transport.streamed}",
+            transport.streamed.isEmpty(),
+        )
+        withContext(main) {
+            assertTrue("the restaged action is still staged", model.pendingSudoAction === second)
+            model.confirmPendingSudoAction(second)
+        }
+        waitWhileOnMain(main) { transport.streamed.isEmpty() }
+        assertEquals(
+            HostTool.Dmidecode.installCommand(withSudoPassword = false) to null,
+            transport.streamed.first(),
+        )
+    }
+
     @Test
     fun processesNameNvidiaSmiWhereTheDriverRunsWithoutIt() = withModel { model, transport, main, _ ->
         transport.processes = """

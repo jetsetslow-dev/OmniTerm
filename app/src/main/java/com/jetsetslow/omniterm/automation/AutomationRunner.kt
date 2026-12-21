@@ -221,14 +221,12 @@ class AutomationRunner(
     ): Automation.RunResult {
         // Centralised for every unattended caller of this runner (a grant, a schedule, an alert
         // runbook, an approved MCP run): the host is re-read fresh before it runs and again after
-        // its OS probe (see attempt), so a host deleted, or switched to auto refresh off, while
-        // an earlier host was running is skipped here instead of being executed on the strength
-        // of the partition taken at the start. An approved MCP run is still automatic execution
+        // its OS probe (see attempt), so a host deleted, edited, or switched to auto refresh off
+        // while an earlier host was running is skipped here instead of being executed on the
+        // strength of the partition taken at the start, and an edited one is dialled with its
+        // current address and credentials. An approved MCP run is still automatic execution
         // on the host, so it obeys the same two rules; the user can always run the script
         // interactively from the terminal instead.
-        val guarded: suspend (ServerEntity) -> String? = { srv ->
-            unattendedHostNote(srv) ?: shouldContinue(srv)
-        }
         val started = clock()
         val deadline = started + runTimeoutMs
         val run = FleetRunEntity(
@@ -259,9 +257,7 @@ class AutomationRunner(
                 servers.map { srv ->
                     async {
                         val result = permits.withPermit {
-                            guarded(srv)?.let { note ->
-                                Automation.HostResult(srv.id, srv.name, exit = null, output = "", note = note, skipped = true)
-                            } ?: runOn(script, srv, values, deadline, guarded)
+                            runOn(script, srv, values, deadline, shouldContinue)
                         }
                         result.also { hostResult ->
                             done[srv.id] = hostResult
@@ -287,14 +283,13 @@ class AutomationRunner(
     private fun refused(reason: String) = Automation.RunResult(emptyList(), reason)
 
     /**
-     * Why [srv] must not be run on unattended any more, from a fresh read of its row: it was
-     * deleted while this run was in progress, or its auto refresh was switched off. Null while
-     * it still exists with auto refresh on.
+     * Why [fresh], a host re-read while this run is in progress, must not be run on unattended:
+     * it was taken out of Fleet, or its auto refresh was switched off. Null while it still may.
      */
-    private suspend fun unattendedHostNote(srv: ServerEntity): String? {
-        val fresh = repository.getServerById(srv.id)
-            ?: return context.getString(R.string.unattended_host_deleted_mid_run)
-        return if (fresh.autoRefresh) null else context.getString(R.string.check_skipped_auto_refresh_off)
+    private fun unattendedHostNote(fresh: ServerEntity): String? = when {
+        !fresh.autoRefresh -> context.getString(R.string.check_skipped_auto_refresh_off)
+        !fresh.inFleet -> context.getString(R.string.run_skipped_not_in_fleet)
+        else -> null
     }
 
     companion object {
@@ -325,19 +320,49 @@ class AutomationRunner(
                 context.getString(R.string.broadcast_timed_out, (runTimeoutMs / 60_000).toInt().coerceAtLeast(1)),
             )
 
+    /** [freshHostOrSkip]'s answer: the host's current row, or the skipped result that ends its attempt. */
+    private sealed interface FreshHost {
+        class Row(val server: ServerEntity) : FreshHost
+        class Skipped(val result: Automation.HostResult) : FreshHost
+    }
+
+    /**
+     * [srv]'s row as it is now, or a skipped result when it was deleted, is no longer eligible
+     * ([unattendedHostNote]) or [shouldContinue] refuses it.
+     */
+    private suspend fun freshHostOrSkip(
+        srv: ServerEntity,
+        shouldContinue: suspend (ServerEntity) -> String?,
+    ): FreshHost {
+        val fresh = repository.getServerById(srv.id) ?: return FreshHost.Skipped(
+            Automation.HostResult(
+                srv.id, srv.name, exit = null, output = "",
+                note = context.getString(R.string.unattended_host_deleted_mid_run), skipped = true,
+            ),
+        )
+        val note = unattendedHostNote(fresh) ?: shouldContinue(fresh)
+        return if (note == null) {
+            FreshHost.Row(fresh)
+        } else {
+            FreshHost.Skipped(Automation.HostResult(srv.id, srv.name, exit = null, output = "", note = note, skipped = true))
+        }
+    }
+
     private suspend fun attempt(
         script: QuickScriptEntity,
         srv: ServerEntity,
         values: Map<String, String>?,
         shouldContinue: suspend (ServerEntity) -> String?,
     ): Automation.HostResult {
-        // Before the probe, not only after it: the probe itself reaches the host, so a host
-        // deleted (or switched off) since the pre-host check must be refused here first —
-        // the caller passes the guarded check (existence + caller's own rules) as [shouldContinue].
-        shouldContinue(srv)?.let { note ->
-            return Automation.HostResult(srv.id, srv.name, exit = null, output = "", note = note, skipped = true)
+        // A fresh read of the host row, not the snapshot the run started with: it may have been
+        // deleted, taken out of Fleet, switched off, repointed or had its credentials rotated
+        // while an earlier host ran. Before the probe, not only after it: the probe itself
+        // reaches the host, so a host that changed since the run started is refused here first.
+        var fresh = when (val row = freshHostOrSkip(srv, shouldContinue)) {
+            is FreshHost.Skipped -> return row.result
+            is FreshHost.Row -> row.server
         }
-        val probe = exec(HostCredentials.build(repository, srv, posixShell = false), RemoteCommands.OS_PROBE)
+        val probe = exec(HostCredentials.build(repository, fresh, posixShell = false), RemoteCommands.OS_PROBE)
         if (sshCommandExit(probe) == null) return unreachable(srv, probe)
         val os = RemoteCommands.normaliseOs(probe)
         if (Automation.skipsOs(script, os)) {
@@ -347,19 +372,20 @@ class AutomationRunner(
             )
         }
         // Asked again here, after this host's probe and before its command goes out: hosts run
-        // concurrently, so a revocation while this host was being probed (its probe may finish)
-        // still keeps its command from ever being sent.
-        shouldContinue(srv)?.let { note ->
-            return Automation.HostResult(srv.id, srv.name, exit = null, output = "", note = note, skipped = true)
+        // concurrently, so a change while this host was being probed (its probe may finish)
+        // still keeps its command from ever being sent, and the command uses the row as it is now.
+        fresh = when (val row = freshHostOrSkip(srv, shouldContinue)) {
+            is FreshHost.Skipped -> return row.result
+            is FreshHost.Row -> row.server
         }
         // A command an AI assistant typed (no values) is not a template: its braces are the shell's.
         val filled = if (values == null) script.command else try {
-            ScriptParams.fill(script.command, values, ScriptParams.shellFor(os), ScriptParams.HostVars.of(srv, os))
+            ScriptParams.fill(script.command, values, ScriptParams.shellFor(os), ScriptParams.HostVars.of(fresh, os))
         } catch (e: ScriptParams.UnsafeValueException) {
             return Automation.HostResult(srv.id, srv.name, Automation.UNSAFE_VALUE, "", e.message ?: "unsafe value")
         }
         val preset = builtInPresetCommandFor(filled, os)
-        val creds: SshCredentials = HostCredentials.build(repository, srv, posixShell = preset != null && RemoteCommands.hasUnixShell(os))
+        val creds: SshCredentials = HostCredentials.build(repository, fresh, posixShell = preset != null && RemoteCommands.hasUnixShell(os))
         val raw = exec(creds, preset ?: filled)
         val exit = sshCommandExit(raw) ?: return unreachable(srv, raw)
         return Automation.HostResult(

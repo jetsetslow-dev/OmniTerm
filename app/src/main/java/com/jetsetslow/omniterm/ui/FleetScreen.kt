@@ -236,14 +236,14 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
+                    val uptime = uptimeLine(s.status == "online", viewModel.hostMetricsById[s.id]?.uptimeSeconds)
                     val upHours = ((viewModel.hostMetricsById[s.id]?.uptimeSeconds ?: 0L) / 3600L).toInt()
-                    val haveData = s.status == "online" && upHours > 0
+                    val haveData = uptime != null
                     // Derived from the host's reported kernel uptime (= time since last boot). We can
                     // place the boot/reboot within the window; earlier than that is genuinely unknown
                     // (we weren't observing). No fabricated 24/7 history, no always-on app needed.
                     Text(
-                        if (haveData) (if (upHours >= 24) "24H UPTIME · up >24h" else "24H UPTIME · booted ${upHours}h ago")
-                        else "24H UPTIME · no data",
+                        uptime ?: "24H UPTIME · no data",
                         fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Row(
@@ -279,7 +279,14 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
 }
 
 @Composable
-fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, allHosts: List<ServerEntity> = srvList) {
+fun FleetBroadcastView(
+    viewModel: AppViewModel,
+    srvList: List<ServerEntity>,
+    allHosts: List<ServerEntity> = srvList,
+    // Where a manual Run from this view comes from in the run history (FleetRunHistory.SOURCE_*):
+    // the runbook popup passes SOURCE_RUNBOOK so its host runs even when left out of Fleet (U4-11).
+    runSource: String = FleetRunHistory.SOURCE_FLEET,
+) {
     val confirm = rememberVmConfirm(viewModel, "fleet.broadcast")
     ConfirmHost(confirm)
     val quickScripts by viewModel.quickScripts.collectAsStateWithLifecycle()
@@ -711,7 +718,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
             OmniActionButton(
                 label = if (viewModel.isBroadcastExecuting) stringResource(R.string.fleet_stop_broadcast)
                 else stringResource(R.string.fleet_run_on_hosts_count, selectedTargetCount),
-                onClick = { if (viewModel.isBroadcastExecuting) viewModel.stopFleetBroadcast() else confirmAndRunBroadcast() },
+                onClick = { if (viewModel.isBroadcastExecuting) viewModel.stopFleetBroadcast() else confirmAndRunBroadcast(runSource) },
                 modifier = Modifier.fillMaxWidth().testTag("fleet.broadcast.run"),
                 containerColor = if (viewModel.isBroadcastExecuting) OmniTheme.status.error else OmniTheme.status.info,
                 enabled = canRunOrStop,
@@ -720,7 +727,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
             OmniActionButton(
                 label = if (viewModel.isBroadcastExecuting) stringResource(R.string.fleet_stop_label)
                 else stringResource(R.string.fleet_run_count, selectedTargetCount),
-                onClick = { if (viewModel.isBroadcastExecuting) viewModel.stopFleetBroadcast() else confirmAndRunBroadcast() },
+                onClick = { if (viewModel.isBroadcastExecuting) viewModel.stopFleetBroadcast() else confirmAndRunBroadcast(runSource) },
                 modifier = Modifier.fillMaxWidth().testTag("fleet.broadcast.run"),
                 containerColor = if (viewModel.isBroadcastExecuting) OmniTheme.status.error else OmniTheme.status.info,
                 small = true,
@@ -2346,3 +2353,17 @@ internal fun fleetCommandDangerWarning(command: String): String? {
 
 /** How long History waits for a run it was asked to open that is not in its list yet. */
 private const val OPEN_RUN_WAIT_MS = 3_000L
+
+/**
+ * The 24 h uptime line for a host, or null when it has no usable metrics to draw: derived from
+ * the host's reported kernel uptime, so nothing before the boot is claimed.
+ */
+internal fun uptimeLine(online: Boolean, uptimeSeconds: Long?): String? {
+    if (!online || uptimeSeconds == null) return null
+    val hours = (uptimeSeconds / 3600L).toInt()
+    return when {
+        hours >= 24 -> "24H UPTIME · up >24h"
+        hours >= 1 -> "24H UPTIME · booted ${hours}h ago"
+        else -> "24H UPTIME · booted ${(uptimeSeconds / 60L).coerceAtLeast(1L)}m ago"
+    }
+}

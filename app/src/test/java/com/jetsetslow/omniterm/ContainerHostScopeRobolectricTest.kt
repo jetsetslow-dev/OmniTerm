@@ -6,6 +6,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.KubeDeployment
+import com.jetsetslow.omniterm.data.KubeNode
+import com.jetsetslow.omniterm.data.KubePod
 import com.jetsetslow.omniterm.data.KubeSetup
 import com.jetsetslow.omniterm.data.KubeSnapshot
 import com.jetsetslow.omniterm.data.RemoteCommands
@@ -301,31 +303,188 @@ class ContainerHostScopeRobolectricTest {
     }
 
     /**
-     * Deleting a Terraform config removes its state dir on the control host first: when that
-     * cleanup cannot run, the delete is refused with a message and the row stays, so a retry
-     * once the host answers can still remove the state instead of orphaning it. With the host
-     * answering, both the dir (via `rm -rf`) and the row go.
+     * U4-2 (owner decision): deleting a Terraform config never auto-deletes its remote state.
+     * The plain delete keeps the state dir on the control host untouched — no `rm`, no destroy,
+     * not even a `pwd` to find it — and only the local row goes. The real resources keep
+     * running either way; the dialog says so and offers Destroy first as the explicit choice.
      */
     @Test
-    fun terraformDeleteKeepsItsRowWhenTheRemoteCleanupFails() = withHosts { model, transport, a, _ ->
+    fun terraformDeleteKeepsStateOnHostAndIssuesNoRemoteDelete() = withHosts { model, transport, a, _ ->
         val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
         val id = repository.insertTerraformConfig(
             TerraformConfigEntity(name = "t", controlHostId = a, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1),
         ).toInt()
         val config = checkNotNull(repository.getTerraformConfig(id))
-        // The fake answers `pwd` with "" by default: no home, so the cleanup cannot run.
+        // The fake answers `pwd` with "" by default; the keep-state delete must not care.
+        model.deleteTerraformConfig(config)
+        assertTrue("the row goes", repository.getTerraformConfig(id) == null)
+        assertTrue(
+            "no remote side effect at all: ${transport.execs}",
+            transport.execs.none { "rm -rf" in it || "terraform destroy" in it || "pwd" == it },
+        )
+    }
+
+    /**
+     * U4-2: Destroy first runs `terraform destroy` in the config's state dir and deletes the
+     * row only after it succeeds; the state dir itself is still never `rm`-ed. A failed
+     * destroy keeps the row, so the user can retry or fall back to Keep state on host. The
+     * destroy is a streamed run (no 120 s exec cut-off, its output shown), never a plain exec.
+     */
+    @Test
+    fun terraformDestroyFirstRunsDestroyAndOnlyThenDeletesTheRow() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        val id = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "t", controlHostId = a, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
+        val config = checkNotNull(repository.getTerraformConfig(id))
+        transport.pwdHome = "/home/fixture"
+        transport.destroyOutput = "Destroy complete!\nOMNITERM_RC=0\n"
+        withContext(main) { model.deleteTerraformConfig(config, destroyFirst = true) }
+        assertTrue("the row goes after a successful destroy", repository.getTerraformConfig(id) == null)
+        assertTrue(
+            "destroy was streamed: ${transport.streamed}",
+            transport.streamed.any { "terraform destroy -auto-approve" in it.second },
+        )
+        assertTrue("destroy is never a plain exec: ${transport.execs}", transport.execs.none { "terraform destroy" in it })
+        assertTrue("the state dir was never rm-ed: ${transport.execs}", transport.execs.none { "rm -rf" in it })
+
+        val secondId = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "t2", controlHostId = a, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
+        val second = checkNotNull(repository.getTerraformConfig(secondId))
+        transport.destroyOutput = "Error: destroy failed\nOMNITERM_RC=1\n"
         var refused = false
         try {
-            model.deleteTerraformConfig(config)
+            withContext(main) { model.deleteTerraformConfig(second, destroyFirst = true) }
         } catch (e: IllegalStateException) {
             refused = true
         }
-        assertTrue("the delete was refused where the UI can surface it", refused)
-        assertTrue("the row survives for a retry", repository.getTerraformConfig(id) != null)
+        assertTrue("a failed destroy refuses loudly", refused)
+        assertTrue("the row survives for a retry or Keep state", repository.getTerraformConfig(secondId) != null)
+    }
 
+    /**
+     * U4-2: Destroy first takes the one-run-at-a-time lock like Plan and Apply. While another
+     * run holds it, destroy-first refuses, keeps the row, and sends no destroy at all.
+     */
+    @Test
+    fun destroyFirstRefusesWhileAnotherRunHoldsTheLock() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        val planId = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "p", controlHostId = a, mainTf = "terraform {}\n", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
+        val doomedId = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "d", controlHostId = a, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
+        val doomed = checkNotNull(repository.getTerraformConfig(doomedId))
         transport.pwdHome = "/home/fixture"
-        model.deleteTerraformConfig(config)
-        assertTrue("the row goes once the state dir was removed", repository.getTerraformConfig(id) == null)
+        transport.destroyOutput = "Destroy complete!\nOMNITERM_RC=0\n"
+        transport.terraformInitGate = CompletableDeferred()
+
+        withContext(main) { model.runTerraformPlanNow(planId) }
+        withTimeout(10_000) { transport.terraformInitStarted.await() }
+        try {
+            var refused: String? = null
+            try {
+                withContext(main) { model.deleteTerraformConfig(doomed, destroyFirst = true) }
+            } catch (e: IllegalStateException) {
+                refused = e.message
+            }
+            assertTrue("destroy-first refuses while the Plan runs", refused != null)
+            assertTrue("the row stays", repository.getTerraformConfig(doomedId) != null)
+            assertTrue(
+                "no destroy was sent: ${transport.execs} ${transport.streamed}",
+                transport.execs.none { "terraform destroy" in it } &&
+                    transport.streamed.none { "terraform destroy" in it.second },
+            )
+        } finally {
+            transport.terraformInitGate?.complete(Unit)
+            waitWhileOnMain(main, 10_000) { model.automationBusy }
+        }
+    }
+
+    /**
+     * U4-2: a Terraform run never sweeps another config's state dir on its control host.
+     * Moving a config to a new control host used to leave its old dir to be `rm -rf`-ed by the
+     * next run on the old host, although the editor said the old state stays. Now no run on
+     * the control host issues the stale-dir sweep at all.
+     */
+    @Test
+    fun aTerraformRunNeverSweepsAnotherConfigsStateDir() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        val configId = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "t", controlHostId = a, mainTf = "terraform {}\n", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
+        transport.pwdHome = "/home/fixture"
+        transport.terraformInitGate = CompletableDeferred()
+
+        withContext(main) { model.applyTerraformNow(configId) }
+        withTimeout(10_000) { transport.terraformInitStarted.await() }
+        transport.terraformInitGate?.complete(Unit)
+        waitWhileOnMain(main, 10_000) { model.automationBusy }
+
+        assertTrue(
+            "no stale-dir sweep was issued: ${transport.execs}",
+            transport.execs.none { "find" in it && ".omniterm-tf" in it },
+        )
+    }
+
+    /**
+     * U4-13: Apply applies the plan Plan saved, never a fresh re-plan. Plan writes its plan
+     * to a file in the state dir; Apply sends `terraform apply <that file>` (no
+     * `-auto-approve` re-plan) and refuses, sending no apply at all, when no saved plan
+     * for the current config is there.
+     */
+    @Test
+    fun applyAppliesTheSavedPlanAndRefusesWithoutOne() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        val configId = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "t", controlHostId = a, mainTf = "terraform {}\n", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
+        transport.pwdHome = "/home/fixture"
+        transport.terraformInitGate = CompletableDeferred()
+
+        suspend fun runUntilDone(start: () -> Unit) {
+            val before = transport.streamed.size
+            withContext(main) { start() }
+            withTimeout(10_000) { while (transport.streamed.size <= before) delay(10) }
+            transport.terraformInitGate?.complete(Unit)
+            waitWhileOnMain(main, 10_000) { model.automationBusy }
+        }
+
+        runUntilDone { model.runTerraformPlanNow(configId) }
+        val planCmd = transport.streamed.map { it.second }.single { "terraform plan" in it }
+        assertTrue("plan saves its output to a plan file: $planCmd", "-out=" in planCmd && ".tfplan" in planCmd)
+        // The plan file holds sensitive values in plain text: written private, and old ones
+        // (from before an edit) removed first instead of piling up.
+        val planAt = planCmd.indexOf("terraform plan")
+        assertTrue("plan is written under umask 077: $planCmd", planCmd.indexOf("umask 077").let { it in 0 until planAt })
+        assertTrue("old plans are removed before planning: $planCmd", planCmd.indexOf("rm -f omniterm-*.tfplan").let { it in 0 until planAt })
+        val planFile = checkNotNull(Regex("omniterm-[0-9a-f]+\\.tfplan").find(planCmd.substring(planAt))).value
+
+        transport.planFilePresent = true
+        transport.applyOutput = "Apply complete!\nOMNITERM_RC=0\n"
+        runUntilDone { model.applyTerraformNow(configId) }
+        val applyCmds = transport.streamed.map { it.second }.filter { "terraform apply" in it }
+        assertTrue(
+            "apply applies the saved plan file, not a re-plan: $applyCmds",
+            applyCmds.any { ".tfplan" in it && "-auto-approve" !in it },
+        )
+        assertTrue(
+            "a successful apply removes the applied plan file: ${transport.execs}",
+            transport.execs.any { it.startsWith("rm -f ") && planFile in it },
+        )
+
+        transport.planFilePresent = false
+        val appliesBefore = transport.streamed.count { "terraform apply" in it.second }
+        runUntilDone { model.applyTerraformNow(configId) }
+        assertEquals(
+            "no apply is sent without a saved plan",
+            appliesBefore,
+            transport.streamed.count { "terraform apply" in it.second },
+        )
+        val output = withContext(main) { model.automationOutput }
+        assertTrue("the refusal is shown: $output", "No saved plan" in output)
     }
 
     /**
@@ -428,6 +587,28 @@ class ContainerHostScopeRobolectricTest {
     }
 
     /**
+     * U4-1: a start verb (update/up) must not enable every profile the file declares.
+     * Profiles are opt-in: a `[gpu]` variant service stays down unless the user asks for
+     * that profile, so Update on a cpu/gpu-variant stack must carry no `--profile` at all
+     * (none are chosen by default), and must not even resolve them host-side.
+     */
+    @Test
+    fun updateAndUpDoNotEnableEveryDeclaredProfile() = withHosts { model, transport, a, _ ->
+        transport.profilesOutput = "cpu\ngpu\n"
+        for (action in listOf("update", "up")) {
+            transport.streamed.clear()
+            withContext(main) {
+                model.dockerStackAction("web", "/srv/web", "docker-compose.yml", action, runtime = "docker", expectedServerId = a)
+            }
+            withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+            waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+            val cmd = transport.streamed.single().second
+            assertTrue("$action ran: $cmd", !cmd.contains("--profile"))
+        }
+        assertEquals("a start verb never resolves the declared profiles", 0, transport.profileExecs.get())
+    }
+
+    /**
      * N2 (DOWN): the dialog target binds its host at open. Switching hosts mid-dialog and
      * confirming refuses — nothing streams to the new host, and the refusal is said.
      */
@@ -509,6 +690,64 @@ class ContainerHostScopeRobolectricTest {
         withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
         assertEquals("a.invalid", transport.streamed.single().first)
         assertTrue(transport.streamed.single().second, transport.streamed.single().second.contains("web"))
+    }
+
+    /**
+     * U4-9: the other confirms (Delete pod, Restart, Cordon) bind their host+cluster key at
+     * open, exactly as Scale does. A host/source switch meanwhile refuses with a notice and
+     * streams nothing; bound values still current run on their host.
+     */
+    @Test
+    fun kubeDeleteRestartAndCordonBoundToTheirHostAndKeyRefuseAfterAChange() = withHosts { model, transport, a, b ->
+        val snapshot = KubeSnapshot(
+            setup = KubeSetup(kubectl = "", kubeconfig = null, contexts = emptyList(), currentContext = null, defaultNamespace = null),
+            context = null,
+        )
+        withContext(main) {
+            model.kubeSnapshots[model.kubeKey(a)] = snapshot
+            model.kubeSnapshots[model.kubeKey(b)] = snapshot
+        }
+        val keyA = model.kubeKey(a)
+        val pod = KubePod("shop", "web-1", "Running", 1, 1, 0, "node1", "10.0.0.1", null, listOf("app"))
+        val deployment = KubeDeployment("shop", "web", 2, 2, 2, 2, emptyList(), null)
+        val node = KubeNode("node1", true, true, emptyList(), "v1", "10.0.0.1", "linux", "", "", null)
+
+        // Recomposed under the new host (serverId b, bound to a): every action refuses.
+        withContext(main) {
+            model.selectedServerId = b
+            model.kubeDeletePod(b, pod, expectedServerId = a, expectedKubeKey = keyA)
+            model.kubeRestart(b, deployment, expectedServerId = a, expectedKubeKey = keyA)
+            model.kubeCordon(b, node, cordon = true, expectedServerId = a, expectedKubeKey = keyA)
+        }
+        assertTrue("nothing streamed to b", transport.streamed.isEmpty())
+
+        // Positive controls: bound values current, each action runs on its own host. Each
+        // action reloads afterwards; the fake host answers no kubectl setup, so the reload
+        // drops the snapshot — wait it out and re-seed before the next positive.
+        val srvA = checkNotNull(model.servers.value.firstOrNull { it.id == a })
+        suspend fun reseed() {
+            waitWhileOnMain(main, 10_000) { model.isKubernetesLoading(srvA) }
+            withContext(main) { model.kubeSnapshots[model.kubeKey(a)] = snapshot }
+        }
+        withContext(main) { model.selectedServerId = a }
+        withContext(main) { model.kubeDeletePod(a, pod, expectedServerId = a, expectedKubeKey = keyA) }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+        assertTrue(transport.streamed.single().second, transport.streamed.single().second.contains("delete pod"))
+        reseed()
+
+        transport.streamed.clear()
+        withContext(main) { model.kubeRestart(a, deployment, expectedServerId = a, expectedKubeKey = keyA) }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+        assertTrue(transport.streamed.single().second, transport.streamed.single().second.contains("rollout restart"))
+        reseed()
+
+        transport.streamed.clear()
+        withContext(main) { model.kubeCordon(a, node, cordon = true, expectedServerId = a, expectedKubeKey = keyA) }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+        assertTrue(transport.streamed.single().second, transport.streamed.single().second.contains("cordon"))
     }
 
     /**
@@ -739,6 +978,65 @@ class ContainerHostScopeRobolectricTest {
         assertSeeded()
         move { it.copy(name = "Renamed fixture") }
         assertSeeded()
+    }
+
+    /**
+     * U4-6: an identity move also clears the persisted stack registry, not only the in-memory
+     * downed list. Otherwise the next loadDocker re-lists the old machine's stacks as downed
+     * on the new machine, with a one-tap Bring up that can run `compose up` for the old
+     * machine's project there. A name-only edit keeps the registry.
+     */
+    @Test
+    fun anIdentityMoveClearsTheStackRegistrySoOldStacksDoNotResurface() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        transport.psOutput = "docker\tc0ffee000001\tweb-1\tnginx\tUp 1 minute\t—\tweb\tweb\t/srv/web\tdocker-compose.yml\t2026-12-12"
+
+        repository.upsertStacks(
+            listOf(StackRegistryEntity(serverId = a, runtime = "docker", project = "gone", workingDir = "/srv/gone", configFiles = "docker-compose.yml", lastSeenAt = 1L)),
+        )
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { model.dockerLoading || model.downedStacks.none { it.project == "gone" } }
+        assertTrue("seeded downed", withContext(main) { model.downedStacks.any { it.project == "gone" } })
+
+        val saved = CompletableDeferred<String?>()
+        val server = checkNotNull(repository.getServerById(a))
+        withContext(main) { model.updateServer(server.copy(host = "moved.invalid", name = "Moved registry fixture")) { saved.complete(it) } }
+        assertEquals(null, withTimeout(10_000) { saved.await() })
+
+        assertTrue(
+            "the registry rows for the old identity are gone",
+            repository.getStacksForServer(a).none { it.project == "gone" },
+        )
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { model.dockerLoading }
+        assertTrue(
+            "the old machine's stack does not resurface as downed on the new one",
+            withContext(main) { model.downedStacks.none { it.project == "gone" } },
+        )
+    }
+
+    /**
+     * U4-12: bringing up a downed stack whose host is gone must not fall back to the selected
+     * host. The presence probe running on the selected host reached the wrong machine (the
+     * mutating up was refused later, but the read-only probe had already run there).
+     */
+    @Test
+    fun bringingUpAStackWhoseHostIsGoneRunsNothingOnTheSelectedHost() = withHosts { model, transport, _, _ ->
+        withContext(main) { model.closeActionStream() }
+        withContext(main) {
+            model.bringUpDownedStack(
+                StackRegistryEntity(serverId = 999_999, runtime = "docker", project = "web", workingDir = "/srv/web", configFiles = "docker-compose.yml", lastSeenAt = 1L),
+            )
+        }
+        waitWhileOnMain(main, 10_000) { model.actionStreamOutput.isBlank() }
+        assertTrue(
+            "the refusal is shown: ${model.actionStreamOutput}",
+            withContext(main) { "no longer" in model.actionStreamOutput },
+        )
+        assertTrue(
+            "no presence probe reached any host: ${transport.execs + transport.streamed.map { it.second }}",
+            transport.execs.none { "OMNITERM_COMPOSE_OK" in it } && transport.streamed.none { "OMNITERM_COMPOSE_OK" in it.second },
+        )
     }
 
     /** N3: an external compose edit is picked up after a container reload re-resolves profiles. */
@@ -983,6 +1281,12 @@ class ContainerHostScopeRobolectricTest {
         @Volatile var imageUsers = ""
         /** What `pwd` answers (the control host's home); blank when the host cannot be told apart. */
         @Volatile var pwdHome = ""
+        /** What a `terraform destroy` answers (the delete dialog's Destroy first). */
+        @Volatile var destroyOutput = ""
+        /** What a streamed `terraform apply` answers. */
+        @Volatile var applyOutput = ""
+        /** Whether the saved-plan probe (`OMNITERM_PLAN_OK`) finds a plan file on the host. */
+        @Volatile var planFilePresent = false
         /** What `DOCKER_PS` answers, for the deploy read-back. */
         @Volatile var psOutput = ""
         /** What the deploy script answers (its command carries the success sentinel's name). */
@@ -1024,6 +1328,7 @@ class ContainerHostScopeRobolectricTest {
                 return psOutput
             }
             if (command == "pwd") return pwdHome
+            if ("OMNITERM_PLAN_OK" in command) return if (planFilePresent) "OMNITERM_PLAN_OK\n" else "OMNITERM_PLAN_MISSING\n"
             if ("config --profiles" in command) {
                 profileExecs.incrementAndGet()
                 profilesStarted.complete(Unit)
@@ -1053,6 +1358,14 @@ class ContainerHostScopeRobolectricTest {
                 terraformInitGate?.await()
             }
             streamGate?.await()
+            if ("terraform destroy" in command) {
+                onChunk(destroyOutput)
+                return destroyOutput
+            }
+            if ("terraform apply" in command) {
+                onChunk(applyOutput)
+                return applyOutput
+            }
             if (command.startsWith("cat ")) {
                 composeReadStarted.complete(Unit)
                 composeReadGate?.await()
