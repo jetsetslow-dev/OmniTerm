@@ -873,13 +873,17 @@ fun FitNavLabel(
     maxSize: androidx.compose.ui.unit.TextUnit,
     modifier: Modifier = Modifier,
 ) {
+    // Every label shares one ceiling that never grows past what 130% text shows, so at 200% the
+    // tabs shrink together instead of each settling on its own size.
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val ceiling = (maxSize.value * minOf(fontScale, 1.3f) / fontScale).sp
     androidx.compose.foundation.text.BasicText(
         text,
         modifier = modifier,
         style = TextStyle(color = color, fontFamily = fontFamily, fontWeight = fontWeight, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
         maxLines = 1,
         softWrap = false,
-        autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = maxSize, stepSize = 0.5.sp),
+        autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = ceiling, stepSize = 0.5.sp),
     )
 }
 

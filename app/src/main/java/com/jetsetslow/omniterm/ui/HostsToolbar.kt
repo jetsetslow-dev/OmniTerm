@@ -74,12 +74,9 @@ internal fun <F> HostsToolbarRow(
     onMultiSelect: () -> Unit,
     sortMenuExtra: (@Composable (close: () -> Unit) -> Unit)? = null,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    run {
         FlowRow(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
@@ -126,10 +123,10 @@ internal fun <F> HostsToolbarRow(
                     tint = if (multiSelect) MaterialTheme.colorScheme.primary else OmniTheme.status.muted,
                 )
             }
-        }
-        // Add-server lives in the row so it never overlaps cards in a long host list.
-        FilledIconButton(onClick = onAdd, enabled = addEnabled) {
-            Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.add_server))
+            // Add-server is the last control of the row, so it wraps with the rest instead of floating.
+            FilledIconButton(onClick = onAdd, enabled = addEnabled) {
+                Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.add_server))
+            }
         }
     }
 }
