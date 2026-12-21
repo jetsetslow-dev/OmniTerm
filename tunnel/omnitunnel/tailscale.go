@@ -92,6 +92,7 @@ func CheckTailscale(conf string) string {
 
 // tailscale carries a tunnel through a Tailscale node, a tsnet server inside the app.
 type tailscale struct {
+	tunnelRef
 	srv     *tsnet.Server
 	lc      *local.Client
 	dialer  *tsdial.Dialer
@@ -183,9 +184,11 @@ func StartTailscale(conf string, dir string, store StateStore, waitMs int) (*Tun
 	if state.unreadable {
 		ts.note = "This tunnel's saved sign-in could not be read, so it signs in again."
 	}
-	go ts.watch(ctx)
-	go ts.poll(ctx)
-	go ts.checkControl(ctx, c.ControlURL, controlCheckClient())
+	tun := newTunnel(ts)
+	client := controlCheckClient()
+	goRecovered(func() { ts.watch(ctx) }, tun.fail)
+	goRecovered(func() { ts.poll(ctx) }, tun.fail)
+	goRecovered(func() { ts.checkControl(ctx, c.ControlURL, client) }, tun.fail)
 	live.add(ts)
 
 	deadline := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
@@ -199,7 +202,7 @@ func StartTailscale(conf string, dir string, store StateStore, waitMs int) (*Tun
 			ts.close()
 			return nil, fmt.Errorf("The control server refused this device: %s", refused)
 		case st == ipn.Running, st == ipn.NeedsMachineAuth, st == ipn.NeedsLogin && link != "":
-			return newTunnel(ts), nil
+			return tun, nil
 		}
 		select {
 		case <-ts.changed:
