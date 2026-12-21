@@ -945,6 +945,7 @@
     <string name="alert_device_subject">"Device: %1$s"</string>
     <string name="device_alerts_firing">"Alerting: %1$s"</string>
     <string name="alert_rule_device">"Device"</string>
+    <string name="alert_rule_mount">"Mount point"</string>
     <string name="alert_rule_pick_device">"Pick the device"</string>
     <string name="alert_rule_items_interfaces">"Interfaces to watch"</string>
     <string name="alert_rule_items_guests">"Guests that should be running"</string>

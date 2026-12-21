@@ -142,6 +142,16 @@ internal fun alertPingCountError(metricName: String, input: String): String? {
     return EndpointChecks.pingCountProblem(input.trim().toIntOrNull())
 }
 
+/** The mount a rule saves: the entered one trimmed, "/" when blank. Only a Disk rule saves one. */
+internal fun alertMountPoint(metricName: String, input: String): String =
+    if (metricName == "Disk Usage") input.trim().ifEmpty { "/" } else "/"
+
+/** Last-seen mounts offered for [hostIds] (0 is all hosts): trimmed, blank-free, deduped. */
+internal fun alertMountOptions(mountsByHost: Map<Int, List<String>>, hostIds: Collection<Int>): List<String> {
+    val lists = if (0 in hostIds) mountsByHost.values else hostIds.mapNotNull { mountsByHost[it] }
+    return lists.flatMap { it }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+}
+
 internal fun alertTargetError(metricName: String, target: String, hostIds: Collection<Int>): String? {
     if (!EndpointChecks.isEndpointMetric(metricName)) return null
     val trimmed = target.trim()
@@ -1166,6 +1176,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
         var notesInput by remember(existing) { mutableStateOf(existing?.notes ?: "") }
         var targetInput by remember(existing) { mutableStateOf(existing?.target ?: "") }
         var pingCountInput by remember(existing) { mutableStateOf((existing?.pingCount ?: 1).toString()) }
+        var mountInput by remember(existing) { mutableStateOf(existing?.mountPoint ?: "/") }
         val seedCheckScriptId by remember(existing) {
             mutableStateOf(existing?.takeIf { it.metricName == HostChecks.SCRIPT_CHECK }?.let(ScriptChecks::scriptId))
         }
@@ -1194,6 +1205,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
         }
         var pickingCheckScript by remember { mutableStateOf(false) }
         var pickingRunbook by remember { mutableStateOf(false) }
+        var mountMenuOpen by remember { mutableStateOf(false) }
         val sortedScripts = scripts.sortedWith(compareBy<QuickScriptEntity> { it.name.lowercase() }.thenBy { it.id })
         val checkScript = checkScriptId?.let { id -> scripts.find { it.id == id } }
         val runbook = runbookId?.let { id -> scripts.find { it.id == id } }
@@ -1228,6 +1240,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
             notesInput != (existing?.notes ?: "") ||
             targetInput != (existing?.target ?: "") ||
             pingCountInput != (existing?.pingCount ?: 1).toString() ||
+            mountInput != (existing?.mountPoint ?: "/") ||
             checkScriptId != seedCheckScriptId ||
             backupTarget != seedBackupTarget ||
             backupSecret != existing?.secret.orEmpty() ||
@@ -1392,6 +1405,33 @@ fun AlertsToolView(viewModel: AppViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    if (metricSelect == "Disk Usage") {
+                        val mountOptions = alertMountOptions(
+                            viewModel.hostMetricsById.mapValues { (_, metrics) -> metrics.disks.map { it.mount } },
+                            selectedSrvIds,
+                        )
+                        Box {
+                            OutlinedTextField(
+                                value = mountInput,
+                                onValueChange = { mountInput = it },
+                                label = { Text(stringResource(R.string.alert_rule_mount)) },
+                                singleLine = true,
+                                trailingIcon = if (mountOptions.isNotEmpty()) {
+                                    {
+                                        IconButton(onClick = { mountMenuOpen = true }, modifier = Modifier.testTag("alertRule.mount.pick")) {
+                                            Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.alert_rule_mount))
+                                        }
+                                    }
+                                } else null,
+                                modifier = Modifier.fillMaxWidth().testTag("alertRule.mount"),
+                            )
+                            OverflowDropdownMenu(expanded = mountMenuOpen && mountOptions.isNotEmpty(), onDismissRequest = { mountMenuOpen = false }) {
+                                mountOptions.forEach { opt ->
+                                    DropdownMenuItem(text = { Text(opt) }, onClick = { mountInput = opt; mountMenuOpen = false })
+                                }
+                            }
+                        }
+                    }
                     // A yes-or-no check alerts on "yes"; its threshold is fixed at 0.
                     if (!HostChecks.isYesNo(metricSelect) && !DeviceChecks.isYesNo(metricSelect)) {
                         OutlinedTextField(
@@ -1491,24 +1531,25 @@ fun AlertsToolView(viewModel: AppViewModel) {
                             ""
                         }
                         val pings = if (metricSelect == EndpointChecks.PING) pingCountInput.trim().toIntOrNull() ?: 1 else 1
+                        val mount = alertMountPoint(metricSelect, mountInput)
                         // A runbook deleted while the dialog was open is not saved.
                         val runbookToSave = runbook?.id?.takeIf { !deviceMetric }
                         val autoToSave = runbookAuto && runbookToSave != null
                         val device = deviceSubject
                         if (deviceMetric && device != null) {
                             if (existing == null) {
-                                viewModel.addAlertRule(device, metricSelect, "/", thresh, severitySelect, windowSelect, notesInput.trim(), target)
+                                viewModel.addAlertRule(device, metricSelect, mount, thresh, severitySelect, windowSelect, notesInput.trim(), target)
                             } else {
-                                viewModel.updateAlertRule(existing.copy(serverId = device, metricName = metricSelect, thresholdValue = thresh, severity = severitySelect, triggerWindow = windowSelect, notes = notesInput.trim(), target = target, runbookScriptId = null, runbookAuto = false, secret = ""))
+                                viewModel.updateAlertRule(existing.copy(serverId = device, metricName = metricSelect, mountPoint = mount, thresholdValue = thresh, severity = severitySelect, triggerWindow = windowSelect, notes = notesInput.trim(), target = target, runbookScriptId = null, runbookAuto = false, secret = ""))
                             }
                         } else if (existing == null) {
                             // One rule per picked host ("All hosts" collapses to a single id-0 rule).
                             val targets = if (0 in selectedSrvIds) listOf(0) else selectedSrvIds.toList()
                             targets.forEach { srvId ->
-                                viewModel.addAlertRule(srvId, metricSelect, "/", thresh, severitySelect, windowSelect, notesInput.trim(), target, runbookToSave, autoToSave, runbookNotify, secret, pings)
+                                viewModel.addAlertRule(srvId, metricSelect, mount, thresh, severitySelect, windowSelect, notesInput.trim(), target, runbookToSave, autoToSave, runbookNotify, secret, pings)
                             }
                         } else {
-                            viewModel.updateAlertRule(existing.copy(serverId = selectedSrvIds.first(), metricName = metricSelect, thresholdValue = thresh, severity = severitySelect, triggerWindow = windowSelect, notes = notesInput.trim(), target = target, runbookScriptId = runbookToSave, runbookAuto = autoToSave, runbookNotify = runbookNotify, secret = secret, pingCount = pings))
+                            viewModel.updateAlertRule(existing.copy(serverId = selectedSrvIds.first(), metricName = metricSelect, mountPoint = mount, thresholdValue = thresh, severity = severitySelect, triggerWindow = windowSelect, notes = notesInput.trim(), target = target, runbookScriptId = runbookToSave, runbookAuto = autoToSave, runbookNotify = runbookNotify, secret = secret, pingCount = pings))
                         }
                         showCreateRuleDialog = false
                         editRule = null
