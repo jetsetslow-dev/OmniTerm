@@ -16,6 +16,8 @@ import androidx.core.content.ContextCompat
 import com.jetsetslow.omniterm.CrashGuard
 import com.jetsetslow.omniterm.MainActivity
 import com.jetsetslow.omniterm.LongOperationNotifications
+import com.jetsetslow.omniterm.SessionService
+import com.jetsetslow.omniterm.keepAwakeSetting
 import com.jetsetslow.omniterm.R
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -2019,6 +2021,7 @@ internal val fleetPresetWindowsScripts: Map<String, String> = mapOf(
  */
 /** The answer to "Keep sessions active in background?": "grant" or "not_now"; absent until asked. */
 internal const val KEEP_ALIVE_PROMPT_SETTING = "background_keep_alive_prompt"
+internal const val KEEP_AWAKE_SETTING = "keep_awake_sessions"
 
 /** Where the fleet presets' OFF left each removed script's row id and its tokens/schedules, so ON can put them back (see reseedPresetScripts). Device-local: the ids name this phone's rows. */
 internal const val FLEET_PRESET_TOMBSTONES = "fleet_preset_tombstones"
@@ -2290,6 +2293,7 @@ class AppViewModel @JvmOverloads constructor(
     private var initialKeepScreenOnLoaded = false
     var isKeepScreenOnEnabled by mutableStateOf(false)
     var isBackgroundKeepAlive by mutableStateOf(false)
+    var isKeepAwakeEnabled by mutableStateOf(SessionService.KEEP_AWAKE_DEFAULT)
 
     /**
      * Whether "Keep sessions active in background?" was answered (Grant Permissions or Not now). It
@@ -5540,6 +5544,9 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 isBackgroundKeepAlive = backgroundKeepAlive
                 TerminalSessionManager.isBackgroundKeepAlive = backgroundKeepAlive
+                val keepAwake = keepAwakeSetting(list.find { it.key == KEEP_AWAKE_SETTING }?.value)
+                isKeepAwakeEnabled = keepAwake
+                SessionService.keepAwakeEnabled = keepAwake
                 keepAlivePromptAnswered = list.any { it.key == KEEP_ALIVE_PROMPT_SETTING }
                 isDarkModeEnabled = darkModePref?.toBooleanStrictOrNull()
 
@@ -26494,6 +26501,12 @@ class AppViewModel @JvmOverloads constructor(
         } else if (!enabled) {
             stopKeepAliveService()
         }
+    }
+
+    fun saveKeepAwakeToggle(enabled: Boolean) {
+        isKeepAwakeEnabled = enabled
+        SessionService.keepAwakeEnabled = enabled
+        saveSetting(KEEP_AWAKE_SETTING, enabled.toString())
     }
 
     fun saveSftpLargeBatchThresholds(fileCount: Int, bytes: Long) {

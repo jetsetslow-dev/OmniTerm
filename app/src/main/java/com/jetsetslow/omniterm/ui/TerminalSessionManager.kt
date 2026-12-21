@@ -277,6 +277,7 @@ object TerminalSessionManager {
     }
 
     fun publishTerminalSnapshot(session: ShellSession) {
+        SessionService.noteSessionOutput()
         val (generation, snap) = synchronized(session.emulator) {
             val generation = session.snapshotGeneration.incrementAndGet()
             val total = session.emulator.rowCount()
