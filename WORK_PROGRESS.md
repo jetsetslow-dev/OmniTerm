@@ -1,6 +1,6 @@
 # Audit follow-up: security and data fixes (B2, Lane: security, 2026-12-21)
 
-Branch `b2-followup` from main `2bb394e2`. It collects the reviewed fix branches of the December
+Branch `b2-followup`, rebased on main `52f95221`. It collects the reviewed fix branches of the December
 audit follow-up into one pull request. Six findings are security or data-loss fixes; each has a
 test that fails on main and passes here:
 
@@ -46,11 +46,28 @@ the k3s config copy fixes, and the NetBird assessment marked dropped.
   tests per flavour, 0 failed, 10 skipped; `:shared:testAndroidHostTest` passed. The first run
   failed 6 tests per flavour that main had changed underneath the branch (quoted tmux session
   name, Main-thread polling rule, Terraform state now kept on host delete); fixed in the test
-  commits, then rerun green.
+  commits, then rerun green. After the rebase onto `52f95221`: 2477 tests per flavour, 0 failed,
+  10 skipped; `:shared:testAndroidHostTest` passed.
+- Rebase onto `52f95221`: it conflicted with main's move of the tmux control-mode choice into the
+  host settings. Main's version is kept: U1-10 no longer adds the choice to the empty session list,
+  and its test for that was dropped.
 - Gate: `./scripts/local-pr-check.sh`: total passed. Device step: API 35 emulator, 169 tests, 53
   passed, 116 skipped (E2e suites without their opt-in), 0 failed. Suites: 73 mapped suites all
   passed (the gate reran the 11 that failed or could not run the first time, plus the changed
   Compose deploy suite). Crash smoke last: no FATAL exception or ANR.
+- Gate after the rebase (HEAD `7760d66c`): total passed. Device step 169 tests, 53 passed, 116
+  skipped (E2e suites without their opt-in), 0 failed; the 71 suites that passed on the rebased
+  tree before were not rerun (inputs unchanged), the other 2 passed; crash smoke clean.
+- Two suites failed in the first sweep after the rebase:
+  - `terminal-scroll-history-repro` ("tmux live: early history lost") did not reproduce: it passed
+    2 of 2 on a plain main `52f95221` build, and 2 of 2 on this branch inside the six terminal suites
+    in sweep order, then in the gate. Not a main regression; no code change.
+  - `settings-state-stress` (no relock with a zero timeout) was a test-only race: it called the App
+    Lock setters from the instrumentation thread, where a setter's pending write registers on main
+    only later, and a settings list from the earlier PIN removal put App Lock off in between. The
+    steps now run on main, as Settings and the activity call them; 4 of 4 runs and the gate passed.
+    The app's callers are on main, so users are not affected; this is not the restore and startup
+    App Lock ordering race, which is tracked separately.
 - First sweep failures and causes: `E2eDirectSshFailureFeedbackTest` raced the background poller
   (it also failed 2 of 3 runs on a main build), and `E2eComposeDeployStressTest` left its Podman
   host saved, which made `E2eImageUpdatesTest` refuse its own; both fixed in the tests. The k3s
