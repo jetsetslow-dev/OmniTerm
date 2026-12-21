@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -86,12 +87,19 @@ type wireGuard struct {
 	tnet     *netstack.Net
 	allowed  []netip.Prefix
 	dns      bool
+	peers    []wireGuardPeer
 	resolver Resolver
 	addrs    string
+
+	lookups atomic.Int64 // the newest network-change lookup; an older result is dropped
+	mu      sync.Mutex   // guards closed, and serializes endpoint updates with close
+	closed  bool
 }
 
-// wireGuardResolveTimeout bounds every peer Endpoint resolution at a start, across all peers:
-// the phone's resolver can block indefinitely on a dead network, and the start must not.
+var wireGuardNodes sync.Map // *wireGuard -> struct{}; only NetworkChanged walks it, no poller
+
+// wireGuardResolveTimeout bounds each start or network-change resolution pass across all peers:
+// the phone's resolver can block indefinitely on a dead network, and tunnel work must not.
 var wireGuardResolveTimeout = 15 * time.Second
 
 // StartWireGuard brings a WireGuard tunnel up from a wg-quick configuration.
@@ -104,15 +112,10 @@ func StartWireGuard(conf string, resolver Resolver) (*Tunnel, error) {
 	defer cancel()
 	endpoints := make([]string, len(c.peers))
 	for i, p := range c.peers {
-		if p.endpoint == "" {
-			continue
-		}
-		host, port, _ := splitEndpoint(p.endpoint)
-		addr, err := resolveOneCtx(ctx, host, resolver)
+		endpoints[i], err = resolveEndpoint(ctx, p.endpoint, resolver)
 		if err != nil {
-			return nil, fmt.Errorf("The peer's Endpoint %s could not be found.", host)
+			return nil, err
 		}
-		endpoints[i] = netip.AddrPortFrom(addr, uint16(port)).String()
 	}
 	tunDev, tnet, err := netstack.CreateNetTUN(c.addresses, c.dns, c.mtu)
 	if err != nil {
@@ -131,14 +134,17 @@ func StartWireGuard(conf string, resolver Resolver) (*Tunnel, error) {
 	for _, a := range c.addresses {
 		addrs = append(addrs, a.String())
 	}
-	return newTunnel(&wireGuard{
+	w := &wireGuard{
 		dev:      dev,
 		tnet:     tnet,
 		allowed:  c.allowedPrefixes(),
 		dns:      len(c.dns) > 0,
+		peers:    c.peers,
 		resolver: resolver,
 		addrs:    strings.Join(addrs, ","),
-	}), nil
+	}
+	wireGuardNodes.Store(w, struct{}{})
+	return newTunnel(w), nil
 }
 
 // DialFd connects to host:port through the tunnel and returns the app's end of a socket pair
@@ -279,10 +285,52 @@ func (w *wireGuard) state() string     { return StateRunning }
 func (w *wireGuard) authURL() string   { return "" }
 func (w *wireGuard) problem() string   { return "" }
 func (w *wireGuard) advice() string    { return "" }
-func (w *wireGuard) close()            { w.dev.Close() }
 func (w *wireGuard) bytesIn() int64    { return w.stat("rx_bytes", false) }
 func (w *wireGuard) bytesOut() int64   { return w.stat("tx_bytes", false) }
 func (w *wireGuard) addresses() string { return w.addrs }
+
+func (w *wireGuard) close() {
+	wireGuardNodes.Delete(w)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.closed = true
+	w.dev.Close()
+}
+
+func wireGuardNetworkChanged() {
+	wireGuardNodes.Range(func(key, _ any) bool {
+		w := key.(*wireGuard)
+		go w.resolveAgain()
+		return true
+	})
+}
+
+// resolveAgain gives each peer's newly resolved endpoint to the running device. A lookup that
+// fails keeps that peer's last endpoint.
+func (w *wireGuard) resolveAgain() {
+	lookup := w.lookups.Add(1)
+	ctx, cancel := context.WithTimeout(context.Background(), wireGuardResolveTimeout)
+	defer cancel()
+	endpoints := make([]string, len(w.peers))
+	for i, p := range w.peers {
+		endpoint, err := resolveEndpoint(ctx, p.endpoint, w.resolver)
+		if err == nil {
+			endpoints[i] = endpoint
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || lookup != w.lookups.Load() {
+		return
+	}
+	for i, p := range w.peers {
+		if endpoints[i] == "" {
+			continue
+		}
+		uapi := fmt.Sprintf("public_key=%s\nupdate_only=true\nendpoint=%s\n", p.publicKey, endpoints[i])
+		_ = w.dev.IpcSet(uapi)
+	}
+}
 
 func (w *wireGuard) lastHandshake() int64 { return w.stat("last_handshake_time_sec", true) }
 
@@ -362,6 +410,18 @@ func resolveText(ctx context.Context, host string, resolver Resolver) (string, e
 	case r := <-done:
 		return r.text, r.err
 	}
+}
+
+func resolveEndpoint(ctx context.Context, endpoint string, resolver Resolver) (string, error) {
+	if endpoint == "" {
+		return "", nil
+	}
+	host, port, _ := splitEndpoint(endpoint)
+	addr, err := resolveOneCtx(ctx, host, resolver)
+	if err != nil {
+		return "", fmt.Errorf("The peer's Endpoint %s could not be found.", host)
+	}
+	return netip.AddrPortFrom(addr, uint16(port)).String(), nil
 }
 
 // resolveOneCtx is host's address: host itself when it is one, else the phone's own DNS's answer

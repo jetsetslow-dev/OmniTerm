@@ -273,6 +273,43 @@ func TestAnEndpointThatCannotBeFoundStopsTheStart(t *testing.T) {
 	}
 }
 
+func TestWireGuardEndpointFollowsNetworkChanges(t *testing.T) {
+	client := newKeys(t)
+	p := startPeer(t, client)
+	resolver := &changingResolver{answer: "127.0.0.2"}
+	conf := strings.Replace(clientConf(client, p, "peer.lab", ""), "PersistentKeepalive = 1\n", "", 1)
+	tun, err := StartWireGuard(conf, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tun.Close()
+	w := tun.carrier.(*wireGuard)
+	dev := w.dev
+	before, err := dev.IpcGet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("endpoint=127.0.0.2:%d\n", p.port); !strings.Contains(before, want) {
+		t.Fatal("the first resolved endpoint is missing")
+	}
+
+	resolver.set("127.0.0.1")
+	NetworkChanged("wlan1")
+	want := fmt.Sprintf("endpoint=127.0.0.1:%d\n", p.port)
+	waitFor(t, func() bool {
+		current, err := w.dev.IpcGet()
+		return err == nil && strings.Contains(current, want)
+	})
+	if w.dev != dev || tun.State() != StateRunning {
+		t.Fatal("the running WireGuard device was replaced")
+	}
+	fd, err := tun.DialFd("10.77.0.1", 22, 10_000)
+	if err != nil {
+		t.Fatalf("the new endpoint did not carry a connection: %v", err)
+	}
+	fileOf(t, fd).Close()
+}
+
 func waitFor(t *testing.T, ok func() bool) {
 	t.Helper()
 	for i := 0; i < 100; i++ {
