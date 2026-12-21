@@ -130,21 +130,30 @@ private fun fleetTotals(viewModel: AppViewModel, srvList: List<ServerEntity>) = 
     avgScore = srvList.map { viewModel.currentHealthScore(it) }.filter { it >= 0 }.takeIf { it.isNotEmpty() }?.average()?.toInt() ?: -1,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FleetSummaryBar(viewModel: AppViewModel, srvList: List<ServerEntity>) {
     val (total, online, critical, avgScore) = fleetTotals(viewModel, srvList)
 
     Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
-        Row(
+        // Wraps at large text sizes: the counts and the freshness text each move to another
+        // line instead of squeezing it out of the row.
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .testTag("fleet.summary"),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(stringResource(R.string.fleet_2), fontWeight = FontWeight.SemiBold, fontFamily = OmniFonts.ui, fontSize = 16.sp)
                 Text(stringResource(R.string.avg_score, if (avgScore < 0) "—" else avgScore), fontSize = 12.sp, color = healthScoreColor(avgScore), fontWeight = FontWeight.Bold)
                 Text(stringResource(R.string.online_2, online, total), fontSize = 12.sp, color = if (critical > 0) OmniTheme.status.error else OmniTheme.status.ok)
@@ -188,7 +197,7 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                                 Spacer(modifier = Modifier.width(8.dp))
                                 StatusDot(online = s.status == "online", size = 8.dp)
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text(s.name, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, fontFamily = OmniFonts.ui, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                Text(s.name, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, fontFamily = OmniFonts.ui, modifier = Modifier.weight(1f, fill = false))
                                 TunnelRouteBadge(s.id, modifier = Modifier.padding(start = 6.dp))
                             }
                             Text(text = "${HostDisplay.userAtHost(s)}:${s.port}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

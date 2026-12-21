@@ -146,6 +146,10 @@ fun rememberDismissKeyboard(): () -> Unit {
 /** The host bar's name line (every [ServerSelectorBar]). */
 const val HOST_BAR_NAME_TAG = "hostbar.name"
 
+/** The host bar's user@host line under the name. */
+const val HOST_BAR_DETAIL_TAG = "hostbar.detail"
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ServerSelectorBar(
     viewModel: AppViewModel,
@@ -217,8 +221,8 @@ fun ServerSelectorBar(
             // Outlined, chevroned control so it clearly reads as a host picker. The name has the
             // first line to itself, so it is always readable (owner, 2026-12-14: on a tunnel host
             // it was cut to a few letters, worst on Monitor); the tunnel, auto refresh and
-            // user@host sit on the line under it. A name too long even for its own line is cut
-            // in the middle, so both ends (prod-…-eu-west) still tell hosts apart.
+            // user@host sit on the lines under it, wrapping at large text sizes rather than
+            // cutting the name or the host line.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -256,13 +260,12 @@ fun ServerSelectorBar(
                         fontWeight = FontWeight.Bold,
                         fontFamily = OmniFonts.mono,
                         fontSize = 16.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.MiddleEllipsis,
                         modifier = Modifier.testTag(HOST_BAR_NAME_TAG),
                     )
-                    Row(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         // Monitor, Term, Files and Containers: how this host's connection goes, if through a tunnel.
                         TunnelRouteBadge(srv.id, use = routeUse)
@@ -272,9 +275,7 @@ fun ServerSelectorBar(
                             subtitle ?: "${HostDisplay.userAtHost(srv)} · $latency",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
+                            modifier = Modifier.testTag(HOST_BAR_DETAIL_TAG),
                         )
                         if (detailContent != null) detailContent()
                     }

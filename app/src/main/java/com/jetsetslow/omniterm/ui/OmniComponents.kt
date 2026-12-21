@@ -347,9 +347,9 @@ fun UpdatedAgoText(
         color = color,
         fontFamily = OmniFonts.mono,
         fontSize = 11.sp,
-        // Short bars at font scale 2 truncated the cadence away: allow the soft wrap to
+        // Bars at font scale 2 truncated the cadence away: allow the soft wrap to
         // a second line there (semantics already carried the whole text either way).
-        maxLines = if (short && intervalMs != null) 2 else 1,
+        maxLines = if (intervalMs != null) 2 else 1,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier.semantics { contentDescription = text },
     )
