@@ -59,3 +59,18 @@ private fun TrackFieldValueTaken(buffer: TerminalInputBuffer, field: State<TextF
     val value = field.value.text
     SideEffect { buffer.taken(value) }
 }
+
+/**
+ * A line the keyboard committed together with its Enter ("/context\n"): the edit [prevText] to
+ * [newText], which put in [inserted]. That is how a keyboard sends a suggestion plus Enter, and also
+ * how it starts a paste it commits in pieces. The pieces of a paste arrive within one frame, so the
+ * line waits for the end of its frame: text that follows it before then makes both a paste, which
+ * asks first; otherwise the line is sent as typed.
+ */
+internal data class HeldTypedLine(val prevText: String, val newText: String, val inserted: String)
+
+/** Calls [send] once the frame in which [held] was set is over. Its own scope, as above. */
+@Composable
+internal fun SendHeldLineNextFrame(held: State<HeldTypedLine?>, send: () -> Unit) {
+    if (held.value != null) SideEffect(send)
+}

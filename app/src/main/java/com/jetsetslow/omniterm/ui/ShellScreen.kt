@@ -3247,6 +3247,10 @@ private fun PaneTerminalContent(
         // that land before the field takes inputField back would otherwise be sent twice.
         val fieldBuffer = rememberTerminalInputBuffer(sessionId, inputFieldState)
         val smartSwipe = viewModel.smartSwipeInput
+        // A typed line whose Enter came in the same commit, waiting one frame in case it is the first
+        // piece of a paste (see HeldTypedLine).
+        val heldLineState = remember(sessionId) { mutableStateOf<HeldTypedLine?>(null) }
+        var heldLine by heldLineState
 
         // Swipe-typing mode keeps the keyboard's text in the field and mirrors edits to the remote by
         // diffing, exactly like a plain text editor: when the field changes we drop the part that no
@@ -3261,6 +3265,35 @@ private fun PaneTerminalContent(
                 if (viewModel.pendingSwipeFlush === ownedCallback) viewModel.pendingSwipeFlush = null
             }
         }
+
+        // Submits a typed line up to the Enter committed with it.
+        val submitLine: (HeldTypedLine) -> Unit = { (prevText, newText) ->
+            if (smartSwipe) {
+                val newline = newText.indexOfFirst { it == '\n' || it == '\r' }
+                diffToRemote(prevText, newText.substring(0, newline), viewModel)
+                viewModel.sendKey(TermKey.ENTER)
+                val newlineLength = if (newText.startsWith("\r\n", newline)) 2 else 1
+                val remainder = newText.substring(newline + newlineLength)
+                if (remainder.isNotEmpty()) viewModel.pasteText(remainder)
+            } else {
+                // Preserve the entire clipboard/IME block, including every newline. The old
+                // path submitted only the first line and silently discarded the remainder.
+                // A software keyboard's Enter is different: it arrives as one newline, but
+                // an interactive PTY expects the terminal Enter key (CR). Sending the raw LF
+                // only moved the cursor and left the command pending until another Enter.
+                val typed = newText.removePrefix(prevText)
+                if (isSingleTerminalEnter(typed)) viewModel.sendKey(TermKey.ENTER)
+                else viewModel.pasteText(typed)
+            }
+        }
+        // Sends the held line now: its frame is over, or a key that is not part of a paste follows it.
+        val sendHeldLine = {
+            heldLine?.let { line ->
+                heldLine = null
+                submitLine(line)
+            }
+        }
+        SendHeldLineNextFrame(heldLineState) { sendHeldLine() }
 
         BasicTextField(
             value = inputField,
@@ -3287,6 +3320,22 @@ private fun PaneTerminalContent(
                     }
                     inputField = TextFieldValue("")
                     return@BasicTextField
+                }
+                heldLine?.let { line ->
+                    // More text in the frame of a typed line is a paste committed in pieces: the
+                    // whole of it asks first, the held line included.
+                    if (newText.length > prevText.length && newText.startsWith(prevText)) {
+                        heldLine = null
+                        viewModel.pendingTerminalPaste = PendingTerminalPaste(
+                            line.inserted + newText.substring(prevText.length),
+                            viewModel.captureTerminalPasteTarget(currentSession),
+                        )
+                    }
+                    if (newText.startsWith(prevText)) {
+                        inputField = TextFieldValue("")
+                        return@BasicTextField
+                    }
+                    sendHeldLine()
                 }
                 val inserted = insertedCodePoints(prevText, newText)
                 if (terminalImeCommitNeedsConfirmation(inserted)) {
@@ -3334,27 +3383,10 @@ private fun PaneTerminalContent(
                     return@BasicTextField
                 }
                 // Enter committed as text (rare for soft keyboards): submit the line up to it.
-                val newline = newText.indexOfFirst { it == '\n' || it == '\r' }
-                if (newline >= 0) {
-                    val before = newText.substring(0, newline)
-                    if (smartSwipe) {
-                        diffToRemote(prevText, before, viewModel)
-                        viewModel.sendKey(TermKey.ENTER)
-                        val newlineLength = if (newText[newline] == '\r' &&
-                            newline + 1 < newText.length && newText[newline + 1] == '\n'
-                        ) 2 else 1
-                        val remainder = newText.substring(newline + newlineLength)
-                        if (remainder.isNotEmpty()) viewModel.pasteText(remainder)
-                    } else {
-                        // Preserve the entire clipboard/IME block, including every newline. The old
-                        // path submitted only the first line and silently discarded the remainder.
-                        // A software keyboard's Enter is different: it arrives as one newline, but
-                        // an interactive PTY expects the terminal Enter key (CR). Sending the raw LF
-                        // only moved the cursor and left the command pending until another Enter.
-                        val typed = newText.removePrefix(prevText)
-                        if (isSingleTerminalEnter(typed)) viewModel.sendKey(TermKey.ENTER)
-                        else viewModel.pasteText(typed)
-                    }
+                if (newText.any { it == '\n' || it == '\r' }) {
+                    val line = HeldTypedLine(prevText, newText, inserted)
+                    if (isTypedTextWithTerminalEnter(inserted) && !isSingleTerminalEnter(inserted)) heldLine = line
+                    else submitLine(line)
                     inputField = TextFieldValue("")
                     return@BasicTextField
                 }
@@ -3404,6 +3436,7 @@ private fun PaneTerminalContent(
                     if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     // Nothing typed is sent while a paste waits for the user's answer.
                     if (viewModel.pendingTerminalPaste != null) return@onPreviewKeyEvent true
+                    sendHeldLine()
                     fun physicalKey(key: TermKey): Boolean {
                         // Hardware modifiers arm this chord only; they never clear a key-bar latch.
                         viewModel.setHardwareKeyModifier(StickyModifier.CTRL, e.isCtrlPressed)
