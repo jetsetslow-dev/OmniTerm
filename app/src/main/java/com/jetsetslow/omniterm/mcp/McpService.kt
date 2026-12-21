@@ -165,7 +165,15 @@ class McpService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startInForeground(McpServerState())
+        // A sticky restart after process death comes from the background, where Android may refuse
+        // a foreground start: the server then stays off until the app is opened, never a crash loop.
+        try {
+            startInForeground(McpServerState())
+        } catch (refused: Exception) {
+            android.util.Log.w(TAG, "MCP server could not enter the foreground", refused)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_STOP) {
             scope.launch {
                 repository.insertSetting(McpSettings.ENABLED, "false")
