@@ -320,6 +320,34 @@ class AutomationRunner(
                 context.getString(R.string.broadcast_timed_out, (runTimeoutMs / 60_000).toInt().coerceAtLeast(1)),
             )
 
+    /** [freshHostOrSkip]'s answer: the host's current row, or the skipped result that ends its attempt. */
+    private sealed interface FreshHost {
+        class Row(val server: ServerEntity) : FreshHost
+        class Skipped(val result: Automation.HostResult) : FreshHost
+    }
+
+    /**
+     * [srv]'s row as it is now, or a skipped result when it was deleted, is no longer eligible
+     * ([unattendedHostNote]) or [shouldContinue] refuses it.
+     */
+    private suspend fun freshHostOrSkip(
+        srv: ServerEntity,
+        shouldContinue: suspend (ServerEntity) -> String?,
+    ): FreshHost {
+        val fresh = repository.getServerById(srv.id) ?: return FreshHost.Skipped(
+            Automation.HostResult(
+                srv.id, srv.name, exit = null, output = "",
+                note = context.getString(R.string.unattended_host_deleted_mid_run), skipped = true,
+            ),
+        )
+        val note = unattendedHostNote(fresh) ?: shouldContinue(fresh)
+        return if (note == null) {
+            FreshHost.Row(fresh)
+        } else {
+            FreshHost.Skipped(Automation.HostResult(srv.id, srv.name, exit = null, output = "", note = note, skipped = true))
+        }
+    }
+
     private suspend fun attempt(
         script: QuickScriptEntity,
         srv: ServerEntity,
@@ -330,15 +358,9 @@ class AutomationRunner(
         // deleted, taken out of Fleet, switched off, repointed or had its credentials rotated
         // while an earlier host ran. Before the probe, not only after it: the probe itself
         // reaches the host, so a host that changed since the run started is refused here first.
-        var fresh = repository.getServerById(srv.id) ?: return Automation.HostResult(
-            srv.id, srv.name, exit = null, output = "",
-            note = context.getString(R.string.unattended_host_deleted_mid_run), skipped = true,
-        )
-        unattendedHostNote(fresh)?.let { note ->
-            return Automation.HostResult(srv.id, srv.name, exit = null, output = "", note = note, skipped = true)
-        }
-        shouldContinue(fresh)?.let { note ->
-            return Automation.HostResult(srv.id, srv.name, exit = null, output = "", note = note, skipped = true)
+        var fresh = when (val row = freshHostOrSkip(srv, shouldContinue)) {
+            is FreshHost.Skipped -> return row.result
+            is FreshHost.Row -> row.server
         }
         val probe = exec(HostCredentials.build(repository, fresh, posixShell = false), RemoteCommands.OS_PROBE)
         if (sshCommandExit(probe) == null) return unreachable(srv, probe)
@@ -352,15 +374,9 @@ class AutomationRunner(
         // Asked again here, after this host's probe and before its command goes out: hosts run
         // concurrently, so a change while this host was being probed (its probe may finish)
         // still keeps its command from ever being sent, and the command uses the row as it is now.
-        fresh = repository.getServerById(srv.id) ?: return Automation.HostResult(
-            srv.id, srv.name, exit = null, output = "",
-            note = context.getString(R.string.unattended_host_deleted_mid_run), skipped = true,
-        )
-        unattendedHostNote(fresh)?.let { note ->
-            return Automation.HostResult(srv.id, srv.name, exit = null, output = "", note = note, skipped = true)
-        }
-        shouldContinue(fresh)?.let { note ->
-            return Automation.HostResult(srv.id, srv.name, exit = null, output = "", note = note, skipped = true)
+        fresh = when (val row = freshHostOrSkip(srv, shouldContinue)) {
+            is FreshHost.Skipped -> return row.result
+            is FreshHost.Row -> row.server
         }
         // A command an AI assistant typed (no values) is not a template: its braces are the shell's.
         val filled = if (values == null) script.command else try {
