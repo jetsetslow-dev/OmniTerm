@@ -23,8 +23,9 @@ import com.jetsetslow.omniterm.ui.hashPinForStorage
 import com.jetsetslow.omniterm.ui.isPinLockoutActive
 import com.jetsetslow.omniterm.ui.pinLockoutAfterFailure
 import com.jetsetslow.omniterm.ui.verifyStoredPin
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -48,6 +49,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The PIN fixes: changing a PIN needs the current one, the lockout runs on elapsed time (a wall
@@ -378,14 +380,23 @@ class AppLockPinFixesRobolectricTest {
         repeat(3) { withContext(main) { vm.verifyPinForSensitiveAction("0000") } }
         assertEquals("3", repository.getSetting("pin_failed_attempts"))
 
-        val unlocking = withContext(main) { async { vm.biometricSuccessUnlock() } }
-        delay(150)
-        unlocking.cancel()
-        try {
-            unlocking.await()
-        } catch (e: CancellationException) {
-            // Expected: the caller was cancelled; its NonCancellable writes still landed.
+        // Hold the first throttle insert open at the persist gate, provably inside the
+        // NonCancellable writes, so the cancel below lands mid-write on any host speed.
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val gateUsed = AtomicBoolean(false)
+        vm.settingPersistGate = { key ->
+            if (key == "pin_failed_attempts" && gateUsed.compareAndSet(false, true)) {
+                entered.complete(Unit)
+                release.await()
+            }
         }
+        val unlocking = CoroutineScope(main).async { vm.biometricSuccessUnlock() }
+        withTimeout(10_000) { entered.await() }
+        unlocking.cancel()
+        release.complete(Unit)
+        // The caller was cancelled; its NonCancellable writes still land (bounded, never a hang).
+        withTimeout(10_000) { unlocking.join() }
         assertFalse(vm.isAppLocked)
         withTimeout(10_000) {
             while (repository.getSetting("pin_failed_attempts") != "0") delay(20)
@@ -401,14 +412,22 @@ class AppLockPinFixesRobolectricTest {
         val vm = harness.open()
         assertTrue(vm.pinStorageUnreadable)
 
-        val replacing = withContext(main) { async { vm.replaceUnreadablePin("9374") } }
-        delay(300)
-        replacing.cancel()
-        try {
-            replacing.await()
-        } catch (e: CancellationException) {
-            // Expected: see biometricSuccessUnlock.
+        // As above: cancel provably inside the awaited throttle writes, not after a delay
+        // whose phase depends on how long the PIN hash took on this host.
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val gateUsed = AtomicBoolean(false)
+        vm.settingPersistGate = { key ->
+            if (key == "pin_failed_attempts" && gateUsed.compareAndSet(false, true)) {
+                entered.complete(Unit)
+                release.await()
+            }
         }
+        val replacing = CoroutineScope(main).async { vm.replaceUnreadablePin("9374") }
+        withTimeout(10_000) { entered.await() }
+        replacing.cancel()
+        release.complete(Unit)
+        withTimeout(10_000) { replacing.join() }
         withTimeout(10_000) {
             while (repository.readAppPin() !is AppPinRead.Present) delay(20)
         }
