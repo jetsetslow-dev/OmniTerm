@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
+import android.os.StrictMode
 import com.jetsetslow.omniterm.data.CrashLog
 import com.jetsetslow.omniterm.ui.AppLockGrace
 
@@ -15,8 +16,16 @@ import com.jetsetslow.omniterm.ui.AppLockGrace
 class OmniTermApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        installStrictMode(BuildConfig.DEBUG)
         CrashRecorder.install(this)
     }
+}
+
+/** Debug builds only: StrictMode reports every violation in the log and adds no other penalty. */
+internal fun installStrictMode(debug: Boolean) {
+    if (!debug) return
+    StrictMode.setThreadPolicy(StrictMode.ThreadPolicy.Builder().detectAll().penaltyLog().build())
+    StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().detectAll().penaltyLog().build())
 }
 
 /**
