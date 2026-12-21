@@ -44,6 +44,12 @@ import kotlinx.coroutines.delay
 private const val SNMP_SCREEN_POLL_MS = 30_000L
 
 /**
+ * Whether tunnels can carry SNMP yet: they carry no UDP, so the tunnel choice is greyed out (a
+ * saved tunnel is kept and shown) until the Go core carries UDP. Flip this one line when it does.
+ */
+private const val TUNNELS_CARRY_UDP = false
+
+/**
  * Tools → SNMP devices: saved devices, each polled from the phone while this screen is open, every
  * 30 seconds, for its name, uptime, CPU, memory, disks, interfaces with their traffic, errors and
  * discards, and a UPS's power source and battery. A screen of its own rather than part of Monitor,
@@ -363,7 +369,7 @@ internal fun SnmpDeviceDialog(viewModel: AppViewModel, start: SnmpDeviceEntity, 
                 }
             }
         }
-        TunnelChoice(viewModel, d.tunnelId, { d = d.copy(tunnelId = it) }, stringResource(R.string.snmp_tunnel_note), "snmp")
+        TunnelChoice(viewModel, d.tunnelId, { d = d.copy(tunnelId = it) }, stringResource(R.string.snmp_tunnel_note), "snmp", enabled = TUNNELS_CARRY_UDP)
         OutlinedTextField(d.notes, { d = d.copy(notes = it) }, label = { Text(stringResource(R.string.notes_optional)) }, modifier = Modifier.fillMaxWidth())
     }
 }

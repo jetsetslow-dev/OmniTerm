@@ -113,6 +113,8 @@ internal fun NameAddressPortFields(
 /**
  * "Reach it through": Direct or one of the saved VPN tunnels. Shown only when there are tunnels;
  * [note] explains what a tunnel means for this kind of thing, under the chips while one is picked.
+ * With [enabled] false the chips are shown greyed out: a saved choice stays shown and is kept,
+ * but cannot be changed.
  */
 @Composable
 internal fun TunnelChoice(
@@ -122,6 +124,7 @@ internal fun TunnelChoice(
     note: String,
     tagPrefix: String,
     excludeSshOnly: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val tunnels by viewModel.tunnels.collectAsStateWithLifecycle()
     if (tunnels.isEmpty()) return
@@ -133,9 +136,9 @@ internal fun TunnelChoice(
     if (visible.isEmpty() && selectedExcluded == null) return
     Text(stringResource(R.string.snmp_tunnel), fontSize = 12.sp)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        FilterChip(tunnelId == null, { onChange(null) }, label = { Text(stringResource(R.string.snmp_direct)) }, modifier = Modifier.testTag("$tagPrefix.tunnel.none"))
+        FilterChip(tunnelId == null, { onChange(null) }, label = { Text(stringResource(R.string.snmp_direct)) }, enabled = enabled, modifier = Modifier.testTag("$tagPrefix.tunnel.none"))
         visible.forEach { t ->
-            FilterChip(tunnelId == t.id, { onChange(t.id) }, label = { Text(t.name) }, modifier = Modifier.testTag("$tagPrefix.tunnel.${t.id}"))
+            FilterChip(tunnelId == t.id, { onChange(t.id) }, label = { Text(t.name) }, enabled = enabled, modifier = Modifier.testTag("$tagPrefix.tunnel.${t.id}"))
         }
         if (selectedExcluded != null) {
             FilterChip(
