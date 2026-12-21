@@ -386,6 +386,8 @@ class WebDavDecodeTest {
             "caf%C3%A9" to "café",
             "double%2520encoded" to "double%20encoded",
             "bad%2G.txt" to "bad%2G.txt",
+            "bad%+1.txt" to "bad%+1.txt",
+            "bad%-1.txt" to "bad%-1.txt",
             "truncated%" to "truncated%",
             "truncated%2" to "truncated%2",
             "caf%E9" to "caf%E9",
