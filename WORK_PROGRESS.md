@@ -1,3 +1,49 @@
+# Audit follow-up: security and data fixes (B2, Lane: security, 2026-12-21)
+
+Branch `b2-followup` from main `2bb394e2`. It collects the reviewed fix branches of the December
+audit follow-up into one pull request. Six findings are security or data-loss fixes; each has a
+test that fails on main and passes here:
+
+- **U2-1** folder copy between shares skips an entry whose decoded name escapes the destination
+  folder (`..`, `%2e%2e`, a slash or backslash in the name) and reports it.
+- **U2-2** the SFTP and sudo editor saves keep the file's mode and owner and follow a symlink to its
+  target instead of replacing the link; an unresolvable link is refused.
+- **U3-1** restoring a backup that would replace the App Lock PIN, and exporting a backup while App
+  Lock is on, ask for the PIN (or the device check when the stored PIN cannot be read) first.
+- **U3-3** widening the AI assistant's (MCP) scope (more hosts, any command, tunnels) asks you to
+  authenticate before it is saved; narrowing applies at once.
+- **U4-2** deleting a Terraform config never deletes its state on the control host and no run
+  sweeps another config's state; **Destroy first** is an explicit, streamed, locked run.
+- **U1-4** a paste containing any control character asks first and shows it; bracketed-paste
+  markers inside a paste are stripped until none is left.
+
+Also included (each reviewed on its own fix branch): U1-2, U1-5, U1-7 to U1-10, U2-3 to U2-5,
+U2-8, U2-9, U3-2, U3-4 to U3-6, U4-1, U4-3, U4-4, U4-6 to U4-13, U6-core-3 to U6-core-6, the
+OpenCode follow-ups OC-U1-terminal-1 to 6, OC-U2-files-1, OC-U4-fleet-1 to 22 and OC-U6-core-1/2,
+the k3s config copy fixes, and the NetBird assessment marked dropped.
+
+## Left out
+
+- The UI fix branch (U5-9, U5-10 and four OpenCode UI items still incomplete or waiting on a decision).
+- The third files branch (U2-6, U2-10 to U2-12 and two OpenCode files items need corrections first).
+- The CI/tests branch (still being built).
+- U6-core-7 (the Terraform sweep reading the database): the sweep it fixed is removed by U4-2.
+
+## Validation
+
+- Failing first, on main with the branch's test classes copied in (tests that need new API removed
+  or minimally adapted): RESULTS_PENDING
+- Branch unit suites: `./gradlew testOpenSourceDebugUnitTest testPlayStoreDebugUnitTest
+  :shared:testAndroidHostTest`: RESULTS_PENDING
+- Gate: `./scripts/local-pr-check.sh`: RESULTS_PENDING
+- Device: sweep of the suites `scripts/device-suites.toml` maps to the changed paths, crash smoke
+  last; touched screens opened on an API 35 emulator: RESULTS_PENDING
+
+## Pending
+
+- Hosted CI on the pull request head.
+- `WORK_PROGRESS.md` leaves the merge tree before merge.
+
 # Dependabot checksums without chore pull requests (process lane, 2026-12-14)
 
 Branch `process-dependabot-keeper` from main `308dfcac` (Lane: dependency/tooling process). Maintainer
