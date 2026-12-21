@@ -5141,7 +5141,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(stringResource(R.string.keep_cpu_awake_for_sessions))
-                                Text(stringResource(R.string.keep_cpu_awake_for_sessions_note), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(stringResource(R.string.keep_cpu_awake_for_sessions_note), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Switch(checked = draftKeepAwake, onCheckedChange = { draftKeepAwake = it })
                         }
