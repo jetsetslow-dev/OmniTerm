@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jetsetslow.omniterm.ui.widget.OmniTermWidgetUpdater
+import com.jetsetslow.omniterm.background.BackgroundChecks
 import com.jetsetslow.omniterm.automation.AlertRunbooks
 import com.jetsetslow.omniterm.automation.FleetSchedules
 import com.jetsetslow.omniterm.data.*
@@ -2265,6 +2266,10 @@ class AppViewModel @JvmOverloads constructor(
     private var initialKeepScreenOnLoaded = false
     var isKeepScreenOnEnabled by mutableStateOf(false)
     var isBackgroundKeepAlive by mutableStateOf(false)
+
+    /** The opt-in periodic check ([BackgroundChecks]); off by default. */
+    var backgroundChecksEnabled by mutableStateOf(false)
+        private set
 
     /**
      * Whether "Keep sessions active in background?" was answered (Grant Permissions or Not now). It
@@ -5516,6 +5521,14 @@ class AppViewModel @JvmOverloads constructor(
                 isBackgroundKeepAlive = backgroundKeepAlive
                 TerminalSessionManager.isBackgroundKeepAlive = backgroundKeepAlive
                 keepAlivePromptAnswered = list.any { it.key == KEEP_ALIVE_PROMPT_SETTING }
+                val backgroundChecks = BackgroundChecks
+                    .isEnabled(list.find { it.key == BackgroundChecks.SETTING_KEY }?.value)
+                if (backgroundChecks && !backgroundChecksEnabled) {
+                    // Armed again after a force stop or an upgrade dropped it; the job re-reads
+                    // the setting anyway, so a stale one can never check while it is off.
+                    BackgroundChecks.ensureScheduled(getApplication())
+                }
+                backgroundChecksEnabled = backgroundChecks
                 isDarkModeEnabled = darkModePref?.toBooleanStrictOrNull()
 
                 // Lock the screen on the first REAL settings emission (cold start). The settings
@@ -6036,22 +6049,7 @@ class AppViewModel @JvmOverloads constructor(
                 (sparklineTimestampCache[srv.id].orEmpty() + timestamp).takeLast(30)
             if (updateMonitor) hostMetrics = metrics
         }
-        bufferMetricInsert(
-            MetricHistoryEntity(
-                serverId = srv.id,
-                timestamp = timestamp,
-                cpuUsage = metrics.cpuPercent,
-                ramUsage = metrics.memPercent,
-                diskUsage = metrics.diskPercent,
-                latency = latency,
-                // The columns are KB/s and the interface rates are bytes/s. These were written as
-                // 0f on every sample, so the retained history could only ever draw a flat network
-                // chart -- for data the poller had already computed one line earlier.
-                networkIn = metrics.netInterfaces.sumOf { it.rxPerSec } / 1024f,
-                networkOut = metrics.netInterfaces.sumOf { it.txPerSec } / 1024f,
-                cpuTemperatureC = metrics.cpuTempC,
-            )
-        )
+        bufferMetricInsert(metrics.historyRow(srv.id, timestamp, latency))
         evaluateAlertRules(
             srv,
             metrics.cpuPercent,
@@ -26448,6 +26446,18 @@ class AppViewModel @JvmOverloads constructor(
         } else if (!enabled) {
             stopKeepAliveService()
         }
+    }
+
+    /**
+     * Turns the periodic background check on or off. Turning it on is refused unless the battery
+     * warning was confirmed ([warningConfirmed], only from the dialog's confirm), so no other call
+     * can enable it silently; turning it off needs no warning.
+     */
+    fun setBackgroundChecks(enabled: Boolean, warningConfirmed: Boolean = false) {
+        val value = BackgroundChecks.storedValue(enabled, warningConfirmed) ?: return
+        backgroundChecksEnabled = enabled
+        saveSetting(BackgroundChecks.SETTING_KEY, value)
+        if (enabled) BackgroundChecks.ensureScheduled(getApplication()) else BackgroundChecks.cancel(getApplication())
     }
 
     fun saveSftpLargeBatchThresholds(fileCount: Int, bytes: Long) {

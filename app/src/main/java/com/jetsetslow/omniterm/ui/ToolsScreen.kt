@@ -4956,6 +4956,47 @@ fun SettingsToolView(viewModel: AppViewModel) {
 
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp)) {
+                        SettingsCardHeader(
+                            stringResource(R.string.background_checks),
+                            stringResource(R.string.background_checks_card_summary),
+                            OmniTheme.status.ok,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(stringResource(R.string.background_checks_run_while_closed))
+                                Text(
+                                    stringResource(R.string.background_checks_summary),
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            // Immediate, like the app-lock switch: the warning is the confirmation,
+                            // so an unconfirmed turn-on must leave it off (the ViewModel refuses it).
+                            Switch(
+                                checked = viewModel.backgroundChecksEnabled,
+                                onCheckedChange = { on ->
+                                    if (!on) {
+                                        viewModel.setBackgroundChecks(false)
+                                    } else {
+                                        confirm.ask(
+                                            confirm.str(R.string.background_checks_warning_title),
+                                            confirm.str(R.string.background_checks_warning),
+                                            confirmLabel = confirm.str(R.string.background_checks_turn_on),
+                                            destructive = false,
+                                        ) { viewModel.setBackgroundChecks(true, warningConfirmed = true) }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+
+                OmniCard(modifier = Modifier.fillMaxWidth(), ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
                         SettingsCardHeader("Metrics Data Pruning", "Pruning metric history logs prevents database overflow.", OmniTheme.status.warn)
                         Text(stringResource(R.string.retention_window_days, draftRetention))
                         IntSlider(draftRetention, { draftRetention = it }, 1..30, steps = 28)
