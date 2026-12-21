@@ -2637,7 +2637,7 @@ private fun LanHostPickerDialog(
                     enabled = !isScanning,
                 ) {
                     if (isScanning) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(stringResource(R.string.scanning_network))
                     } else {
@@ -2756,7 +2756,7 @@ private fun PingTab(viewModel: AppViewModel) {
             enabled = run.running || (viewModel.portScannerTarget.isNotBlank() && count != null),
         ) {
             if (run.running) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(stringResource(R.string.stop))
             } else {
@@ -2801,7 +2801,7 @@ private fun TracerouteTab(viewModel: AppViewModel) {
             enabled = viewModel.tracerouteRunning || viewModel.portScannerTarget.isNotBlank(),
         ) {
             if (viewModel.tracerouteRunning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(stringResource(R.string.stop))
             } else {
@@ -2865,7 +2865,7 @@ private fun PortScanTab(viewModel: AppViewModel) {
             enabled = viewModel.isPortScannerScanning || (viewModel.portScannerTarget.isNotBlank() && rangeValid)
         ) {
             if (viewModel.isPortScannerScanning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(stringResource(R.string.stop))
             } else {
@@ -6016,7 +6016,7 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
             enabled = viewModel.isDnsLookupRunning || viewModel.dnsLookupTarget.isNotBlank()
         ) {
             if (viewModel.isDnsLookupRunning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(stringResource(R.string.stop))
             } else {
@@ -6081,7 +6081,7 @@ private fun WhoisTab(viewModel: AppViewModel) {
             enabled = viewModel.isWhoisRunning || viewModel.whoisTarget.isNotBlank()
         ) {
             if (viewModel.isWhoisRunning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(stringResource(R.string.stop))
             } else {
@@ -6209,7 +6209,7 @@ private fun SpeedTestTab(viewModel: AppViewModel) {
             colors = if (viewModel.isSpeedTestRunning) statusButtonColors(OmniTheme.status.warn) else ButtonDefaults.buttonColors(),
         ) {
             if (viewModel.isSpeedTestRunning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(stringResource(R.string.stop))
             } else {

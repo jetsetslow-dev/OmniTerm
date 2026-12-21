@@ -62,6 +62,18 @@ class StatusColorGuardTest {
         assertTrue("status-filled buttons with default text:\n" + found.joinToString("\n"), found.isEmpty())
     }
 
+    /**
+     * Content on the primary accent is the theme's own content colour, never fixed white: white on
+     * Dark's accent is 2.16:1 and on High Contrast Dark's cyan 1.25:1. The transfers count badge and
+     * every in-button spinner were the last hard-coded whites in these two screens.
+     */
+    @Test
+    fun primaryAccentContentIsNeverHardCodedWhite() {
+        val found = hits(Regex("""\bColor\.White\b"""))
+            .filter { it.startsWith("ui/SftpScreen.kt") || it.startsWith("ui/ToolsScreen.kt") }
+        assertTrue("white where the theme's content colour belongs:\n" + found.joinToString("\n"), found.isEmpty())
+    }
+
     @Test
     fun noStatusDotIsGivenAHostColour() {
         val found = hits(Regex("""\bStatusDot\((?:[^()]|\([^()]*\))*\bcolor\s*="""))

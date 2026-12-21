@@ -153,7 +153,7 @@ fun SftpScreen(viewModel: AppViewModel) {
                     if (viewModel.sftpTransfers.isNotEmpty()) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Box(modifier = Modifier.defaultMinSize(minWidth = 16.dp, minHeight = 16.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.primary).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
-                            Text("${viewModel.sftpTransfers.size}", fontSize = 10.sp, color = Color.White, maxLines = 1)
+                            Text("${viewModel.sftpTransfers.size}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onPrimary, maxLines = 1)
                         }
                     }
                 }
@@ -391,7 +391,7 @@ private fun NetworkShareScanDialog(
                     enabled = !scanning,
                 ) {
                     if (scanning) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.scanning_shares))
                     } else {
