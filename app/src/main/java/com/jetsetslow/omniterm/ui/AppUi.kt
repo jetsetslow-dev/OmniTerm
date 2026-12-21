@@ -4584,20 +4584,14 @@ fun AddServerSheet(
                             detail = stringResource(R.string.runs_shells_inside_tmux_so_a), tag = "server.persistent",
                         )
                         if (persistentSession) {
-                            CheckboxRow(
-                                tmuxControlMode,
-                                {
+                            HostTmuxControlModeRow(
+                                value = if (tmuxControlModeTouched) tmuxControlMode else src?.tmuxControlMode,
+                                default = viewModel.tmuxControlMode,
+                                onCheckedChange = {
                                     tmuxControlMode = it
                                     tmuxControlModeTouched = true
                                 },
-                                stringResource(R.string.start_new_sessions_in_control_mode),
                                 tag = "server.tmuxControlMode",
-                                trailing = {
-                                    InfoHint(
-                                        title = stringResource(R.string.control_mode_info_title),
-                                        text = stringResource(R.string.control_mode_explanation),
-                                    )
-                                },
                             )
                         }
                         CheckboxRow(

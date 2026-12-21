@@ -419,6 +419,36 @@ class HostEditorActionsRobolectricTest {
     }
 
     /**
+     * A host with no stored control-mode choice says it follows Settings' default, and an
+     * explicit choice replaces that line.
+     */
+    @Test
+    fun theControlModeSwitchSaysWhenItFollowsTheSettingsDefault() {
+        val host = runBlocking {
+            val repo = repository()
+            val id = repo.insertServer(
+                ServerEntity(
+                    name = "Control default fixture", host = "controldefault.invalid", username = "fixture-user",
+                    persistentSession = true, tmuxControlMode = null,
+                ),
+            ).toInt()
+            repo.getServerById(id)!!
+        }
+        withEditor(serverToEdit = host) { _, _ ->
+            composeTestRule.onNodeWithText("Advanced").performClick()
+            composeTestRule.onNodeWithTag("server.tmuxControlMode").performScrollTo().assertIsOff()
+            composeTestRule.onNodeWithText("Follows default (Settings)").assertExists()
+
+            composeTestRule.onNodeWithTag("server.tmuxControlMode").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("server.tmuxControlMode").assertIsOn()
+            check(composeTestRule.onAllNodesWithText("Follows default (Settings)").fetchSemanticsNodes().isEmpty()) {
+                "the switch still says it follows the default after an explicit choice"
+            }
+        }
+    }
+
+    /**
      * Rotation keeps the typed form (non-secret fields) but never the typed password.
      * Robolectric's activity-scenario recreation does not carry the compose rule's saved-state
      * registry into a re-presented hierarchy, so rotation is simulated through the exact
