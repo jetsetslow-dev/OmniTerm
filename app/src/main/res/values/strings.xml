@@ -590,6 +590,8 @@
     <string name="keep_cpu_awake_for_sessions_note">"Uses more battery: the CPU stays awake while a session runs in the background. Released after 15 minutes with the screen off and no output."</string>
     <string name="keep_alive_permissions_missing">"Notification access or the battery-optimization exemption is off, so Android may stop background sessions."</string>
     <string name="keep_alive_permissions_granted">"Notification access and the battery-optimization exemption are on."</string>
+    <string name="long_operation_not_protected_title">"Background protection was refused"</string>
+    <string name="long_operation_not_protected_text">"Android would not let OmniTerm run this operation in the background. It continues only while the app is open."</string>
     <string name="theme">"Theme"</string>
     <string name="applies_to_new_terminal_sessions_existing">"Applies to new terminal sessions. Existing sessions keep their current buffer."</string>
     <string name="smart_swipe_input">"Smart swipe input"</string>
