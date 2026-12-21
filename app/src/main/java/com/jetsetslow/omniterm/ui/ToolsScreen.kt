@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
@@ -5821,6 +5822,17 @@ private class TierFields(t: MetricTiers) {
     )
 }
 
+/** What was typed is kept while another Alerts & rules tab is shown, which disposes this page. */
+private val TierFieldsSaver = listSaver<TierFields, String>(
+    save = { listOf(it.warn, it.high, it.crit, it.warnPen, it.highPen, it.critPen) },
+    restore = { saved ->
+        TierFields(HealthScoringConfig.DEFAULT.cpu).apply {
+            warn = saved[0]; high = saved[1]; crit = saved[2]
+            warnPen = saved[3]; highPen = saved[4]; critPen = saved[5]
+        }
+    },
+)
+
 @Composable
 private fun ScoreField(
     label: String,
@@ -5873,12 +5885,12 @@ private fun HealthScoringCard(viewModel: AppViewModel) {
     val cfg = viewModel.healthConfig
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
-    var resetKey by remember { mutableStateOf(0) }
+    var resetKey by rememberSaveable { mutableStateOf(0) }
     // Re-seed local fields when the persisted config changes (save/reset) but not while typing.
-    val cpu = remember(resetKey, cfg) { TierFields(cfg.cpu) }
-    val mem = remember(resetKey, cfg) { TierFields(cfg.mem) }
-    val disk = remember(resetKey, cfg) { TierFields(cfg.disk) }
-    val lat = remember(resetKey, cfg) { TierFields(cfg.latency) }
+    val cpu = rememberSaveable(resetKey, cfg, saver = TierFieldsSaver) { TierFields(cfg.cpu) }
+    val mem = rememberSaveable(resetKey, cfg, saver = TierFieldsSaver) { TierFields(cfg.mem) }
+    val disk = rememberSaveable(resetKey, cfg, saver = TierFieldsSaver) { TierFields(cfg.disk) }
+    val lat = rememberSaveable(resetKey, cfg, saver = TierFieldsSaver) { TierFields(cfg.latency) }
 
     OmniCard(modifier = Modifier.fillMaxWidth(), ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

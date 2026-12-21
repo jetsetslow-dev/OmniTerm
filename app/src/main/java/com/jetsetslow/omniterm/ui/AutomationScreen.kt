@@ -52,7 +52,7 @@ fun AutomationToolView(viewModel: AppViewModel) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     var revoking by remember { mutableStateOf<AutomationGrantEntity?>(null) }
 
-    ToolScaffold(viewModel, "Automation", onAdd = { viewModel.openAutomationNewToken() }) {
+    ToolScaffold(viewModel, stringResource(R.string.tools_automation), onAdd = { viewModel.openAutomationNewToken() }) {
         // One lazy list (the grants are the long part): the switch, notice, header, each grant
         // and the how-to card are its items.
         OverflowLazyColumn(

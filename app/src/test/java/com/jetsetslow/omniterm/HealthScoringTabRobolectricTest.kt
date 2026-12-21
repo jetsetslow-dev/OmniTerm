@@ -3,6 +3,9 @@ package com.jetsetslow.omniterm
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.assertTextContains
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
@@ -103,5 +106,25 @@ class HealthScoringTabRobolectricTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Save scoring").assertExists()
+    }
+
+    @Test
+    fun aTypedThresholdSurvivesAVisitToAnotherTab() {
+        model.activeAlertsTab = 3
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
+                    AlertsToolView(model)
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodes(hasSetTextAction())[0].performTextReplacement("61")
+        composeTestRule.runOnIdle { model.activeAlertsTab = 0 }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Save scoring").assertDoesNotExist()
+        composeTestRule.runOnIdle { model.activeAlertsTab = 3 }
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodes(hasSetTextAction())[0].assertTextContains("61")
     }
 }

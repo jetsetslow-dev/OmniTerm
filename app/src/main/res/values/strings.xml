@@ -1480,7 +1480,7 @@
     <string name="configure_wol_pointer">"Configure WOL Pointer"</string>
     <string name="edit_wol_pointer">"Edit WOL Pointer"</string>
     <string name="add_configuration">"Add configuration"</string>
-    <string name="auth_keys_profiles">"Auth Keys &amp; Profiles"</string>
+    <string name="auth_keys_profiles">"Keys, logins &amp; profiles"</string>
     <string name="could_not_read_file">"Could not read file: %1$s"</string>
     <string name="import_from_ssh_config">"Import from ssh_config"</string>
     <string name="import_from_ssh_config_file">"Import from an ssh_config file…"</string>
