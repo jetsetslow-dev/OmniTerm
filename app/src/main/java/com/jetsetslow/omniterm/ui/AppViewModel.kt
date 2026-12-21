@@ -15523,6 +15523,8 @@ class AppViewModel @JvmOverloads constructor(
                         session.isConnected = false
                         session.disconnectError = "tmux confirmed that this session no longer exists. No replacement was created."
                         session.reconnectJob?.cancel()
+                        session.reconnecting = false
+                        TerminalSessionManager.updateKeepaliveCount()
                         session.session.close()
                         setConnectError(srv.id, session.disconnectError)
                     }

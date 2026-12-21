@@ -139,6 +139,7 @@ object TerminalSessionManager {
 
     fun updateKeepaliveCount() {
         activeKeepaliveSessionsCount = activeSessions.count { it.isConnected || it.reconnecting }
+        if (activeKeepaliveSessionsCount == 0) stopKeepAliveService()
     }
 
     fun startKeepAliveService() {
@@ -210,8 +211,7 @@ object TerminalSessionManager {
 
     private fun refreshKeepAlive() {
         updateKeepaliveCount()
-        if (activeKeepaliveSessionsCount == 0) stopKeepAliveService()
-        else startKeepAliveService() // Update remaining notifications
+        if (activeKeepaliveSessionsCount > 0) startKeepAliveService() // Update remaining notifications
     }
 
     /**
