@@ -1,9 +1,6 @@
 package com.jetsetslow.omniterm
 
-import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.assertTextContains
-import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -12,19 +9,17 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.ui.AppViewModel
-import com.jetsetslow.omniterm.ui.INFO_HINT_TAG
-import com.jetsetslow.omniterm.ui.INFO_HINT_TEXT_TAG
 import com.jetsetslow.omniterm.ui.Screen
 import com.jetsetslow.omniterm.ui.TermSessionScope
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -34,8 +29,8 @@ import org.junit.Test
  * - "add an option all to see all connected and backgrounded terminals which should be the
  *   default": a session open on the fixture host is listed on another host's Term, under All
  *   hosts; This host shows that host's connect card, and the choice is saved;
- * - "attach in control mode has a little i next to it tapping it does nothing": a tap on the "i"
- *   opens what control mode does, on a 48 dp target, and Close closes it.
+ * - the new-session host picker shows no control-mode row; a persistent host's trailing menu offers
+ *   one session in the other mode (the "i" explanation lives in the host editor's Advanced tab).
  *
  * Run with `./scripts/test-hosts.sh suite E2eTermScopeTest omniterm_e2e_term_scope=yes`, after
  * [E2eLabHostProvisioner]. `keep_copy=yes` leaves its second host behind (a layout dump from
@@ -45,7 +40,7 @@ import org.junit.Test
 class E2eTermScopeTest {
     @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
 
-    @Test fun anotherHostsTermListsTheSessionAndTheInfoOpensOnATap() = runBlocking<Unit> {
+    @Test fun anotherHostsTermListsTheSessionAndThePickerHasOnlyTheOneOffMenu() = runBlocking<Unit> {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("omniterm_e2e_term_scope") == "yes")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -93,24 +88,18 @@ class E2eTermScopeTest {
             composeRule.waitUntil(10_000) { composeRule.showsNode(hasText("New session…", substring = true)) }
             composeRule.saveScreen("term-scope-1-all-hosts")
 
-            // The "i" next to Attach in control mode: a tap opens what it does; Close closes it.
-            // The choice itself now lives in the new-session host picker (per persistent host).
-            // Both the provisioned Split Persistent host and this suite's copy are persistent,
-            // so the picker shows two hints; the copy's is last in saved-host order, and it
-            // sits below the picker's fold, so scroll it in first.
+            // The new-session host picker carries no control-mode row any more: the choice lives in the
+            // host editor, and a persistent host's trailing menu starts one session in the other mode.
             composeRule.onNodeWithText("New session…").performClick()
-            composeRule.waitUntil(5_000) { composeRule.showsNode(hasTestTag(INFO_HINT_TAG)) }
-            val hintCount = composeRule.onAllNodesWithTag(INFO_HINT_TAG).fetchSemanticsNodes().size
-            composeRule.onAllNodesWithTag(INFO_HINT_TAG)[hintCount - 1].performScrollTo()
-            composeRule.onAllNodesWithTag(INFO_HINT_TAG)[hintCount - 1]
-                .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
-            composeRule.onAllNodesWithTag(INFO_HINT_TAG)[hintCount - 1].performClick()
-            composeRule.waitUntil(5_000) { composeRule.showsNode(hasTestTag(INFO_HINT_TEXT_TAG)) }
-            // The title is the checkbox's own words, so the dialog is told apart by its text.
-            composeRule.onNodeWithTag(INFO_HINT_TEXT_TAG).assertTextContains("Keeps every line of output", substring = true)
-            composeRule.saveScreen("term-scope-2-control-mode-explained")
-            composeRule.onNodeWithText("Close").performClick()
-            composeRule.waitUntil(5_000) { !composeRule.showsNode(hasTestTag(INFO_HINT_TEXT_TAG)) }
+            composeRule.waitUntil(5_000) { composeRule.showsNode(hasTestTag("term.newSession.hostActions.$copyId")) }
+            assertFalse("no control-mode row in the picker", composeRule.showsNode(hasText("Attach in control mode")))
+            composeRule.onNodeWithTag("term.newSession.hostActions.$copyId").performScrollTo().performClick()
+            val otherMode = if (vm.tmuxControlModeFor(checkNotNull(repository.getServerById(copyId)))) "New session in normal mode" else "New session in control mode"
+            composeRule.waitUntil(5_000) { composeRule.showsNode(hasText(otherMode)) }
+            composeRule.saveScreen("term-scope-2-one-off-mode-menu")
+            // The open menu is its own window, so Espresso has no focused root to press back on.
+            DeviceShell.run("input keyevent 4")
+            composeRule.waitUntil(5_000) { !composeRule.showsNode(hasText(otherMode)) }
             // Dismiss the host picker too, so the scope chips below are reachable again.
             composeRule.onNodeWithText("Cancel").performClick()
             composeRule.waitUntil(5_000) {
