@@ -117,6 +117,18 @@ class TunnelEditDraft(override val initial: TunnelEntity?, override val kind: St
     fun hasChanges(): Boolean = listOf(nameState.value, configState.value, directWifiState.value) != baselineFields
 }
 
+/** The field values an editor opened from, taken once they are loaded: what the discard question diffs against. */
+internal class FieldBaseline(private val fields: () -> List<Any?>) {
+    private var opened: List<Any?>? = null
+
+    fun mark() {
+        opened = fields()
+    }
+
+    /** False until [mark]: an editor still loading its saved values has nothing to lose. */
+    fun changed(): Boolean = opened?.let { it != fields() } ?: false
+}
+
 /** The Tailscale/Headscale editor's work, including the auth key it never writes anywhere but the tunnel. */
 @Stable
 class TailscaleEditDraft(override val initial: TunnelEntity?) : VpnEditorDraft {
@@ -133,20 +145,19 @@ class TailscaleEditDraft(override val initial: TunnelEntity?) : VpnEditorDraft {
     val checkMessageState = mutableStateOf<String?>(null)
     val savingState = mutableStateOf(false)
     val directWifiState = mutableStateOf(TunnelNetworks.names(initial?.directWifi.orEmpty()))
-    private var baselineFields: List<Any?>? = null
+    private val baseline = FieldBaseline {
+        listOf(nameState.value, controlState.value, authKeyState.value, deviceState.value, directWifiState.value)
+    }
 
     init { if (initial == null) markLoaded() }
 
     /** The saved settings arrived (or a new editor starts): what the discard question diffs against. */
     fun markLoaded() {
         loadedState.value = true
-        baselineFields = fieldValues()
+        baseline.mark()
     }
 
-    fun hasChanges(): Boolean = baselineFields != null && baselineFields != fieldValues()
-
-    private fun fieldValues(): List<Any?> =
-        listOf(nameState.value, controlState.value, authKeyState.value, deviceState.value, directWifiState.value)
+    fun hasChanges(): Boolean = baseline.changed()
 }
 
 /** The Cloudflare Access editor's work; its service token is replacement-only and always masked. */
@@ -162,19 +173,18 @@ class AccessEditDraft(override val initial: TunnelEntity?) : VpnEditorDraft {
     val savingState = mutableStateOf(false)
     val problemState = mutableStateOf<String?>(null)
     val directWifiState = mutableStateOf(TunnelNetworks.names(initial?.directWifi.orEmpty()))
-    private var baselineFields: List<Any?>? = null
+    private val baseline = FieldBaseline {
+        listOf(nameState.value, hostnameState.value, clientIdState.value, secretState.value, directWifiState.value)
+    }
 
     init { if (initial == null) markLoaded() }
 
     fun markLoaded() {
         loadedState.value = true
-        baselineFields = fieldValues()
+        baseline.mark()
     }
 
-    fun hasChanges(): Boolean = baselineFields != null && baselineFields != fieldValues()
-
-    private fun fieldValues(): List<Any?> =
-        listOf(nameState.value, hostnameState.value, clientIdState.value, secretState.value, directWifiState.value)
+    fun hasChanges(): Boolean = baseline.changed()
 }
 
 @Composable
