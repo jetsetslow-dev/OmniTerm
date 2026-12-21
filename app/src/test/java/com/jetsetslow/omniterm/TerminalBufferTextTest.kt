@@ -226,6 +226,18 @@ class TerminalBufferTextTest {
     }
 
     @Test
+    fun osc8LinkWithAnUnsafeSchemeIsNeverReturned() {
+        for (uri in listOf("javascript:alert(1)", "intent://x#Intent;end", "file:///etc/passwd", "tel:123", "content://x/y")) {
+            val e = TerminalEmulator(40, 4)
+            e.feed("\u001B]8;;$uri\u001B\\evil\u001B]8;;\u001B\\".toByteArray())
+            assertNull(uri, terminalOsc8LinkAt(e.snapshot().rows[0], 1))
+        }
+        val e = TerminalEmulator(40, 4)
+        e.feed("\u001B]8;;HTTP://example.com\u001B\\ok".toByteArray())
+        assertEquals("HTTP://example.com", terminalOsc8LinkAt(e.snapshot().rows[0], 0))
+    }
+
+    @Test
     fun terminalUrlRegexCompilesOnFirstUse() {
         assertTrue(TerminalUrlRegex.pattern.containsMatchIn("see https://example.com"))
         assertEquals("https://example.com", terminalLinkAt("see https://example.com", 6))

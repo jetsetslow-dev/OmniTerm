@@ -109,17 +109,23 @@ private fun hardJoinsUrl(
     return first in urlChars
 }
 
-/** The OSC 8 URI covering terminal column [col] of [row], or null when that cell is no hyperlink. */
+/**
+ * The OSC 8 URI covering terminal column [col] of [row], or null when that cell is no hyperlink or
+ * the URI is not http(s): a remote host must not make a tap fire intent:/file:/content:/tel: etc.
+ */
 fun terminalOsc8LinkAt(row: com.jetsetslow.omniterm.data.term.TermRow, col: Int): String? {
     if (col < 0) return null
     var column = 0
     for (span in row.spans) {
         val spanWidth = span.cellLayout().second.sumOf { it.coerceIn(1, 2) }
-        if (col < column + spanWidth) return span.link
+        if (col < column + spanWidth) return span.link?.takeIf(::isSafeTerminalLinkUri)
         column += spanWidth
     }
     return null
 }
+
+internal fun isSafeTerminalLinkUri(uri: String): Boolean =
+    uri.startsWith("http://", ignoreCase = true) || uri.startsWith("https://", ignoreCase = true)
 
 /** Map a visual terminal column to a UTF-16 text index, accounting for wide/combined glyphs. */
 fun terminalColumnToTextIndex(
