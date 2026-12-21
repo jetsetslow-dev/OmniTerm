@@ -136,7 +136,16 @@ class McpService : Service() {
 
     private var watching: Job? = null
     private var tunnelJob: Job? = null
-    private var listenRetryJob: Job? = null
+
+    /** The bind-retry loop's job, if it was started; internal so a test can await its end. */
+    internal var listenRetryJob: Job? = null
+
+    /**
+     * Test seam: awaited in the listen-retry loop after each backoff wait, before its
+     * recheck. A test holds it there to prove the recheck runs while a connection to the
+     * healthy server is held open.
+     */
+    internal var listenRetryGate: suspend () -> Unit = {}
 
     /**
      * Serialises [listen]: the settings collector and the bind-retry loop both bind, and two
@@ -220,6 +229,7 @@ class McpService : Service() {
                 delay(backoffMs)
                 backoffMs = (backoffMs * 2).coerceAtMost(LISTEN_RETRY_MAX_MS)
                 if (!config.enabled) break
+                listenRetryGate()
                 // Rechecked after the wait, not only at the loop top: a settings change during
                 // the backoff may already have bound successfully (the collector clears
                 // listenFailed), and listening again would close that healthy server.
