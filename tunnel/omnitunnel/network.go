@@ -31,10 +31,11 @@ func SetNetwork(network Network) {
 	})
 }
 
-// NetworkChanged tells the Tailscale tunnels that are up that the phone's connections now go over
-// the interface named defaultInterface ("" for none), so they find their paths again at once.
+// NetworkChanged tells the tunnels that are up that the phone's connections now go over the
+// interface named defaultInterface ("" for none), so they find their paths again at once.
 func NetworkChanged(defaultInterface string) {
 	setDefaultInterface(defaultInterface)
+	wireGuardNetworkChanged()
 	nebulaNetworkChanged()
 	live.each(func(ts *tailscale) {
 		if mon, ok := ts.srv.Sys().NetMon.GetOK(); ok {
