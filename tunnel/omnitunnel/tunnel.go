@@ -364,12 +364,8 @@ func resolveText(ctx context.Context, host string, resolver Resolver) (string, e
 	}
 }
 
-// resolveOne is host's address: host itself when it is one, else the phone's own DNS's answer
+// resolveOneCtx is host's address: host itself when it is one, else the phone's own DNS's answer
 // through resolver, an IPv4 address first. Never the tunnel's DNS or Go's own resolver.
-func resolveOne(host string, resolver Resolver) (netip.Addr, error) {
-	return resolveOneCtx(context.Background(), host, resolver)
-}
-
 func resolveOneCtx(ctx context.Context, host string, resolver Resolver) (netip.Addr, error) {
 	if a, err := netip.ParseAddr(host); err == nil {
 		return a.Unmap(), nil

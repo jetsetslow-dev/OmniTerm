@@ -222,9 +222,12 @@ func (c *nebulaConfig) routes(a netip.Addr) bool {
 
 // staticHosts is static_host_map with each host name looked up with the phone's own DNS
 // (resolver), as WireGuard's Endpoint is, an IPv4 address first: Nebula never looks a name up
-// itself, nor through a tunnel. A name that cannot be found now is left out; only when no
-// endpoint is left at all does it fail.
+// itself, nor through a tunnel. Each start or network-change pass shares WireGuard's 15-second
+// budget across its lookups. A name that cannot be found now is left out; only when no endpoint is
+// left at all does it fail.
 func (c *nebulaConfig) staticHosts(resolver Resolver) (map[string][]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), wireGuardResolveTimeout)
+	defer cancel()
 	out := make(map[string][]string, len(c.input.StaticHostMap))
 	found := 0
 	for address, endpoints := range c.input.StaticHostMap {
@@ -232,7 +235,7 @@ func (c *nebulaConfig) staticHosts(resolver Resolver) (map[string][]string, erro
 		for _, endpoint := range endpoints {
 			host, port, _ := net.SplitHostPort(endpoint)
 			number, _ := strconv.ParseUint(port, 10, 16)
-			a, err := resolveOne(host, resolver)
+			a, err := resolveOneCtx(ctx, host, resolver)
 			// A name some DNS filters answer with 0.0.0.0 is as good as not found.
 			if err != nil || a.IsUnspecified() || a.IsMulticast() {
 				continue
