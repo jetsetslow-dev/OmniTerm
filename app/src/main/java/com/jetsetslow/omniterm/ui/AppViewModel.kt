@@ -7757,6 +7757,11 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun navigateTo(screen: Screen) {
+        // Health scoring is a tab of Alerts & rules now: its old route opens that tab.
+        if (screen == Screen.HealthScoring) {
+            activeAlertsTab = 3
+            return navigateTo(Screen.Alerts)
+        }
         // Unsaved Settings changes must be saved or explicitly discarded before leaving.
         if (currentScreen == Screen.Settings && settingsDirty && screen != Screen.Settings) {
             pendingSettingsNavTarget = screen
@@ -7869,7 +7874,7 @@ class AppViewModel @JvmOverloads constructor(
         Screen.Fleet -> FleetTab.entries.size
         Screen.SFTP -> 4
         Screen.Network -> 9
-        Screen.Alerts -> 3
+        Screen.Alerts -> 4
         Screen.QuickScripts -> 2
         else -> 0
     }
@@ -8831,7 +8836,7 @@ class AppViewModel @JvmOverloads constructor(
                     addAll(host.notes)
                     when {
                         keyAlias != null -> Unit
-                        host.identityFile != null -> add("Its key ${host.identityFile} is not saved in OmniTerm: import it under Tools → Auth & keys, then pick it here.")
+                        host.identityFile != null -> add("Its key ${host.identityFile} is not saved in OmniTerm: import it under Tools → Keys, logins & profiles, then pick it here.")
                         else -> add("Add its password or pick its key here before connecting.")
                     }
                 }.joinToString(" ")

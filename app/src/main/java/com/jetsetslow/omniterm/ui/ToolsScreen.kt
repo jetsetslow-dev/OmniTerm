@@ -252,7 +252,6 @@ internal val toolsItems = listOf(
     Triple(Screen.Network, R.string.tools_network_tools, Icons.Filled.Lan),
     Triple(Screen.AuthKeys, R.string.tools_auth_keys, Icons.Filled.Key),
     Triple(Screen.Backup, R.string.tools_app_backup, Icons.Filled.Backup),
-    Triple(Screen.HealthScoring, R.string.health_scoring, Icons.Filled.MonitorHeart),
     Triple(Screen.Automation, R.string.tools_automation, Icons.Filled.SmartToy),
     Triple(Screen.Mcp, R.string.tools_ai_assistants, Icons.Filled.Hub),
     Triple(Screen.VpnTunnels, R.string.vpn_title, Icons.Filled.VpnLock),
@@ -721,9 +720,9 @@ internal fun alertNotificationsAllowed(context: android.content.Context): Boolea
 fun AlertsToolView(viewModel: AppViewModel) {
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
-    // 0: Firing alerts, 1: Rules Config, 2: History — VM-held so the global swipe gesture can page it.
+    // 0: Firing alerts, 1: Rules Config, 2: History, 3: Health scoring — VM-held so the global swipe gesture can page it.
     val shownTab = viewModel.activeAlertsTab
-    val pages = rememberSubtabPages(shownTab, 3) { viewModel.activeAlertsTab = it }
+    val pages = rememberSubtabPages(shownTab, 4) { viewModel.activeAlertsTab = it }
     val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
     val alertHistory by viewModel.alertHistory.collectAsStateWithLifecycle()
     val rules by viewModel.alertRules.collectAsStateWithLifecycle()
@@ -828,6 +827,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                 Tab(selected = shownTab == 0, onClick = { viewModel.activeAlertsTab = 0 }) { Text(stringResource(R.string.active, visibleAlerts.size), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
                 Tab(selected = shownTab == 1, onClick = { viewModel.activeAlertsTab = 1 }) { Text(stringResource(R.string.rules), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
                 Tab(selected = shownTab == 2, onClick = { viewModel.activeAlertsTab = 2 }) { Text(stringResource(R.string.history), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
+                Tab(selected = shownTab == 3, onClick = { viewModel.activeAlertsTab = 3 }) { Text(stringResource(R.string.health_scoring), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -1075,7 +1075,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                                 }
                             }
                         }
-                    } else {
+                    } else if (activeTab == 2) {
                         if (alertHistory.isEmpty()) {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Text(stringResource(R.string.no_alert_history_yet), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1135,6 +1135,10 @@ fun AlertsToolView(viewModel: AppViewModel) {
                                     }
                                 }
                             }
+                        }
+                    } else {
+                        Column(modifier = Modifier.fillMaxSize().verticalScrollWithIndicators(rememberScrollState())) {
+                            HealthScoringCard(viewModel)
                         }
                     }
                 }
@@ -5861,19 +5865,6 @@ private class TierErrors(f: TierFields, isPercent: Boolean) {
     }
 
     val firstError: String? = warn ?: high ?: crit ?: warnPen ?: highPen ?: critPen ?: order
-}
-
-/** Dedicated Tools section hosting the health-scoring editor. */
-@Composable
-fun HealthScoringToolView(viewModel: AppViewModel) {
-    ToolScaffold(viewModel, "Health scoring") {
-        Column(
-            modifier = Modifier.fillMaxSize().verticalScrollWithIndicators(rememberScrollState()).padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            HealthScoringCard(viewModel)
-        }
-    }
 }
 
 /** Editor for the health-scoring thresholds and per-tier penalty weights. */
