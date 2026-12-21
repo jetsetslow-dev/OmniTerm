@@ -362,29 +362,39 @@ class AppLockPinFixesRobolectricTest {
         val repository = harness.repository
         corruptStoredPin()
         repository.insertSetting("biometrics_enabled", "true")
-        repository.insertSetting("pin_failed_attempts", "2")
         val vm = harness.open()
         assertTrue(vm.pinStorageUnreadable)
         assertFalse("biometrics stay off while the PIN is unreadable", vm.useBiometrics)
 
-        // Mirror the real restore's ordering: the settings transaction commits the restored
-        // PIN before the post-commit step engages the lock, so the collector's reseat (whenever
-        // its emission lands) agrees with the engaged state instead of reverting it to the
-        // corrupt row this fixture seeds.
+        // The list the collector has applied before the restore commits (the retention day
+        // proves it was applied): biometrics off and no stored count, so a reseat from this
+        // list supplies neither of what the restore commits below.
+        repository.insertSetting("biometrics_enabled", "false")
+        repository.insertSetting("metrics_retention", "11")
+        waitWhileOnMain(main, 10_000) { vm.metricsRetentionDays != 11 }
+
         val restoredPin = hashPinForStorage("2468")
-        repository.insertSetting("app_pin", restoredPin)
         withContext(main) {
+            // The restore's committed rows, then the lock engaged, in one main turn: no
+            // settings emission is applied in between. Biometrics is asserted on that turn
+            // too, since the collector's next emission would heal it right after and hide a
+            // reseat from the stale list.
+            runBlocking {
+                repository.insertSetting("app_pin", restoredPin)
+                repository.insertSetting("biometrics_enabled", "true")
+                repository.insertSetting("pin_failed_attempts", "2")
+            }
             vm.applyRestoredLock(
                 mapOf(
                     "app_pin" to restoredPin,
                     "app_lock_enabled" to "true",
                 ),
             )
+            assertFalse("the readable restored PIN clears the unreadable flag", vm.pinStorageUnreadable)
+            assertTrue("biometrics reseat from this phone's preference", vm.useBiometrics)
         }
-        assertFalse("the readable restored PIN clears the unreadable flag", vm.pinStorageUnreadable)
         assertTrue(vm.isAppLocked)
         assertTrue("and the restored PIN verifies", vm.verifyPin("2468"))
-        assertTrue("biometrics reseat from this phone's preference", vm.useBiometrics)
 
         // The throttle reseated to the stored 2: one more wrong attempt records 3, not 1.
         val refused = withContext(main) { vm.verifyPinForSensitiveAction("0000") }
