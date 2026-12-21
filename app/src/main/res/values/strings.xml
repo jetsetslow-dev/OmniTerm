@@ -32,6 +32,12 @@
     <string name="widget_offline">offline</string>
     <string name="widget_metrics">CPU %1$d%% · RAM %2$d%% · TEMP %3$s · DISK %4$d%%</string>
     <string name="widget_unnamed_host">Unnamed host</string>
+    <string name="widget_host_numbered">Host %1$d</string>
+    <string name="widget_data_age">%1$s ago</string>
+    <string name="widget_data_just_now">just now</string>
+    <string name="widget_data_age_stale">%1$s ago · stale</string>
+    <string name="widget_no_data">no data</string>
+    <string name="widget_stale">stale</string>
     <string name="local_network_access">Connect to devices on your network</string>
     <string name="local_network_access_explanation">Android requires permission before OmniTerm can connect directly to hosts on Wi‑Fi or Ethernet. This is used for SSH, files, monitoring, LAN discovery, tunnels, shares, and Wake-on-LAN. If you choose Not now, internet hosts remain available but nearby-device features may not work.</string>
     <string name="allow_nearby_devices">Allow nearby devices</string>

@@ -1037,7 +1037,7 @@ fun ageText(@StringRes ago: Int, @StringRes justNow: Int, sinceMs: Long, nowMs: 
     formatAge(sinceMs, nowMs)?.let { stringResource(ago, it) } ?: stringResource(justNow)
 
 /** The age [ageText] puts in "%1$s ago": "12m", "3h 04m", "2d 07h", or null in the first minute. */
-private fun formatAge(sinceMs: Long, nowMs: Long): String? {
+internal fun formatAge(sinceMs: Long, nowMs: Long): String? {
     if (sinceMs <= 0L) return "—"
     // A time ahead of the clock, which was set back since, counts as just now too.
     val totalMinutes = (nowMs - sinceMs) / 60_000L
