@@ -12,6 +12,7 @@ import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.RemoteParsers
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
+import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import java.util.concurrent.TimeUnit
@@ -84,10 +85,32 @@ class BackgroundChecksRobolectricTest {
         assertEquals("Android's minimum period", TimeUnit.MINUTES.toMillis(15), job.intervalMillis)
         assertEquals(JobInfo.NETWORK_TYPE_ANY, job.networkType)
         assertTrue("it survives a restart", job.isPersisted)
+        assertTrue("a low battery waits for the charger", job.isRequireBatteryNotLow)
         BackgroundChecks.ensureScheduled(application)
         assertEquals("arming again keeps the pending job", job, scheduler.getPendingJob(BackgroundChecks.JOB_ID))
         BackgroundChecks.cancel(application)
         assertNull(scheduler.getPendingJob(BackgroundChecks.JOB_ID))
+    }
+
+    /**
+     * A job started in a fresh process, with no screen open, must have the host-key store the
+     * interactive sessions use: without it every connection fails before it checks the key.
+     */
+    @Test
+    fun aRoundInAFreshProcessHasTheHostKeyStore() = runBlocking {
+        val (repository, _) = freshRepository()
+        repository.insertSetting(BackgroundChecks.SETTING_KEY, "true")
+        SshHostKeyTrust::class.java.getDeclaredField("prefs").apply { isAccessible = true }
+            .set(SshHostKeyTrust, null)
+        val transport = object : SshTransport by RecordingHost(metricsOutput) {
+            override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
+                SshHostKeyTrust.repository() // what the real transport does before it dials
+                return "Linux\n/bin/bash\n"
+            }
+        }
+        assertTrue(BackgroundChecks.runOnce(application, repository, transport))
+        // The check ran to the end: no host failed with "init must be called".
+        assertEquals("ok", repository.getAllServers().single().authStatus)
     }
 
     private val application: Application get() = ApplicationProvider.getApplicationContext()

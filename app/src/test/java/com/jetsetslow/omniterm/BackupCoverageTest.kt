@@ -228,6 +228,7 @@ class BackupCoverageTest {
             "alert_runbook_cooldowns" to "when this phone last ran each alert runbook; a restored phone starts its own cooldown",
             "alert_forward_pending" to "this phone's in-flight alert-forwarding retry; a restored phone does not resume another phone's delivery",
             "automation_enabled" to AUTOMATION,
+            "background_checks" to "uses this phone's battery in the background, confirmed on each phone; a restore never turns it on without the warning",
             "mcp_enabled" to AUTOMATION,
             "mcp_token_hash" to AUTOMATION,
             "mcp_hosts" to AUTOMATION,

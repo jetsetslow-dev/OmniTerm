@@ -18,6 +18,7 @@ import com.jetsetslow.omniterm.data.RemoteParsers
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.historyRow
 import com.jetsetslow.omniterm.data.ssh.JschSshTransport
+import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.ui.SshConnectionFailure
 import com.jetsetslow.omniterm.ui.classifySshConnectionFailure
@@ -74,6 +75,8 @@ object BackgroundChecks {
         val job = JobInfo.Builder(JOB_ID, ComponentName(context, BackgroundCheckJobService::class.java))
             .setPeriodic(TimeUnit.MINUTES.toMillis(PERIOD_MINUTES))
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            // The warning promises it spares a low battery; Android holds the job until it is not low.
+            .setRequiresBatteryNotLow(true)
             // Survives a restart, as the fleet schedules' jobs do (RECEIVE_BOOT_COMPLETED).
             .setPersisted(true)
             .build()
@@ -95,6 +98,10 @@ object BackgroundChecks {
         transport: SshTransport,
     ): Boolean {
         if (!isEnabled(repository.getSetting(SETTING_KEY))) return false
+        // The same pinned-key store (TOFU) the interactive sessions use. A job may start the
+        // process with no screen open, and nobody is there to approve an unknown key: an unpinned
+        // host fails closed, never trusted silently.
+        SshHostKeyTrust.init(context)
         val hosts = repository.getAllServers().filter { it.autoRefresh }
         for (srv in hosts) {
             try {

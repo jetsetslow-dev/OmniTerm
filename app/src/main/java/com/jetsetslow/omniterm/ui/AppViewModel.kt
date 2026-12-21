@@ -2005,6 +2005,8 @@ internal val DEVICE_LOCAL_SETTINGS = setOf(
     "biometrics_enabled", "pin_failed_attempts", "pin_locked_until",
     PIN_LOCKOUT_ELAPSED_KEY, PIN_LOCKOUT_BOOT_KEY,
     Automation.SETTING_ENABLED,
+    // Battery use is confirmed on each phone: a restore never turns it on without that warning.
+    BackgroundChecks.SETTING_KEY,
     AlertRunbooks.COOLDOWN_SETTING,
     FORWARD_PENDING_SETTING,
     FLEET_PRESET_TOMBSTONES, HOMELAB_PRESET_TOMBSTONES,
