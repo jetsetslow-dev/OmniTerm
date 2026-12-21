@@ -1,3 +1,33 @@
+# Terminal copy, typed-line paste and link fixes (app lane, 2026-12-21)
+
+Branch `oc-term-copy` (Lane: app). Three owner terminal bugs, reviewed and extended before the push.
+
+## What changed
+
+- Copy dialog: **Copy unwrapped** joins rows a full-screen app hard-wrapped (2-space continuation indent), keeps blank
+  lines, bullets and code; `unwrapCopiedTerminalText`.
+- Keyboard commit of a typed line plus one trailing Enter (`/context\n`) is typing, not a paste: no confirm dialog
+  (`terminalImeCommitNeedsConfirmation`). Clipboard actions, interior newlines and the length limit still ask.
+- Links: a URL hard-wrapped at the last column is detected across both rows; OSC 8 hyperlinks are parsed and tappable.
+  Review fix: only http(s) OSC 8 URIs ever open (no intent:, file:, content:, tel:, javascript:).
+- New opt-in suite `E2eTerminalCopyLinksTest` (`terminal-copy-links` in `scripts/device-suites.toml`).
+
+## Validation
+
+- Unit: `./gradlew :app:testOpenSourceDebugUnitTest --tests TerminalBufferTextTest --tests TerminalControlSequenceTest
+  --tests TerminalCopyUnwrapTest --tests TerminalClipboardPastePolicyTest --tests TerminalTypingInputRobolectricTest`.
+- Failing first on main: typed-line Robolectric test and hard-wrapped URL check fail on behaviour; the Copy unwrapped
+  and OSC 8 tests fail to compile (the code did not exist).
+- Device: `ANDROID_SERIAL=<api35> ./scripts/local-pr-check.sh` (results in the pull request).
+
+## Known limits
+
+- A keyboard clipboard chip commits through the same IME path as typing, so a single-line clipboard entry ending in
+  Enter runs without the dialog; the length limit and any interior newline still ask.
+- A hard-wrapped URL needs its scheme in the row before the break.
+
+---
+
 # Dependabot checksums without chore pull requests (process lane, 2026-12-14)
 
 Branch `process-dependabot-keeper` from main `308dfcac` (Lane: dependency/tooling process). Maintainer

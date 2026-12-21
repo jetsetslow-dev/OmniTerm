@@ -2924,8 +2924,10 @@ private fun PaneTerminalContent(
                                 // A tap on a URL opens it; anywhere else keeps the old behavior
                                 // (summon keyboard / focus the pane). Read the session's snapshot
                                 // fresh — this closure outlives the composition it captured.
-                                // The logical line is rebuilt across soft-wrapped rows so a URL
-                                // that wrapped at the right edge still matches end to end.
+                                // An OSC 8 link on the tapped cell wins over text matching. The
+                                // logical line is rebuilt across soft-wrapped rows and across a
+                                // hard-wrapped full row so a URL that wrapped at the right edge
+                                // still matches end to end.
                                 val snap = currentSession.terminalScreen
                                 // Content is drawn translated by the fractional drag offset, so
                                 // the tapped row shifts back by the same amount.
@@ -2933,12 +2935,13 @@ private fun PaneTerminalContent(
                                     .toInt().coerceAtLeast(0)
                                 val col = (offset.x / cellWidth).toInt()
                                 val url = if (viewModel.terminalLinkDetection) {
-                                    logicalLineAt(snap.rows, rowIdx)?.let { (line, colOffset) ->
-                                        terminalLinkAt(
-                                            line,
-                                            colOffset + terminalColumnToTextIndex(snap.rows[rowIdx], col),
-                                        )
-                                    }
+                                    snap.rows.getOrNull(rowIdx)?.let { terminalOsc8LinkAt(it, col) }
+                                        ?: logicalLineAt(snap.rows, rowIdx, cols = snap.cols)?.let { (line, colOffset) ->
+                                            terminalLinkAt(
+                                                line,
+                                                colOffset + terminalColumnToTextIndex(snap.rows[rowIdx], col),
+                                            )
+                                        }
                                 } else null
                                 if (url != null) {
                                     if (!openLink(linkContext, url, viewModel.linkOpenInApp, linkToolbarColor)) {
@@ -3276,8 +3279,8 @@ private fun PaneTerminalContent(
                     return@BasicTextField
                 }
                 val inserted = insertedCodePoints(prevText, newText)
-                if (terminalPasteNeedsConfirmation(inserted)) {
-                    // A paste that asks first (the same rule as the Paste from clipboard button):
+                if (terminalImeCommitNeedsConfirmation(inserted)) {
+                    // A paste that asks first (typed text with only its trailing Enter does not):
                     // hand it to the paste dialog and clear the field. The text before it has
                     // already been sent.
                     viewModel.pendingTerminalPaste = PendingTerminalPaste(
@@ -4001,6 +4004,22 @@ private fun PaneTerminalContent(
                             OutlinedButton(onClick = { dismiss() }, modifier = Modifier.weight(1f)) {
                                 Text(stringResource(R.string.close))
                             }
+                            OutlinedButton(
+                                onClick = {
+                                    val unwrapped = unwrapCopiedTerminalText(currentSession.copyDialogText)
+                                    val tooLarge = terminalClipboardTooLargeMessage(unwrapped)
+                                    if (tooLarge != null) {
+                                        currentSession.copyCaptureError = tooLarge
+                                    } else {
+                                        copyWithConfirmation(unwrapped)
+                                        dismiss()
+                                    }
+                                },
+                                enabled = currentSession.copyDialogText.isNotBlank(),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(stringResource(R.string.copy_unwrapped))
+                            }
                             Button(
                                 onClick = {
                                     // Round-2 N5: a clipboard write past Android's Binder limit
@@ -4344,6 +4363,20 @@ internal fun insertedCodePoints(old: String, new: String): String {
 /** True only for one IME Enter commit; multi-line clipboard/paste blocks stay byte-preserving. */
 internal fun isSingleTerminalEnter(text: String): Boolean =
     text == "\n" || text == "\r" || text == "\r\n"
+
+/**
+ * True for typed text plus one trailing Enter, as a keyboard commits a suggestion and Enter
+ * together ("/context\n"): the only line break is that trailing Enter. A break anywhere else,
+ * or more than one, is a paste, not typing.
+ */
+internal fun isTypedTextWithTerminalEnter(text: String): Boolean {
+    val body = when {
+        text.endsWith("\r\n") -> text.dropLast(2)
+        text.endsWith("\n") || text.endsWith("\r") -> text.dropLast(1)
+        else -> return false
+    }
+    return body.none { it == '\n' || it == '\r' }
+}
 
 private data class CursorGlyph(val text: String, val startColumn: Int, val width: Int)
 
@@ -4819,7 +4852,11 @@ internal fun forwardsPointerToMouseApp(type: PointerType): Boolean = type == Poi
 // ── Terminal hyperlink detection ──
 // Matched on tap only (never per draw frame): the tapped row's text is assembled from its spans
 // and scanned for a URL covering the tapped column. Kept top-level for unit testing.
-private val TERMINAL_URL_REGEX = Regex("""(?:https?://|www\.)[^\s'"<>()\[\]{}]+""")
+internal object TerminalUrlRegex {
+    // Lazily created: a top-level Regex would compile at class load, and Android's ICU regex
+    // engine rejects unescaped literal braces/brackets that the desktop JDK tolerates.
+    val pattern: Regex by lazy { Regex("""(?:https?://|www\.)[^\s'"<>()\[\]\{\}]+""") }
+}
 
 /**
  * The URL under column [col] of a terminal [lineText], or null. Trailing punctuation that shells
@@ -4828,7 +4865,7 @@ private val TERMINAL_URL_REGEX = Regex("""(?:https?://|www\.)[^\s'"<>()\[\]{}]+"
  * punctuation still counts as "outside".
  */
 internal fun terminalLinkAt(lineText: String, col: Int): String? {
-    for (m in TERMINAL_URL_REGEX.findAll(lineText)) {
+    for (m in TerminalUrlRegex.pattern.findAll(lineText)) {
         if (col in m.range) {
             val url = m.value.trimEnd('.', ',', ';', ':', '!', '?')
             if (col >= m.range.first + url.length) return null

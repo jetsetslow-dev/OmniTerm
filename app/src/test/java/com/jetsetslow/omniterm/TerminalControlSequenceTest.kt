@@ -299,6 +299,50 @@ class TerminalControlSequenceTest {
     }
 
     @Test
+    fun osc8HyperlinkMarksOnlyItsCells() {
+        val e = emulator(input = "$esc]8;;https://example.com/docs$esc\\link$esc]8;;$esc\\ plain")
+        assertEquals("link plain", e.screenRow(0))
+        assertEquals("https://example.com/docs", e.spanAt(0, 0).link)
+        assertEquals("https://example.com/docs", e.spanAt(0, 3).link)
+        assertNull(e.spanAt(0, 4).link)
+        assertNull(e.spanAt(0, 5).link)
+    }
+
+    @Test
+    fun osc8BelTerminatedWithParamsMarksItsCells() {
+        val e = emulator(input = "$esc]8;id=docs;https://example.com/a\u0007X$esc]8;;\u0007Y")
+        assertEquals("XY", e.screenRow(0))
+        assertEquals("https://example.com/a", e.spanAt(0, 0).link)
+        assertNull(e.spanAt(0, 1).link)
+    }
+
+    @Test
+    fun osc8SplitAcrossFeedsStillMarksItsCells() {
+        val e = emulator()
+        e.feedStr("$esc]8;;https://exa")
+        e.feedStr("mple.com$esc\\ab$esc]8;;$esc\\c")
+        assertEquals("abc", e.screenRow(0))
+        assertEquals("https://example.com", e.spanAt(0, 0).link)
+        assertEquals("https://example.com", e.spanAt(0, 1).link)
+        assertNull(e.spanAt(0, 2).link)
+    }
+
+    @Test
+    fun osc8InsideAnotherOscPayloadMarksNothing() {
+        val e = emulator(input = "$esc]0;8;;https://example.com$esc\\x")
+        assertEquals("x", e.screenRow(0))
+        assertNull(e.spanAt(0, 0).link)
+    }
+
+    @Test
+    fun sgrResetInsideAnOsc8LinkKeepsTheLink() {
+        val e = emulator(input = "$esc]8;;https://example.com$esc\\a$esc[0mb$esc]8;;$esc\\c")
+        assertEquals("abc", e.screenRow(0))
+        assertEquals("https://example.com", e.spanAt(0, 1).link)
+        assertNull(e.spanAt(0, 2).link)
+    }
+
+    @Test
     fun c1ControlsSentAsTextAreNotDrawn() {
         assertEquals("ab", emulator(input = "a\u009B\u0085b").screenRow(0))
     }
