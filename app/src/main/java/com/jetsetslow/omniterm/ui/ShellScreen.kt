@@ -816,6 +816,16 @@ fun ShellScreen(viewModel: AppViewModel) {
                                         },
                                     )
                                 }
+                                // Forwards belong to a saved host: an ad-hoc session (negative id) has none.
+                                if (srv.id > 0) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.port_forwards)) },
+                                        onClick = {
+                                            dismiss()
+                                            viewModel.portForwardsPopupServerId = srv.id
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.alerts)) },
                                     onClick = {
