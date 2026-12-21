@@ -36,6 +36,10 @@ private const val WIDGET_LOAD_TIMEOUT_MS = 8_000L
 /** Text and dot colour for a row whose sample is stale (or missing), so it never reads as live. */
 private val WIDGET_STALE_GREY = 0xFF9CA3AF.toInt()
 
+/** The live colours of the health and metrics lines, as in omniterm_widget_row.xml. */
+private val WIDGET_HEALTH_COLOR = 0xFF22D3EE.toInt()
+private val WIDGET_METRICS_COLOR = 0xFFD1D5DB.toInt()
+
 /**
  * Run a widget render and classify its outcome: returns the failure to report, or null on success.
  *
@@ -210,12 +214,13 @@ object OmniTermWidgetUpdater {
             allRows.filter { it.server.id in selectedIds }
         }
 
+        val now = System.currentTimeMillis()
         return RemoteViews(context.packageName, R.layout.omniterm_widget).apply {
             setTextViewText(
                 R.id.widget_title,
                 context.getString(
                     R.string.widget_fleet_summary,
-                    rows.count { it.server.status == "online" },
+                    rows.count { widgetRowLook(it.server.status, it.metric?.timestamp, now) == WidgetRowLook.ONLINE },
                     rows.size,
                 ),
             )
@@ -315,6 +320,101 @@ object OmniTermWidgetUpdater {
         Uri.parse("omniterm://widget/$appWidgetId/$destination")
 }
 
+/**
+ * Builds one launcher row. The launcher recycles row views and applies each RemoteViews on top of
+ * the previous one, so every property a branch changes is set on every branch: a row that was
+ * stale or masked and is live or unmasked now must not keep the grey colour or the hidden views.
+ */
+internal fun bindWidgetRow(
+    context: Context,
+    appWidgetId: Int,
+    row: WidgetRowModel,
+    position: Int,
+    now: Long,
+    measurementSystem: MeasurementSystem,
+): RemoteViews {
+    val look = widgetRowLook(row.serverStatus, row.sampledAt, now)
+    val stale = look == WidgetRowLook.STALE || look == WidgetRowLook.NO_DATA
+    return RemoteViews(context.packageName, R.layout.omniterm_widget_row).apply {
+        setImageViewResource(
+            R.id.widget_status,
+            when (look) {
+                WidgetRowLook.ONLINE -> R.drawable.widget_status_online
+                WidgetRowLook.CONNECTING -> R.drawable.widget_status_connecting
+                else -> R.drawable.widget_status_offline
+            },
+        )
+        // A transparent filter (0) clears a grey one left on a recycled view.
+        setInt(R.id.widget_status, "setColorFilter", if (stale) WIDGET_STALE_GREY else 0)
+        setTextViewText(
+            R.id.widget_server_name,
+            when {
+                row.name == null -> context.getString(R.string.widget_host_numbered, position + 1)
+                row.name.isBlank() -> context.getString(R.string.widget_unnamed_host)
+                else -> row.name
+            },
+        )
+        val detailVisibility = if (row.masked) View.GONE else View.VISIBLE
+        setViewVisibility(R.id.widget_server_health, detailVisibility)
+        setViewVisibility(R.id.widget_server_metrics, detailVisibility)
+        if (!row.masked) {
+            setTextViewText(
+                R.id.widget_server_health,
+                when (look) {
+                    WidgetRowLook.ONLINE -> row.healthScore
+                        ?.takeIf { it >= 0 }
+                        ?.let { context.getString(R.string.widget_health, it) }
+                        ?: "Health unavailable"
+                    WidgetRowLook.CONNECTING -> context.getString(R.string.widget_connecting)
+                    WidgetRowLook.STALE -> context.getString(R.string.widget_stale)
+                    WidgetRowLook.NO_DATA -> context.getString(R.string.widget_no_data)
+                    WidgetRowLook.OFFLINE -> context.getString(R.string.widget_offline)
+                },
+            )
+            setTextViewText(
+                R.id.widget_server_metrics,
+                widgetMetricsText(context, row.metric, measurementSystem),
+            )
+        }
+        setTextColor(R.id.widget_server_health, if (stale) WIDGET_STALE_GREY else WIDGET_HEALTH_COLOR)
+        setTextColor(R.id.widget_server_metrics, if (stale) WIDGET_STALE_GREY else WIDGET_METRICS_COLOR)
+        val age = row.sampledAt?.let { formatAge(it, now) }
+        setTextViewText(
+            R.id.widget_server_age,
+            when {
+                row.sampledAt == null -> context.getString(R.string.widget_no_data)
+                age == null -> context.getString(R.string.widget_data_just_now)
+                stale -> context.getString(R.string.widget_data_age_stale, age)
+                else -> context.getString(R.string.widget_data_age, age)
+            },
+        )
+        setOnClickFillInIntent(
+            R.id.widget_server_row,
+            Intent()
+                .setData(Uri.parse("omniterm://widget/$appWidgetId/server/${row.serverId}"))
+                .putExtra("shortcut_server_id", row.serverId),
+        )
+    }
+}
+
+private fun widgetMetricsText(
+    context: Context,
+    metric: MetricHistoryEntity?,
+    measurementSystem: MeasurementSystem,
+): String {
+    if (metric == null) return "CPU — · RAM — · TEMP — · DISK —"
+    val temperature = metric.cpuTemperatureC?.let {
+        formatTemperature(it, measurementSystem)
+    } ?: "—"
+    return context.getString(
+        R.string.widget_metrics,
+        metric.cpuUsage.toInt(),
+        metric.ramUsage.toInt(),
+        temperature,
+        metric.diskUsage.toInt(),
+    )
+}
+
 /** Supplies scrollable host rows to the launcher-owned widget collection. */
 class OmniTermWidgetService : RemoteViewsService() {
     override fun onGetViewFactory(intent: Intent): RemoteViewsFactory =
@@ -401,82 +501,8 @@ private class OmniTermWidgetRowFactory(
 
     override fun getViewAt(position: Int): RemoteViews? {
         val row = rows.getOrNull(position) ?: return null
-        val now = System.currentTimeMillis()
-        val look = widgetRowLook(row.serverStatus, row.sampledAt, now)
-        val stale = look == WidgetRowLook.STALE || look == WidgetRowLook.NO_DATA
-        return RemoteViews(context.packageName, R.layout.omniterm_widget_row).apply {
-            setImageViewResource(
-                R.id.widget_status,
-                when (look) {
-                    WidgetRowLook.ONLINE -> R.drawable.widget_status_online
-                    WidgetRowLook.CONNECTING -> R.drawable.widget_status_connecting
-                    else -> R.drawable.widget_status_offline
-                },
-            )
-            if (stale) setInt(R.id.widget_status, "setColorFilter", WIDGET_STALE_GREY)
-            setTextViewText(
-                R.id.widget_server_name,
-                when {
-                    row.name == null ->
-                        context.getString(R.string.widget_host_numbered, position + 1)
-                    row.name.isBlank() -> context.getString(R.string.widget_unnamed_host)
-                    else -> row.name
-                },
-            )
-            if (row.masked) {
-                setViewVisibility(R.id.widget_server_health, View.GONE)
-                setViewVisibility(R.id.widget_server_metrics, View.GONE)
-            } else {
-                setTextViewText(
-                    R.id.widget_server_health,
-                    when (look) {
-                        WidgetRowLook.ONLINE -> row.healthScore
-                            ?.takeIf { it >= 0 }
-                            ?.let { context.getString(R.string.widget_health, it) }
-                            ?: "Health unavailable"
-                        WidgetRowLook.CONNECTING -> context.getString(R.string.widget_connecting)
-                        WidgetRowLook.STALE -> context.getString(R.string.widget_stale)
-                        WidgetRowLook.NO_DATA -> context.getString(R.string.widget_no_data)
-                        WidgetRowLook.OFFLINE -> context.getString(R.string.widget_offline)
-                    },
-                )
-                setTextViewText(R.id.widget_server_metrics, formatMetrics(row.metric))
-                if (stale) {
-                    setTextColor(R.id.widget_server_health, WIDGET_STALE_GREY)
-                    setTextColor(R.id.widget_server_metrics, WIDGET_STALE_GREY)
-                }
-            }
-            val age = row.sampledAt?.let { formatAge(it, now) }
-            setTextViewText(
-                R.id.widget_server_age,
-                when {
-                    row.sampledAt == null -> context.getString(R.string.widget_no_data)
-                    age == null -> context.getString(R.string.widget_data_just_now)
-                    stale -> context.getString(R.string.widget_data_age_stale, age)
-                    else -> context.getString(R.string.widget_data_age, age)
-                },
-            )
-            if (stale) setTextColor(R.id.widget_server_age, WIDGET_STALE_GREY)
-            setOnClickFillInIntent(
-                R.id.widget_server_row,
-                Intent()
-                    .setData(Uri.parse("omniterm://widget/$appWidgetId/server/${row.serverId}"))
-                    .putExtra("shortcut_server_id", row.serverId),
-            )
-        }
-    }
-
-    private fun formatMetrics(metric: MetricHistoryEntity?): String {
-        if (metric == null) return "CPU — · RAM — · TEMP — · DISK —"
-        val temperature = metric.cpuTemperatureC?.let {
-            formatTemperature(it, measurementSystem)
-        } ?: "—"
-        return context.getString(
-            R.string.widget_metrics,
-            metric.cpuUsage.toInt(),
-            metric.ramUsage.toInt(),
-            temperature,
-            metric.diskUsage.toInt(),
+        return bindWidgetRow(
+            context, appWidgetId, row, position, System.currentTimeMillis(), measurementSystem,
         )
     }
 
