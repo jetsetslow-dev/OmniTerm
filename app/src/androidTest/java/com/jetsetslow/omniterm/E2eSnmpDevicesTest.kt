@@ -204,7 +204,7 @@ class E2eSnmpDevicesTest {
                 composeRule.onAllNodes(hasTestTag("snmp.delete.${v2c.id}")).fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithTag("snmp.delete.${v2c.id}").performClick()
-            composeRule.onNodeWithTag("snmp.delete.confirm").performClick()
+            composeRule.onNodeWithTag("confirm.ok").performClick()
             await("v2c device deleted", 10_000) { vm.snmpDevices.value.none { it.id == v2c.id } }
             assertTrue(mine().map { it.name } == listOf("$PREFIX v3"))
             await("its rules and incidents", 10_000, { rules() to firing() }) { rules().isEmpty() && firing().isEmpty() }

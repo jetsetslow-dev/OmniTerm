@@ -126,6 +126,7 @@ class E2eFleetTagsTest {
 
             composeRule.onNodeWithTag("broadcast.targets.saved").performClick()
             composeRule.onNodeWithTag("saved_targets.${saved.id}.delete").performClick()
+            composeRule.onNodeWithTag("confirm.ok").performClick()
             withTimeout(10_000) { while (vm.fleetTargetSets.value.any { it.id == saved.id }) delay(20) }
             composeRule.onNodeWithText("Close").performClick()
         } finally {
