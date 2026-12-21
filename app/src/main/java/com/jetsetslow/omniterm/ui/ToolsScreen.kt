@@ -3113,8 +3113,14 @@ private fun WolTab(viewModel: AppViewModel) {
                     onClick = {
                         // Only a save the view model accepted dismisses (it clears the draft,
                         // password included): a refusal stays open on the reason instead of
-                        // pretending the target saved.
-                        viewModel.saveWolDialogDraft { }
+                        // pretending the target saved. A target set up from a saved host is
+                        // offered a wake straight away, through the one wake flow.
+                        val fromHost = !editing && draft.hostId > 0
+                        viewModel.saveWolDialogDraft(
+                            onNewTarget = { target ->
+                                if (fromHost) confirmAndWake(confirm, viewModel, target, context)
+                            },
+                        ) { }
                     },
                     enabled = name.isNotBlank() && broadcastIp.isNotBlank() &&
                         macError == null && broadcastError == null && wolPortError == null && secureOnFieldError == null,

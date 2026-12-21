@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.WolTargetEntity
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
@@ -199,6 +200,27 @@ class WakeOnLanRobolectricTest {
         val savedRow = repository.getAllWolTargets().single()
         assertEquals("renamed-pc", savedRow.name)
         assertEquals("a1b2c3d4e5f6", savedRow.secureOnPassword)
+    }
+
+    @Test
+    fun hostSetupPrefillsEditorAndReturnsTheSavedTargetForAWakeOffer() = withModel { model, repository ->
+        val offered = kotlinx.coroutines.CompletableDeferred<WolTargetEntity>()
+        withContext(main) {
+            model.beginWolSetupForHost(
+                ServerEntity(id = 4, name = "desk", host = "192.168.1.20", username = "admin", status = "offline"),
+            )
+            val draft = model.wolDialogDraft!!
+            assertEquals(4, draft.hostId)
+            assertEquals("desk", draft.name)
+            assertEquals("192.168.1.20", draft.ipAddress)
+            assertEquals("192.168.1.255", draft.broadcastIp)
+            assertEquals("9", draft.portText)
+            model.updateWolDialogDraft(draft.copy(mac = mac))
+            model.saveWolDialogDraft(onNewTarget = { offered.complete(it) }) { }
+        }
+        val target = withTimeout(10_000) { offered.await() }
+        assertTrue(target.id > 0)
+        assertEquals(target.id, repository.getAllWolTargets().single().id)
     }
 
     private lateinit var main: ExecutorCoroutineDispatcher

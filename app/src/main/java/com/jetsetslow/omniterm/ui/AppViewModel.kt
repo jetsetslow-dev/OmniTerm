@@ -10157,6 +10157,8 @@ class AppViewModel @JvmOverloads constructor(
         val portText: String,
         val notes: String,
         val secureOnPassword: String,
+        /** The saved host this editor was opened for (0 when opened from Tools). Fixed at open. */
+        val hostId: Int = 0,
         /** Which target this draft is for: its id, or 'new' + the seeded mac/ip. Fixed at open. */
         val draftKey: String = if (editingId > 0) "wol:$editingId" else "wol:new:$mac:$ipAddress",
         val initial: WolDialogDraft? = null,
@@ -10185,6 +10187,7 @@ class AppViewModel @JvmOverloads constructor(
                     portText = (target?.port ?: 9).toString(),
                     notes = target?.notes ?: "",
                     secureOnPassword = target?.secureOnPassword ?: "",
+                    hostId = prefill?.hostId ?: 0,
                 )
                 return base.copy(initial = base)
             }
@@ -10231,7 +10234,7 @@ class AppViewModel @JvmOverloads constructor(
      * (password included) and [onResult] true; a refusal leaves draft and dialog untouched
      * with [wolDialogSaveError] on screen, so typed edits are never lost to a failed save.
      */
-    fun saveWolDialogDraft(onResult: (Boolean) -> Unit) {
+    fun saveWolDialogDraft(onNewTarget: (WolTargetEntity) -> Unit = {}, onResult: (Boolean) -> Unit) {
         val draft = wolDialogDraft
         if (draft == null) {
             onResult(false)
@@ -10244,6 +10247,7 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         safeScope.launch {
+            var newTarget: WolTargetEntity? = null
             val error = if (draft.editingId > 0) {
                 // The row is re-read, not taken from the flow snapshot (which can lag a
                 // just-saved target): the edit lands on the row as it stands, preserving
@@ -10259,14 +10263,26 @@ class AppViewModel @JvmOverloads constructor(
                     port, draft.notes, draft.secureOnPassword,
                 )
             } else {
-                addWolTarget(
-                    draft.name, draft.mac, draft.broadcastIp, draft.ipAddress,
-                    port, draft.notes, draft.secureOnPassword,
+                val validation = wolTargetError(
+                    draft.name, draft.mac, draft.broadcastIp, port, draft.secureOnPassword,
                 )
+                if (validation != null) {
+                    validation
+                } else {
+                    // Inserted here, not through addWolTarget's own launch: the caller offering
+                    // an immediate wake needs the saved row and its id before the draft clears.
+                    val target = wolTargetRow(
+                        draft.name, draft.mac, draft.broadcastIp, draft.ipAddress,
+                        port, draft.notes, draft.secureOnPassword,
+                    )
+                    newTarget = target.copy(id = repository.insertWolTarget(target).toInt())
+                    null
+                }
             }
             if (error == null) {
                 wolDialogDraft = null
                 wolDialogSaveError = null
+                newTarget?.let(onNewTarget)
                 onResult(true)
             } else {
                 wolDialogSaveError = error
@@ -10285,18 +10301,24 @@ class AppViewModel @JvmOverloads constructor(
         secureOnPassword: String = "",
     ): String? {
         wolTargetError(name, mac, broadcast, port, secureOnPassword)?.let { return it }
-        val tar = WolTargetEntity(
-            name = name.trim(),
-            macAddress = mac.trim(),
-            broadcastIp = broadcast.trim(),
-            ipAddress = ip.trim(),
-            port = port,
-            notes = notes,
-            secureOnPassword = WakeOnLan.normalizeSecureOn(secureOnPassword),
-        )
+        val tar = wolTargetRow(name, mac, broadcast, ip, port, notes, secureOnPassword)
         safeScope.launch { repository.insertWolTarget(tar) }
         return null
     }
+
+    /** The target row an editor's fields describe, trimmed and with its SecureOn password normalised. */
+    private fun wolTargetRow(
+        name: String, mac: String, broadcast: String, ip: String, port: Int, notes: String,
+        secureOnPassword: String,
+    ): WolTargetEntity = WolTargetEntity(
+        name = name.trim(),
+        macAddress = mac.trim(),
+        broadcastIp = broadcast.trim(),
+        ipAddress = ip.trim(),
+        port = port,
+        notes = notes,
+        secureOnPassword = WakeOnLan.normalizeSecureOn(secureOnPassword),
+    )
 
     /** Edits [target] in place (same id, same last-woken time), or returns why it cannot. */
     fun updateWolTarget(
@@ -10597,6 +10619,7 @@ class AppViewModel @JvmOverloads constructor(
     data class ScannedWolDevice(
         val name: String, val mac: String, val ip: String, val isOnline: Boolean,
         val broadcastIp: String = "",
+        val hostId: Int = 0,
     )
 
     /**
@@ -10762,6 +10785,7 @@ class AppViewModel @JvmOverloads constructor(
                 ip = srv.host.trim(),
                 isOnline = srv.status == "online",
                 broadcastIp = wolBroadcastFor(srv.host),
+                hostId = srv.id,
             ),
         )
         openNetworkTab(NetworkTab.WAKE_ON_LAN)
