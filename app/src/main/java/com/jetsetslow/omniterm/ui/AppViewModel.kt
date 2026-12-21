@@ -13081,6 +13081,8 @@ class AppViewModel @JvmOverloads constructor(
                             shellSession.disconnectError =
                                 "Could not send terminal input: ${error.message ?: "connection lost"}"
                             shellSession.isConnected = false
+                            // Counted only: the drop path the closed channel leads to decides
+                            // whether the service keeps running (reconnect) or ends.
                             TerminalSessionManager.updateKeepaliveCount()
                         }
                         // This worker belongs to one transport generation. A cancelled/late write
@@ -13226,12 +13228,17 @@ class AppViewModel @JvmOverloads constructor(
             )
             withContext(Dispatchers.Main) {
                 shellSession.isConnected = false
-                TerminalSessionManager.updateKeepaliveCount()
-                if (shellSession.tmuxSessionMissing) return@withContext
+                // Counted only after the decision below: a drop that reconnects must keep the
+                // service, while one that waits for the user leaves nothing live of its own.
+                if (shellSession.tmuxSessionMissing) {
+                    TerminalSessionManager.refreshKeepAlive()
+                    return@withContext
+                }
                 if (shouldReconnect && !autoRefreshOn(shellSession.serverId)) {
                     // Auto refresh off: the terminal stays as it is, with Reconnect, until the user taps it.
                     rememberRestorablePersistentSession(shellSession)
                     shellSession.disconnectError = getApplication<Application>().getString(R.string.connection_lost_auto_refresh_off)
+                    TerminalSessionManager.refreshKeepAlive()
                 } else if (shouldReconnect) {
                     invalidateCurrentHealth(shellSession.serverId, "Connection lost. Waiting for current metrics.")
                     rememberRestorablePersistentSession(shellSession)
@@ -15568,7 +15575,7 @@ class AppViewModel @JvmOverloads constructor(
                         session.disconnectError = "tmux confirmed that this session no longer exists. No replacement was created."
                         session.reconnectJob?.cancel()
                         session.reconnecting = false
-                        TerminalSessionManager.updateKeepaliveCount()
+                        TerminalSessionManager.refreshKeepAlive()
                         session.session.close()
                         setConnectError(srv.id, session.disconnectError)
                     }
