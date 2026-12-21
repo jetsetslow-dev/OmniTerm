@@ -1515,6 +1515,7 @@
     <string name="host_generate_key">"Generate key"</string>
     <string name="host_new_profile">"New profile"</string>
     <string name="bind_host_lan_warning">"Bound to %1$s: any device on this network can use this forward without a password. Bind 127.0.0.1 to keep it on this phone only."</string>
+    <string name="bind_host_lan_warning_remote">"Bound to %1$s: the server listens on this address, so any device on its network can use this forward without a password. Bind 127.0.0.1 to keep it on the server only; the server's GatewayPorts setting may override this."</string>
     <string name="bind_host_lan_confirm_title">"Bind to the network?"</string>
     <string name="could_not_save_the_widget_configuration">"Could not save the widget configuration."</string>
     <string name="show_dotfiles">"Show dotfiles"</string>
