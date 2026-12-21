@@ -51,12 +51,13 @@ class RunNotificationsRobolectricTest {
     }
 
     @Test
-    fun postingAResultReleasesItsIdForAnotherRun() {
-        val firstId = RunNotifications.idFor("posted-result-release")
+    fun aPostedResultKeepsItsIdSoNoLaterRunOverwritesIt() {
+        val firstId = RunNotifications.idFor("posted-result-keeps")
 
-        finish("posted-result-release", RunNotify.ALWAYS)
+        finish("posted-result-keeps", RunNotify.ALWAYS)
 
-        assertEquals(firstId, RunNotifications.idFor("posted-result-successor"))
+        assertEquals(firstId, RunNotifications.idFor("posted-result-keeps"))
+        assertNotEquals(firstId, RunNotifications.idFor("posted-result-later-run"))
     }
 
     @Test

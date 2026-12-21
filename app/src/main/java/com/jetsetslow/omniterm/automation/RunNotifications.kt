@@ -44,7 +44,7 @@ internal class RunNotifications(
         private val releasedIds = mutableListOf<Int>()
         private var nextId = ID_BASE
 
-        /** One notification per run: its progress, then its result, under the same id. */
+        /** One notification per run: its progress, then its result, under the same id. An id is freed only when the run's notification is cancelled. */
         fun idFor(runKey: String): Int = synchronized(idsByRun) {
             idsByRun[runKey]?.let { return@synchronized it }
             val id = if (releasedIds.isEmpty()) {
@@ -106,7 +106,8 @@ internal class RunNotifications(
                 // A failure is worth a sound; a success the user asked to see is not.
                 .setSilent(nothingWrong),
         )
-        release(runKey)
+        // The posted result stays in the tray under this id, so the id stays this run's: freeing
+        // it would let a later run's progress overwrite an unread failure.
     }
 
     private fun builder(title: String): NotificationCompat.Builder {
