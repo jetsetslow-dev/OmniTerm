@@ -265,6 +265,15 @@
     <string name="the_status_may_be_out_of">"The status may be out of date — connect anyway to try, or cancel and wait for it to come back online."</string>
     <string name="connect_anyway">"Connect anyway"</string>
     <string name="ssh_anyway">"SSH anyway"</string>
+    <string name="host_auth_password">"Password"</string>
+    <string name="host_auth_key">"Key: %1$s"</string>
+    <string name="host_auth_key_missing">"Key"</string>
+    <string name="host_auth_profile">"Profile: %1$s"</string>
+    <string name="host_auth_profile_missing">"Profile"</string>
+    <string name="host_via_ssh_jump">"Jump: %1$s"</string>
+    <string name="host_via_http_proxy">"HTTP proxy: %1$s"</string>
+    <string name="host_via_socks_proxy">"SOCKS5 proxy: %1$s"</string>
+    <string name="host_via_proxy_command">"ProxyCommand"</string>
     <string name="automatic_ssh_check_failed">"Automatic SSH check failed"</string>
     <string name="automatic_ssh_check_failed_detail">"%1$s:%2$d did not answer through its configured SSH route. You can still try SSH."</string>
     <string name="omniterm">"OmniTerm"</string>

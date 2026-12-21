@@ -62,6 +62,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -2344,6 +2345,7 @@ fun isToolSubScreen(screen: Screen): Boolean {
 fun ServersMainView(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
     val srvList by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showAddSheet by rememberSaveable { mutableStateOf(false) }
     var sshConfigFile by remember { mutableStateOf<SshConfigFile?>(null) }
@@ -2706,7 +2708,8 @@ fun ServersMainView(viewModel: AppViewModel) {
                         // Live metrics for THIS host — populated for every reachable host by
                         // the concurrent telemetry loop, so all cards show real host measurements.
                         val liveMetrics = viewModel.currentMetricsForServer(server.id)
-                        Box(
+                        // The same card the Monitor screen uses: tone step, hairline border, 12 dp padding.
+                        OmniCard(
                             modifier = Modifier
                                 // A re-sort (or a host coming or going) moves the cards to their new places.
                                 .animateItem(fadeInSpec = OmniMotion.effects(), placementSpec = OmniMotion.listPlacement, fadeOutSpec = OmniMotion.effects())
@@ -2728,9 +2731,6 @@ fun ServersMainView(viewModel: AppViewModel) {
                                     }
                                 )
                         ) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 10.dp),
-                            ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2762,24 +2762,15 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 },
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
-                                            // Name and address share their line (owner, 2026-12-12);
-                                            // latency, score and actions moved below it.
+                                            // The name wraps rather than truncates; the credentials
+                                            // (endpoint, sign-in method, jump host) sit under it, in
+                                            // HostCredentialLines, so none of them competes for this line.
                                             Text(
                                                 text = server.name,
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontFamily = OmniFonts.ui,
                                                 fontSize = 16.sp,
                                                 color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(
-                                                text = "${HostDisplay.userAtHost(server)}:${server.port}",
-                                                fontSize = 13.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f),
                                             )
                                         }
@@ -2788,23 +2779,25 @@ fun ServersMainView(viewModel: AppViewModel) {
                                         }
                                     }
 
-                                    // The group and tags, under the name/address line in a neutral
-                                    // colour so they no longer compete with the actions.
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        TunnelRouteBadge(server.id)
-                                        server.groupName?.takeIf { it.isNotBlank() }?.let { groupName ->
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            OmniBadge(groupName, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                        // The first few tags; search finds a host by any of them.
-                                        HostTags.parse(server.tags).take(HOST_CARD_TAGS).forEach { tag ->
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            OmniBadge("#$tag", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }
+                                    HostCredentialLines(
+                                        server = server,
+                                        profile = profiles.firstOrNull { it.id == server.authProfileId },
+                                        modifier = Modifier.padding(bottom = 4.dp),
+                                        leading = { TunnelRouteBadge(server.id, nameMaxWidth = Dp.Infinity) },
+                                        trailing = {
+                                            server.groupName?.takeIf { it.isNotBlank() }?.let { groupName ->
+                                                OmniBadge(groupName, color = MaterialTheme.colorScheme.onSurfaceVariant, singleLine = false)
+                                            }
+                                            // The first few tags; search finds a host by any of them.
+                                            val allTags = HostTags.parse(server.tags)
+                                            allTags.take(HOST_CARD_TAGS).forEach { tag ->
+                                                OmniBadge("#$tag", color = MaterialTheme.colorScheme.onSurfaceVariant, singleLine = false)
+                                            }
+                                            if (allTags.size > HOST_CARD_TAGS) {
+                                                OmniBadge("+${allTags.size - HOST_CARD_TAGS}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                        },
+                                    )
 
                                     // Latency, health score and the quick actions, on their own
                                     // line under the name/address instead of crowding the name.
@@ -3098,9 +3091,6 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             }
                                         }
                                     }
-
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(top = 10.dp))
-}
                         }
                     }
                 }

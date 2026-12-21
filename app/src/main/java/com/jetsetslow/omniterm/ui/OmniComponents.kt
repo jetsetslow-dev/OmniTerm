@@ -396,14 +396,20 @@ fun LoadingState(label: String? = null, modifier: Modifier = Modifier) {
 
 /** A short tonal label, e.g. a group name or a target OS (Direction A badge: 4 dp, no border). */
 @Composable
-fun OmniBadge(label: String, modifier: Modifier = Modifier, color: Color = OmniTheme.status.info) {
+fun OmniBadge(
+    label: String,
+    modifier: Modifier = Modifier,
+    color: Color = OmniTheme.status.info,
+    /** False lets a long label wrap inside the badge instead of ending in an ellipsis. */
+    singleLine: Boolean = true,
+) {
     Box(
         modifier
             .clip(OmniShapes.badge)
             .background(color.copy(alpha = 0.14f))
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
-        Text(label, color = color, fontFamily = OmniFonts.ui, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, color = color, fontFamily = OmniFonts.ui, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = if (singleLine) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -414,7 +420,7 @@ fun OmniBadge(label: String, modifier: Modifier = Modifier, color: Color = OmniT
  * neutral accent ([tunnelBadgeColor]), never a status or host colour: it says how, not how well.
  */
 @Composable
-fun TunnelRouteBadge(route: LiveRoute?, modifier: Modifier = Modifier, compact: Boolean = false) {
+fun TunnelRouteBadge(route: LiveRoute?, modifier: Modifier = Modifier, compact: Boolean = false, nameMaxWidth: Dp = 110.dp) {
     route ?: return
     val color = tunnelBadgeColor(MaterialTheme.colorScheme)
     val description = stringResource(R.string.tunnel_badge_description, route.tunnelName)
@@ -434,9 +440,10 @@ fun TunnelRouteBadge(route: LiveRoute?, modifier: Modifier = Modifier, compact: 
                 fontFamily = OmniFonts.mono,
                 fontWeight = FontWeight.Bold,
                 fontSize = 10.sp,
-                maxLines = 1,
+                // An unbounded [nameMaxWidth] means the caller has room to wrap the name; otherwise cap it.
+                maxLines = if (nameMaxWidth == Dp.Infinity) Int.MAX_VALUE else 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 110.dp),
+                modifier = Modifier.widthIn(max = nameMaxWidth),
             )
         }
     }
@@ -454,8 +461,8 @@ fun Modifier.outlinedBadge(color: Color, compact: Boolean = false): Modifier =
 
 /** The badge for host [serverId]: the tunnel any of its live connections goes through, or [use]'s alone. */
 @Composable
-fun TunnelRouteBadge(serverId: Int, modifier: Modifier = Modifier, compact: Boolean = false, use: String? = null) =
-    TunnelRouteBadge(rememberLiveRoute(LiveRoutes.host(serverId), use), modifier, compact)
+fun TunnelRouteBadge(serverId: Int, modifier: Modifier = Modifier, compact: Boolean = false, use: String? = null, nameMaxWidth: Dp = 110.dp) =
+    TunnelRouteBadge(rememberLiveRoute(LiveRoutes.host(serverId), use), modifier, compact, nameMaxWidth)
 
 /**
  * The badge for network share [shareId]: the tunnel its last check or its open Files browser went
