@@ -60,6 +60,20 @@ class SessionWakeLockRobolectricTest {
         }
     }
 
+    /** Output arrives with every terminal frame (up to 60 a second): with the setting off it queues no work. */
+    @Test
+    fun offOutputQueuesNoWakeLockWork() {
+        SessionService.keepAwakeEnabled = false
+        withService {
+            it.onStartCommand(update(), 0, 1)
+            val main = shadowOf(Looper.getMainLooper())
+            main.idle()
+            repeat(60) { SessionService.noteSessionOutput() }
+            assertTrue("nothing posted to the main thread", main.isIdle)
+            assertFalse("the CPU is not held awake", held())
+        }
+    }
+
     @Test
     fun onTakesTheWakeLock() {
         SessionService.keepAwakeEnabled = true

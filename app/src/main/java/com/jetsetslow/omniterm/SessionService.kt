@@ -60,6 +60,8 @@ class SessionService : Service() {
         /** Session output arrived: the wake lock is taken again if it was released for idleness. */
         fun noteSessionOutput() {
             lastOutputAtMs.set(SystemClock.elapsedRealtime())
+            // Called for every terminal frame: with the setting off there is no lock to take back.
+            if (!keepAwakeEnabled) return
             val service = liveService ?: return
             if (service.wakeLock?.isHeld != true) service.wakeLockHandler.post { service.refreshWakeLock() }
         }
