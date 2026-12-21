@@ -4531,6 +4531,8 @@ class AppViewModel @JvmOverloads constructor(
     var offlineConnectPromptServer by mutableStateOf<com.jetsetslow.omniterm.data.ServerEntity?>(null)
     /** The validated custom tmux name an offline-gated connect was started with, if any. */
     private var pendingCustomTmuxName: String? = null
+    /** The one-off control-mode choice a gated connect was started with, if any. */
+    private var pendingControlModeOverride: Boolean? = null
     var pendingHostKeyApproval by mutableStateOf<com.jetsetslow.omniterm.data.ssh.HostKeyApprovalRequest?>(null)
 
     /** A host's sign-in questions (a one-time code) waiting for the user; [InteractiveAuthDialog] shows them. */
@@ -4766,24 +4768,11 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Each host's "Attach in control mode" choice as just made, ahead of the hosts list catching up
-     * with the database. Keyed by host id; a host not here has its saved choice or none.
-     */
-    private val hostTmuxControlModes = mutableStateMapOf<Int, Boolean>()
-
-    /**
-     * Whether a new tmux session on [server] starts in control mode: the choice last made for that
-     * host (owner, 2026-11-22: remembered per host), else Settings' default.
+     * Whether a new tmux session on [server] starts in control mode: the choice stored on that
+     * host (its editor's Advanced tab; owner, 2026-11-22: per host), else Settings' default.
      */
     fun tmuxControlModeFor(server: ServerEntity): Boolean =
-        hostTmuxControlModes[server.id] ?: server.tmuxControlMode ?: tmuxControlMode
-
-    /** The control-mode choice on [server]'s connect card or session list: kept for that host. */
-    fun rememberTmuxControlMode(server: ServerEntity, enabled: Boolean) {
-        hostTmuxControlModes[server.id] = enabled
-        // A Quick connect host has no row to keep it in; it lasts as long as this screen.
-        if (server.id > 0) safeScope.launch { repository.updateTmuxControlMode(server.id, enabled) }
-    }
+        server.tmuxControlMode ?: tmuxControlMode
 
     // How tapped links open: true = in-app Chrome Custom Tab (page slides over the terminal, back
     // returns straight to it); false = hand off to the external browser app. Custom Tabs fall back
@@ -8707,7 +8696,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // CRUDS FOR SERVERS
-    fun addServer(name: String, host: String, port: Int, username: String, group: String?, authType: String, notes: String, keepAlive: Int, compression: Boolean, proxy: String, password: String? = null, keyAlias: String? = null, profileId: Int? = null, createProfile: Boolean = false, serverColor: String = "Default", sudoPassword: String = "", proxyType: String = "none", proxyHost: String = "", proxyPort: Int = 0, proxyUser: String = "", proxyPassword: String = "", proxyKeyAlias: String? = null, persistentSession: Boolean = false, agentForwarding: Boolean = false, tunnelId: Int? = null, tunnelHost: String = "", tags: String = "", inFleet: Boolean = true, autoRefresh: Boolean = true, onResult: (String?) -> Unit) {
+    fun addServer(name: String, host: String, port: Int, username: String, group: String?, authType: String, notes: String, keepAlive: Int, compression: Boolean, proxy: String, password: String? = null, keyAlias: String? = null, profileId: Int? = null, createProfile: Boolean = false, serverColor: String = "Default", sudoPassword: String = "", proxyType: String = "none", proxyHost: String = "", proxyPort: Int = 0, proxyUser: String = "", proxyPassword: String = "", proxyKeyAlias: String? = null, persistentSession: Boolean = false, agentForwarding: Boolean = false, tunnelId: Int? = null, tunnelHost: String = "", tags: String = "", inFleet: Boolean = true, autoRefresh: Boolean = true, tmuxControlMode: Boolean? = null, onResult: (String?) -> Unit) {
         safeScope.launch {
             // Username/password live on the credential profile when authType == "profile", so the
             // form leaves the username field greyed out and empty; only require it for the other
@@ -8774,6 +8763,7 @@ class AppViewModel @JvmOverloads constructor(
                 tags = HostTags.format(HostTags.parse(tags)),
                 inFleet = inFleet,
                 autoRefresh = autoRefresh,
+                tmuxControlMode = tmuxControlMode,
             )
             val newId = try {
                 // The optional credential profile is created in the same transaction as the
@@ -11594,7 +11584,7 @@ class AppViewModel @JvmOverloads constructor(
         _terminalConnectionState.value = TerminalConnectionState.Idle
     }
 
-    fun connectTerminal(customTmuxName: String? = null) {
+    fun connectTerminal(customTmuxName: String? = null, controlModeOverride: Boolean? = null) {
         val srv = selectedServer ?: return
         // Gate on the last reachability probe: if the SSH port was found unreachable, the host is
         // (very likely) offline. The probe can be stale, so warn-and-confirm instead of hard-blocking
@@ -11603,9 +11593,10 @@ class AppViewModel @JvmOverloads constructor(
         if (probedServerIds[srv.id] == true && srv.status == "offline" && !isTerminalConnecting) {
             offlineConnectPromptServer = srv
             pendingCustomTmuxName = customTmuxName
+            pendingControlModeOverride = controlModeOverride
             return
         }
-        connectTerminal(srv, forceDisablePersistence = false, customTmuxName = customTmuxName)
+        connectTerminal(srv, forceDisablePersistence = false, customTmuxName = customTmuxName, controlModeOverride = controlModeOverride)
     }
 
     /**
@@ -11615,7 +11606,7 @@ class AppViewModel @JvmOverloads constructor(
      * by default, so [selectedServerId] is set to the picked host first and the usual offline
      * gate in [connectTerminal] then applies to it.
      */
-    fun connectTerminalTo(serverId: Int, customTmuxName: String? = null) {
+    fun connectTerminalTo(serverId: Int, customTmuxName: String? = null, controlModeOverride: Boolean? = null) {
         if (servers.value.none { it.id == serverId }) return
         // A typed name reaches the connect only validated (the picker checks availability first);
         // an invalid one here is a programming error, and refusing is safer than sanitising it.
@@ -11625,7 +11616,7 @@ class AppViewModel @JvmOverloads constructor(
             is RemoteCommands.TmuxSessionNameValidation.Invalid -> return
         }
         selectedServerId = serverId
-        connectTerminal(validName)
+        connectTerminal(validName, controlModeOverride = controlModeOverride)
     }
 
     /**
@@ -11657,12 +11648,15 @@ class AppViewModel @JvmOverloads constructor(
         // when this call actually started it (connectTerminal reports an in-flight connect).
         val customName = pendingCustomTmuxName
         pendingCustomTmuxName = null
-        if (connectTerminal(srv, forceDisablePersistence = false, customTmuxName = customName)) navigateTo(Screen.Shell)
+        val controlModeOverride = pendingControlModeOverride
+        pendingControlModeOverride = null
+        if (connectTerminal(srv, forceDisablePersistence = false, customTmuxName = customName, controlModeOverride = controlModeOverride)) navigateTo(Screen.Shell)
     }
 
     fun dismissOfflineConnectPrompt() {
         offlineConnectPromptServer = null
         pendingCustomTmuxName = null
+        pendingControlModeOverride = null
     }
 
     /**
@@ -12052,6 +12046,7 @@ class AppViewModel @JvmOverloads constructor(
         forceDisablePersistence: Boolean,
         initialCommand: String? = null,
         customTmuxName: String? = null,
+        controlModeOverride: Boolean? = null,
         onFinished: ((Boolean) -> Unit)? = null,
     ): Boolean {
         if (isTerminalConnecting) {
@@ -12117,6 +12112,7 @@ class AppViewModel @JvmOverloads constructor(
                         _terminalConnectionState.value = TerminalConnectionState.Idle
                         tmuxInstallPromptServer = srv
                         pendingCustomTmuxName = customTmuxName
+                        pendingControlModeOverride = controlModeOverride
                         return@launch
                     }
                 }
@@ -12188,7 +12184,7 @@ class AppViewModel @JvmOverloads constructor(
                 // re-attaches the SAME session (and any running command keeps going server-side),
                 // and multiple persistent shells to one host don't collide on a shared name.
                 if (usePersistence) {
-                    shellSession.controlMode = tmuxControlModeFor(srv)
+                    shellSession.controlMode = controlModeOverride ?: tmuxControlModeFor(srv)
                     // A regular tmux attach is itself an alternate-screen TUI, so capture its
                     // repaint history. Control mode feeds the pane application's raw bytes and
                     // must retain normal terminal semantics (vim/htop alt frames are not history).
@@ -14160,6 +14156,7 @@ class AppViewModel @JvmOverloads constructor(
     fun dismissTmuxInstallPrompt() {
         tmuxInstallPromptServer = null
         pendingCustomTmuxName = null
+        pendingControlModeOverride = null
         tmuxInstallOutput = null
         tmuxInstalling = false
         // Clearing the flags alone left the install running in the background — it could still
@@ -14211,8 +14208,9 @@ class AppViewModel @JvmOverloads constructor(
                 markTmuxVerified(srv.id)
                 tmuxInstallJob = null
                 val customName = pendingCustomTmuxName
+                val controlModeOverride = pendingControlModeOverride
                 dismissTmuxInstallPrompt()
-                connectTerminal(srv, forceDisablePersistence = false, customTmuxName = customName)
+                connectTerminal(srv, forceDisablePersistence = false, customTmuxName = customName, controlModeOverride = controlModeOverride)
             } else {
                 currentCoroutineContext().ensureActive()
                 if (tmuxInstallPromptServer?.id == srv.id) {

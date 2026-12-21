@@ -19,8 +19,11 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -43,6 +46,8 @@ import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AddServerSheet
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.INFO_HINT_TAG
+import com.jetsetslow.omniterm.ui.INFO_HINT_TEXT_TAG
 import com.jetsetslow.omniterm.ui.EditorTabRow
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.Dispatchers
@@ -355,6 +360,61 @@ class HostEditorActionsRobolectricTest {
             }
             val saved = model.servers.value.first { it.id == dangling.id }
             check(saved.authProfileId == dangling.authProfileId) { "the refused save changed the stored profile" }
+        }
+    }
+
+    /**
+     * A persistent host's control-mode switch, shown only while persistent sessions are on,
+     * persists on save as the host's stored choice, and its "i" opens the explanation.
+     */
+    @Test
+    fun theControlModeSwitchOnAPersistentHostPersistsOnSave() {
+        val host = runBlocking {
+            val repo = repository()
+            val id = repo.insertServer(
+                ServerEntity(
+                    name = "Control mode fixture", host = "control.invalid", username = "fixture-user",
+                    persistentSession = true, tmuxControlMode = false,
+                ),
+            ).toInt()
+            repo.getServerById(id)!!
+        }
+        withEditor(serverToEdit = host) { model, _ ->
+            composeTestRule.onNodeWithText("Advanced").performClick()
+            val controlMode = composeTestRule.onNodeWithTag("server.tmuxControlMode")
+            controlMode.performScrollTo().assertIsOff()
+            composeTestRule.onNodeWithText("Start new sessions in control mode").assertExists()
+
+            composeTestRule.onAllNodesWithTag(INFO_HINT_TAG)[0].performScrollTo()
+            composeTestRule.onAllNodesWithTag(INFO_HINT_TAG)[0].performClick()
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodesWithTag(INFO_HINT_TEXT_TAG).fetchSemanticsNodes().isNotEmpty() &&
+                    composeTestRule.onAllNodesWithText("Keeps every line of output", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithText("Close").performClick()
+            composeTestRule.waitForIdle()
+
+            // Turning persistent sessions off hides the switch; back on brings it back as it was.
+            composeTestRule.onNodeWithTag("server.persistent").performScrollTo().performClick()
+            composeTestRule.waitForIdle()
+            check(composeTestRule.onAllNodesWithTag("server.tmuxControlMode").fetchSemanticsNodes().isEmpty()) {
+                "the control-mode switch showed while persistent sessions were off"
+            }
+            composeTestRule.onNodeWithTag("server.persistent").performClick()
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodesWithTag("server.tmuxControlMode").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            composeTestRule.onNodeWithTag("server.tmuxControlMode").performScrollTo().assertIsOff().performClick()
+            composeTestRule.onNodeWithTag("server.tmuxControlMode").assertIsOn()
+            composeTestRule.onNodeWithText("Update Server").performClick()
+            composeTestRule.waitUntil(10_000) {
+                model.servers.value.firstOrNull { it.id == host.id }?.tmuxControlMode == true
+            }
+            val saved = model.servers.value.first { it.id == host.id }
+            check(saved.tmuxControlMode == true && model.tmuxControlModeFor(saved)) {
+                "the switch did not persist as the host's choice: ${saved.tmuxControlMode}"
+            }
         }
     }
 
