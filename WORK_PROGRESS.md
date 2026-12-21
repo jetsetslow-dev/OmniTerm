@@ -1,3 +1,81 @@
+# Combined app batch (app lane, 2026-12-21)
+
+Branch `app-batch-dec21`: one pull request that carries the next set of app changes. One section per part follows
+(the terminal copy section after them is the first part). Validation of the combined tree: see the pull request.
+
+## Back button, tab restore and scroll position (`nav-jumps`)
+
+- Lists keep their scroll position, filters and expanded rows when you leave a screen and come back (tabs and the
+  screens Back returns to); a screen that Back closed opens fresh.
+- After Android kills the app in the background it reopens on the tab and subtabs you left, while it is still on Hosts.
+- Lists that re-sort on refresh (Monitor processes, the alerts popup) stay anchored at the top; the Hosts list keeps its
+  position through a filter that briefly matches nothing.
+- Back from any tab goes to Hosts, then exits, instead of walking back through every tab swiped past (droppable last
+  commit if the old behaviour is preferred).
+- Not fixed, product choices: Monitor/Files switching host when the selected one goes offline, the empty-state subtab
+  jumps, Back during the exit animation.
+- Tests: `NavigationHistoryTest`, `NavSnapshotTest`, `ScreenStateRetentionRobolectricTest`, two cases in
+  `TerminalNavigationRobolectricTest`; each seen failing on the unfixed behaviour first.
+
+## Restore and App Lock ordering (`fix-restore-applock-race`)
+
+- A backup restore now waits for the start-up security read, and applying a restored App Lock reads settings before it
+  sets the lock state, so a restored lock is engaged at restore completion on a slow runner.
+- Test: `HistoryBackupRobolectricTest.restoredAppLockEngagesNowAndPendingWritesDoNotOverwriteIt`, shown failing 3 of 3
+  with the wait and the reorder removed, then repeated on the fix in both flavours.
+
+## Battery: session service and wake lock (`oc-bg-wakelock`)
+
+- The session service and its wake lock stop when no session is live, including a session waiting for Reconnect; a
+  session reconnecting on its own keeps them.
+- "Keep the CPU awake for sessions" is a setting, off by default; the lock is released after 15 minutes with the screen
+  off and no output. Background checks sleep until the next check is due.
+- A refused long-operation service start is shown to the user; the MCP server restarts after process death when on and
+  stops quietly if Android refuses the restart.
+- Tests: `SessionKeepAliveServiceTest`, `McpServiceRobolectricTest`, `SessionWakeLockRobolectricTest`,
+  `BackgroundLoopPolicyTest`, `LongOperationServiceRobolectricTest`, `LatestRunTest`.
+- Not in this part: the widget's 30-minute `updatePeriodMillis` wake-ups.
+
+## Wake-on-LAN from the Hosts screen (`oc-host-wol`)
+
+- Each saved host has a Wake-on-LAN entry; a host without a target opens the editor prefilled, and the MAC is read over
+  SSH with read-only commands (Linux, macOS, Windows) for the user to confirm; nothing is saved until Add.
+- Only a strict IP address is interpolated into a remote command; multicast, broadcast and all-zero MACs are refused.
+- Tests: `WakeOnLanTest`, `WakeOnLanRobolectricTest`, `HostListTest`.
+- Untested on real hosts: Windows, macOS, FreeBSD.
+
+## Home-screen widget (`oc-bg-widget`)
+
+- Rows show the data age; data older than an hour turns grey with "stale"/"no data", and the title counts only fresh
+  hosts. With "Hide sensitive info" on, rows show "Host N" and a status dot only; turning it off restores recycled rows.
+- Tests: `WidgetRowModelTest`, `WidgetRowRecycleRobolectricTest`, `WidgetRenderOutcomeTest`, `AgeTextRobolectricTest`.
+
+## Crash handling and StrictMode (`oc-bg-crash`)
+
+- A fatal VM error (such as out of memory) ends the app as a normal crash after being recorded in Crash history; debug
+  builds log main-thread violations with StrictMode; the README states database version 37.
+- Tests: `CrashGuardRobolectricTest`, `CrashGuardSourceTest`, `StrictModePolicyTest`, `ReadmeSchemaVersionTest`.
+
+## Editor drafts and contrast (`oc-ui-consist-1`)
+
+- The VPN, port-forward, cron, SNMP, Proxmox, alert-rule and bulk-edit editors keep their draft in memory through
+  rotation and ask before discarding; code-editor and on-accent colours meet contrast on every theme.
+- Tests: `EditorDraftRotationTest`, `DraftSaveableSourceTest`, `AutomationEditorDraftsTest`, `CodeEditorTest`,
+  `ThemeContrastTest`, `StatusColorGuardTest`.
+
+## Strings in resources (`oc-ui-strings`)
+
+- Remaining hard-coded English moves to `strings.xml` through `UiText`; 25 unused strings removed; a guard keeps text
+  at or above 11sp. Conflict with the editor-drafts part resolved in `ToolsScreen.kt` and the Wake-on-LAN save path.
+- Tests: `FontSizeFloorGuardTest`, `InputValidationTest`, `CronSummaryTest`, `HostDraftCheckTest`, `UiTextResolutionTest`.
+
+## Hosts cards (`hosts-polish`)
+
+- Each host is an `OmniCard`; the credentials line wraps and shows auth method, key or profile, jump host or proxy,
+  tunnel, group and tags. Tests: `HostCredentialLinesRobolectricTest`, `TunnelRouteBadgeRobolectricTest`.
+
+---
+
 # Terminal copy, typed-line paste and link fixes (app lane, 2026-12-21)
 
 Branch `oc-term-copy` (Lane: app). Three owner terminal bugs, reviewed and extended before the push.
