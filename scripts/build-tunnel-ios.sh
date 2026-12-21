@@ -91,9 +91,9 @@ IFS=',' read -ra requested <<<"$TARGETS"
 for target in "${requested[@]}"; do
   case "$target" in
     ios|ios/arm64) check_slice "ios-arm64" "device" ;;
-    iosimulator/arm64) check_slice "ios-arm64-simulator" "simulator arm64" ;;
-    iosimulator/amd64) check_slice "ios-x86_64-simulator" "simulator amd64" ;;
-    iosimulator)
+    iossimulator/arm64) check_slice "ios-arm64-simulator" "simulator arm64" ;;
+    iossimulator/amd64) check_slice "ios-x86_64-simulator" "simulator amd64" ;;
+    iossimulator)
       grep -qE '<string>ios-(arm64|x86_64)-simulator</string>' "$tmp/Info.plist" || {
         echo "build-tunnel-ios: $tmp is missing a simulator slice in Info.plist for targets $TARGETS" >&2
         rm -rf "$tmp"
