@@ -429,7 +429,7 @@ object Kube {
 
     /** A memory quantity ("16318324Ki", "8Gi", "512M") in GiB or MiB. */
     fun formatMemory(quantity: String): String {
-        val match = Regex("([0-9.]+)([KMGTP]i?|[kE]i?)?").matchEntire(quantity) ?: return quantity
+        val match = Regex("([0-9.]+(?:[eE][+-]?[0-9]+)?)([KMGTP]i?|[kE]i?)?").matchEntire(quantity) ?: return quantity
         val number = match.groupValues[1].toDoubleOrNull() ?: return quantity
         val unit = match.groupValues[2]
         val multiplier = when (unit) {
@@ -438,6 +438,7 @@ object Kube {
             "Mi" -> 1024.0 * 1024
             "Gi" -> 1024.0 * 1024 * 1024
             "Ti" -> 1024.0 * 1024 * 1024 * 1024
+            "Ei" -> 1024.0 * 1024 * 1024 * 1024 * 1024 * 1024
             "k", "K" -> 1e3
             "M" -> 1e6
             "G" -> 1e9
