@@ -2421,86 +2421,18 @@ fun ServersMainView(viewModel: AppViewModel) {
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Direction A: a title line with the online count and the freshness count.
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(stringResource(R.string.servers), fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, fontFamily = OmniFonts.ui)
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(stringResource(R.string.online_2, onlineHosts, totalHosts), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.ui)
-                    // The freshness count lives here, not in the search toolbar: crowded out
-                    // of the field's width, the placeholder wrapped to two lines there.
-                    UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true, intervalMs = viewModel.telemetryIntervalMs)
-                }
+            // Direction A: a title line with the online count and the freshness count, on one row.
+            // The freshness count lives here, not in the search toolbar: crowded out of the
+            // field's width, the placeholder wrapped to two lines there.
+            OmniTitleSummaryBar(stringResource(R.string.servers)) {
+                Text(stringResource(R.string.online_2, onlineHosts, totalHosts), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.ui)
+                UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true, intervalMs = viewModel.telemetryIntervalMs)
             }
 
-            // Filter, sort and Multi-Select actions. Filtering lives behind the funnel
-            // (owner, 2026-12-12: hundreds of hosts need more than a search box and two
-            // chip rows); active filters show as removable chips under this toolbar.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box {
-                    IconButton(
-                        onClick = { showServerFilter = true },
-                        modifier = Modifier.testTag("servers.filter"),
-                    ) {
-                        Icon(
-                            Icons.Filled.FilterList,
-                            contentDescription = stringResource(R.string.servers_filter_title),
-                            tint = if (viewModel.activeServerFilterCount > 0) MaterialTheme.colorScheme.primary else OmniTheme.status.muted,
-                        )
-                    }
-                    if (viewModel.activeServerFilterCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .size(16.dp)
-                                .background(MaterialTheme.colorScheme.primary, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                viewModel.activeServerFilterCount.toString(),
-                                fontSize = 9.sp,
-                                lineHeight = 9.sp,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                // One entry per order, with an arrow on the one in use; a second tap turns it round (owner, 2026-12-08).
-                SortMenu(
-                    fields = hostSortFields(viewModel),
-                    contentDescription = stringResource(R.string.sort_hosts),
-                    changed = viewModel.hostSort != HostSort.Name || viewModel.hostSortDirection != SortDirection.Natural,
-                )
-                IconButton(
-                    onClick = {
-                        viewModel.isMultiSelectMode = !viewModel.isMultiSelectMode
-                        viewModel.selectedServerIdsForBulk.clear()
-                    }
-                ) {
-                    Icon(
-                        if (viewModel.isMultiSelectMode) Icons.Filled.Checklist else Icons.Outlined.Checklist,
-                        contentDescription = stringResource(R.string.multi_select),
-                        tint = if (viewModel.isMultiSelectMode) MaterialTheme.colorScheme.primary else OmniTheme.status.muted
-                    )
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                // Add-server lives at the top so it never overlaps cards in a long host list.
-                FilledIconButton(
-                    onClick = { if (!hostLimitReached) showAddSheet = true },
-                    enabled = !hostLimitReached,
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.add_server))
-                }
-            }
+            // Filter, sort, card density, multi-select and add. Filtering lives behind the
+            // funnel (owner, 2026-12-12: hundreds of hosts need more than a search box and two
+            // chip rows); active filters show as removable chips under this row.
+            HostsToolbar(viewModel, addEnabled = !hostLimitReached, onFilter = { showServerFilter = true }, onAdd = { showAddSheet = true })
 
             if (hostLimitReached) {
                 Text(stringResource(R.string.free_play_store_build_is_limited),
@@ -2708,8 +2640,18 @@ fun ServersMainView(viewModel: AppViewModel) {
                         // Live metrics for THIS host — populated for every reachable host by
                         // the concurrent telemetry loop, so all cards show real host measurements.
                         val liveMetrics = viewModel.currentMetricsForServer(server.id)
-                        // The same card the Monitor screen uses: tone step, hairline border, 12 dp padding.
+                        val compact = viewModel.hostDensity == HostListDensity.Compact
+                        val pausedUnchecked = !server.autoRefresh && !viewModel.probedServerIds.containsKey(server.id)
+                        val dotState = when {
+                            server.status == "connecting" -> DotState.Warning
+                            server.status != "online" && pausedUnchecked -> DotState.Unknown
+                            server.status != "online" -> DotState.Offline
+                            liveMetrics == null -> DotState.Unknown
+                            else -> DotState.Online
+                        }
+                        // The same card the Monitor screen uses: tone step, hairline border; 12 dp padding (8 dp compact).
                         OmniCard(
+                            contentPadding = if (compact) 8.dp else 12.dp,
                             modifier = Modifier
                                 // A re-sort (or a host coming or going) moves the cards to their new places.
                                 .animateItem(fadeInSpec = OmniMotion.effects(), placementSpec = OmniMotion.listPlacement, fadeOutSpec = OmniMotion.effects())
@@ -2731,6 +2673,10 @@ fun ServersMainView(viewModel: AppViewModel) {
                                     }
                                 )
                         ) {
+                            // Compact is its own body (HostCompactBody); the comfortable body below is unchanged.
+                            if (compact) {
+                                HostCompactServerBody(viewModel, server, profiles, identityColor, dotState) { selectedForActionSheet = server }
+                            } else {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2751,16 +2697,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 IdentitySwatch(identityColor)
                                                 Spacer(modifier = Modifier.width(8.dp))
                                             }
-                                            val pausedUnchecked = !server.autoRefresh && !viewModel.probedServerIds.containsKey(server.id)
-                                            StatusMark(
-                                                state = when {
-                                                    server.status == "connecting" -> DotState.Warning
-                                                    server.status != "online" && pausedUnchecked -> DotState.Unknown
-                                                    server.status != "online" -> DotState.Offline
-                                                    liveMetrics == null -> DotState.Unknown
-                                                    else -> DotState.Online
-                                                },
-                                            )
+                                            StatusMark(state = dotState)
                                             Spacer(modifier = Modifier.width(8.dp))
                                             // The name wraps rather than truncates; the credentials
                                             // (endpoint, sign-in method, jump host) sit under it, in
@@ -2784,19 +2721,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                         profile = profiles.firstOrNull { it.id == server.authProfileId },
                                         modifier = Modifier.padding(bottom = 4.dp),
                                         leading = { TunnelRouteBadge(server.id, nameMaxWidth = Dp.Infinity) },
-                                        trailing = {
-                                            server.groupName?.takeIf { it.isNotBlank() }?.let { groupName ->
-                                                OmniBadge(groupName, color = MaterialTheme.colorScheme.onSurfaceVariant, singleLine = false)
-                                            }
-                                            // The first few tags; search finds a host by any of them.
-                                            val allTags = HostTags.parse(server.tags)
-                                            allTags.take(HOST_CARD_TAGS).forEach { tag ->
-                                                OmniBadge("#$tag", color = MaterialTheme.colorScheme.onSurfaceVariant, singleLine = false)
-                                            }
-                                            if (allTags.size > HOST_CARD_TAGS) {
-                                                OmniBadge("+${allTags.size - HOST_CARD_TAGS}", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            }
-                                        },
+                                        trailing = { HostGroupAndTagBadges(server) },
                                     )
 
                                     // Latency, health score and the quick actions, on their own
@@ -2887,21 +2812,11 @@ fun ServersMainView(viewModel: AppViewModel) {
                                         // Host reachable but SSH failed: lead with the category
                                         // (login vs trust vs network), raw error underneath.
                                         Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(Icons.Filled.Warning, contentDescription = null, tint = OmniTheme.status.error, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(
-                                                    stringResource(R.string.online, sshFailureSummary(server.authError)),
-                                                    color = OmniTheme.status.error, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                                                )
-                                                Spacer(Modifier.weight(1f))
-                                                OmniActionButton(
-                                                    label = stringResource(R.string.retry),
-                                                    onClick = { viewModel.refreshServer(server.id) },
-                                                    containerColor = OmniTheme.status.error,
-                                                    small = true
-                                                )
-                                            }
+                                            HostAuthFailedRow(
+                                                message = stringResource(R.string.online, sshFailureSummary(server.authError)),
+                                                retryLabel = stringResource(R.string.retry),
+                                                onRetry = { viewModel.refreshServer(server.id) },
+                                            )
                                             server.authError?.let {
                                                 Text(
                                                     it,
@@ -2971,10 +2886,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                     } else if (server.status != "connecting" && !server.autoRefresh) {
                                         // Auto refresh off: no error from checks the user turned off,
                                         // just the ways to reach it now.
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().testTag("server.paused.${server.id}"),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-                                        ) {
+                                        HostStatusActions(Modifier.testTag("server.paused.${server.id}")) {
                                             wolTargetFor(server, wolTargets)?.let { target ->
                                                 OmniActionButton(
                                                     label = stringResource(R.string.wake_2),
@@ -3027,12 +2939,10 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             }
                                         }
                                     } else {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
+                                        // Message on the full width, actions wrapping below it: at large
+                                        // font sizes neither the text nor a button label is squeezed.
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            Column(modifier = Modifier.fillMaxWidth()) {
                                                 val tunnelDown = viewModel.tunnelDownReasons[server.id]
                                                 if (tunnelDown != null) {
                                                     // The host was not tried: its tunnel carries nothing. Say why, and where to fix it.
@@ -3057,7 +2967,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                     )
                                                 }
                                             }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            HostStatusActions {
                                                 wolTargetFor(server, wolTargets)?.let { target ->
                                                     OmniActionButton(
                                                         label = stringResource(R.string.wake_2),
@@ -3091,6 +3001,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             }
                                         }
                                     }
+                            }
                         }
                     }
                 }
@@ -3851,7 +3762,7 @@ fun ServersMainView(viewModel: AppViewModel) {
  * (login vs trust vs network) instead of a bare "Authentication failed". The raw error stays
  * visible underneath for diagnosis.
  */
-private fun sshFailureSummary(err: String?): String = when {
+internal fun sshFailureSummary(err: String?): String = when {
     err == null -> "SSH failed"
     err.contains("hostkey", true) || err.contains("host key", true) ||
         err.contains("UnknownHostKey", true) || err.contains("reject", true) -> "Host key not trusted"
@@ -4870,7 +4781,7 @@ internal fun ActiveFilterChip(label: String, tag: String, onRemove: () -> Unit) 
     FilterChip(
         selected = true,
         onClick = onRemove,
-        label = { Text(label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        label = { Text(label, fontSize = 11.sp) },
         trailingIcon = {
             Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.clear), modifier = Modifier.size(14.dp))
         },

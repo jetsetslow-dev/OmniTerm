@@ -4848,6 +4848,28 @@ fun SettingsToolView(viewModel: AppViewModel) {
 
                         Spacer(modifier = Modifier.height(10.dp))
 
+                        // Applies at once, like the Hosts sort: it is a view choice, not a setting to save.
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(stringResource(R.string.host_density_title))
+                                Text(stringResource(R.string.host_density_detail), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                HostListDensity.entries.forEach { density ->
+                                    FilterChip(
+                                        selected = viewModel.hostDensity == density,
+                                        onClick = { viewModel.updateHostDensity(density) },
+                                        label = { Text(stringResource(density.label)) },
+                                        modifier = Modifier.testTag("settings.hostDensity.${density.settingValue}"),
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,

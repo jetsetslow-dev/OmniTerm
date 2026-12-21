@@ -265,6 +265,16 @@
     <string name="the_status_may_be_out_of">"The status may be out of date — connect anyway to try, or cancel and wait for it to come back online."</string>
     <string name="connect_anyway">"Connect anyway"</string>
     <string name="ssh_anyway">"SSH anyway"</string>
+    <string name="hosts_filter_label">Filter</string>
+    <string name="hosts_filter_active">Filter · %1$d</string>
+    <string name="hosts_sort_label">Sort: %1$s</string>
+    <string name="host_density_toggle">Switch to %1$s cards</string>
+    <string name="host_density_comfortable">Comfortable</string>
+    <string name="host_density_compact">Compact</string>
+    <string name="host_density_title">Host list density</string>
+    <string name="host_density_detail">How much room each host card takes on the Servers screen.</string>
+    <string name="host_density_menu">Card size</string>
+    <string name="host_status_details">Show or hide the status details</string>
     <string name="host_auth_password">"Password"</string>
     <string name="host_auth_key">"Key: %1$s"</string>
     <string name="host_auth_key_missing">"Key"</string>

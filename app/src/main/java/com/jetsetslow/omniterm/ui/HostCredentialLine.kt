@@ -1,6 +1,15 @@
 package com.jetsetslow.omniterm.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Icon
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
@@ -13,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.HostCredentials
@@ -47,6 +57,8 @@ internal fun HostCredentialLines(
     modifier: Modifier = Modifier,
     leading: @Composable () -> Unit = {},
     trailing: @Composable () -> Unit = {},
+    showEndpoint: Boolean = true,
+    chipGap: androidx.compose.ui.unit.Dp = 4.dp,
 ) {
     val user = HostCredentials.loginName(server, profile)
     val (kind, name) = remember(server.authType, server.authKeyAlias, profile) { hostAuthKind(server, profile) }
@@ -66,16 +78,18 @@ internal fun HostCredentialLines(
         else -> null
     }
     Column(modifier.fillMaxWidth()) {
-        Text(
-            text = hostEndpoint(user, HostDisplay.host(server), server.port),
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        if (showEndpoint) {
+            Text(
+                text = hostEndpoint(user, HostDisplay.host(server), server.port),
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(chipGap),
         ) {
             leading()
             OmniBadge(authLabel, color = MaterialTheme.colorScheme.onSurfaceVariant, singleLine = false)
@@ -84,3 +98,39 @@ internal fun HostCredentialLines(
         }
     }
 }
+
+/**
+ * The action buttons under a host's status message (SSH anyway / PING / Retry ...). They wrap onto
+ * further lines instead of sharing a row with the message, so at large font scales neither the
+ * message nor a button label is squeezed into an ellipsis.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+fun HostStatusActions(modifier: Modifier = Modifier, content: @Composable androidx.compose.foundation.layout.FlowRowScope.() -> Unit) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+        content = content,
+    )
+}
+
+/** "Online - <reason>" in the error colour, full width, with Retry below it. */
+@Composable
+fun HostAuthFailedRow(message: String, retryLabel: String, onRetry: () -> Unit) {
+    Row(verticalAlignment = Alignment.Top) {
+        Icon(Icons.Filled.Warning, contentDescription = null, tint = OmniTheme.status.error, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            message,
+            color = OmniTheme.status.error, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.weight(1f),
+        )
+    }
+    HostStatusActions {
+        OmniActionButton(label = retryLabel, onClick = onRetry, containerColor = OmniTheme.status.error, small = true)
+    }
+}
+
+/** The `user@host:port` a card shows for [server] (the effective login, IPv6 bracketed). */
+internal fun hostEndpointOf(server: ServerEntity, profile: CredentialProfileEntity?): String =
+    hostEndpoint(HostCredentials.loginName(server, profile), HostDisplay.host(server), server.port)

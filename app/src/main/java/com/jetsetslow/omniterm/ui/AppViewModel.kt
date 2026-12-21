@@ -5099,6 +5099,9 @@ class AppViewModel @JvmOverloads constructor(
         private set
     /** Which way [hostSort] runs. Above init for the same reason. */
     var hostSortDirection by mutableStateOf(SortDirection.Natural)
+
+    /** How much room each Hosts card takes; remembered like the sort. Above init for the same reason. */
+    var hostDensity by mutableStateOf(HostListDensity.Comfortable)
         private set
     /**
      * Whose sessions Term's list shows: every host's, the default (owner, 2026-12-01), or the shown
@@ -5499,6 +5502,7 @@ class AppViewModel @JvmOverloads constructor(
                 )
                 hostSort = HostSort.fromSetting(list.find { it.key == "host_sort" }?.value)
                 hostSortDirection = SortDirection.fromSetting(list.find { it.key == HOST_SORT_DIRECTION_KEY }?.value)
+                hostDensity = HostListDensity.fromSetting(list.find { it.key == HostListDensity.SETTING_KEY }?.value)
                 termSessionScope = TermSessionScope.fromSetting(list.find { it.key == TERM_SESSION_SCOPE_KEY }?.value)
                 processSort = ProcessSort.fromSetting(list.find { it.key == PROCESS_SORT_KEY }?.value)
                 processSortDirection = SortDirection.fromSetting(list.find { it.key == PROCESS_SORT_DIRECTION_KEY }?.value)
@@ -18498,6 +18502,12 @@ class AppViewModel @JvmOverloads constructor(
         hostSortDirection = direction
         saveSetting("host_sort", sort.settingValue)
         saveSetting(HOST_SORT_DIRECTION_KEY, direction.settingValue)
+    }
+
+    /** The Hosts list's card density (Comfortable or Compact), remembered. */
+    fun updateHostDensity(density: HostListDensity) {
+        hostDensity = density
+        saveSetting(HostListDensity.SETTING_KEY, density.settingValue)
     }
 
     /** Term's session list: every host's sessions, or the shown host's alone; remembered. */

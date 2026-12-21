@@ -665,6 +665,7 @@ fun OmniCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     contentDescription: String? = null,
+    contentPadding: androidx.compose.ui.unit.Dp = 12.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(10.dp)
@@ -674,7 +675,26 @@ fun OmniCard(
         .border(1.dp, MaterialTheme.colorScheme.outline, shape)
     if (onClick != null) m = m.clickable { onClick() }
     if (contentDescription != null) m = m.semantics { this.contentDescription = contentDescription }
-    Column(m.padding(12.dp), content = content)
+    Column(m.padding(contentPadding), content = content)
+}
+
+/**
+ * A screen's title with its summary (counts, freshness) on the same line, the summary right-aligned
+ * and dropping under the title only when the width runs out (large font sizes), so no part of it is
+ * cut. Hosts uses it; Fleet's boxed summary is the same idea with a border.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun OmniTitleSummaryBar(title: String, modifier: Modifier = Modifier, summary: @Composable RowScope.() -> Unit) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, fontFamily = OmniFonts.ui)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, content = summary)
+    }
 }
 
 @Composable
@@ -827,18 +847,40 @@ fun OmniBottomNav(items: List<OmniNavItem>, isActive: (Any) -> Boolean, onNaviga
                     )
                 }
                 Spacer(Modifier.height(3.dp))
-                Text(
+                FitNavLabel(
                     item.label,
                     color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontFamily = OmniFonts.ui,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    maxSize = 11.sp,
                 )
             }
         }
     }
+}
+
+/**
+ * A navigation label that shrinks to fit its slot instead of ending in an ellipsis: at the largest
+ * system font scale "Servers" or "Monitor" would otherwise read "Ser..." / "Mon...". Never below
+ * 6sp (about 12dp on screen at the 2.0 scale), and it stays one line. [maxSize] is the normal size.
+ */
+@Composable
+fun FitNavLabel(
+    text: String,
+    color: Color,
+    fontFamily: androidx.compose.ui.text.font.FontFamily,
+    fontWeight: FontWeight,
+    maxSize: androidx.compose.ui.unit.TextUnit,
+    modifier: Modifier = Modifier,
+) {
+    androidx.compose.foundation.text.BasicText(
+        text,
+        modifier = modifier,
+        style = TextStyle(color = color, fontFamily = fontFamily, fontWeight = fontWeight, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+        maxLines = 1,
+        softWrap = false,
+        autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = maxSize, stepSize = 0.5.sp),
+    )
 }
 
 // ─── Landscape navigation rail ───────────────────────────────────────────────
@@ -975,15 +1017,7 @@ private fun OmniRailItem(
             Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(19.dp))
         }
         Spacer(Modifier.height(2.dp))
-        Text(
-            label,
-            color = color,
-            fontFamily = OmniFonts.mono,
-            fontWeight = FontWeight.Bold,
-            fontSize = 8.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        FitNavLabel(label, color = color, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold, maxSize = 8.sp)
     }
 }
 
