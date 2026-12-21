@@ -302,6 +302,8 @@ class HistoryBackupRobolectricTest {
             "host_scan_snmp" to "false", "host_scan_ports" to "1161,2222,8007", "host_sort" to "memory",
             // Owner, 2026-12-01: the sort's direction and Term's session list choice.
             "host_sort_direction" to "reversed", "term_session_scope" to "host",
+            // Owner, 2026-12-21: the Hosts list card density.
+            "host_density" to "compact",
         )
         restored.forEach { (key, value) -> repo.insertSetting(key, value) }
         repo.insertRule(
@@ -317,7 +319,7 @@ class HistoryBackupRobolectricTest {
             waitWhileOnMain(main) { fresh.hostSort != HostSort.Name }
             fun shown() = listOf(fresh.toolPingCount, fresh.hostPingCount, fresh.hostScanPings, fresh.hostScanSnmp.toString(),
                 listOf(fresh.hostScanSnmpPort, fresh.hostScanSshPort, fresh.hostScanProxmoxPort).joinToString(","), fresh.hostSort.settingValue,
-                fresh.hostSortDirection.settingValue, fresh.termSessionScope.settingValue)
+                fresh.hostSortDirection.settingValue, fresh.termSessionScope.settingValue, fresh.hostDensity.settingValue)
             val defaults = withContext(main) { shown() }
             assertTrue("the fresh phone starts at its defaults: $defaults", restored.values.toList() != defaults)
 
@@ -329,6 +331,15 @@ class HistoryBackupRobolectricTest {
         } finally {
             clearViewModelsAndAwaitTerminalJobs(freshStore, main)
         }
+    }
+
+    /** The Hosts card density is remembered the moment it is chosen (and starts as Comfortable). */
+    @Test
+    fun theHostCardDensityIsSavedWhenChosen() = withModel { model, main, repo, _ ->
+        assertEquals(com.jetsetslow.omniterm.ui.HostListDensity.Comfortable, withContext(main) { model.hostDensity })
+        withContext(main) { model.updateHostDensity(com.jetsetslow.omniterm.ui.HostListDensity.Compact) }
+        kotlinx.coroutines.withTimeout(5_000) { while (repo.getSetting("host_density") != "compact") kotlinx.coroutines.delay(50) }
+        assertEquals(com.jetsetslow.omniterm.ui.HostListDensity.Compact, withContext(main) { model.hostDensity })
     }
 
     /**

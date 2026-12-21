@@ -116,6 +116,8 @@ internal fun <F> SortMenu(
     modifier: Modifier = Modifier,
     fontSize: TextUnit = TextUnit.Unspecified,
     button: @Composable (onClick: () -> Unit, icon: @Composable () -> Unit) -> Unit = { onClick, icon -> IconButton(onClick = onClick) { icon() } },
+    /** More menu entries under a divider (the Hosts card density); [close] shuts the menu. */
+    extra: (@Composable (close: () -> Unit) -> Unit)? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
@@ -138,6 +140,10 @@ internal fun <F> SortMenu(
                     },
                     modifier = Modifier.testTag(fields.tagOf(field)).semantics { selected = up != null },
                 )
+            }
+            extra?.let {
+                androidx.compose.material3.HorizontalDivider()
+                it { open = false }
             }
         }
     }

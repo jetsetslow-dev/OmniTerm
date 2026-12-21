@@ -398,14 +398,20 @@ fun LoadingState(label: String? = null, modifier: Modifier = Modifier) {
 
 /** A short tonal label, e.g. a group name or a target OS (Direction A badge: 4 dp, no border). */
 @Composable
-fun OmniBadge(label: String, modifier: Modifier = Modifier, color: Color = OmniTheme.status.info) {
+fun OmniBadge(
+    label: String,
+    modifier: Modifier = Modifier,
+    color: Color = OmniTheme.status.info,
+    /** False lets a long label wrap inside the badge instead of ending in an ellipsis. */
+    singleLine: Boolean = true,
+) {
     Box(
         modifier
             .clip(OmniShapes.badge)
             .background(color.copy(alpha = 0.14f))
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
-        Text(label, color = color, fontFamily = OmniFonts.ui, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, color = color, fontFamily = OmniFonts.ui, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = if (singleLine) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -416,7 +422,7 @@ fun OmniBadge(label: String, modifier: Modifier = Modifier, color: Color = OmniT
  * neutral accent ([tunnelBadgeColor]), never a status or host colour: it says how, not how well.
  */
 @Composable
-fun TunnelRouteBadge(route: LiveRoute?, modifier: Modifier = Modifier, compact: Boolean = false) {
+fun TunnelRouteBadge(route: LiveRoute?, modifier: Modifier = Modifier, compact: Boolean = false, nameMaxWidth: Dp = 110.dp) {
     route ?: return
     val color = tunnelBadgeColor(MaterialTheme.colorScheme)
     val description = stringResource(R.string.tunnel_badge_description, route.tunnelName)
@@ -436,9 +442,10 @@ fun TunnelRouteBadge(route: LiveRoute?, modifier: Modifier = Modifier, compact: 
                 fontFamily = OmniFonts.mono,
                 fontWeight = FontWeight.Bold,
                 fontSize = 10.sp,
-                maxLines = 1,
+                // An unbounded [nameMaxWidth] means the caller has room to wrap the name; otherwise cap it.
+                maxLines = if (nameMaxWidth == Dp.Infinity) Int.MAX_VALUE else 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 110.dp),
+                modifier = Modifier.widthIn(max = nameMaxWidth),
             )
         }
     }
@@ -456,8 +463,8 @@ fun Modifier.outlinedBadge(color: Color, compact: Boolean = false): Modifier =
 
 /** The badge for host [serverId]: the tunnel any of its live connections goes through, or [use]'s alone. */
 @Composable
-fun TunnelRouteBadge(serverId: Int, modifier: Modifier = Modifier, compact: Boolean = false, use: String? = null) =
-    TunnelRouteBadge(rememberLiveRoute(LiveRoutes.host(serverId), use), modifier, compact)
+fun TunnelRouteBadge(serverId: Int, modifier: Modifier = Modifier, compact: Boolean = false, use: String? = null, nameMaxWidth: Dp = 110.dp) =
+    TunnelRouteBadge(rememberLiveRoute(LiveRoutes.host(serverId), use), modifier, compact, nameMaxWidth)
 
 /**
  * The badge for network share [shareId]: the tunnel its last check or its open Files browser went
@@ -660,6 +667,7 @@ fun OmniCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     contentDescription: String? = null,
+    contentPadding: androidx.compose.ui.unit.Dp = 12.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(10.dp)
@@ -669,7 +677,26 @@ fun OmniCard(
         .border(1.dp, MaterialTheme.colorScheme.outline, shape)
     if (onClick != null) m = m.clickable { onClick() }
     if (contentDescription != null) m = m.semantics { this.contentDescription = contentDescription }
-    Column(m.padding(12.dp), content = content)
+    Column(m.padding(contentPadding), content = content)
+}
+
+/**
+ * A screen's title with its summary (counts, freshness) on the same line, the summary right-aligned
+ * and dropping under the title only when the width runs out (large font sizes), so no part of it is
+ * cut. Hosts uses it; Fleet's boxed summary is the same idea with a border.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun OmniTitleSummaryBar(title: String, modifier: Modifier = Modifier, summary: @Composable RowScope.() -> Unit) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, fontFamily = OmniFonts.ui)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, content = summary)
+    }
 }
 
 @Composable
@@ -822,18 +849,44 @@ fun OmniBottomNav(items: List<OmniNavItem>, isActive: (Any) -> Boolean, onNaviga
                     )
                 }
                 Spacer(Modifier.height(3.dp))
-                Text(
+                FitNavLabel(
                     item.label,
                     color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontFamily = OmniFonts.ui,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    maxSize = 11.sp,
                 )
             }
         }
     }
+}
+
+/**
+ * A navigation label that shrinks to fit its slot instead of ending in an ellipsis: at the largest
+ * system font scale "Servers" or "Monitor" would otherwise read "Ser..." / "Mon...". Never below
+ * 6sp (about 12dp on screen at the 2.0 scale), and it stays one line. [maxSize] is the normal size.
+ */
+@Composable
+fun FitNavLabel(
+    text: String,
+    color: Color,
+    fontFamily: androidx.compose.ui.text.font.FontFamily,
+    fontWeight: FontWeight,
+    maxSize: androidx.compose.ui.unit.TextUnit,
+    modifier: Modifier = Modifier,
+) {
+    // Every label shares one ceiling that never grows past what 130% text shows, so at 200% the
+    // tabs shrink together instead of each settling on its own size.
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val ceiling = (maxSize.value * minOf(fontScale, 1.3f) / fontScale).sp
+    androidx.compose.foundation.text.BasicText(
+        text,
+        modifier = modifier,
+        style = TextStyle(color = color, fontFamily = fontFamily, fontWeight = fontWeight, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+        maxLines = 1,
+        softWrap = false,
+        autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = ceiling, stepSize = 0.5.sp),
+    )
 }
 
 // ─── Landscape navigation rail ───────────────────────────────────────────────
@@ -970,15 +1023,7 @@ private fun OmniRailItem(
             Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(19.dp))
         }
         Spacer(Modifier.height(2.dp))
-        Text(
-            label,
-            color = color,
-            fontFamily = OmniFonts.mono,
-            fontWeight = FontWeight.Bold,
-            fontSize = 8.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        FitNavLabel(label, color = color, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold, maxSize = 8.sp)
     }
 }
 
