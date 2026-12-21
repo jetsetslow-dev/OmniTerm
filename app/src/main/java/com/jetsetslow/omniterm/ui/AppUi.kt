@@ -37,6 +37,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -860,6 +861,11 @@ internal fun SensitiveActionDialog(
 fun MainAppScreen(viewModel: AppViewModel) {
     val context = LocalContext.current
     val resources = LocalResources.current
+    // The tab and subtabs travel with the activity's saved state: Android closing OmniTerm in the
+    // background reopens it there, not on Hosts. Read before anything returns early.
+    rememberSaveable(
+        saver = Saver<AppViewModel, String>(save = { it.navSnapshot() }, restore = { viewModel.also { vm -> vm.restoreNav(it) } }),
+    ) { viewModel }
     if (!viewModel.securitySettingsLoaded) {
         Box(
             modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),

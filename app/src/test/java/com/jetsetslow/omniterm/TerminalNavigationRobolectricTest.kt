@@ -289,6 +289,29 @@ class TerminalNavigationRobolectricTest {
         assertEquals(listOf(Screen.Servers), viewModel.screenHistory)
     }
 
+    /**
+     * Android closing OmniTerm in the background reopened it on Hosts (owner report Dec 21). The
+     * saved tab and subtab come back, once, and only while nothing else has been opened yet.
+     */
+    @Test
+    fun aRestartReopensTheSavedTabOnlyWhileStillOnHosts() {
+        val saved = viewModel.navSnapshot()
+        viewModel.restoreNav("Monitor,0,2,0,0,0,0,0")
+        assertEquals("already on Term: a shortcut or notification opened it", Screen.Shell, viewModel.currentScreen)
+
+        assertTrue(viewModel.navigateBack())
+        assertEquals(Screen.Servers, viewModel.currentScreen)
+        val fresh = AppViewModel(ApplicationProvider.getApplicationContext())
+        viewModelStore.put("restored", fresh)
+        fresh.restoreNav("Monitor,0,2,0,0,0,0,0")
+        assertEquals(Screen.Monitor, fresh.currentScreen)
+        assertEquals(listOf(Screen.Servers, Screen.Monitor), fresh.screenHistory)
+        assertEquals(2, fresh.activeMonitorTab)
+        fresh.navigateTo(Screen.Servers)
+        fresh.restoreNav(saved)
+        assertEquals("a rotation does not restore again", Screen.Servers, fresh.currentScreen)
+    }
+
     /** Back then Disconnect still leaves Term: there is nothing left to return to. */
     @Test
     fun backThenDisconnectGoesBack() {
