@@ -172,10 +172,22 @@ class E2eSettingsStateStressTest {
             vm.savePinConfiguration("4826"); await("test PIN saved", 5_000) { vm.verifyPin("4826") }
             assertFalse(vm.verifyPin("0000"))
             assertNotNull(vm.verifyPinForSensitiveAction("0000"))
+            // removeSecurityPin's deletes and the new PIN's writes each trigger a settings
+            // emission; one read before a write registered can briefly show App Lock off. The
+            // relock below reads that state, so wait until the stored and live state agree.
+            await("App Lock on, stored and live", 5_000) {
+                vm.isAppLockEnabled && !vm.savedPin.isNullOrBlank() &&
+                    repository.getSetting("app_lock_enabled") == "true" &&
+                    repository.getSetting("app_pin") == vm.savedPin &&
+                    vm.allSettings.value.any { it.key == "app_lock_enabled" && it.value == "true" }
+            }
             vm.saveAppLockBackgroundTimeout(0L)
             vm.noteAppBackgrounded(nowMs = 1_000L)
             vm.relockIfNeeded(nowMs = 1_000L)
-            assertTrue(vm.isAppLocked)
+            assertTrue(
+                "a zero timeout relocks (lock on=${vm.isAppLockEnabled}, PIN set=${!vm.savedPin.isNullOrBlank()})",
+                vm.isAppLocked,
+            )
             "4826".forEach { vm.handlePinTyping(it.toString()) }
             await("PIN unlock", 5_000) { !vm.isAppLocked }
             vm.saveBiometricsToggle(true); await("biometric setting", 5_000) { vm.useBiometrics }
