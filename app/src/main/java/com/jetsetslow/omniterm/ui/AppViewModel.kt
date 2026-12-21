@@ -2200,6 +2200,14 @@ class AppViewModel @JvmOverloads constructor(
     var lockScreenError by mutableStateOf<String?>(null)
     var securitySettingsLoaded by mutableStateOf(false)
         private set
+
+    /**
+     * Completes when the start-up security read ([loadSecuritySettings]) has ended, however it
+     * ended. A backup restore waits for it: that read's snapshot predates the restore, and when it
+     * finished after a restore it applied its pre-restore App Lock state and made the cold-start
+     * lock decision from it, unlocking the screen the restore had just locked.
+     */
+    private val securitySettingsReady = CompletableDeferred<Unit>()
     private val pendingExternalLaunches = ArrayDeque<ExternalLaunchRequest>()
     var dotsFlashRed by mutableStateOf(false)
     /** Blocks screenshots and the task-switcher preview (FLAG_SECURE). Defaults on for sensitive ops. */
@@ -3110,6 +3118,19 @@ class AppViewModel @JvmOverloads constructor(
      * restore's compensation merge instead of replacing that pin away.
      */
     internal var backupRestoreKnownHostsGate: suspend () -> Unit = {}
+
+    /**
+     * Test seam: awaited in the start-up security read right after its first settings read, before
+     * it applies the App Lock state and makes the cold-start lock decision. A test holds it there
+     * and starts a restore that restores an App Lock, the order a slow first read gives.
+     */
+    internal var securitySettingsLoadGate: suspend () -> Unit = {}
+
+    /**
+     * Test seam: called when a restore finds the start-up security read still running and is about
+     * to wait for it ([securitySettingsReady]), so a test holding that read can let it go.
+     */
+    internal var backupRestoreAwaitingSecurityLoad: () -> Unit = {}
     private var shareJob: Job? = null
     private var networkShareAvailabilityJob: Job? = null
     private var networkShareAvailabilityRunning = false
@@ -5367,6 +5388,7 @@ class AppViewModel @JvmOverloads constructor(
             // collector lets a cold-start shortcut connect with saved credentials before app lock
             // has been evaluated.
             val initial = repository.getAllSettings()
+            securitySettingsLoadGate()
             // Existing users may already have the default-rule toggle enabled. Reconcile newly
             // introduced presets (such as temperature) once at startup instead of requiring an
             // off/on toggle that would also reset their edits to the older defaults.
@@ -5411,7 +5433,7 @@ class AppViewModel @JvmOverloads constructor(
             // authoritative database read was still in flight.
             relockIfNeeded()
             drainPendingExternalLaunches()
-        }
+        }.invokeOnCompletion { securitySettingsReady.complete(Unit) }
         safeScope.launch {
             // NOTE: allSettings is a StateFlow, so this collect body runs its first iteration
             // synchronously inside the ViewModel constructor (Main.immediate launches undispatched).
@@ -27761,6 +27783,15 @@ class AppViewModel @JvmOverloads constructor(
      * usable PIN, the throttle from this phone's stored counters, which a backup never carries).
      */
     internal suspend fun applyRestoredLock(restoredLockSettings: Map<String, String>) {
+        // Reseat biometrics and the throttle from a fresh database read, not allSettings.value:
+        // that StateFlow can still hold its empty placeholder (or a pre-commit list) when a
+        // restore engages the lock soon after cold start, which would reseat biometrics off
+        // (and the throttle stale) until the collector's next emission healed it. The restore
+        // has already committed by the time this runs, so the database rows are authoritative.
+        // The read comes first so that nothing suspends between setting the lock state and
+        // locking: a settings emission read before the commit, collected in that gap, would put
+        // the old state back and leave lockApp() with no PIN to lock on.
+        val localSettings = repository.getAllSettings()
         val restoredPin = restoredLockSettings["app_pin"]
         savedPin = restoredPin
         if (!restoredPin.isNullOrBlank()) pinStorageUnreadable = false
@@ -27768,12 +27799,6 @@ class AppViewModel @JvmOverloads constructor(
         restoredLockSettings["app_lock_grace_ms"]?.toLongOrNull()?.let {
             appLockBackgroundTimeoutMs = normalizeAppLockBackgroundTimeout(it)
         }
-        // Reseat biometrics and the throttle from a fresh database read, not allSettings.value:
-        // that StateFlow can still hold its empty placeholder (or a pre-commit list) when a
-        // restore engages the lock soon after cold start, which would reseat biometrics off
-        // (and the throttle stale) until the collector's next emission healed it. The restore
-        // has already committed by the time this runs, so the database rows are authoritative.
-        val localSettings = repository.getAllSettings()
         applyStoredPinThrottle(localSettings)
         useBiometrics = isAppLockEnabled && !pinStorageUnreadable && !restoredPin.isNullOrBlank() &&
             localSettings.find { it.key == "biometrics_enabled" }?.value == "true"
@@ -29106,6 +29131,14 @@ class AppViewModel @JvmOverloads constructor(
             // the commit below (the settings collector would learn of them only asynchronously).
             var restoredLockSettings: Map<String, String> = emptyMap()
             try {
+                // The start-up security read must end before the restore begins: its snapshot is
+                // older than the restore, and when it finished afterwards it applied the old App
+                // Lock state and made the cold-start lock decision from it, unlocking the screen a
+                // restored App Lock had just locked.
+                if (!securitySettingsReady.isCompleted) {
+                    backupRestoreAwaitingSecurityLoad()
+                    securitySettingsReady.await()
+                }
                 // Setting writes queued before the restore must not land after it and overwrite the
                 // restored values: drain them (and their screen overlay) before anything is read.
                 // Preset toggles drain the same way: one still in flight would apply its
