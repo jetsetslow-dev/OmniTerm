@@ -87,13 +87,18 @@ Branch `app-batch-dec21`: one pull request that carries the next set of app chan
 - Tunnel core (`oc-go-recover`, `oc-go-ts-counters`): a crash inside a tunnel's Go goroutine becomes a tunnel error
   instead of ending the app; the Tailscale counters read stops with its tunnel and starts are free of data races.
   Checked with `scripts/test-tunnel.sh`.
+- Name lookups (`oc-go-resolve`): one 15-second budget bounds a Nebula start or network change; WireGuard looks its
+  named endpoints up again when the phone changes network, keeping the last one when that fails.
+- Background checks (`oc-bg-monitor`): opt-in, off by default, with a battery warning. A job about every 15 minutes
+  stores each host's metrics for the widget and history; no alert rules, no wake lock, never switched on by a backup.
+  Tests: `BackgroundChecksTest`, `BackgroundChecksRobolectricTest`, `BackupCoverageTest`.
 - Run notifications (`oc-run-notif-ids`): each run keeps its own notification, so a result is not replaced by another.
 - Port forwards (`oc-bind-warning`): a bind address reachable from the network warns and asks, for local and remote
   forwards; `localhost`, `127.0.0.0/8` and `::1` in every spelling do not. Test: `InputValidationTest`.
 - Tests with two small fixes (`oc-test-remote-cmds`, `oc-test-kube-snmp-lan`, `oc-test-ui-helpers`): Kubernetes memory
   such as `129e6` or `1Ei` is shown as a size, and a malformed `%+1` in a WebDAV name is left as it is.
 
-## Merge with main (#225)
+## Merges with main (#225, #223)
 
 - Both sides stopped the paused telemetry loop from spinning; this branch's version stays (no wake-up when nothing is
   scheduled) and replaces main's `stoppedSleepMs`.
