@@ -479,6 +479,14 @@ fun ShellScreen(viewModel: AppViewModel) {
     if (viewModel.quickConnectSheetOpen && viewModel.isQuickConnectAvailable) QuickConnectSheet(viewModel)
     if (viewModel.telnetSheetOpen && viewModel.isQuickConnectAvailable) TelnetConnectDialog(viewModel)
     if (viewModel.serialSheetOpen && viewModel.isQuickConnectAvailable) SerialConnectDialog(viewModel)
+    // Held up here, not in the header: the header leaves the screen while typing in landscape, and
+    // the popup and its typed command must not go with it. Looked up by id so the status stays live.
+    var scriptsPopupHostId by rememberSaveable { mutableStateOf<Int?>(null) }
+    servers.find { it.id == scriptsPopupHostId }?.let { host ->
+        ToolPopup(stringResource(R.string.scripts), "term.scriptsPopup", onDismiss = { scriptsPopupHostId = null }) {
+            Box(Modifier.fillMaxWidth().fillMaxHeight()) { QuickScriptsMonitorTab(viewModel, host) }
+        }
+    }
 
     if (srv == null) {
         Box(Modifier.fillMaxSize().background(chrome.background), contentAlignment = Alignment.Center) {
@@ -643,10 +651,10 @@ fun ShellScreen(viewModel: AppViewModel) {
                         // Split, Read-only and Reconnect (owner, 2026-12-12, no
                         // duplication), carrying the exact content descriptions the old
                         // menu items had (tests drive those descriptions). The ⋮ menu
-                        // keeps only Terminal options, Keep screen on and Alerts (plus
-                        // Return to single terminal in split view). The quick row scrolls
-                        // horizontally rather than squeezing the host line, which is a
-                        // separate row in ServerSelectorBar and unaffected.
+                        // keeps only Terminal options, Keep screen on, Scripts and Alerts
+                        // (plus Return to single terminal in split view). The quick row
+                        // scrolls horizontally rather than squeezing the host line, which
+                        // is a separate row in ServerSelectorBar and unaffected.
                         // In split view every session action must target the *focused pane's*
                         // session — currentSession can be the other pane (or a background session),
                         // and Disconnect/Background/Reconnect acting on it silently hit the wrong terminal.
@@ -797,6 +805,17 @@ fun ShellScreen(viewModel: AppViewModel) {
                                         contentDescription = keepScreenOnDescription
                                     },
                                 )
+                                // Scripts run on a saved host: an ad-hoc session (negative id) has
+                                // no saved host behind it.
+                                if (srv.id > 0) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.scripts)) },
+                                        onClick = {
+                                            dismiss()
+                                            scriptsPopupHostId = srv.id
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.alerts)) },
                                     onClick = {
