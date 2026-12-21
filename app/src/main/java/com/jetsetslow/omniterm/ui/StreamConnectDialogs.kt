@@ -63,6 +63,7 @@ import com.jetsetslow.omniterm.ui.theme.OmniFonts
 @Composable
 fun TelnetConnectDialog(viewModel: AppViewModel) {
     val saved by viewModel.telnetHosts.collectAsStateWithLifecycle()
+    val confirm = rememberConfirm()
     var host by rememberSaveable { mutableStateOf("") }
     var port by rememberSaveable { mutableStateOf(TelnetSession.DEFAULT_PORT.toString()) }
     var name by rememberSaveable { mutableStateOf("") }
@@ -98,7 +99,13 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
                                 val address = if (entry.port == TelnetSession.DEFAULT_PORT) entry.host else "${entry.host}:${entry.port}"
                                 Text(HostDisplay.sensitive(address), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            IconButton(onClick = { viewModel.deleteTelnetHost(entry) }) {
+                            IconButton(onClick = {
+                                confirm.ask(
+                                    confirm.str(R.string.delete_2, entry.name),
+                                    confirm.str(R.string.telnet_delete_text),
+                                    confirmLabel = confirm.str(R.string.delete),
+                                ) { viewModel.deleteTelnetHost(entry) }
+                            }) {
                                 Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.remove_saved_telnet, entry.name))
                             }
                         }
@@ -151,6 +158,7 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
         },
         dismissButton = { TextButton(onClick = ::dismiss) { Text(stringResource(R.string.cancel)) } },
     )
+    ConfirmHost(confirm)
 }
 
 /**

@@ -827,6 +827,7 @@
     <string name="usb_serial_menu">"USB serial…"</string>
     <string name="telnet_is_not_encrypted">"Telnet is not encrypted: anything typed, passwords included, can be read on the network. Use it for gear that has no SSH."</string>
     <string name="remove_saved_telnet">"Remove %1$s"</string>
+    <string name="telnet_delete_text">"This saved connection is removed from this phone. Nothing changes on the device."</string>
     <string name="save_this_connection">"Save this connection"</string>
     <string name="name_optional">"Name (optional)"</string>
     <string name="no_usb_serial_adapter">"No USB serial adapter is plugged in. Connect one with a USB OTG cable or adapter, then refresh."</string>
@@ -1994,6 +1995,7 @@
     <string name="saved_targets_help">"Saving under a name that is taken replaces that set. A set picks the same hosts, groups or tags each time, so a group or tag still finds hosts added to it later."</string>
     <string name="saved_targets_save">"Save"</string>
     <string name="saved_targets_delete">"Delete %1$s"</string>
+    <string name="saved_targets_delete_text">"This saved set is removed. The hosts it picked are not."</string>
     <string name="saved_targets_no_hosts">"Its hosts are gone"</string>
     <string name="saved_targets_groups">"Groups: %1$s"</string>
     <string name="saved_targets_tags_any">"Hosts with any of: %1$s"</string>
@@ -2419,7 +2421,6 @@
     <string name="vpn_edit">"Edit"</string>
     <string name="vpn_stop">"Stop"</string>
     <string name="vpn_delete">"Delete"</string>
-    <string name="vpn_cancel">"Cancel"</string>
     <string name="vpn_save">"Save"</string>
     <string name="vpn_delete_title">"Delete %1$s?"</string>
     <string name="vpn_delete_body">"Its configuration, with its private key, is removed from this phone."</string>

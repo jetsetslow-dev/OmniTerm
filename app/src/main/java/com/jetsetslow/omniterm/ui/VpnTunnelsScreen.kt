@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
@@ -97,6 +98,8 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
     val shares by viewModel.networkShares.collectAsStateWithLifecycle()
     val problems by viewModel.tunnelProblems.collectAsStateWithLifecycle()
     val wifi by CurrentWifi.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val confirm = rememberConfirm()
     val knownWifiNames = remember(tunnels) {
         tunnels.flatMap { TunnelNetworks.names(it.directWifi) }.distinct().sorted()
     }
@@ -104,7 +107,6 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
     // The kind of tunnel being added, or null.
     var adding by remember { mutableStateOf<String?>(null) }
     var choosingKind by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<TunnelEntity?>(null) }
 
     ToolScaffold(viewModel, stringResource(R.string.vpn_title), header = !inPopup) {
         ToolCardColumn {
@@ -135,7 +137,17 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
                     onConnect = { viewModel.connectTunnel(tunnel.id) },
                     onEdit = { editing = tunnel },
                     onStop = { viewModel.stopTunnelNow(tunnel.id) },
-                    onDelete = { deleting = tunnel },
+                    onDelete = {
+                        confirm.ask(
+                            confirm.str(R.string.vpn_delete_title, tunnel.name),
+                            confirm.str(if (tunnel.kind == TunnelKinds.TAILSCALE) R.string.vpn_ts_delete_body else R.string.vpn_delete_body),
+                            confirmLabel = confirm.str(R.string.vpn_delete),
+                        ) {
+                            viewModel.deleteTunnel(tunnel.id) { err ->
+                                if (err != null) Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
                 )
             }
         }
@@ -184,28 +196,7 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
             else -> TunnelEditDialog(viewModel, editing, kind, knownWifiNames, done)
         }
     }
-    deleting?.let { tunnel ->
-        var problem by remember(tunnel.id) { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text(stringResource(R.string.vpn_delete_title, tunnel.name)) },
-            text = {
-                Text(
-                    problem ?: stringResource(if (tunnel.kind == TunnelKinds.TAILSCALE) R.string.vpn_ts_delete_body else R.string.vpn_delete_body),
-                    modifier = Modifier.testTag("vpn.delete.message"),
-                )
-            },
-            confirmButton = {
-                if (problem == null) {
-                    TextButton(
-                        onClick = { viewModel.deleteTunnel(tunnel.id) { err -> if (err == null) deleting = null else problem = err } },
-                        modifier = Modifier.testTag("vpn.delete.confirm"),
-                    ) { Text(stringResource(R.string.vpn_delete), color = MaterialTheme.colorScheme.error) }
-                }
-            },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.vpn_cancel)) } },
-        )
-    }
+    ConfirmHost(confirm)
 }
 
 @Composable

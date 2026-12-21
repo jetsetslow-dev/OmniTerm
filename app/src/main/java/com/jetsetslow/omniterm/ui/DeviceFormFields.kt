@@ -9,6 +9,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -16,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -28,6 +30,8 @@ import com.jetsetslow.omniterm.data.TunnelKinds
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 /*
  * Form pieces shared by the dialogs for things that are not hosts but are reached from the phone:
@@ -62,6 +66,47 @@ internal fun DeviceFormDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
+}
+
+/**
+ * A device form's Test, tagged `<tagPrefix>.test`, and what it found under it
+ * (`<tagPrefix>.test.result`): [onTest] probes the draft as typed and returns null when it
+ * answered, or why it failed, and never saves the draft. Save never depends on it.
+ */
+@Composable
+internal fun DeviceFormTest(tagPrefix: String, onTest: suspend () -> String?) {
+    var running by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    val connected = stringResource(R.string.connected)
+    val scope = rememberCoroutineScope()
+    OutlinedButton(
+        onClick = {
+            running = true
+            result = null
+            scope.launch {
+                result = try {
+                    onTest()?.let { false to it } ?: (true to connected)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    false to (e.message ?: e.javaClass.simpleName)
+                }
+                running = false
+            }
+        },
+        enabled = !running,
+        modifier = Modifier.testTag("$tagPrefix.test"),
+    ) {
+        Text(stringResource(if (running) R.string.editor_testing else R.string.editor_test))
+    }
+    result?.let { (passed, text) ->
+        Text(
+            text,
+            fontSize = 12.sp,
+            color = if (passed) OmniTheme.status.ok else OmniTheme.status.error,
+            modifier = Modifier.testTag("$tagPrefix.test.result"),
+        )
+    }
 }
 
 /**

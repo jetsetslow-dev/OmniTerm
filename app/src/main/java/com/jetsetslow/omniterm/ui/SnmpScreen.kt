@@ -9,12 +9,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,8 +55,8 @@ fun SnmpToolView(viewModel: AppViewModel) {
 @Composable
 private fun SnmpDeviceList(viewModel: AppViewModel) {
     val devices by viewModel.snmpDevices.collectAsStateWithLifecycle()
+    val confirm = rememberConfirm()
     var editing by remember { mutableStateOf<SnmpDeviceEntity?>(null) }
-    var deleting by remember { mutableStateOf<SnmpDeviceEntity?>(null) }
     // Find devices: Host Scan, over this screen (owner, 2026-12-08: no jump to Network tools).
     var finding by rememberSaveable { mutableStateOf(false) }
     if (finding) {
@@ -113,7 +111,13 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
                     polling = device.id in viewModel.snmpPolling,
                     onPoll = { viewModel.pollSnmpDevice(device) },
                     onEdit = { editing = device },
-                    onDelete = { deleting = device },
+                    onDelete = {
+                        confirm.ask(
+                            confirm.str(R.string.snmp_delete_title, device.name),
+                            confirm.str(R.string.snmp_delete_text),
+                            confirmLabel = confirm.str(R.string.delete),
+                        ) { viewModel.deleteSnmpDevice(device) }
+                    },
                     alerts = { DeviceAlertsLine(viewModel, AlertSubjects.snmp(device.id), "snmp.alerts.${device.id}") },
                 )
             }
@@ -122,19 +126,7 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
     editing?.let { device ->
         SnmpDeviceDialog(viewModel, device) { editing = null }
     }
-    deleting?.let { device ->
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text(stringResource(R.string.snmp_delete_title, device.name)) },
-            text = { Text(stringResource(R.string.snmp_delete_text)) },
-            confirmButton = {
-                TextButton(onClick = { viewModel.deleteSnmpDevice(device); deleting = null }, modifier = Modifier.testTag("snmp.delete.confirm")) {
-                    Text(stringResource(R.string.delete), color = OmniTheme.status.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.cancel)) } },
-        )
-    }
+    ConfirmHost(confirm)
 }
 
 @Composable
@@ -365,5 +357,12 @@ internal fun SnmpDeviceDialog(viewModel: AppViewModel, start: SnmpDeviceEntity, 
         }
         TunnelChoice(viewModel, d.tunnelId, { d = d.copy(tunnelId = it) }, stringResource(R.string.snmp_tunnel_note), "snmp")
         OutlinedTextField(d.notes, { d = d.copy(notes = it) }, label = { Text(stringResource(R.string.notes_optional)) }, modifier = Modifier.fillMaxWidth())
+        DeviceFormTest("snmp") {
+            val port = portText.toIntOrNull() ?: 0
+            when (val outcome = viewModel.snmpOutcome(d.copy(port = port))) {
+                is SnmpDevices.Outcome.Answered -> null
+                is SnmpDevices.Outcome.Failed -> outcome.reason
+            }
+        }
     }
 }
