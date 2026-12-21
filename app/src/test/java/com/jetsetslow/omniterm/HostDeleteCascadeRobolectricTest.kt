@@ -28,6 +28,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -135,7 +136,7 @@ class HostDeleteCascadeRobolectricTest {
     }
 
     @Test
-    fun deletingAHostListsItsPlaybooksAndTerraformAndRemovesTheirState() = withHosts { model, repository, _, doomed ->
+    fun deletingAHostListsItsPlaybooksAndTerraformAndKeepsTheirStateOnTheHost() = withHosts { model, repository, _, doomed ->
         repository.insertAnsiblePlaybook(
             AnsiblePlaybookEntity(name = "web", controlHostId = doomed, targetGroup = "", rawYaml = "- hosts: all", createdAt = 1, updatedAt = 1),
         )
@@ -151,27 +152,15 @@ class HostDeleteCascadeRobolectricTest {
         assertTrue(message, "• 1 Ansible playbook" in message)
         assertTrue(message, "• 1 Terraform config" in message)
 
-        // The control host answers: its Terraform state dir is removed before the rows go.
+        // U4-2 (owner decision: never auto-delete state): the rows go, the Terraform state dir on
+        // the control host is left alone even when the host answers.
         hosts.pwdReply = "/home/fixture"
         onMain { model.deleteServer(checkNotNull(model.servers.value.first { it.id == doomed })) }
         awaitTrue { repository.getServerById(doomed) == null }
-        assertTrue(hosts.commands.toString(), hosts.commands.any { it.contains("rm -rf") && it.contains("config-$tfId") })
+        assertTrue(hosts.commands.toString(), hosts.commands.none { it.contains("rm -rf") || it.contains("config-$tfId") })
         assertTrue(repository.getAllAnsiblePlaybooks().isEmpty())
         assertTrue(repository.getAllTerraformConfigs().isEmpty())
-    }
-
-    @Test
-    fun aHostWithUnreachableTerraformStateIsStillDeletedAndSaysSo() = withHosts { model, repository, _, doomed ->
-        repository.insertTerraformConfig(
-            TerraformConfigEntity(name = "t", controlHostId = doomed, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1),
-        )
-        // pwd answers blank: the remote cleanup cannot run. The host (and its config row) still
-        // go — the failure is reported, never a reason to keep a host the user deleted.
-        onMain { model.deleteServer(checkNotNull(model.servers.value.first { it.id == doomed })) }
-        awaitTrue { repository.getServerById(doomed) == null }
-        assertTrue(repository.getAllTerraformConfigs().isEmpty())
-        awaitTrue { onMain { model.terminalConnectError } != null }
-        assertTrue(onMain { model.terminalConnectError }.orEmpty(), "Terraform state" in onMain { model.terminalConnectError }.orEmpty())
+        assertFalse(onMain { model.terminalConnectError }.orEmpty().contains("Terraform state"))
     }
 
     @Test
