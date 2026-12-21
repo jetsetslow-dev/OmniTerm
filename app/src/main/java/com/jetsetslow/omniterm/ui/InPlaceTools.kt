@@ -19,6 +19,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -69,8 +70,8 @@ internal sealed interface ScanAdd {
 internal fun ScanAddForm(viewModel: AppViewModel, add: ScanAdd, onDone: () -> Unit) {
     when (add) {
         is ScanAdd.Host -> AddServerSheet(viewModel = viewModel, serverToEdit = null, prefillAddress = add.prefill, onDismiss = onDone)
-        is ScanAdd.Snmp -> SnmpDeviceDialog(viewModel, add.draft, onDone)
-        is ScanAdd.Proxmox -> ProxmoxServerDialog(viewModel, add.draft, onDone)
+        is ScanAdd.Snmp -> SnmpDeviceDialog(viewModel, remember(add) { SnmpDeviceDraft(add.draft) }, onDone)
+        is ScanAdd.Proxmox -> ProxmoxServerDialog(viewModel, remember(add) { ProxmoxServerDraft(add.draft) }, onDone)
     }
 }
 

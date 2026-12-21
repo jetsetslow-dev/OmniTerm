@@ -92,6 +92,9 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+/** How opaque the gutter's line numbers are over the editor surface: dimmer than the text, still readable. */
+internal const val CODE_GUTTER_ALPHA = 0.85f
+
 /**
  * Reusable monospace code editor with a line-number gutter and a collapsible find / find-and-replace
  * bar (next/prev with match count, replace, replace all, case-sensitive + regex toggles, and go to
@@ -814,7 +817,7 @@ private fun EditorBody(
         val numberStyle = TextStyle(
             fontFamily = OmniFonts.mono,
             fontSize = fontSize,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = CODE_GUTTER_ALPHA),
         )
         val measurer = androidx.compose.ui.text.rememberTextMeasurer(cacheSize = 256)
         val digits = lineCount.toString().length

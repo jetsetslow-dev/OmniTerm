@@ -2351,6 +2351,34 @@ fun isToolSubScreen(screen: Screen): Boolean {
     )
 }
 
+/** The bulk-edit dialog's choices, held by the ViewModel across rotation (see [KeyedEditorDraftSlot]). */
+@Stable
+class BulkEditDraft {
+    val key: String = "bulk-edit"
+    val groupTextState = mutableStateOf("")
+    val tagsTextState = mutableStateOf("")
+    val colorTouchedState = mutableStateOf(false)
+    val colorChoiceState = mutableStateOf("Default")
+    val credentialProfileIdState = mutableStateOf<Int?>(null)
+    val credentialKeyAliasState = mutableStateOf<String?>(null)
+    val tunnelTouchedState = mutableStateOf(false)
+    val tunnelChoiceState = mutableStateOf<Int?>(null)
+    val keepAliveChoiceState = mutableStateOf<Int?>(null)
+    val inFleetChoiceState = mutableStateOf<Boolean?>(null)
+    val autoRefreshChoiceState = mutableStateOf<Boolean?>(null)
+    val persistentChoiceState = mutableStateOf<Boolean?>(null)
+    val compressionChoiceState = mutableStateOf<Boolean?>(null)
+    val agentForwardingChoiceState = mutableStateOf<Boolean?>(null)
+    val notesTextState = mutableStateOf("")
+
+    /** Whether any field is set to something other than "don't change". */
+    fun isDirty(): Boolean = groupTextState.value.isNotBlank() || tagsTextState.value.isNotBlank() ||
+        colorTouchedState.value || credentialProfileIdState.value != null || credentialKeyAliasState.value != null ||
+        tunnelTouchedState.value || keepAliveChoiceState.value != null || inFleetChoiceState.value != null ||
+        autoRefreshChoiceState.value != null || persistentChoiceState.value != null ||
+        compressionChoiceState.value != null || agentForwardingChoiceState.value != null || notesTextState.value.isNotBlank()
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ServersMainView(viewModel: AppViewModel) {
@@ -3440,31 +3468,38 @@ fun ServersMainView(viewModel: AppViewModel) {
             val bulkKeys by viewModel.keys.collectAsStateWithLifecycle()
             val bulkProfiles by viewModel.profiles.collectAsStateWithLifecycle()
             val bulkTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
-            var groupText by remember { mutableStateOf("") }
-            var tagsText by remember { mutableStateOf("") }
-            var colorTouched by remember { mutableStateOf(false) }
-            var colorChoice by remember { mutableStateOf("Default") }
-            var credentialProfileId by remember { mutableStateOf<Int?>(null) }
-            var credentialKeyAlias by remember { mutableStateOf<String?>(null) }
-            var tunnelTouched by remember { mutableStateOf(false) }
-            var tunnelChoice by remember { mutableStateOf<Int?>(null) }
-            var keepAliveChoice by remember { mutableStateOf<Int?>(null) }
-            var inFleetChoice by remember { mutableStateOf<Boolean?>(null) }
-            var autoRefreshChoice by remember { mutableStateOf<Boolean?>(null) }
-            var persistentChoice by remember { mutableStateOf<Boolean?>(null) }
-            var compressionChoice by remember { mutableStateOf<Boolean?>(null) }
-            var agentForwardingChoice by remember { mutableStateOf<Boolean?>(null) }
-            var notesText by remember { mutableStateOf("") }
-            val editDirty = groupText.isNotBlank() || tagsText.isNotBlank() || colorTouched ||
-                credentialProfileId != null || credentialKeyAlias != null || tunnelTouched ||
-                keepAliveChoice != null || inFleetChoice != null || autoRefreshChoice != null ||
-                persistentChoice != null || compressionChoice != null || agentForwardingChoice != null ||
-                notesText.isNotBlank()
-            AlertDialog(
-                onDismissRequest = {
-                    if (viewModel.bulkEditRunning) viewModel.cancelBulkEdit()
+            val draft = checkNotNull(viewModel.bulkEditDrafts.current) { "the bulk-edit dialog is open without its draft" }
+            var groupText by draft.groupTextState
+            var tagsText by draft.tagsTextState
+            var colorTouched by draft.colorTouchedState
+            var colorChoice by draft.colorChoiceState
+            var credentialProfileId by draft.credentialProfileIdState
+            var credentialKeyAlias by draft.credentialKeyAliasState
+            var tunnelTouched by draft.tunnelTouchedState
+            var tunnelChoice by draft.tunnelChoiceState
+            var keepAliveChoice by draft.keepAliveChoiceState
+            var inFleetChoice by draft.inFleetChoiceState
+            var autoRefreshChoice by draft.autoRefreshChoiceState
+            var persistentChoice by draft.persistentChoiceState
+            var compressionChoice by draft.compressionChoiceState
+            var agentForwardingChoice by draft.agentForwardingChoiceState
+            var notesText by draft.notesTextState
+            val editDirty = draft.isDirty()
+            val confirm = rememberVmConfirm(viewModel, "bulk.edit")
+            ConfirmHost(confirm)
+            val discardSubject = stringResource(R.string.discard_subject_bulk_edit)
+            fun attemptDismiss() {
+                if (viewModel.bulkEditRunning) {
+                    viewModel.cancelBulkEdit()
                     viewModel.closeBulkEditDialog()
-                },
+                } else if (editDirty) {
+                    confirm.askDiscardUnsavedEdits(discardSubject) { viewModel.closeBulkEditDialog() }
+                } else {
+                    viewModel.closeBulkEditDialog()
+                }
+            }
+            AlertDialog(
+                onDismissRequest = { attemptDismiss() },
                 title = { Text(stringResource(R.string.bulk_edit_title)) },
                 text = {
                     Column(
@@ -3687,12 +3722,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                     ) { Text(stringResource(R.string.bulk_edit_apply, viewModel.selectedServerIdsForBulk.size)) }
                 },
                 dismissButton = {
-                    TextButton(
-                        onClick = {
-                            if (viewModel.bulkEditRunning) viewModel.cancelBulkEdit()
-                            viewModel.closeBulkEditDialog()
-                        },
-                    ) { Text(stringResource(R.string.cancel)) }
+                    TextButton(onClick = { attemptDismiss() }) { Text(stringResource(R.string.cancel)) }
                 },
             )
         }

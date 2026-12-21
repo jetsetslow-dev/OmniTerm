@@ -2526,6 +2526,7 @@
     <string name="discard_subject_schedule">"this schedule"</string>
     <string name="discard_subject_automation">"this automation config"</string>
     <string name="discard_subject_alert_rule">"this alert rule"</string>
+    <string name="discard_subject_bulk_edit">"these bulk edit choices"</string>
     <string name="paste_preview_label">"First lines of what will be pasted:"</string>
     <string name="paste_preview_truncated">"Preview shows only the first lines."</string>
     <string name="cancel_all_transfers_title">"Cancel all running transfers?"</string>
