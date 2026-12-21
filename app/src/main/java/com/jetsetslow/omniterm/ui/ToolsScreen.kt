@@ -82,11 +82,11 @@ private fun alertMetricUnit(metricName: String, system: MeasurementSystem): Stri
 }
 
 /** Health-scoring tiers shown beside an alert threshold, in the metric's own unit. */
-internal data class AlertHealthTiers(val amberAt: String, val redAt: String)
+internal data class AlertHealthTiers(val highAt: String, val criticalAt: String)
 
 /**
  * The health-scoring thresholds a host card's colour follows for [metricName], or null when the
- * metric is not part of the health score: amber at the high tier, red at the critical one.
+ * metric is not part of the health score: its high and critical tiers.
  */
 internal fun alertHealthTiers(
     metricName: String,
@@ -1428,7 +1428,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                         )
                         alertHealthTiers(metricSelect, viewModel.healthConfig, measurementSystem)?.let { tiers ->
                             Text(
-                                stringResource(R.string.alert_health_tiers, tiers.amberAt, tiers.redAt),
+                                stringResource(R.string.alert_health_tiers, tiers.highAt, tiers.criticalAt),
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
