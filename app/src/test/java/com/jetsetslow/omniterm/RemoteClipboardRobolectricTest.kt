@@ -220,7 +220,7 @@ class RemoteClipboardRobolectricTest {
         assertEquals(RemoteCommands.tmuxShowBufferCommand(shell.tmuxName), transport.execs[0].command)
         val load = transport.execs[1]
         assertTrue(load.command, load.command.contains("tmux load-buffer -b omniterm-paste-"))
-        assertTrue(load.command, load.command.contains("grep -qxF -- ${shell.tmuxName}"))
+        assertTrue(load.command, load.command.contains("grep -qxF -- '${shell.tmuxName}'"))
         assertEquals("checked text", load.stdin)
         val paste = transport.execs[2]
         assertTrue(paste.command, paste.command.contains("tmux paste-buffer -d -p -b ${bufferOf(load.command)} -t '=${shell.tmuxName}:'"))

@@ -117,7 +117,7 @@ class TelemetryReliabilityRobolectricTest {
         telemetryIntervalSeconds = 5,
     ) { model, repo, id, _ ->
         try {
-            withTimeout(10_000) { while (model.hostMetricsById[id] == null) delay(20) }
+            waitWhileOnMain(harnessMain, 10_000) { model.hostMetricsById[id] == null }
             assertTrue("coalesced: the sample is buffered, not yet stored", repo.getMetricsForServer(id).isEmpty())
             val revisionBefore = model.metricHistoryRevision(id)
 
@@ -141,7 +141,7 @@ class TelemetryReliabilityRobolectricTest {
     ) { model, repo, id, _ ->
         var otherId: Int? = null
         try {
-            withTimeout(10_000) { while (model.hostMetricsById[id] == null) delay(20) }
+            waitWhileOnMain(harnessMain, 10_000) { model.hostMetricsById[id] == null }
             val server = checkNotNull(repo.getServerById(id))
             withContext(Dispatchers.Main) { model.deleteServer(server) }
             withTimeout(10_000) { while (repo.getServerById(id) != null) delay(20) }
@@ -182,11 +182,11 @@ class TelemetryReliabilityRobolectricTest {
         telemetryIntervalSeconds = 5,
     ) { model, repo, id, ssh ->
         try {
-            withTimeout(15_000) { while (model.hostMetricsById[id] == null) delay(20) }
+            waitWhileOnMain(harnessMain, 15_000) { model.hostMetricsById[id] == null }
             ssh.reply = "SSH Error: command timed out"
             withContext(Dispatchers.Main) { model.refreshServer(id) }
             withTimeout(10_000) { ssh.failedMetrics.await() }
-            withTimeout(10_000) { while (model.metricsErrorsById[id] == null) delay(20) }
+            waitWhileOnMain(harnessMain, 10_000) { model.metricsErrorsById[id] == null }
             val original = checkNotNull(model.metricsErrorsById[id])
             model.setTelemetryProbingStopped(true)
 
@@ -209,10 +209,10 @@ class TelemetryReliabilityRobolectricTest {
         telemetryIntervalSeconds = 5,
     ) { model, repo, id, _ ->
         try {
-            withTimeout(10_000) { while (model.hostMetricsById[id] == null) delay(20) }
+            waitWhileOnMain(harnessMain, 10_000) { model.hostMetricsById[id] == null }
             assertTrue("coalesced: the sample is buffered, not yet stored", repo.getMetricsForServer(id).isEmpty())
 
-            withContext(harnessMain) { harnessStore.clear() }
+            clearViewModelsAndAwaitTerminalJobs(harnessStore, harnessMain)
 
             withTimeout(10_000) { while (repo.getMetricsForServer(id).isEmpty()) delay(20) }
         } finally {
