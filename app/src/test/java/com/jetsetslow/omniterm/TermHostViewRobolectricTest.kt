@@ -47,12 +47,10 @@ import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.Executors
 
 /**
- * Under This host, the Term screen shows the selected host's own sessions, and wherever a new tmux
- * session can be started on a persistent host, it offers the control-mode choice (owner,
- * 2026-11-22). A saved session on one host used to put a picker of every host's sessions over every
- * host, with no choice, and the connect card with the choice could not be reached on any host.
- * All hosts, the default since 2026-12-01, lists every host's sessions and still offers the choice
- * for the host shown.
+ * Under This host, the Term screen shows the selected host's own sessions. All hosts, the default
+ * since 2026-12-01, lists every host's sessions. No control-mode row appears on the session list
+ * or in the new-session picker: whether a new session starts in control mode is the host's
+ * setting, with a one-off opposite choice in the picker's menu for a host.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -73,38 +71,45 @@ class TermHostViewRobolectricTest {
 
     /**
      * Host A has a saved tmux session; host B, persistent too, has none: under This host, B shows
-     * the same session list as All hosts, empty, with its New session and the choice (owner,
-     * 2026-12-08: "should be replicated when selecting this host"). It showed the connect card.
+     * the same session list as All hosts, empty (owner, 2026-12-08: "should be replicated when
+     * selecting this host"). It showed the connect card. Neither the list nor the picker opened
+     * from it carries a control-mode row.
      */
     @Test
-    fun aSecondHostOffersTheChoiceWhileTheFirstHasASavedSession() = withTerm(savedOnB = false, scope = TermSessionScope.ThisHost) { model, main, _, b ->
+    fun aSecondHostShowsNoControlModeRowOnTheListOrInThePicker() = withTerm(savedOnB = false, scope = TermSessionScope.ThisHost) { model, main, _, b ->
         show(model, main, b)
         composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodesWithTag("term.sessions.empty").fetchSemanticsNodes().isNotEmpty() }
         composeTestRule.onNodeWithText("New session…").assertExists()
         composeTestRule.onNodeWithTag("term.scope.${TermSessionScope.ThisHost.settingValue}").assertIsSelected()
+        assertTrue("no control-mode row on the session list", nodes(CHOICE).isEmpty())
         composeTestRule.onNodeWithText("New session…").performClick()
-        composeTestRule.waitUntil(10_000) { nodes(CHOICE).isNotEmpty() }
+        composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodesWithTag("term.newSession.host.$b").fetchSemanticsNodes().isNotEmpty() }
+        assertTrue("no control-mode row in the picker", nodes(CHOICE).isEmpty())
         assertTrue("A's saved session is not B's to show", nodes(A_SESSION).isEmpty())
     }
 
-    /** Under All hosts, B lists A's saved session, and its New session still offers the choice for B. */
+    /** Under All hosts, B lists A's saved session, with no control-mode row on the list or in the picker. */
     @Test
-    fun underAllHostsASecondHostListsTheFirstsSessionAndOffersTheChoice() = withTerm(savedOnB = false) { model, main, _, b ->
+    fun underAllHostsASecondHostListsTheFirstsSessionWithNoControlModeRow() = withTerm(savedOnB = false) { model, main, _, b ->
         show(model, main, b)
         composeTestRule.waitUntil(10_000) { nodes(A_SESSION).isNotEmpty() }
         composeTestRule.onNodeWithText("New session…").assertExists()
+        assertTrue("no control-mode row on the session list", nodes(CHOICE).isEmpty())
         composeTestRule.onNodeWithText("New session…").performClick()
-        composeTestRule.waitUntil(10_000) { nodes(CHOICE).isNotEmpty() }
+        composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodesWithTag("term.newSession.host.$b").fetchSemanticsNodes().isNotEmpty() }
+        assertTrue("no control-mode row in the picker", nodes(CHOICE).isEmpty())
     }
 
-    /** Under This host, a host with saved sessions lists only its own, and offers the choice beside New session. */
+    /** Under This host, a host with saved sessions lists only its own, with no control-mode row beside New session. */
     @Test
-    fun theSessionListOffersTheChoiceBesideNewSession() = withTerm(savedOnB = true, scope = TermSessionScope.ThisHost) { model, main, a, _ ->
+    fun theSessionListShowsNoControlModeRowBesideNewSession() = withTerm(savedOnB = true, scope = TermSessionScope.ThisHost) { model, main, a, _ ->
         show(model, main, a)
         composeTestRule.waitUntil(10_000) { nodes(A_SESSION).isNotEmpty() }
         composeTestRule.onNodeWithText("New session…").assertExists()
+        assertTrue("no control-mode row on the session list", nodes(CHOICE).isEmpty())
         composeTestRule.onNodeWithText("New session…").performClick()
-        composeTestRule.waitUntil(10_000) { nodes(CHOICE).isNotEmpty() }
+        composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodesWithTag("term.newSession.host.$a").fetchSemanticsNodes().isNotEmpty() }
+        assertTrue("no control-mode row in the picker", nodes(CHOICE).isEmpty())
         assertTrue("B's saved session is not A's to show", nodes(B_SESSION).isEmpty())
     }
 
@@ -178,38 +183,43 @@ class TermHostViewRobolectricTest {
         composeTestRule.waitUntil(10_000) { nodes(FAILURE).isNotEmpty() && nodes(HOST_B).isNotEmpty() }
     }
 
-    /** "Attach in control mode" is one checkbox: a tap on its words ticks it, as a tap on its box does. */
+    /**
+     * The picker's trailing menu for a host offers a new session in the other mode once:
+     * B's stored choice is plain, so the menu offers control mode, the session starts in
+     * control mode, and B's stored choice stays plain.
+     */
     @Test
-    fun theControlModeLabelTogglesItsCheckbox() = withTerm(savedOnB = false) { model, main, _, b ->
+    fun thePickerMenuStartsASessionInTheOtherModeWithoutChangingTheStoredChoice() = withTerm(savedOnB = false) { model, main, _, b ->
         show(model, main, b)
-        val before = withContext(main) { model.tmuxControlModeFor(checkNotNull(model.selectedServer)) }
-        // The choice now lives in the new-session host picker (one row per persistent host,
-        // in saved order: A's row first, then B's), not beside the session list.
-        composeTestRule.onNodeWithContentDescription("Open or switch terminal session").performClick()
-        // Two "New session…" nodes exist while the menu is open: the session list's button
-        // underneath and this menu item, composed later — take the menu item (index 1).
-        composeTestRule.onAllNodesWithText("New session…")[1].performClick()
-        // The choice now also lives in the session list itself (for the shown host), so a
-        // bare index over every CHOICE node is ambiguous: scope to the new-session host
-        // picker's own rows (siblings of its tagged name field), where B's row follows A's
-        // in saved order — index 1, as before.
-        fun pickerChoices() =
-            composeTestRule.onAllNodes(hasTestTag("term.controlMode") and hasAnySibling(hasTestTag("term.newSession.nameField")))
-        composeTestRule.waitUntil(10_000) { pickerChoices().fetchSemanticsNodes().size >= 2 }
-        pickerChoices()[1].performClick()
-        composeTestRule.waitForIdle()
-        val after = withContext(main) { model.tmuxControlModeFor(checkNotNull(model.selectedServer)) }
-        assertEquals("tapping the words toggles the choice", !before, after)
+        composeTestRule.onNodeWithText("New session…").performClick()
+        composeTestRule.waitUntil(10_000) {
+            composeTestRule.onAllNodesWithTag("term.newSession.hostActions.$b").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("term.newSession.hostActions.$b").performClick()
+        composeTestRule.waitUntil(10_000) { nodes("New session in control mode").isNotEmpty() }
+        composeTestRule.onNodeWithText("New session in control mode").performClick()
+        waitWhileOnMain(main, 10_000) {
+            model.currentSession?.serverId != b || model.currentSession?.controlMode != true
+        }
+        assertEquals("the one-off session runs in control mode", true, withContext(main) { model.currentSession?.controlMode })
+        assertEquals(
+            "B's stored choice is unchanged",
+            false to null,
+            withContext(main) {
+                val stored = model.servers.value.first { it.id == b }
+                model.tmuxControlModeFor(stored) to stored.tmuxControlMode
+            },
+        )
     }
 
-    /** A split pane's New session offers each tmux host's control-mode choice, as the connect card does. */
+    /** A split pane's New session carries no control-mode row for any host. */
     @Test
-    fun aSplitPaneOffersTheTmuxChoiceForANewSession() = withTerm(savedOnB = false) { model, main, _, b ->
+    fun aSplitPaneShowsNoControlModeRowForANewSession() = withTerm(savedOnB = false) { model, main, _, b ->
         withContext(main) { model.enterMultiSsh() }
         show(model, main, b)
         composeTestRule.onAllNodesWithText(PANE_PICKER)[0].performClick()
         composeTestRule.waitUntil(10_000) { nodes(HOST_B).size > 1 }
-        assertEquals("one choice per tmux host", 2, nodes(CHOICE).size)
+        assertEquals("no control-mode row in the split pane picker", 0, nodes(CHOICE).size)
     }
 
     private fun nodes(text: String) = composeTestRule.onAllNodesWithText(text).fetchSemanticsNodes()
