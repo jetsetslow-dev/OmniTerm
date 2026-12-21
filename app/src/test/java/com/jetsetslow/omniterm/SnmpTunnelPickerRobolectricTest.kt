@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import android.os.Looper
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -22,6 +23,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
@@ -35,8 +37,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * The SNMP device form's "Reach it through" choice: tunnels carry no UDP yet, so it is greyed
- * out with its note, and a tunnel already saved on a device is kept when the form saves.
+ * The SNMP device form's "Reach it through" choice: tunnels carry no UDP yet, so the tunnel chips
+ * are greyed out with their note. A tunnel already saved on a device is kept when the form saves,
+ * and Direct can always be picked instead.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -46,7 +49,23 @@ class SnmpTunnelPickerRobolectricTest {
     @get:Rule val keyStore = TestAndroidKeyStore()
 
     @Test
-    fun theTunnelChoiceIsDisabledWithItsNoteAndASavedTunnelIsKept() {
+    fun tunnelChipsAreDisabledWithTheNoteAndASavedTunnelIsKept() = withForm { home, save ->
+        compose.onNodeWithTag("snmp.tunnel.none").assertIsEnabled()
+        compose.onNodeWithTag("snmp.tunnel.$home").assertIsNotEnabled()
+        compose.onNodeWithText("SNMP uses UDP, which tunnels do not carry yet", substring = true).assertExists()
+        assertEquals("a saved tunnel is kept as it was", home, save().tunnelId)
+    }
+
+    @Test
+    fun aDeviceWithASavedTunnelCanGoBackToDirect() = withForm { home, save ->
+        compose.onNodeWithTag("snmp.tunnel.none").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("snmp.tunnel.$home").assertIsNotEnabled()
+        assertNull("Direct is saved", save().tunnelId)
+    }
+
+    /** Opens the form of a device saved with a tunnel; [body] gets the tunnel id and a Save action. */
+    private fun withForm(body: (home: Int, save: () -> SnmpDeviceEntity) -> Unit) {
         assumeFalse(
             "Robolectric native runtime is not available on Linux aarch64 hosts.",
             System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
@@ -78,15 +97,12 @@ class SnmpTunnelPickerRobolectricTest {
             compose.waitUntil(10_000) {
                 compose.onAllNodes(hasTestTag("snmp.tunnel.$home")).fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithTag("snmp.tunnel.none").assertIsNotEnabled()
-            compose.onNodeWithTag("snmp.tunnel.$home").assertIsNotEnabled()
-            compose.onNodeWithText("SNMP uses UDP, which tunnels do not carry yet", substring = true).assertExists()
-
-            compose.onNodeWithTag("snmp.save").performClick()
-            compose.waitForIdle()
-            compose.waitUntil(10_000) { done.get() }
-            val saved = runBlocking { repo.getAllSnmpDevices().single { it.id == device.id } }
-            assertEquals("a saved tunnel is kept as it was", home, saved.tunnelId)
+            body(home) {
+                compose.onNodeWithTag("snmp.save").performClick()
+                compose.waitForIdle()
+                compose.waitUntil(10_000) { done.get() }
+                runBlocking { repo.getAllSnmpDevices().single { it.id == device.id } }
+            }
         } finally {
             model?.let {
                 val modelJob = checkNotNull(it.viewModelScope.coroutineContext[Job])
