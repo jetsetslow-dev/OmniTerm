@@ -1646,6 +1646,8 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
 
                     // An alert's runbook, in Fleet's Broadcast over whatever screen asked for it.
                     RunbookPopup(viewModel)
+                    // One host's port forwards, over the host or session that asked for them.
+                    PortForwardsPopup(viewModel)
                     if (viewModel.tunnelsPopupOpen) {
                         ToolPopup(stringResource(R.string.vpn_title), "vpn.popup", onDismiss = { viewModel.tunnelsPopupOpen = false }) {
                             Box(Modifier.fillMaxWidth().fillMaxHeight()) { VpnTunnelsToolView(viewModel, inPopup = true) }
@@ -3313,6 +3315,17 @@ fun ServersMainView(viewModel: AppViewModel) {
                             Icon(Icons.Filled.Timeline, null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.history))
+                        }
+                        TextButton(
+                            onClick = {
+                                selectedForActionSheet = null
+                                viewModel.portForwardsPopupServerId = srv.id
+                            },
+                            modifier = Modifier.testTag("hosts.port_forwards"),
+                        ) {
+                            Icon(Icons.Filled.SwapHoriz, null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.port_forwards))
                         }
                         TextButton(
                             onClick = {

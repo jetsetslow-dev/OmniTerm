@@ -8668,6 +8668,9 @@ class AppViewModel @JvmOverloads constructor(
      */
     var tunnelsPopupOpen by mutableStateOf(false)
 
+    /** The host whose port forwards are open in a popup over the current screen; null when none is. */
+    var portForwardsPopupServerId by mutableStateOf<Int?>(null)
+
     fun closeRunbook() {
         runbookHostId = null
         pendingRunbookConfirm = false

@@ -793,6 +793,14 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     },
                                 )
                                 DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.port_forwards)) },
+                                    enabled = actionSession != null,
+                                    onClick = {
+                                        dismiss()
+                                        actionSession?.let { viewModel.portForwardsPopupServerId = it.serverId }
+                                    },
+                                )
+                                DropdownMenuItem(
                                     text = { Text(stringResource(R.string.alerts)) },
                                     onClick = {
                                         dismiss()

@@ -2,7 +2,11 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
@@ -12,7 +16,9 @@ import com.jetsetslow.omniterm.data.PortForwardEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.NetworkToolView
+import com.jetsetslow.omniterm.ui.ServersMainView
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
+import com.jetsetslow.omniterm.ui.TunnelsTab
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
@@ -37,7 +43,8 @@ import java.util.concurrent.Executors
 
 /**
  * Port forwards belong to one host, so they are reachable from that host: the Network tools tab is
- * named for them.
+ * named for them, the host's actions open the same list, and the list holds only that host's
+ * forwards.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -71,7 +78,36 @@ class PortForwardsPlacementRobolectricTest {
         assertTrue("the old tab name is gone", nodes("Tunnels").isEmpty())
     }
 
+    @Test
+    fun theHostActionsSheetOpensThatHostsPortForwards() = withModel { model, host, _ ->
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) { ServersMainView(model) }
+            }
+        }
+        compose.waitUntil(10_000) { tagNodes("server.actions.$host").isNotEmpty() }
+        compose.onNodeWithTag("server.actions.$host").performClick()
+        compose.waitUntil(10_000) { tagNodes("hosts.port_forwards").isNotEmpty() }
+        compose.onNodeWithTag("hosts.port_forwards").performScrollTo().performClick()
+        compose.waitUntil(10_000) { model.portForwardsPopupServerId == host }
+    }
+
+    @Test
+    fun theHostsPortForwardsListShowsOnlyThatHostsForwards() = withModel { model, host, _ ->
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
+                    TunnelsTab(model, hostFilter = host)
+                }
+            }
+        }
+        compose.waitUntil(10_000) { nodes("Alpha forward").isNotEmpty() }
+        assertTrue("only this host's forwards", nodes("Beta forward").isEmpty())
+    }
+
     private fun nodes(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes()
+
+    private fun tagNodes(tag: String) = compose.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes()
 
     private fun withModel(block: suspend (AppViewModel, Int, Int) -> Unit) = runBlocking {
         TerminalSessionManager.clearAll()

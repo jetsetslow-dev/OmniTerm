@@ -6229,8 +6229,9 @@ private fun SpeedTestTab(viewModel: AppViewModel) {
 }
 
 @Composable
-private fun TunnelsTab(viewModel: AppViewModel) {
-    val tunnels = viewModel.portForwards.collectAsStateWithLifecycle().value
+internal fun TunnelsTab(viewModel: AppViewModel, hostFilter: Int? = null) {
+    val allTunnels = viewModel.portForwards.collectAsStateWithLifecycle().value
+    val tunnels = if (hostFilter == null) allTunnels else allTunnels.filter { it.serverId == hostFilter }
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<PortForwardEntity?>(null) }
     var showEditor by remember { mutableStateOf(false) }
@@ -6314,6 +6315,7 @@ private fun TunnelsTab(viewModel: AppViewModel) {
             viewModel = viewModel,
             existing = editing,
             servers = servers,
+            preselectServerId = hostFilter,
             onDismiss = { showEditor = false },
         )
     }
@@ -6331,16 +6333,21 @@ private fun tunnelSummary(pf: PortForwardEntity): String = when (pf.kind) {
     else -> "-L ${pf.bindHost}:${pf.bindPort} → ${HostDisplay.sensitive(pf.destHost)}:${pf.destPort}"
 }
 
+/** The host the tunnel editor starts on: the edited tunnel's, else [preselect], else the first saved. */
+internal fun tunnelEditorServerId(existing: PortForwardEntity?, preselect: Int?, servers: List<ServerEntity>): Int =
+    existing?.serverId ?: preselect ?: servers.firstOrNull()?.id ?: 0
+
 @Composable
 private fun TunnelEditorDialog(
     viewModel: AppViewModel,
     existing: PortForwardEntity?,
     servers: List<ServerEntity>,
+    preselectServerId: Int? = null,
     onDismiss: () -> Unit,
 ) {
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var kind by remember { mutableStateOf(existing?.kind ?: "local") }
-    var serverId by remember { mutableStateOf(existing?.serverId ?: servers.firstOrNull()?.id ?: 0) }
+    var serverId by remember { mutableStateOf(tunnelEditorServerId(existing, preselectServerId, servers)) }
     var bindHost by remember { mutableStateOf(existing?.bindHost ?: "127.0.0.1") }
     var bindPort by remember { mutableStateOf(existing?.bindPort?.toString() ?: "") }
     var destHost by remember { mutableStateOf(existing?.destHost ?: "") }

@@ -75,6 +75,18 @@ internal fun ScanAddForm(viewModel: AppViewModel, add: ScanAdd, onDone: () -> Un
 }
 
 /**
+ * A host's port forwards ([TunnelsTab]), in a popup over the screen they were asked from: the
+ * same list as Tools → Network tools → Port forwards, filtered to that host.
+ */
+@Composable
+internal fun PortForwardsPopup(viewModel: AppViewModel) {
+    val serverId = viewModel.portForwardsPopupServerId ?: return
+    ToolPopup(stringResource(R.string.port_forwards), "portForwards.popup", onDismiss = { viewModel.portForwardsPopupServerId = null }) {
+        Box(Modifier.fillMaxWidth().fillMaxHeight()) { TunnelsTab(viewModel, hostFilter = serverId) }
+    }
+}
+
+/**
  * An alert's runbook ([AppViewModel.openRunbook]): Fleet's own Broadcast, its Run confirmation,
  * values, checks and output, in a popup over the screen it was asked from, with the alert's host as
  * the only host. That host is reached even when it is left out of Fleet: the runbook is its own.
