@@ -344,8 +344,7 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
 @Composable
 fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
     SafeLaunchedEffect(srv.id) { viewModel.loadCron() }
-    var editorTarget by remember { mutableStateOf<CronLine?>(null) }
-    var createNew by remember { mutableStateOf(false) }
+    val editorDraft = viewModel.cronEditorDrafts.current
     val cronLines = remember(viewModel.cronText) { parseCronLines(viewModel.cronText) }
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
@@ -375,7 +374,7 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.reload), fontSize = 12.sp)
                         }
-                        Button(onClick = { createNew = true }, enabled = !viewModel.cronLoading && viewModel.cronReadable) {
+                        Button(onClick = { viewModel.openCronEditor(null) }, enabled = !viewModel.cronLoading && viewModel.cronReadable) {
                             Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.add), fontSize = 12.sp)
@@ -409,7 +408,7 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                                 cronLines.forEach { line ->
                                     CronLineCard(
                                         line = line,
-                                        onEdit = { if (line.editable) editorTarget = line },
+                                        onEdit = { if (line.editable) viewModel.openCronEditor(line) },
                                         onDelete = {
                                             confirm.ask(
                                                 confirm.str(R.string.delete_cron_entry_2),
@@ -430,34 +429,26 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
         }
     }
 
-    if (createNew) {
+    editorDraft?.let { draft ->
         CronScheduleDialog(
-            title = stringResource(R.string.add_cron_schedule),
-            initial = null,
-            onDismiss = { createNew = false },
+            title = stringResource(if (draft.initial == null) R.string.add_cron_schedule else R.string.edit_cron_schedule),
+            draft = draft,
+            onDismiss = { viewModel.closeCronEditor(draft) },
             onSave = { line ->
-                val next = (cronLines.map { it.raw } + line).joinToString("\n")
+                val target = draft.initial
+                val next = if (target == null) {
+                    (cronLines.map { it.raw } + line).joinToString("\n")
+                } else {
+                    cronLines.map { if (it.index == target.index) line else it.raw }.joinToString("\n")
+                }
                 viewModel.saveCron(next)
-                createNew = false
-            },
-        )
-    }
-
-    editorTarget?.let { target ->
-        CronScheduleDialog(
-            title = stringResource(R.string.edit_cron_schedule),
-            initial = target,
-            onDismiss = { editorTarget = null },
-            onSave = { line ->
-                val next = cronLines.map { if (it.index == target.index) line else it.raw }.joinToString("\n")
-                viewModel.saveCron(next)
-                editorTarget = null
+                viewModel.closeCronEditor(draft)
             },
         )
     }
 }
 
-private data class CronLine(
+internal data class CronLine(
     val index: Int,
     val raw: String,
     val expression: String,
@@ -514,33 +505,51 @@ private fun CronLineCard(line: CronLine, onEdit: () -> Unit, onDelete: () -> Uni
     }
 }
 
+/** The cron editor's work, held by the ViewModel across rotation (see [KeyedEditorDraftSlot]). */
+@Stable
+internal class CronScheduleDraft(val initial: CronLine?) {
+    val key: String = "cron:${initial?.index ?: "new"}"
+    private val seedName = initial?.command?.substringAfter("# OmniTerm:", "")?.trim()?.takeIf { it.isNotBlank() } ?: ""
+    private val seedCommand = initial?.command?.substringBefore("# OmniTerm:")?.trim() ?: ""
+    private val seedMinute = initial?.expression?.cronPart(0) ?: "0"
+    private val seedHour = initial?.expression?.cronPart(1) ?: "2"
+    private val seedDay = initial?.expression?.cronPart(2) ?: "*"
+    private val seedMonth = initial?.expression?.cronPart(3) ?: "*"
+    private val seedWeekday = initial?.expression?.cronPart(4) ?: "*"
+    val nameState = mutableStateOf(seedName)
+    val commandState = mutableStateOf(seedCommand)
+    val presetState = mutableStateOf(cronPresetFor(initial?.expression))
+    val minuteState = mutableStateOf(seedMinute)
+    val hourState = mutableStateOf(seedHour)
+    val dayState = mutableStateOf(seedDay)
+    val monthState = mutableStateOf(seedMonth)
+    val weekdayState = mutableStateOf(seedWeekday)
+
+    /** Whether the draft differs from the entry it opened from. */
+    fun isDirty(): Boolean = nameState.value != seedName || commandState.value != seedCommand ||
+        minuteState.value != seedMinute || hourState.value != seedHour || dayState.value != seedDay ||
+        monthState.value != seedMonth || weekdayState.value != seedWeekday
+}
+
 @Composable
 private fun CronScheduleDialog(
     title: String,
-    initial: CronLine?,
+    draft: CronScheduleDraft,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
 ) {
-    val seedName = initial?.command?.substringAfter("# OmniTerm:", "")?.trim()?.takeIf { it.isNotBlank() } ?: ""
-    val seedCommand = initial?.command?.substringBefore("# OmniTerm:")?.trim() ?: ""
-    val seedMinute = initial?.expression?.cronPart(0) ?: "0"
-    val seedHour = initial?.expression?.cronPart(1) ?: "2"
-    val seedDay = initial?.expression?.cronPart(2) ?: "*"
-    val seedMonth = initial?.expression?.cronPart(3) ?: "*"
-    val seedWeekday = initial?.expression?.cronPart(4) ?: "*"
-    var name by remember(initial?.raw) { mutableStateOf(seedName) }
-    var command by remember(initial?.raw) { mutableStateOf(seedCommand) }
-    var preset by remember(initial?.raw) { mutableStateOf(cronPresetFor(initial?.expression)) }
-    var minute by remember(initial?.raw) { mutableStateOf(seedMinute) }
-    var hour by remember(initial?.raw) { mutableStateOf(seedHour) }
-    var day by remember(initial?.raw) { mutableStateOf(seedDay) }
-    var month by remember(initial?.raw) { mutableStateOf(seedMonth) }
-    var weekday by remember(initial?.raw) { mutableStateOf(seedWeekday) }
+    var name by draft.nameState
+    var command by draft.commandState
+    var preset by draft.presetState
+    var minute by draft.minuteState
+    var hour by draft.hourState
+    var day by draft.dayState
+    var month by draft.monthState
+    var weekday by draft.weekdayState
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
     val discardSubject = stringResource(R.string.discard_subject_cron_entry)
-    val dirty = name != seedName || command != seedCommand || minute != seedMinute ||
-        hour != seedHour || day != seedDay || month != seedMonth || weekday != seedWeekday
+    val dirty = draft.isDirty()
     fun attemptDismiss() {
         if (dirty) {
             confirm.askDiscardUnsavedEdits(discardSubject) { onDismiss() }

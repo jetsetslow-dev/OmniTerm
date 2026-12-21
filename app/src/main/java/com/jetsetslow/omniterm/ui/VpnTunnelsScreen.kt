@@ -33,6 +33,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,6 +90,93 @@ private fun TunnelKindRow(label: String, tag: String, onPick: () -> Unit) {
     }
 }
 
+/** The key a VPN tunnel editor's draft is held under: the tunnel id (0 for a new one) and its kind. */
+internal fun vpnEditorDraftKey(initial: TunnelEntity?, kind: String): String =
+    "vpn:${initial?.id ?: 0}:$kind"
+
+/** One VPN tunnel editor Tools → VPN tunnels has open; see [KeyedEditorDraftSlot]. */
+sealed interface VpnEditorDraft {
+    val key: String
+    val initial: TunnelEntity?
+    val kind: String
+}
+
+/** The WireGuard and Nebula editor's work: its fields, save state and the Nebula test target. */
+@Stable
+class TunnelEditDraft(override val initial: TunnelEntity?, override val kind: String) : VpnEditorDraft {
+    override val key: String = vpnEditorDraftKey(initial, kind)
+    val nameState = mutableStateOf(initial?.name.orEmpty())
+    val configState = mutableStateOf("")
+    val problemState = mutableStateOf<String?>(null)
+    val checkMessageState = mutableStateOf<String?>(null)
+    val savingState = mutableStateOf(false)
+    val directWifiState = mutableStateOf(TunnelNetworks.names(initial?.directWifi.orEmpty()))
+    internal val nebulaTarget = NebulaTestTarget()
+    private val baselineFields = listOf(nameState.value, configState.value, directWifiState.value)
+
+    fun hasChanges(): Boolean = listOf(nameState.value, configState.value, directWifiState.value) != baselineFields
+}
+
+/** The Tailscale/Headscale editor's work, including the auth key it never writes anywhere but the tunnel. */
+@Stable
+class TailscaleEditDraft(override val initial: TunnelEntity?) : VpnEditorDraft {
+    override val kind: String = TunnelKinds.TAILSCALE
+    override val key: String = vpnEditorDraftKey(initial, kind)
+    val nameState = mutableStateOf(initial?.name.orEmpty())
+    val controlState = mutableStateOf("")
+    val authKeyState = mutableStateOf("")
+    val deviceState = mutableStateOf(if (initial == null) TailscaleSettings.deviceName(android.os.Build.MODEL.orEmpty()) else "")
+    val hasKeyState = mutableStateOf(false)
+    val beforeState = mutableStateOf<TailscaleSettings?>(null)
+    val loadedState = mutableStateOf(initial == null)
+    val problemState = mutableStateOf<String?>(null)
+    val checkMessageState = mutableStateOf<String?>(null)
+    val savingState = mutableStateOf(false)
+    val directWifiState = mutableStateOf(TunnelNetworks.names(initial?.directWifi.orEmpty()))
+    private var baselineFields: List<Any?>? = null
+
+    init { if (initial == null) markLoaded() }
+
+    /** The saved settings arrived (or a new editor starts): what the discard question diffs against. */
+    fun markLoaded() {
+        loadedState.value = true
+        baselineFields = fieldValues()
+    }
+
+    fun hasChanges(): Boolean = baselineFields != null && baselineFields != fieldValues()
+
+    private fun fieldValues(): List<Any?> =
+        listOf(nameState.value, controlState.value, authKeyState.value, deviceState.value, directWifiState.value)
+}
+
+/** The Cloudflare Access editor's work; its service token is replacement-only and always masked. */
+@Stable
+class AccessEditDraft(override val initial: TunnelEntity?) : VpnEditorDraft {
+    override val kind: String = TunnelKinds.CLOUDFLARE_ACCESS
+    override val key: String = vpnEditorDraftKey(initial, kind)
+    val nameState = mutableStateOf(initial?.name.orEmpty())
+    val hostnameState = mutableStateOf("")
+    val clientIdState = mutableStateOf("")
+    val secretState = mutableStateOf("")
+    val loadedState = mutableStateOf(initial == null)
+    val savingState = mutableStateOf(false)
+    val problemState = mutableStateOf<String?>(null)
+    val directWifiState = mutableStateOf(TunnelNetworks.names(initial?.directWifi.orEmpty()))
+    private var baselineFields: List<Any?>? = null
+
+    init { if (initial == null) markLoaded() }
+
+    fun markLoaded() {
+        loadedState.value = true
+        baselineFields = fieldValues()
+    }
+
+    fun hasChanges(): Boolean = baselineFields != null && baselineFields != fieldValues()
+
+    private fun fieldValues(): List<Any?> =
+        listOf(nameState.value, hostnameState.value, clientIdState.value, secretState.value, directWifiState.value)
+}
+
 @Composable
 fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
     val tunnels by viewModel.tunnels.collectAsStateWithLifecycle()
@@ -100,11 +188,9 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
     val knownWifiNames = remember(tunnels) {
         tunnels.flatMap { TunnelNetworks.names(it.directWifi) }.distinct().sorted()
     }
-    var editing by remember { mutableStateOf<TunnelEntity?>(null) }
-    // The kind of tunnel being added, or null.
-    var adding by remember { mutableStateOf<String?>(null) }
     var choosingKind by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<TunnelEntity?>(null) }
+    val editorDraft = viewModel.vpnEditorDrafts.current
 
     ToolScaffold(viewModel, stringResource(R.string.vpn_title), header = !inPopup) {
         ToolCardColumn {
@@ -133,7 +219,7 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
                     users = users,
                     wifi = wifi.name,
                     onConnect = { viewModel.connectTunnel(tunnel.id) },
-                    onEdit = { editing = tunnel },
+                    onEdit = { viewModel.openVpnEditor(tunnel, tunnel.kind) },
                     onStop = { viewModel.stopTunnelNow(tunnel.id) },
                     onDelete = { deleting = tunnel },
                 )
@@ -149,19 +235,19 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     TunnelKindRow(stringResource(R.string.vpn_add_wireguard), "vpn.add.wireguard") {
                         choosingKind = false
-                        adding = TunnelKinds.WIREGUARD
+                        viewModel.openVpnEditor(null, TunnelKinds.WIREGUARD)
                     }
                     TunnelKindRow(stringResource(R.string.vpn_add_tailscale), "vpn.add.tailscale") {
                         choosingKind = false
-                        adding = TunnelKinds.TAILSCALE
+                        viewModel.openVpnEditor(null, TunnelKinds.TAILSCALE)
                     }
                     TunnelKindRow(stringResource(R.string.vpn_add_nebula), "vpn.add.nebula") {
                         choosingKind = false
-                        adding = TunnelKinds.NEBULA
+                        viewModel.openVpnEditor(null, TunnelKinds.NEBULA)
                     }
                     TunnelKindRow(stringResource(R.string.vpn_add_access), "vpn.add.access") {
                         choosingKind = false
-                        adding = TunnelKinds.CLOUDFLARE_ACCESS
+                        viewModel.openVpnEditor(null, TunnelKinds.CLOUDFLARE_ACCESS)
                     }
                 }
             },
@@ -172,17 +258,11 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
         )
     }
 
-    val kind = editing?.kind ?: adding
-    if (kind != null) {
-        val done = {
-            adding = null
-            editing = null
-        }
-        when (kind) {
-            TunnelKinds.TAILSCALE -> TailscaleEditDialog(viewModel, editing, knownWifiNames, done)
-            TunnelKinds.CLOUDFLARE_ACCESS -> AccessEditDialog(viewModel, editing, knownWifiNames, done)
-            else -> TunnelEditDialog(viewModel, editing, kind, knownWifiNames, done)
-        }
+    when (editorDraft) {
+        is TailscaleEditDraft -> TailscaleEditDialog(viewModel, editorDraft, knownWifiNames) { viewModel.closeVpnEditor(editorDraft) }
+        is AccessEditDraft -> AccessEditDialog(viewModel, editorDraft, knownWifiNames) { viewModel.closeVpnEditor(editorDraft) }
+        is TunnelEditDraft -> TunnelEditDialog(viewModel, editorDraft, knownWifiNames) { viewModel.closeVpnEditor(editorDraft) }
+        null -> {}
     }
     deleting?.let { tunnel ->
         var problem by remember(tunnel.id) { mutableStateOf<String?>(null) }
@@ -347,18 +427,19 @@ private fun formatAgo(seconds: Long): String = when {
 @Composable
 private fun TunnelEditDialog(
     viewModel: AppViewModel,
-    existing: TunnelEntity?,
-    kind: String,
+    draft: TunnelEditDraft,
     knownWifiNames: List<String> = emptyList(),
     onDone: () -> Unit,
 ) {
+    val existing = draft.initial
+    val kind = draft.kind
     val context = LocalContext.current
-    var name by remember { mutableStateOf(existing?.name.orEmpty()) }
-    var config by remember { mutableStateOf("") }
-    var problem by remember { mutableStateOf<String?>(null) }
-    var checkMessage by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
-    var directWifi by remember { mutableStateOf(TunnelNetworks.names(existing?.directWifi.orEmpty())) }
+    var name by draft.nameState
+    var config by draft.configState
+    var problem by draft.problemState
+    var checkMessage by draft.checkMessageState
+    var saving by draft.savingState
+    var directWifi by draft.directWifiState
     val importFailed = stringResource(R.string.vpn_import_failed)
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -375,9 +456,8 @@ private fun TunnelEditDialog(
         checkMessage = if (config.isBlank()) null else withContext(Dispatchers.Default) { viewModel.checkTunnelConfig(config, kind) }
     }
     // Nebula can test the pasted configuration; WireGuard has no test before it is saved.
-    val nebulaTarget = remember { NebulaTestTarget() }
     var testing by remember { mutableStateOf(false) }
-    var testResult by remember(config, nebulaTarget.host, nebulaTarget.port) { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var testResult by remember(config, draft.nebulaTarget.host, draft.nebulaTarget.port) { mutableStateOf<Pair<Boolean, String>?>(null) }
     val scope = rememberSafeCoroutineScope("VpnTunnelsScreen")
     val nebulaOk = stringResource(R.string.vpn_nebula_test_ok)
     val nebulaOkRunning = stringResource(R.string.vpn_nebula_test_ok_running)
@@ -387,20 +467,20 @@ private fun TunnelEditDialog(
         onName = { name = it },
         saving = saving,
         canSave = !saving && checkMessage == null,
-        hasChanges = rememberEditorChanges { listOf(name, config, directWifi) },
+        hasChanges = draft::hasChanges,
         test = if (kind != TunnelKinds.NEBULA) null else EditorTest(
             onTest = {
                 testing = true
-                val draft = config
-                val host = nebulaTarget.host
-                val port = nebulaTarget.port
+                val pasted = config
+                val host = draft.nebulaTarget.host
+                val port = draft.nebulaTarget.port
                 scope.launch {
-                    testResult = testNebulaDraft(draft, host, port, nebulaOk, nebulaOkRunning)
+                    testResult = testNebulaDraft(pasted, host, port, nebulaOk, nebulaOkRunning)
                     testing = false
                 }
             },
             running = testing,
-            enabled = checkMessage == null && config.isNotBlank() && nebulaTarget.host.isNotBlank(),
+            enabled = checkMessage == null && config.isNotBlank() && draft.nebulaTarget.host.isNotBlank(),
             result = testResult?.second,
             passed = testResult?.first == true,
             tag = "vpn.nebula.test",
@@ -433,7 +513,7 @@ private fun TunnelEditDialog(
         problem?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("vpn.problem")) }
         TunnelDirectWifiEditor(directWifi, knownWifiNames) { directWifi = it }
         if (kind == TunnelKinds.NEBULA) {
-            NebulaTestFields(nebulaTarget)
+            NebulaTestFields(draft.nebulaTarget)
             Text(stringResource(R.string.vpn_nebula_privacy), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             Text(stringResource(R.string.vpn_privacy), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -449,23 +529,25 @@ private fun TunnelEditDialog(
 @Composable
 private fun TailscaleEditDialog(
     viewModel: AppViewModel,
-    existing: TunnelEntity?,
+    draft: TailscaleEditDraft,
     knownWifiNames: List<String> = emptyList(),
     onDone: () -> Unit,
 ) {
-    var name by remember { mutableStateOf(existing?.name.orEmpty()) }
-    var control by remember { mutableStateOf("") }
-    var authKey by remember { mutableStateOf("") }
-    var device by remember { mutableStateOf(if (existing == null) TailscaleSettings.deviceName(android.os.Build.MODEL.orEmpty()) else "") }
-    var hasKey by remember { mutableStateOf(false) }
-    var before by remember { mutableStateOf<TailscaleSettings?>(null) }
-    var loaded by remember { mutableStateOf(existing == null) }
-    var problem by remember { mutableStateOf<String?>(null) }
-    var checkMessage by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
-    var directWifi by remember { mutableStateOf(TunnelNetworks.names(existing?.directWifi.orEmpty())) }
+    val existing = draft.initial
+    var name by draft.nameState
+    var control by draft.controlState
+    var authKey by draft.authKeyState
+    var device by draft.deviceState
+    var hasKey by draft.hasKeyState
+    var before by draft.beforeState
+    var loaded by draft.loadedState
+    var problem by draft.problemState
+    var checkMessage by draft.checkMessageState
+    var saving by draft.savingState
+    var directWifi by draft.directWifiState
     SafeLaunchedEffect(existing?.id) {
         val id = existing?.id ?: return@SafeLaunchedEffect
+        if (loaded) return@SafeLaunchedEffect
         viewModel.loadTailscaleSettings(id) { settings, key ->
             settings?.let {
                 control = it.controlUrl
@@ -473,7 +555,7 @@ private fun TailscaleEditDialog(
                 before = it
             }
             hasKey = key
-            loaded = true
+            draft.markLoaded()
         }
     }
     val settings = TailscaleSettings(control, authKey, device)
@@ -486,7 +568,7 @@ private fun TailscaleEditDialog(
         onName = { name = it },
         saving = saving,
         canSave = loaded && !saving && checkMessage == null,
-        hasChanges = rememberEditorChanges(ready = loaded) { listOf(name, control, authKey, device, directWifi) },
+        hasChanges = draft::hasChanges,
         onSave = {
             saving = true
             problem = null
@@ -539,30 +621,34 @@ private fun TailscaleEditDialog(
 @Composable
 private fun AccessEditDialog(
     viewModel: AppViewModel,
-    existing: TunnelEntity?,
+    draft: AccessEditDraft,
     knownWifiNames: List<String> = emptyList(),
     onDone: () -> Unit,
 ) {
-    var name by remember { mutableStateOf(existing?.name.orEmpty()) }
-    var hostname by remember { mutableStateOf("") }
-    var clientId by remember { mutableStateOf("") }
-    var secret by remember { mutableStateOf("") }
-    var loaded by remember { mutableStateOf(existing == null) }
-    var saving by remember { mutableStateOf(false) }
+    val existing = draft.initial
+    var name by draft.nameState
+    var hostname by draft.hostnameState
+    var clientId by draft.clientIdState
+    var secret by draft.secretState
+    var loaded by draft.loadedState
+    var saving by draft.savingState
     var testing by remember { mutableStateOf(false) }
-    var problem by remember { mutableStateOf<String?>(null) }
+    var problem by draft.problemState
     var result by remember(hostname, clientId, secret) { mutableStateOf<Pair<Boolean, String>?>(null) }
-    var directWifi by remember { mutableStateOf(TunnelNetworks.names(existing?.directWifi.orEmpty())) }
+    var directWifi by draft.directWifiState
     val scope = rememberSafeCoroutineScope("VpnTunnelsScreen")
     val success = stringResource(R.string.vpn_access_test_ok)
     SafeLaunchedEffect(existing?.id) {
-        existing?.let { viewModel.loadAccessSettings(it.id) { saved -> hostname = saved?.hostname.orEmpty(); loaded = true } }
+        existing?.let {
+            if (loaded) return@SafeLaunchedEffect
+            viewModel.loadAccessSettings(it.id) { saved -> hostname = saved?.hostname.orEmpty(); draft.markLoaded() }
+        }
     }
     val settings = CloudflareAccessSettings(hostname, clientId, secret)
     TunnelEditorFrame(
         title = stringResource(if (existing == null) R.string.vpn_add_access else R.string.vpn_edit_title),
         name = name, onName = { name = it }, saving = saving, canSave = loaded && !saving,
-        hasChanges = rememberEditorChanges(ready = loaded) { listOf(name, hostname, clientId, secret, directWifi) },
+        hasChanges = draft::hasChanges,
         onSave = {
             saving = true
             viewModel.saveAccessTunnel(existing?.id, name, settings, directWifi) { err ->

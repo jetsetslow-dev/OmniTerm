@@ -2422,6 +2422,65 @@ class AppViewModel @JvmOverloads constructor(
     fun closeFleetScheduleEditor(draft: FleetScheduleDraft) = fleetScheduleEditorDrafts.close(draft)
 
     /**
+     * The VPN tunnel editors' drafts: the open editor and everything typed into it, memory only.
+     * Rotation rebuilds the dialog around the same draft (see [KeyedEditorDraftSlot]); process
+     * death clears it, and it is never written to disk or saved-instance state.
+     */
+    val vpnEditorDrafts = KeyedEditorDraftSlot<VpnEditorDraft> { it.key }
+
+    /** Opens the editor for [initial] (null: a new tunnel) of [kind], keeping the edits already open for it. */
+    fun openVpnEditor(initial: TunnelEntity?, kind: String): VpnEditorDraft =
+        vpnEditorDrafts.open(vpnEditorDraftKey(initial, kind)) {
+            when (kind) {
+                TunnelKinds.TAILSCALE -> TailscaleEditDraft(initial)
+                TunnelKinds.CLOUDFLARE_ACCESS -> AccessEditDraft(initial)
+                else -> TunnelEditDraft(initial, kind)
+            }
+        }
+
+    fun closeVpnEditor(draft: VpnEditorDraft) = vpnEditorDrafts.close(draft)
+
+    /** The SSH port-forward editor's draft, memory only (see [vpnEditorDrafts]). */
+    val portForwardEditorDrafts = KeyedEditorDraftSlot<PortForwardEditDraft> { it.key }
+
+    fun openPortForwardEditor(initial: PortForwardEntity?, firstServerId: Int): PortForwardEditDraft =
+        portForwardEditorDrafts.open("port-forward:${initial?.id ?: 0}") { PortForwardEditDraft(initial, firstServerId) }
+
+    fun closePortForwardEditor(draft: PortForwardEditDraft) = portForwardEditorDrafts.close(draft)
+
+    /** The cron schedule editor's draft, memory only (see [vpnEditorDrafts]). */
+    internal val cronEditorDrafts = KeyedEditorDraftSlot<CronScheduleDraft> { it.key }
+
+    internal fun openCronEditor(initial: CronLine?): CronScheduleDraft =
+        cronEditorDrafts.open("cron:${initial?.index ?: "new"}") { CronScheduleDraft(initial) }
+
+    internal fun closeCronEditor(draft: CronScheduleDraft) = cronEditorDrafts.close(draft)
+
+    /** The SNMP device editor's draft, secrets included, memory only (see [vpnEditorDrafts]). */
+    val snmpDeviceDrafts = KeyedEditorDraftSlot<SnmpDeviceDraft> { it.key }
+
+    fun openSnmpDeviceEditor(start: SnmpDeviceEntity): SnmpDeviceDraft =
+        snmpDeviceDrafts.open("snmp:${start.id}") { SnmpDeviceDraft(start) }
+
+    fun closeSnmpDeviceEditor(draft: SnmpDeviceDraft) = snmpDeviceDrafts.close(draft)
+
+    /** The Proxmox server editor's draft, its token secret included, memory only (see [vpnEditorDrafts]). */
+    val proxmoxServerDrafts = KeyedEditorDraftSlot<ProxmoxServerDraft> { it.key }
+
+    fun openProxmoxServerEditor(start: ProxmoxServerEntity): ProxmoxServerDraft =
+        proxmoxServerDrafts.open("proxmox:${start.id}") { ProxmoxServerDraft(start) }
+
+    fun closeProxmoxServerEditor(draft: ProxmoxServerDraft) = proxmoxServerDrafts.close(draft)
+
+    /** The alert rule editor's draft, its backup secret included, memory only (see [vpnEditorDrafts]). */
+    val alertRuleDrafts = KeyedEditorDraftSlot<AlertRuleDraft> { it.key }
+
+    fun openAlertRuleEditor(initial: AlertRuleEntity?): AlertRuleDraft =
+        alertRuleDrafts.open("alert-rule:${initial?.id ?: 0}") { AlertRuleDraft(initial, measurementSystem) }
+
+    fun closeAlertRuleEditor(draft: AlertRuleDraft) = alertRuleDrafts.close(draft)
+
+    /**
      * Thrown by a run that lost [automationRunMutex], before it touches
      * [automationBusy]/[automationOutput]: the winner owns that shared state, and
      * catchers can tell "another run owns the output" from a run that really failed.
@@ -11023,12 +11082,17 @@ class AppViewModel @JvmOverloads constructor(
      * progress and refusal message, also here) instead of stranding a running edit. */
     var bulkEditDialogOpen by mutableStateOf(false); private set
 
+    /** The bulk-edit dialog's choices, memory only (see [vpnEditorDrafts]). */
+    val bulkEditDrafts = KeyedEditorDraftSlot<BulkEditDraft> { it.key }
+
     fun openBulkEditDialog() {
         bulkEditDialogOpen = true
+        bulkEditDrafts.open("bulk-edit") { BulkEditDraft() }
     }
 
     fun closeBulkEditDialog() {
         bulkEditDialogOpen = false
+        bulkEditDrafts.close()
     }
 
     /** True while a bulk edit run is applying; the dialog shows progress and offers Cancel. */

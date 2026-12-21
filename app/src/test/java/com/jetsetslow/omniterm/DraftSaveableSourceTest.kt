@@ -93,6 +93,61 @@ class DraftSaveableSourceTest {
             .that(kube.contains("var text by rememberSaveable")).isTrue()
     }
 
+    /**
+     * The older editors keep what was typed in ViewModel-held drafts (owner decision D4): rotation
+     * rebuilds them from the ViewModel, and no secret reaches a Bundle, SavedStateHandle or disk.
+     */
+    @Test
+    fun olderEditorDraftsAreViewModelHeldAndNeverSavedState() {
+        val viewModel = source("ui/AppViewModel.kt")
+        for (slot in listOf(
+            "vpnEditorDrafts", "portForwardEditorDrafts", "cronEditorDrafts", "snmpDeviceDrafts",
+            "proxmoxServerDrafts", "alertRuleDrafts", "bulkEditDrafts",
+        )) {
+            assertWithMessage("$slot is ViewModel state").that(viewModel.contains("val $slot = KeyedEditorDraftSlot")).isTrue()
+        }
+        val vpn = source("ui/VpnTunnelsScreen.kt")
+        assertWithMessage("the open tunnel editor is the ViewModel's")
+            .that(vpn.contains("viewModel.vpnEditorDrafts.current")).isTrue()
+        for (field in listOf("config", "authKey", "secret")) {
+            assertWithMessage("VPN $field is the draft's").that(vpn.contains("var $field by draft.${field}State")).isTrue()
+        }
+        assertWithMessage("the SNMP device is the draft's").that(source("ui/SnmpScreen.kt").contains("var d by draft.deviceState")).isTrue()
+        assertWithMessage("the Proxmox server is the draft's").that(source("ui/ProxmoxScreen.kt").contains("var s by draft.serverState")).isTrue()
+        assertWithMessage("the cron fields are the draft's").that(source("ui/MonitorScreen.kt").contains("var minute by draft.minuteState")).isTrue()
+        assertWithMessage("the alert rule fields are the draft's").that(source("ui/ToolsScreen.kt").contains("var notesInput by draft.notesInputState")).isTrue()
+        assertWithMessage("the bulk-edit choices are the draft's").that(source("ui/AppUi.kt").contains("var groupText by draft.groupTextState")).isTrue()
+    }
+
+    /**
+     * Nothing hands an editor secret to saved state: the app declares no SavedStateHandle, and no
+     * secret-named field is a rememberSaveable (whose value Compose writes into the instance-state
+     * Bundle, which outlives a rotation and can be restored after process death).
+     */
+    @Test
+    fun noEditorSecretGoesThroughSavedState() {
+        val files = root.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+        val handles = files.filter { it.readText().contains("SavedStateHandle") }.map { it.relativeTo(root).path }
+        assertWithMessage("files using SavedStateHandle").that(handles).isEmpty()
+
+        // The credential fields the older editors hold (a typo'd name must not hide one).
+        val secretFields = listOf(
+            "authKey", "secret", "clientSecret", "tokenSecret", "backupSecret", "community",
+            "authPassword", "privPassword", "password", "passphrase", "pPass", "pin", "pinConfirm",
+        )
+        val declaration = Regex("""\b(?:var|val)\s+(\w+)[^\n]*rememberSaveable""")
+        val saved = files.flatMap { file ->
+            file.readLines().withIndex()
+                .filter { (_, line) -> !line.trim().startsWith("//") }
+                .flatMap { (index, line) ->
+                    declaration.findAll(line).map { it.groupValues[1] }
+                        .filter { name -> secretFields.any { it.equals(name, ignoreCase = true) } }
+                        .map { name -> "${file.relativeTo(root).path}:${index + 1}: $name" }
+                }
+        }
+        assertWithMessage("secret fields declared in saved state").that(saved).isEmpty()
+    }
+
     @Test
     fun authNonSecretFieldsAreSaveableButThePasswordIsNot() {
         val auth = source("ui/AuthCreateDialogs.kt")

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -717,6 +718,58 @@ internal fun AlertNotificationBlockedNote(alertsEnabled: Boolean, notificationsA
 internal fun alertNotificationsAllowed(context: android.content.Context): Boolean =
     androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
 
+/** The alert rule editor's work, held by the ViewModel across rotation (see [KeyedEditorDraftSlot]). */
+@Stable
+class AlertRuleDraft(val initial: AlertRuleEntity?, measurementSystem: MeasurementSystem) {
+    val key: String = "alert-rule:${initial?.id ?: 0}"
+    val selectedSrvIds: SnapshotStateList<Int> = mutableStateListOf(initial?.serverId?.takeIf { it >= 0 } ?: 0)
+    val metricSelectState = mutableStateOf(initial?.metricName ?: "CPU Usage")
+    private val seedThreshInput: String = initial?.let {
+        val shown = if (it.metricName == "Temperature") celsiusToDisplay(it.thresholdValue, measurementSystem) else it.thresholdValue
+        shown.toString()
+    } ?: "80"
+    val threshInputState = mutableStateOf(seedThreshInput)
+    val severitySelectState = mutableStateOf(initial?.severity ?: "CRITICAL")
+    val windowSelectState = mutableStateOf(initial?.triggerWindow ?: "5m")
+    val notesInputState = mutableStateOf(initial?.notes ?: "")
+    val targetInputState = mutableStateOf(initial?.target ?: "")
+    val pingCountInputState = mutableStateOf((initial?.pingCount ?: 1).toString())
+    private val seedCheckScriptId: Int? = initial?.takeIf { it.metricName == HostChecks.SCRIPT_CHECK }?.let(ScriptChecks::scriptId)
+    val checkScriptIdState = mutableStateOf(seedCheckScriptId)
+    private val seedBackupTarget: BackupChecks.Target =
+        initial?.takeIf { it.metricName == HostChecks.BACKUP_AGE }?.let { BackupChecks.decode(it.target) }
+            ?: BackupChecks.Target(BackupChecks.Tool.RESTIC, "")
+    val backupTargetState = mutableStateOf(seedBackupTarget)
+    val backupSecretState = mutableStateOf(initial?.secret.orEmpty())
+    val runbookIdState = mutableStateOf(initial?.runbookScriptId)
+    val runbookAutoState = mutableStateOf(initial?.runbookAuto ?: false)
+    val runbookNotifyState = mutableStateOf(RunNotify.of(initial?.runbookNotify))
+    private val seedDeviceSubject: Int? = initial?.serverId?.takeIf { AlertSubjects.isDevice(it) }
+    val deviceSubjectState = mutableStateOf(seedDeviceSubject)
+    private val seedPickedItems: List<String> = DeviceChecks.picked(initial?.target.orEmpty())
+    val pickedItems: SnapshotStateList<String> = mutableStateListOf<String>().apply { addAll(seedPickedItems) }
+    val pickingCheckScriptState = mutableStateOf(false)
+    val pickingRunbookState = mutableStateOf(false)
+
+    /** Whether the draft differs from the rule it opened from. */
+    fun isDirty(): Boolean = selectedSrvIds.toList() != listOf(initial?.serverId?.takeIf { it >= 0 } ?: 0) ||
+        metricSelectState.value != (initial?.metricName ?: "CPU Usage") ||
+        threshInputState.value != seedThreshInput ||
+        severitySelectState.value != (initial?.severity ?: "CRITICAL") ||
+        windowSelectState.value != (initial?.triggerWindow ?: "5m") ||
+        notesInputState.value != (initial?.notes ?: "") ||
+        targetInputState.value != (initial?.target ?: "") ||
+        pingCountInputState.value != (initial?.pingCount ?: 1).toString() ||
+        checkScriptIdState.value != seedCheckScriptId ||
+        backupTargetState.value != seedBackupTarget ||
+        backupSecretState.value != initial?.secret.orEmpty() ||
+        runbookIdState.value != initial?.runbookScriptId ||
+        runbookAutoState.value != (initial?.runbookAuto ?: false) ||
+        runbookNotifyState.value != RunNotify.of(initial?.runbookNotify) ||
+        deviceSubjectState.value != seedDeviceSubject ||
+        pickedItems.toList() != seedPickedItems
+}
+
 @Composable
 fun AlertsToolView(viewModel: AppViewModel) {
     val confirm = rememberConfirm()
@@ -733,8 +786,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
     val proxmoxServers by viewModel.proxmoxServers.collectAsStateWithLifecycle()
     val deviceNames = rememberDeviceNames(viewModel)
     val measurementSystem = viewModel.measurementSystem
-    var showCreateRuleDialog by remember { mutableStateOf(false) }
-    var editRule by remember { mutableStateOf<AlertRuleEntity?>(null) }
+
     // A runbook's run opens here, over the alerts, rather than on Fleet's screen: [shownRun] keeps
     // the history open, [runToOpen] opens that run's details once.
     var shownRun by remember { mutableStateOf<String?>(null) }
@@ -773,7 +825,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
     ToolScaffold(
         viewModel = viewModel,
         title = stringResource(R.string.alerts_center),
-        onAdd = if (shownTab == 1) { { showCreateRuleDialog = true } } else null
+        onAdd = if (shownTab == 1) { { viewModel.openAlertRuleEditor(null) } } else null
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
             // Honest scope: rules are evaluated by the in-app telemetry poller, so alerts only
@@ -1060,7 +1112,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                                                 onCheckedChange = { viewModel.updateAlertRule(r.copy(enabled = it)) },
                                                 modifier = Modifier.testTag("alertRule.enabled.${r.id}").semantics { contentDescription = onLabel },
                                             )
-                                            IconButton(onClick = { editRule = r }) {
+                                            IconButton(onClick = { viewModel.openAlertRuleEditor(r) }) {
                                                 Icon(Icons.Filled.Edit, "Edit rule", tint = OmniTheme.status.info)
                                             }
                                             IconButton(onClick = {
@@ -1142,58 +1194,35 @@ fun AlertsToolView(viewModel: AppViewModel) {
         }
     }
 
-    if (showCreateRuleDialog || editRule != null) {
-        val existing = editRule
+    viewModel.alertRuleDrafts.current?.let { draft ->
+        val existing = draft.initial
         // Creating supports multiple hosts (one rule per host, or id 0 = "All hosts"); editing an
         // existing rule keeps its single-host identity, so the picker becomes single-select.
-        val selectedSrvIds = remember(existing) { mutableStateListOf(existing?.serverId?.takeIf { it >= 0 } ?: 0) }
-        var metricSelect by remember(existing) { mutableStateOf(existing?.metricName ?: "CPU Usage") }
-        val seedThreshInput by remember(existing, measurementSystem) {
-            mutableStateOf(
-                existing?.let {
-                    val shown = if (it.metricName == "Temperature") {
-                        celsiusToDisplay(it.thresholdValue, measurementSystem)
-                    } else {
-                        it.thresholdValue
-                    }
-                    shown.toString()
-                } ?: "80"
-            )
-        }
-        var threshInput by remember(existing, measurementSystem) { mutableStateOf(seedThreshInput) }
-        var severitySelect by remember(existing) { mutableStateOf(existing?.severity ?: "CRITICAL") }
-        var windowSelect by remember(existing) { mutableStateOf(existing?.triggerWindow ?: "5m") }
-        var notesInput by remember(existing) { mutableStateOf(existing?.notes ?: "") }
-        var targetInput by remember(existing) { mutableStateOf(existing?.target ?: "") }
-        var pingCountInput by remember(existing) { mutableStateOf((existing?.pingCount ?: 1).toString()) }
-        val seedCheckScriptId by remember(existing) {
-            mutableStateOf(existing?.takeIf { it.metricName == HostChecks.SCRIPT_CHECK }?.let(ScriptChecks::scriptId))
-        }
-        var checkScriptId by remember(existing) { mutableStateOf(seedCheckScriptId) }
-        val seedBackupTarget by remember(existing) {
-            mutableStateOf(
-                existing?.takeIf { it.metricName == HostChecks.BACKUP_AGE }?.let { BackupChecks.decode(it.target) }
-                    ?: BackupChecks.Target(BackupChecks.Tool.RESTIC, "")
-            )
-        }
-        var backupTarget by remember(existing) { mutableStateOf(seedBackupTarget) }
-        var backupSecret by remember(existing) { mutableStateOf(existing?.secret.orEmpty()) }
-        var runbookId by remember(existing) { mutableStateOf(existing?.runbookScriptId) }
-        var runbookAuto by remember(existing) { mutableStateOf(existing?.runbookAuto ?: false) }
-        var runbookNotify by remember(existing) { mutableStateOf(RunNotify.of(existing?.runbookNotify)) }
+        val selectedSrvIds = draft.selectedSrvIds
+        var metricSelect by draft.metricSelectState
+        var threshInput by draft.threshInputState
+        var severitySelect by draft.severitySelectState
+        var windowSelect by draft.windowSelectState
+        var notesInput by draft.notesInputState
+        var targetInput by draft.targetInputState
+        var pingCountInput by draft.pingCountInputState
+        var checkScriptId by draft.checkScriptIdState
+        var backupTarget by draft.backupTargetState
+        var backupSecret by draft.backupSecretState
+        var runbookId by draft.runbookIdState
+        var runbookAuto by draft.runbookAutoState
+        var runbookNotify by draft.runbookNotifyState
         // A device check is about one SNMP device or Proxmox server ([AlertSubjects]), not a host.
-        val seedDeviceSubject by remember(existing) { mutableStateOf(existing?.serverId?.takeIf { AlertSubjects.isDevice(it) }) }
-        var deviceSubject by remember(existing) { mutableStateOf(seedDeviceSubject) }
-        val seedPickedItems = remember(existing) { DeviceChecks.picked(existing?.target.orEmpty()) }
-        val pickedItems = remember(existing) { mutableStateListOf<String>().apply { addAll(seedPickedItems) } }
+        var deviceSubject by draft.deviceSubjectState
+        val pickedItems = draft.pickedItems
         val deviceMetric = DeviceChecks.isDeviceCheck(metricSelect)
         val deviceError = when {
             !deviceMetric -> null
             deviceSubject == null -> stringResource(R.string.alert_rule_pick_device)
             else -> DeviceChecks.problem(metricSelect, DeviceChecks.encodePicked(pickedItems))
         }
-        var pickingCheckScript by remember { mutableStateOf(false) }
-        var pickingRunbook by remember { mutableStateOf(false) }
+        var pickingCheckScript by draft.pickingCheckScriptState
+        var pickingRunbook by draft.pickingRunbookState
         val sortedScripts = scripts.sortedWith(compareBy<QuickScriptEntity> { it.name.lowercase() }.thenBy { it.id })
         val checkScript = checkScriptId?.let { id -> scripts.find { it.id == id } }
         val runbook = runbookId?.let { id -> scripts.find { it.id == id } }
@@ -1220,27 +1249,12 @@ fun AlertsToolView(viewModel: AppViewModel) {
         val runbookError = runbook?.takeIf { runbookAuto }
             ?.let { UnattendedScripts.problem(it, runbookHits, UnattendedScripts.Runner.ALERT) }
         val discardSubject = stringResource(R.string.discard_subject_alert_rule)
-        val alertRuleDirty = selectedSrvIds.toList() != listOf(existing?.serverId?.takeIf { it >= 0 } ?: 0) ||
-            metricSelect != (existing?.metricName ?: "CPU Usage") ||
-            threshInput != seedThreshInput ||
-            severitySelect != (existing?.severity ?: "CRITICAL") ||
-            windowSelect != (existing?.triggerWindow ?: "5m") ||
-            notesInput != (existing?.notes ?: "") ||
-            targetInput != (existing?.target ?: "") ||
-            pingCountInput != (existing?.pingCount ?: 1).toString() ||
-            checkScriptId != seedCheckScriptId ||
-            backupTarget != seedBackupTarget ||
-            backupSecret != existing?.secret.orEmpty() ||
-            runbookId != existing?.runbookScriptId ||
-            runbookAuto != (existing?.runbookAuto ?: false) ||
-            runbookNotify != RunNotify.of(existing?.runbookNotify) ||
-            deviceSubject != seedDeviceSubject ||
-            pickedItems.toList() != seedPickedItems
+        val alertRuleDirty = draft.isDirty()
         fun attemptDismissAlertRule() {
             if (alertRuleDirty) {
-                confirm.askDiscardUnsavedEdits(discardSubject) { showCreateRuleDialog = false; editRule = null }
+                confirm.askDiscardUnsavedEdits(discardSubject) { viewModel.closeAlertRuleEditor(draft) }
             } else {
-                showCreateRuleDialog = false; editRule = null
+                viewModel.closeAlertRuleEditor(draft)
             }
         }
 
@@ -1510,8 +1524,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                         } else {
                             viewModel.updateAlertRule(existing.copy(serverId = selectedSrvIds.first(), metricName = metricSelect, thresholdValue = thresh, severity = severitySelect, triggerWindow = windowSelect, notes = notesInput.trim(), target = target, runbookScriptId = runbookToSave, runbookAuto = autoToSave, runbookNotify = runbookNotify, secret = secret, pingCount = pings))
                         }
-                        showCreateRuleDialog = false
-                        editRule = null
+                        viewModel.closeAlertRuleEditor(draft)
                     }
                 ) {
                     Text(stringResource(R.string.confirm))
@@ -6232,8 +6245,7 @@ private fun SpeedTestTab(viewModel: AppViewModel) {
 private fun TunnelsTab(viewModel: AppViewModel) {
     val tunnels = viewModel.portForwards.collectAsStateWithLifecycle().value
     val servers by viewModel.servers.collectAsStateWithLifecycle()
-    var editing by remember { mutableStateOf<PortForwardEntity?>(null) }
-    var showEditor by remember { mutableStateOf(false) }
+    val editorDraft = viewModel.portForwardEditorDrafts.current
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
 
@@ -6241,7 +6253,7 @@ private fun TunnelsTab(viewModel: AppViewModel) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.ssh_tunnels), fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
             Button(
-                onClick = { editing = null; showEditor = true },
+                onClick = { viewModel.openPortForwardEditor(null, servers.firstOrNull()?.id ?: 0) },
                 enabled = servers.isNotEmpty(),
             ) {
                 Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp))
@@ -6295,7 +6307,7 @@ private fun TunnelsTab(viewModel: AppViewModel) {
                                 Text(err, color = OmniTheme.status.error, fontSize = 11.sp, fontFamily = OmniFonts.mono, modifier = Modifier.padding(top = 4.dp))
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
-                                TextButton(onClick = { editing = pf; showEditor = true }, enabled = !active) { Text(stringResource(R.string.edit)) }
+                                TextButton(onClick = { viewModel.openPortForwardEditor(pf, servers.firstOrNull()?.id ?: 0) }, enabled = !active) { Text(stringResource(R.string.edit)) }
                                 TextButton(onClick = {
                                     confirm.ask(confirm.str(R.string.delete_6, pf.name), confirm.str(R.string.remove_this_saved_tunnel_if_it), confirmLabel = confirm.str(R.string.delete)) {
                                         viewModel.deletePortForward(pf)
@@ -6309,12 +6321,12 @@ private fun TunnelsTab(viewModel: AppViewModel) {
         }
     }
 
-    if (showEditor) {
+    editorDraft?.let { draft ->
         TunnelEditorDialog(
             viewModel = viewModel,
-            existing = editing,
+            draft = draft,
             servers = servers,
-            onDismiss = { showEditor = false },
+            onDismiss = { viewModel.closePortForwardEditor(draft) },
         )
     }
 }
@@ -6331,23 +6343,40 @@ private fun tunnelSummary(pf: PortForwardEntity): String = when (pf.kind) {
     else -> "-L ${pf.bindHost}:${pf.bindPort} → ${HostDisplay.sensitive(pf.destHost)}:${pf.destPort}"
 }
 
+/** The SSH tunnel editor's work, held by the ViewModel across rotation (see [KeyedEditorDraftSlot]). */
+@Stable
+class PortForwardEditDraft(val initial: PortForwardEntity?, firstServerId: Int) {
+    val key: String = "port-forward:${initial?.id ?: 0}"
+    val nameState = mutableStateOf(initial?.name ?: "")
+    val kindState = mutableStateOf(initial?.kind ?: "local")
+    val serverIdState = mutableStateOf(initial?.serverId ?: firstServerId)
+    val bindHostState = mutableStateOf(initial?.bindHost ?: "127.0.0.1")
+    val bindPortState = mutableStateOf(initial?.bindPort?.toString() ?: "")
+    val destHostState = mutableStateOf(initial?.destHost ?: "")
+    val destPortState = mutableStateOf(initial?.destPort?.toString() ?: "")
+    val autoStartState = mutableStateOf(initial?.autoStart ?: false)
+    val errorState = mutableStateOf<String?>(null)
+    val savingState = mutableStateOf(false)
+}
+
 @Composable
 private fun TunnelEditorDialog(
     viewModel: AppViewModel,
-    existing: PortForwardEntity?,
+    draft: PortForwardEditDraft,
     servers: List<ServerEntity>,
     onDismiss: () -> Unit,
 ) {
-    var name by remember { mutableStateOf(existing?.name ?: "") }
-    var kind by remember { mutableStateOf(existing?.kind ?: "local") }
-    var serverId by remember { mutableStateOf(existing?.serverId ?: servers.firstOrNull()?.id ?: 0) }
-    var bindHost by remember { mutableStateOf(existing?.bindHost ?: "127.0.0.1") }
-    var bindPort by remember { mutableStateOf(existing?.bindPort?.toString() ?: "") }
-    var destHost by remember { mutableStateOf(existing?.destHost ?: "") }
-    var destPort by remember { mutableStateOf(existing?.destPort?.toString() ?: "") }
-    var autoStart by remember { mutableStateOf(existing?.autoStart ?: false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
+    val existing = draft.initial
+    var name by draft.nameState
+    var kind by draft.kindState
+    var serverId by draft.serverIdState
+    var bindHost by draft.bindHostState
+    var bindPort by draft.bindPortState
+    var destHost by draft.destHostState
+    var destPort by draft.destPortState
+    var autoStart by draft.autoStartState
+    var error by draft.errorState
+    var saving by draft.savingState
     var serverMenu by remember { mutableStateOf(false) }
     var kindMenu by remember { mutableStateOf(false) }
     val confirm = rememberConfirm()
