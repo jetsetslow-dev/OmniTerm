@@ -312,6 +312,18 @@ class TerminalNavigationRobolectricTest {
         assertEquals("a rotation does not restore again", Screen.Servers, fresh.currentScreen)
     }
 
+    /** Back from a tab goes to Hosts, not back through every tab a swipe passed (owner report Dec 21). */
+    @Test
+    fun backFromATabGoesToHostsNotThroughSwipedTabs() {
+        viewModel.navigateTo(Screen.SFTP)
+        viewModel.navigateTo(Screen.Infra)
+        viewModel.navigateTo(Screen.Tools)
+        assertEquals(listOf(Screen.Servers, Screen.Tools), viewModel.screenHistory)
+        assertTrue(viewModel.navigateBack())
+        assertEquals(Screen.Servers, viewModel.currentScreen)
+        assertFalse(viewModel.navigateBack())
+    }
+
     /** Back then Disconnect still leaves Term: there is nothing left to return to. */
     @Test
     fun backThenDisconnectGoesBack() {

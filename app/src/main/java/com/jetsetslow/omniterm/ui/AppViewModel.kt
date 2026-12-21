@@ -1067,6 +1067,21 @@ enum class Screen {
 }
 
 /**
+ * The back stack after moving to [screen] from [history], [tabs] being the bottom bar's screens.
+ * Hosts is the root. Another tab replaces whatever was open above Hosts, as Android's bottom
+ * navigation does: Back from a tab returns to Hosts, never through every tab a swipe passed. A
+ * screen already on the stack is returned to (what was above it closes); anything else opens on
+ * top of the current screen, so Back returns there.
+ */
+internal fun historyAfterNavigatingTo(history: List<Screen>, screen: Screen, tabs: List<Screen>): List<Screen> {
+    if (screen == Screen.Servers) return listOf(Screen.Servers)
+    val index = history.indexOf(screen)
+    if (index >= 0) return history.subList(0, index + 1).toList()
+    if (screen in tabs) return listOf(Screen.Servers, screen)
+    return history + screen
+}
+
+/**
  * Which bottom-bar tab and subtabs were shown, kept in the activity's saved state so Android
  * closing OmniTerm in the background (or "Don't keep activities") reopens it where it was instead
  * of on Hosts. Only the tab is kept: a screen opened from one may need what died with the process
@@ -7808,19 +7823,9 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     private fun commitNavigation(screen: Screen) {
-        if (screen == Screen.Servers) {
-            screenHistory.clear()
-            screenHistory.add(Screen.Servers)
-        } else {
-            if (screenHistory.contains(screen)) {
-                val index = screenHistory.indexOf(screen)
-                while (screenHistory.size > index + 1) {
-                    screenHistory.removeAt(screenHistory.size - 1)
-                }
-            } else {
-                screenHistory.add(screen)
-            }
-        }
+        val next = historyAfterNavigatingTo(screenHistory, screen, swipeNavOrder)
+        screenHistory.clear()
+        screenHistory.addAll(next)
         currentScreen = screen
     }
 
