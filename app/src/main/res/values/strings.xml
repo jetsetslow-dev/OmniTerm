@@ -850,7 +850,6 @@
     <string name="live_transport_session">"Live %1$s session"</string>
     <string name="quick_connect_to_another_host">"Quick connect to another host…"</string>
     <string name="use_a_saved_host_as_jump">"Use a saved host as jump host"</string>
-    <string name="no_saved_hosts_to_use_as">"No saved hosts to use as a jump host."</string>
     <string name="quick_connect">"Quick connect"</string>
     <string name="connects_without_saving_nothing_here_is">"Connects without saving. Nothing here is written to your hosts list."</string>
     <string name="ssh_username_2">"SSH username"</string>
@@ -1768,6 +1767,13 @@
     <string name="n_terraform_configs">"%1$d Terraform configs"</string>
     <string name="one_trusted_host_key">"1 trusted host key"</string>
     <string name="n_trusted_host_keys">"%1$d trusted host keys"</string>
+    <string name="one_jump_dependent_kept_manual">"1 other host goes through it as its jump host. That host keeps its address as a manual jump host; its jump password is not copied, so type it there if one is needed."</string>
+    <string name="n_jump_dependents_kept_manual">"%1$d other hosts go through it as their jump host. They keep its address as a manual jump host; its jump password is not copied, so type it there if one is needed."</string>
+    <string name="jump_via_host">"Via %1$s"</string>
+    <string name="jump_via_host_detail">"Its current address, user, key and password are used at each connection."</string>
+    <string name="jump_host_missing">"Its jump host no longer exists. Choose another one or unlink it."</string>
+    <string name="jump_change">"Change"</string>
+    <string name="jump_unlink">"Unlink"</string>
     <string name="monitoring_and_alert_history_and_launcher_shortcuts">"Monitoring and alert history, and launcher shortcuts"</string>
     <string name="ping_2">"PING"</string>
     <string name="ping_host">"Ping %1$s"</string>

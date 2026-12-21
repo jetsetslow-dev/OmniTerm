@@ -91,7 +91,8 @@ class SshConfigImportRobolectricTest {
             assertEquals("ssh", web.proxyType)
             assertEquals("127.0.0.2", web.proxyHost)
             assertEquals("jump", web.proxyUser)
-            assertEquals("id_ed25519", web.proxyKeyAlias)
+            assertEquals("the ProxyJump host imported beside it is linked", saved.getValue("bastion").id, web.jumpHostId)
+            assertEquals("whose own key it then uses", null, web.proxyKeyAlias)
             assertTrue(web.agentForwarding)
             assertEquals(15, web.keepAlive)
 

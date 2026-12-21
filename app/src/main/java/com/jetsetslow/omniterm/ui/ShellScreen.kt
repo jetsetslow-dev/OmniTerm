@@ -1535,7 +1535,8 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
     var proxyUser by rememberSaveable { mutableStateOf("") }
     var proxyPassword by remember { mutableStateOf("") }
     var proxyKeyAlias by rememberSaveable { mutableStateOf("") }
-    var showProxyHostPicker by rememberSaveable { mutableStateOf(false) }
+    // The saved host this connection jumps through, picked from the list; null = the typed fields.
+    var jumpHostId by rememberSaveable { mutableStateOf<Int?>(null) }
 
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -1547,55 +1548,12 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
     }
 
     // Saved hosts offered as jump hosts. Only meaningful for an SSH jump (an HTTP/SOCKS proxy is not
-    // a shell host), and a saved host's own key alias carries over so the jump authenticates the
-    // same way it does when that host is connected to directly. The typed target itself is never
+    // a shell host); the jump signs in as that saved host does. The typed target itself is never
     // offered: a host cannot jump to itself.
     val jumpCandidates = servers.filterNot { candidate ->
         candidate.host.equals(host.trim(), ignoreCase = true) && candidate.port == port.trim().toIntOrNull()
     }
-    if (showProxyHostPicker) {
-        AlertDialog(
-            onDismissRequest = { showProxyHostPicker = false },
-            title = { Text(stringResource(R.string.use_a_saved_host_as_jump)) },
-            text = {
-                if (jumpCandidates.isEmpty()) {
-                    Text(stringResource(R.string.no_saved_hosts_to_use_as))
-                } else {
-                    OverflowLazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
-                        items(jumpCandidates) { candidate ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .clickable {
-                                        // Resolve through the candidate's credential profile: a
-                                        // profile-auth jump contributed a blank user and no key
-                                        // before. A password profile sets the user only; no stored
-                                        // password is ever copied into a form field.
-                                        val fields = jumpHostFields(candidate, savedProfiles)
-                                        proxyHost = fields.host
-                                        proxyPort = fields.port.toString()
-                                        proxyUser = fields.username
-                                        proxyKeyAlias = fields.keyAlias
-                                        proxyPassword = ""
-                                        showProxyHostPicker = false
-                                    }
-                                    .padding(vertical = 8.dp),
-                            ) {
-                                Text(candidate.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(
-                                    "${HostDisplay.userAtHost(candidate)}:${candidate.port}",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showProxyHostPicker = false }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) { Text(stringResource(R.string.cancel)) } },
-        )
-    }
+    val linkedJump = jumpHostId?.takeIf { proxyType == "ssh" }
 
     AlertDialog(
         onDismissRequest = { dismiss() },
@@ -1739,12 +1697,22 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                         }
                 }
 
-                if (proxyType != "none") {
-                    if (proxyType == "ssh" && servers.isNotEmpty()) {
-                        TextButton(onClick = { showProxyHostPicker = true }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
-                            Text(stringResource(R.string.use_a_saved_host), fontSize = 12.sp)
-                        }
-                    }
+                if (proxyType == "ssh") {
+                    SavedJumpHostPicker(
+                        servers = servers,
+                        candidates = jumpCandidates,
+                        linkedId = linkedJump,
+                        onPick = { candidate ->
+                            // The jump signs in as the saved host does, read when connecting; no
+                            // stored password is ever copied into a form field.
+                            jumpHostId = candidate.id
+                            proxyPassword = ""
+                        },
+                        onUnlink = { jumpHostId = null },
+                        tagPrefix = "quickConnect",
+                    )
+                }
+                if (proxyType != "none" && linkedJump == null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = proxyHost,
@@ -1820,7 +1788,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                     // Field-level checks first so the message points at the offending field; the VM
                     // repeats them because it is also the entry point for any non-UI caller.
                     portIssue?.let { errorText = "SSH port: $it"; return@Button }
-                    proxyPortIssue?.let { errorText = "Proxy port: $it"; return@Button }
+                    if (linkedJump == null) proxyPortIssue?.let { errorText = "Proxy port: $it"; return@Button }
                     viewModel.quickConnect(
                         host = host,
                         port = port.trim().toIntOrNull() ?: 22,
@@ -1835,6 +1803,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                         proxyUser = proxyUser,
                         proxyPassword = proxyPassword,
                         proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
+                        jumpHostId = linkedJump,
                     ) { validationError ->
                         // Rejected input only: the sheet stays open showing why. An accepted
                         // connection closes the sheet and reports its own outcome in the terminal.

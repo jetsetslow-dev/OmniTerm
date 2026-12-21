@@ -622,8 +622,9 @@ internal fun hostDeleteMessage(confirm: ConfirmController, lead: String, counts:
         line(counts.trustedHostKeys, R.string.one_trusted_host_key, R.string.n_trusted_host_keys),
         confirm.str(R.string.monitoring_and_alert_history_and_launcher_shortcuts),
     )
+    val jumpNote = line(counts.jumpDependents, R.string.one_jump_dependent_kept_manual, R.string.n_jump_dependents_kept_manual)
     return lead + "\n\n" + confirm.str(R.string.also_deleted_from_omniterm) + "\n" +
-        lines.joinToString("\n") { "• $it" }
+        lines.joinToString("\n") { "• $it" } + jumpNote?.let { "\n\n$it" }.orEmpty()
 }
 
 /** Shows the system biometric prompt as the dialog opens, when biometrics unlock the app. */
@@ -3980,9 +3981,16 @@ fun AddServerSheet(
         (listOf("Default") + allServers.mapNotNull { it.groupName }).distinct()
     }
     val existingTags = remember(allServers) { HostTags.all(allServers) }
-    // Saved hosts offered as a jump/proxy host, never the host being edited (it cannot jump to itself).
+    // Saved hosts offered as a jump/proxy host: never the host being edited (it cannot jump to
+    // itself), nor one whose own jump hosts lead back to it (a loop).
     val proxyHostCandidates = remember(allServers, serverToEdit?.id) {
-        allServers.filter { it.id != serverToEdit?.id }
+        val byId = allServers.associateBy { it.id }
+        allServers.filter { candidate ->
+            candidate.id != serverToEdit?.id && (
+                serverToEdit == null ||
+                    com.jetsetslow.omniterm.data.JumpHostLinks.loopProblem(serverToEdit.id, serverToEdit.name, candidate.id) { byId[it] } == null
+                )
+        }
     }
 
     // Auth vars
@@ -4023,8 +4031,8 @@ fun AddServerSheet(
     var forgetProxyPassword by rememberSaveable { mutableStateOf(false) }
     val hasStoredProxyPassword = !serverToEdit?.proxyPassword.isNullOrEmpty()
     var proxyKeyAlias by rememberSaveable { mutableStateOf(src?.proxyKeyAlias ?: "") }
-    var showSavedProxyHostPicker by remember { mutableStateOf(false) }
-    var proxyHostPickedId by remember { mutableStateOf<Int?>(null) }
+    // The saved host this one jumps through (a duplicate keeps its source's link); null = manual fields.
+    var jumpHostId by rememberSaveable { mutableStateOf(src?.let { com.jetsetslow.omniterm.data.JumpHostLinks.linkedId(it) }) }
     var showGenerateKeyForHost by remember { mutableStateOf(false) }
     var showGenerateJumpKey by remember { mutableStateOf(false) }
     var showCreateProfileForHost by remember { mutableStateOf(false) }
@@ -4072,6 +4080,16 @@ fun AddServerSheet(
         else -> serverToEdit?.proxyPassword ?: ""
     }
 
+    // The linked jump host, when the proxy is an SSH jump through a saved host.
+    fun linkedJump(): Int? = jumpHostId?.takeIf { proxyType == "ssh" }
+
+    // A saved host's address, port and sign-in user into the proxy fields (never its password).
+    fun fillJumpFields(fields: com.jetsetslow.omniterm.data.JumpHostFields) {
+        proxyHost = fields.host
+        proxyPort = fields.port.toString()
+        proxyUser = fields.username
+    }
+
     // Fingerprint of every connection-relevant field. Saving requires a successful Test
     // Connection for the CURRENT fingerprint so the first-connect host key approval can never
     // be skipped; editing cosmetic fields (name, group, colour, notes) never forces a retest,
@@ -4080,6 +4098,7 @@ fun AddServerSheet(
         host.trim(), port, user, authType, effectivePassword(), selectedKey,
         selectedProfileId?.toString() ?: "", proxyType, proxyHost.trim(), proxyPort, proxyUser,
         effectiveProxyPassword(), proxyKeyAlias, tunnelId?.toString() ?: "", tunnelHost.trim(),
+        linkedJump()?.toString() ?: "",
     ).joinToString("\u0000")
     // Plain remember, never saveable: the signature contains the effective passwords.
     var testedOkSignature by remember {
@@ -4088,7 +4107,12 @@ fun AddServerSheet(
 
     // Every problem in the draft, by tab: Save, Next and the tabs run this one check. A tab's problems
     // show once the user has left it, and every tab's once Save was pressed.
-    val problems = hostDraftProblems(name, host, port, user, authType, selectedProfileId, selectedKey, proxyType, proxyHost, proxyPort)
+    // A linked jump host is checked on its own saved address, not the copy kept beside the link.
+    val linkedJumpRow = linkedJump()?.let { id -> allServers.firstOrNull { it.id == id } }
+    val problems = hostDraftProblems(
+        name, host, port, user, authType, selectedProfileId, selectedKey, proxyType,
+        linkedJumpRow?.host ?: proxyHost, linkedJumpRow?.port?.toString() ?: proxyPort,
+    )
     var checkedTabs by remember { mutableStateOf(emptySet<Int>()) }
     // Why Test could not run; it goes once the problem is fixed.
     var testRefusal by remember { mutableStateOf<String?>(null) }
@@ -4099,7 +4123,7 @@ fun AddServerSheet(
             selectedProfileId, saveProfile, notes, keepAlive, compression, persistentSession, tmuxControlMode,
             tmuxControlModeTouched, agentForwarding,
             sudoPassword, forgetSudoPassword, proxyType, proxyHost, proxyPort, proxyUser, proxyPassword,
-            forgetProxyPassword, proxyKeyAlias, tunnelId, tunnelHost,
+            forgetProxyPassword, proxyKeyAlias, tunnelId, tunnelHost, jumpHostId,
         )
     }
 
@@ -4137,10 +4161,12 @@ fun AddServerSheet(
             keyAlias = selectedKey, profileId = selectedProfileId,
             proxyType = proxyType, proxyHost = proxyHost,
             proxyPort = checkedProxyPort(proxyPort),
-            proxyUser = proxyUser, proxyPassword = effectiveProxyPassword(),
-            proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
+            proxyUser = proxyUser, proxyPassword = if (linkedJump() != null) "" else effectiveProxyPassword(),
+            proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" && linkedJump() == null },
             tunnelId = tunnelId,
             tunnelHost = tunnelHost.takeIf { tunnelId != null }.orEmpty(),
+            jumpHostId = linkedJump(),
+            hostId = serverToEdit?.id ?: 0,
         ) { err ->
             testingConnection = false
             testResultText = err?.let { "Connection failed: $it" } ?: "Connection OK"
@@ -4179,8 +4205,10 @@ fun AddServerSheet(
                     proxyHost = proxyHost,
                     proxyPort = checkedProxyPort(proxyPort),
                     proxyUser = proxyUser,
-                    proxyPassword = effectiveProxyPassword(),
-                    proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
+                    // A linked jump signs in with the jump host's own password, never a copy here.
+                    proxyPassword = if (linkedJump() != null) "" else effectiveProxyPassword(),
+                    proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" && linkedJump() == null },
+                    jumpHostId = linkedJump(),
                     tunnelId = tunnelId,
                     tunnelHost = tunnelHost.trim().takeIf { tunnelId != null }.orEmpty(),
                     inFleet = inFleet,
@@ -4220,8 +4248,9 @@ fun AddServerSheet(
                 proxyHost = proxyHost,
                 proxyPort = checkedProxyPort(proxyPort),
                 proxyUser = proxyUser,
-                proxyPassword = proxyPassword,
-                proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
+                proxyPassword = if (linkedJump() != null) "" else proxyPassword,
+                proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" && linkedJump() == null },
+                jumpHostId = linkedJump(),
                 tunnelId = tunnelId,
                 tunnelHost = tunnelHost.trim().takeIf { tunnelId != null }.orEmpty(),
                 tags = tags,
@@ -4264,10 +4293,16 @@ fun AddServerSheet(
         // this check against the database, so a deletion racing this form cannot slip through.
         missingCredentialMessage(
             authType, selectedKey, selectedProfileId, savedKeys, savedProfiles,
-            proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
+            proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" && linkedJump() == null },
         )?.let { message ->
             errorText = message
             activeTab = HostEditorTab.Credentials.ordinal
+            return
+        }
+        // A linked jump host deleted since it was picked, or one whose own links now lead back here.
+        com.jetsetslow.omniterm.data.JumpHostLinks.linkProblem(serverToEdit?.id ?: 0, name.trim(), linkedJump(), allServers)?.let { message ->
+            errorText = message
+            activeTab = HostEditorTab.Advanced.ordinal
             return
         }
         // Duplicate name, caught here with the message inline in the form instead of only
@@ -4637,12 +4672,44 @@ fun AddServerSheet(
                             }
                         }
                         if (proxyType != "none") {
-                            if (proxyHostCandidates.isNotEmpty()) {
-                                TextButton(onClick = { showSavedProxyHostPicker = true }, modifier = Modifier.testTag("serverForm.proxyHost.pick")) {
-                                    Text(stringResource(R.string.use_a_saved_host), fontSize = 12.sp)
-                                }
-                                Spacer(Modifier.height(4.dp))
-                            }
+                            SavedJumpHostPicker(
+                                servers = allServers,
+                                candidates = proxyHostCandidates,
+                                linkedId = linkedJump(),
+                                onPick = { candidate ->
+                                    // Resolve through the candidate's credential profile. An SSH jump
+                                    // links the host, so later edits to it reach this one; its address
+                                    // is kept beside the link only to show if it goes missing. No
+                                    // password is ever copied into a form field.
+                                    val fields = jumpHostFields(candidate, savedProfiles)
+                                    fillJumpFields(fields)
+                                    if (proxyType == "ssh") {
+                                        jumpHostId = candidate.id
+                                        proxyKeyAlias = ""
+                                    } else {
+                                        jumpHostId = null
+                                        proxyKeyAlias = fields.keyAlias
+                                    }
+                                    // Also forget any previously saved proxy password, so an edit does not keep
+                                    // it for a different jump host.
+                                    proxyPassword = ""
+                                    forgetProxyPassword = true
+                                },
+                                onUnlink = {
+                                    // Unlinking keeps the jump host's current address as manual fields
+                                    // (its key too, never its password), as deleting it would.
+                                    linkedJumpRow?.let { target ->
+                                        val fields = jumpHostFields(target, savedProfiles)
+                                        fillJumpFields(fields)
+                                        proxyKeyAlias = fields.keyAlias
+                                    }
+                                    jumpHostId = null
+                                },
+                                tagPrefix = "serverForm",
+                            )
+                            Spacer(Modifier.height(4.dp))
+                        }
+                        if (proxyType != "none" && linkedJump() == null) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(value = proxyHost, onValueChange = { proxyHost = it }, label = { Text(stringResource(R.string.proxy_host)) }, modifier = Modifier.weight(2f), singleLine = true)
                                 OutlinedTextField(
@@ -4696,38 +4763,6 @@ fun AddServerSheet(
             }
         },
     )
-
-    if (showSavedProxyHostPicker) {
-        HostPickerDialog(
-            title = stringResource(R.string.use_a_saved_host),
-            servers = proxyHostCandidates,
-            selectedIds = proxyHostPickedId?.let { setOf(it) } ?: emptySet(),
-            onToggle = { id ->
-                proxyHostCandidates.find { it.id == id }?.let { candidate ->
-                    proxyHostPickedId = id
-                    // Resolve through the candidate's credential profile: a profile-auth jump
-                    // contributed a blank user and no key before. A password profile sets the
-                    // user only; its password is never copied into a form field.
-                    val fields = jumpHostFields(candidate, savedProfiles)
-                    proxyHost = fields.host
-                    proxyPort = fields.port.toString()
-                    proxyUser = fields.username
-                    proxyKeyAlias = fields.keyAlias
-                    // Also forget any previously saved proxy password, so an edit does not keep
-                    // it for a different jump host.
-                    proxyPassword = ""
-                    forgetProxyPassword = true
-                }
-                showSavedProxyHostPicker = false
-            },
-            singleSelect = true,
-            allHostsOption = false,
-            isSelectable = { true },
-            onSelectAll = null,
-            onClear = null,
-            onDismiss = { showSavedProxyHostPicker = false },
-        )
-    }
 
     if (showGenerateKeyForHost || showGenerateJumpKey) {
         GenerateKeyDialog(

@@ -877,24 +877,30 @@ data class BulkTestResult(val serverName: String, val error: String?)
 
 /**
  * An OpenSSH command line reaching [srv] as [username], through its jump host or proxy when it has
- * one, for pasting into a terminal elsewhere. Carries no secrets.
+ * one, for pasting into a terminal elsewhere. [jump] is the route to name: by default [srv]'s own
+ * proxy fields; a caller passes a linked jump host's current fields ([JumpHostLinks.shownJump]).
+ * Carries no secrets.
  */
-internal fun sshCommandFor(srv: ServerEntity, username: String): String {
+internal fun sshCommandFor(
+    srv: ServerEntity,
+    username: String,
+    jump: JumpHostFields = JumpHostFields(srv.proxyHost, srv.proxyPort, srv.proxyUser, srv.proxyKeyAlias.orEmpty()),
+): String {
     fun hostPort(host: String, port: Int) =
         if (port > 0 && port != 22) "${if (':' in host) "[$host]" else host}:$port" else host
     val parts = mutableListOf("ssh")
     when (srv.proxyType) {
-        "ssh" -> if (srv.proxyHost.isNotBlank()) {
+        "ssh" -> if (jump.host.isNotBlank()) {
             parts += "-J"
-            parts += (if (srv.proxyUser.isNotBlank()) "${srv.proxyUser}@" else "") + hostPort(srv.proxyHost, srv.proxyPort)
+            parts += (if (jump.username.isNotBlank()) "${jump.username}@" else "") + hostPort(jump.host, jump.port)
         }
-        "socks5" -> if (srv.proxyHost.isNotBlank()) {
+        "socks5" -> if (jump.host.isNotBlank()) {
             parts += "-o"
-            parts += "'ProxyCommand=nc -X 5 -x ${hostPort(srv.proxyHost, srv.proxyPort)} %h %p'"
+            parts += "'ProxyCommand=nc -X 5 -x ${hostPort(jump.host, jump.port)} %h %p'"
         }
-        "http" -> if (srv.proxyHost.isNotBlank()) {
+        "http" -> if (jump.host.isNotBlank()) {
             parts += "-o"
-            parts += "'ProxyCommand=nc -X connect -x ${hostPort(srv.proxyHost, srv.proxyPort)} %h %p'"
+            parts += "'ProxyCommand=nc -X connect -x ${hostPort(jump.host, jump.port)} %h %p'"
         }
     }
     if (srv.port != 22) {
@@ -2614,7 +2620,8 @@ class AppViewModel @JvmOverloads constructor(
             // Clean out SSH keys of the unused hosts when they are not tied to the kept host
             val usedKeys = mutableSetOf<String>()
             keep.authKeyAlias?.let { usedKeys.add(it) }
-            keep.proxyKeyAlias?.let { usedKeys.add(it) }
+            // Read again: when its linked jump host was removed, it now jumps to it manually with that key.
+            (repository.getServerById(keep.id) ?: keep).proxyKeyAlias?.let { usedKeys.add(it) }
             if (keep.authProfileId != null) {
                 val profile = repository.getAllProfiles().find { it.id == keep.authProfileId }
                 profile?.keyAlias?.let { usedKeys.add(it) }
@@ -8834,7 +8841,9 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // CRUDS FOR SERVERS
-    fun addServer(name: String, host: String, port: Int, username: String, group: String?, authType: String, notes: String, keepAlive: Int, compression: Boolean, proxy: String, password: String? = null, keyAlias: String? = null, profileId: Int? = null, createProfile: Boolean = false, serverColor: String = "Default", sudoPassword: String = "", proxyType: String = "none", proxyHost: String = "", proxyPort: Int = 0, proxyUser: String = "", proxyPassword: String = "", proxyKeyAlias: String? = null, persistentSession: Boolean = false, agentForwarding: Boolean = false, tunnelId: Int? = null, tunnelHost: String = "", tags: String = "", inFleet: Boolean = true, autoRefresh: Boolean = true, tmuxControlMode: Boolean? = null, onResult: (String?) -> Unit) {
+    fun addServer(name: String, host: String, port: Int, username: String, group: String?, authType: String, notes: String, keepAlive: Int, compression: Boolean, proxy: String, password: String? = null, keyAlias: String? = null, profileId: Int? = null, createProfile: Boolean = false, serverColor: String = "Default", sudoPassword: String = "", proxyType: String = "none", proxyHost: String = "", proxyPort: Int = 0, proxyUser: String = "", proxyPassword: String = "", proxyKeyAlias: String? = null, persistentSession: Boolean = false, agentForwarding: Boolean = false, tunnelId: Int? = null, tunnelHost: String = "", tags: String = "", inFleet: Boolean = true, autoRefresh: Boolean = true, tmuxControlMode: Boolean? = null, jumpHostId: Int? = null, onResult: (String?) -> Unit) {
+        // Only an SSH jump links a saved host; it then signs in with that host's own credentials.
+        val linkedJump = jumpHostId?.takeIf { proxyType == "ssh" }
         safeScope.launch {
             // Username/password live on the credential profile when authType == "profile", so the
             // form leaves the username field greyed out and empty; only require it for the other
@@ -8849,7 +8858,10 @@ class AppViewModel @JvmOverloads constructor(
             }
             // A key/profile deleted after the form (or a caller) picked it must refuse the save,
             // naming what is missing, instead of storing a host that can never sign in.
-            missingCredentialMessage(authType, keyAlias, profileId, repository.getAllKeys(), repository.getAllProfiles(), proxyKeyAlias)?.let { message ->
+            missingCredentialMessage(
+                authType, keyAlias, profileId, repository.getAllKeys(), repository.getAllProfiles(),
+                proxyKeyAlias.takeIf { linkedJump == null },
+            )?.let { message ->
                 onResult(message)
                 return@launch
             }
@@ -8891,8 +8903,9 @@ class AppViewModel @JvmOverloads constructor(
                 proxyHost = proxyHost,
                 proxyPort = proxyPort,
                 proxyUser = proxyUser,
-                proxyPassword = proxyPassword,
-                proxyKeyAlias = proxyKeyAlias?.takeIf { it.isNotBlank() },
+                proxyPassword = if (linkedJump != null) "" else proxyPassword,
+                proxyKeyAlias = proxyKeyAlias?.takeIf { it.isNotBlank() && linkedJump == null },
+                jumpHostId = linkedJump,
                 status = "offline",
                 authStatus = "unknown",
                 authError = null,
@@ -8910,7 +8923,10 @@ class AppViewModel @JvmOverloads constructor(
                 repository.inTransaction {
                     // Re-checked inside the transaction: the size check before this block is
                     // outside it, so two adds racing past it could both pass and exceed the limit.
-                    require(repository.getAllServers().size < hostLimit) { hostLimitMessage() }
+                    val existing = repository.getAllServers()
+                    require(existing.size < hostLimit) { hostLimitMessage() }
+                    // In the transaction, so the jump host cannot be deleted between this check and the insert.
+                    JumpHostLinks.linkProblem(0, name, linkedJump, existing)?.let { throw IllegalArgumentException(it) }
                     if (createProfile && authType == "password" && password != null && password.isNotBlank()) {
                         // Mirror every other credential path: the free-tier limit counts profiles + keys combined.
                         require(repository.getAllProfiles().size + repository.getAllKeys().size < credentialProfileLimit) {
@@ -9012,13 +9028,24 @@ class AppViewModel @JvmOverloads constructor(
                 var name = host.alias
                 var n = 2
                 while (repository.getServerByName(name) != null) name = "${host.alias} (${n++})"
+                // A ProxyJump naming exactly one saved host (an entry imported earlier in this
+                // file included) links that host, so later edits to it reach this one; one whose
+                // key differs from that host's own, or that names none or several, stays manual.
+                val linkedDraft = jump?.let { j ->
+                    val target = JumpHostLinks.uniqueMatch(
+                        repository.getAllServers(), repository.getAllProfiles(), draft.proxyHost, draft.proxyPort, draft.proxyUser,
+                    ) ?: return@let null
+                    val jumpKey = keyFor(j.identityFile)
+                    if (jumpKey != null && jumpKey != jumpHostFields(target, repository.getAllProfiles()).keyAlias) return@let null
+                    draft.copy(jumpHostId = target.id, proxyKeyAlias = null)
+                } ?: draft
                 try {
                     // Round-2 N13: re-check the host limit inside the saving transaction, as
                     // addServer does — the size check above is outside it, so two imports (or an
                     // import racing an add) could both pass it and exceed the free-build limit.
                     added += repository.inTransaction {
                         require(repository.getAllServers().size < hostLimit) { hostLimitMessage() }
-                        repository.saveUniqueServer(draft.copy(name = name)).toInt()
+                        repository.saveUniqueServer(linkedDraft.copy(name = name)).toInt()
                     }
                 } catch (error: Exception) {
                     if (error is CancellationException) throw error
@@ -9065,8 +9092,14 @@ class AppViewModel @JvmOverloads constructor(
             // reference, and the error tells the user what to pick instead.
             missingCredentialMessage(
                 server.authType, server.authKeyAlias, server.authProfileId,
-                repository.getAllKeys(), repository.getAllProfiles(), server.proxyKeyAlias,
+                repository.getAllKeys(), repository.getAllProfiles(),
+                server.proxyKeyAlias.takeIf { JumpHostLinks.linkedId(server) == null },
             )?.let { message ->
+                onResult(message)
+                return@launch
+            }
+            // A linked jump host deleted since the editor opened, or a link that now closes a loop.
+            JumpHostLinks.linkProblem(server.id, server.name, JumpHostLinks.linkedId(server), repository.getAllServers())?.let { message ->
                 onResult(message)
                 return@launch
             }
@@ -9076,6 +9109,9 @@ class AppViewModel @JvmOverloads constructor(
             // stored password instead of failing with a blank-password auth error.
             previous?.let { server.carryUnreadableFlagFrom(it) }
             val previousCreds = previous?.let { runCatching { buildCredentials(it) }.getOrNull() }
+            // Hosts that jump through this one: an edit to it changes their route too.
+            val throughThis = JumpHostLinks.dependentsOf(repository.getAllServers(), setOf(server.id))
+                .mapNotNull { host -> runCatching { buildCredentials(host) }.getOrNull()?.let { host to it } }
             try {
                 repository.saveUniqueServer(server, update = true)
                 onSavedCommit?.invoke()
@@ -9087,7 +9123,10 @@ class AppViewModel @JvmOverloads constructor(
             // Keep any existing launcher shortcut label in sync with a rename.
             runCatching { ShortcutHelper.refreshServerShortcutIfPresent(getApplication(), server) }
             refreshHomeWidgets()
-            previousCreds?.let {
+            // Pooled sessions made with the old jump settings are dropped; a rename changes none.
+            val reroutedThroughThis = throughThis
+                .filter { (host, old) -> runCatching { buildCredentials(host) }.getOrNull() != old }.map { it.second }
+            (listOfNotNull(previousCreds) + reroutedThroughThis).forEach {
                 sshTransport.forgetCredentials(it)
                 JschSftp.forgetCredentials(it)
             }
@@ -9422,7 +9461,14 @@ class AppViewModel @JvmOverloads constructor(
     /** A connection the user started asks again about a host key they rejected earlier. */
     private fun allowHostKeyPromptAgain(srv: ServerEntity) {
         SshHostKeyTrust.allowPromptAgain(srv.host, srv.port)
-        if (srv.proxyHost.isNotBlank()) SshHostKeyTrust.allowPromptAgain(srv.proxyHost, srv.proxyPort)
+        allowJumpHostKeyPromptAgain(srv)
+    }
+
+    /** As [allowHostKeyPromptAgain], for [srv]'s jump/proxy host only: a linked one's current address. */
+    private fun allowJumpHostKeyPromptAgain(srv: ServerEntity) {
+        val linked = JumpHostLinks.linkedId(srv)?.let { id -> servers.value.firstOrNull { it.id == id } }
+        val host = linked?.host?.trim() ?: srv.proxyHost
+        if (host.isNotBlank()) SshHostKeyTrust.allowPromptAgain(host, linked?.port ?: srv.proxyPort)
     }
 
     fun approveHostKey(approved: Boolean) {
@@ -11210,9 +11256,7 @@ class AppViewModel @JvmOverloads constructor(
                     val effectiveHost =
                         srv.tunnelHost.takeIf { srv.tunnelId != null && it.isNotBlank() } ?: srv.host
                     SshHostKeyTrust.allowPromptAgain(effectiveHost, srv.port)
-                    if (srv.proxyHost.isNotBlank()) {
-                        SshHostKeyTrust.allowPromptAgain(srv.proxyHost, srv.proxyPort)
-                    }
+                    allowJumpHostKeyPromptAgain(srv)
                     // One host gets a bounded wait: a connect stuck past it is that host's result
                     // ("timed out") and the loop moves on, instead of one dead host eating the
                     // whole run. The Pair keeps a successful test (error null) apart from a
@@ -11612,15 +11656,19 @@ class AppViewModel @JvmOverloads constructor(
         displayName: String = "",
         // The VPN tunnel the host goes through: the test goes through it too, never directly.
         tunnelId: Int? = null, tunnelHost: String = "",
+        // The saved host an SSH jump goes through (its own sign-in is used), and the edited
+        // host's id (0 for a new one) to refuse a link that loops back to it.
+        jumpHostId: Int? = null, hostId: Int = 0,
         onResult: (String?) -> Unit,
     ) {
         if (host.isBlank()) { onResult("Host is required."); return }
-        if (proxyType != "none" && (proxyHost.isBlank() || proxyHost.trim().any { it.isWhitespace() } || proxyPort !in 1..65535)) {
+        val linkedJump = jumpHostId?.takeIf { proxyType == "ssh" }
+        if (linkedJump == null && proxyType != "none" && (proxyHost.isBlank() || proxyHost.trim().any { it.isWhitespace() } || proxyPort !in 1..65535)) {
             onResult("Proxy is incomplete: a $proxyType proxy needs a proxy host and a port 1-65535.")
             return
         }
         SshHostKeyTrust.allowPromptAgain(host, port)
-        if (proxyHost.isNotBlank()) SshHostKeyTrust.allowPromptAgain(proxyHost, proxyPort)
+        if (linkedJump == null && proxyHost.isNotBlank()) SshHostKeyTrust.allowPromptAgain(proxyHost, proxyPort)
         isTestingConnection = true
         safeScope.launch {
             // The real configured SSH route is authoritative. A preliminary direct socket failure
@@ -11642,29 +11690,39 @@ class AppViewModel @JvmOverloads constructor(
                     else key = allKeys.find { it.alias == p.keyAlias }
                 }
             }
-            val proxyKey = proxyKeyAlias?.let { a -> allKeys.find { it.alias == a } }
+            val manualJumpKeyAlias = proxyKeyAlias.takeIf { linkedJump == null }
+            val proxyKey = manualJumpKeyAlias?.let { a -> allKeys.find { it.alias == a } }
             // A deleted key/profile must fail this test naming itself, exactly as a real
             // connection now does (HostCredentials.build), not as key-less credentials that
             // fail with a generic sign-in error. The profile's own missing key and the
             // proxy/jump key are the same shared check the saves run.
             val missingMessage = missingCredentialMessage(
-                authType, keyAlias, profileId, allKeys, allProfiles, proxyKeyAlias,
+                authType, keyAlias, profileId, allKeys, allProfiles, manualJumpKeyAlias,
             )
             if (missingMessage != null) {
                 isTestingConnection = false
                 onResult(missingMessage)
                 return@launch
             }
+            // A linked jump host signs in as it does when connected to directly, read now.
+            val jump = try {
+                linkedJump?.let { HostCredentials.linkedJumpHop(repository, hostId, displayName.ifBlank { host }, it) }
+            } catch (e: IllegalArgumentException) {
+                isTestingConnection = false
+                onResult(e.message)
+                return@launch
+            }
+            jump?.let { SshHostKeyTrust.allowPromptAgain(it.host, it.port) }
             // As a connection would go right now: directly on a Wi-Fi the tunnel is not needed on.
             val tunnelNow = HostRoute.tunnelNow(repository, tunnelId)
             val err = sshTransport.testConnection(
                 SshCredentials(
                     host, port, user, pass, key?.privateKey,
-                    proxyType = proxyType, proxyHost = proxyHost, proxyPort = proxyPort,
-                    proxyUser = proxyUser, proxyPassword = proxyPassword,
-                    proxyKeyPem = proxyKey?.privateKey,
+                    proxyType = proxyType, proxyHost = jump?.host ?: proxyHost, proxyPort = jump?.port ?: proxyPort,
+                    proxyUser = jump?.user ?: proxyUser, proxyPassword = jump?.password ?: proxyPassword,
+                    proxyKeyPem = if (jump != null) jump.keyPem else proxyKey?.privateKey,
                     certificate = key?.certificate,
-                    proxyCertificate = proxyKey?.certificate,
+                    proxyCertificate = if (jump != null) jump.certificate else proxyKey?.certificate,
                     tunnelId = tunnelNow,
                     tunnelHost = tunnelHost.trim().takeIf { tunnelNow != null }.orEmpty(),
                 ).also { if (tunnelNow != null) TunnelManager.attach(repository) },
@@ -11853,6 +11911,8 @@ class AppViewModel @JvmOverloads constructor(
         agentForwarding: Boolean = false,
         compression: Boolean = false,
         keepAlive: Int = 30,
+        // The saved host an SSH jump goes through, signing in as it does; null = the proxy fields.
+        jumpHostId: Int? = null,
         // Called ONLY when the input is rejected, so the form can stay open and point at the
         // problem. The outcome of an accepted connection is not reported here — it belongs to the
         // terminal's own connection UI, which names the failure and offers the matching recovery.
@@ -11886,7 +11946,8 @@ class AppViewModel @JvmOverloads constructor(
             onValidationError("Select a key.")
             return
         }
-        if (proxyType != "none") {
+        val linkedJump = jumpHostId?.takeIf { proxyType == "ssh" }
+        if (proxyType != "none" && linkedJump == null) {
             if (proxyHost.isBlank()) {
                 onValidationError("Proxy host is required for a $proxyType proxy.")
                 return
@@ -11919,8 +11980,9 @@ class AppViewModel @JvmOverloads constructor(
             proxyHost = proxyHost.trim(),
             proxyPort = proxyPort,
             proxyUser = proxyUser,
-            proxyPassword = proxyPassword,
-            proxyKeyAlias = proxyKeyAlias?.takeIf { it.isNotBlank() && proxyType == "ssh" },
+            proxyPassword = if (linkedJump != null) "" else proxyPassword,
+            proxyKeyAlias = proxyKeyAlias?.takeIf { it.isNotBlank() && proxyType == "ssh" && linkedJump == null },
+            jumpHostId = linkedJump,
             agentForwarding = agentForwarding,
         )
 
@@ -18914,7 +18976,7 @@ class AppViewModel @JvmOverloads constructor(
             } else {
                 srv.username
             }
-            onReady(sshCommandFor(srv, username))
+            onReady(sshCommandFor(srv, username, JumpHostLinks.shownJump(srv, repository.getAllServers(), repository.getAllProfiles())))
         }
     }
 
@@ -27236,11 +27298,17 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Builds credentials for every host matching [affected] and evicts their pooled sessions. */
+    /**
+     * Builds credentials for every host matching [affected], and for the hosts linked to one as
+     * their jump host (they sign in to it with the same key or profile), and evicts their pooled
+     * sessions.
+     */
     private suspend fun evictPooledSessionsForHosts(affected: (ServerEntity, Map<Int, CredentialProfileEntity>) -> Boolean) {
         val servers = repository.getAllServers()
         val profilesById = repository.getAllProfiles().associateBy { it.id }
-        servers.filter { affected(it, profilesById) }.forEach { srv ->
+        val matched = servers.filter { affected(it, profilesById) }
+        val throughThem = JumpHostLinks.dependentsOf(servers, matched.mapTo(mutableSetOf()) { it.id })
+        (matched + throughThem).forEach { srv ->
             runCatching { buildCredentials(srv) }.getOrNull()?.let { creds ->
                 sshTransport.forgetCredentials(creds)
                 JschSftp.forgetCredentials(creds)
@@ -27300,11 +27368,16 @@ class AppViewModel @JvmOverloads constructor(
                 put("agentForwarding", s.agentForwarding)
                 put("proxyCommand", s.proxyCommand)
                 put("proxyType", s.proxyType)
-                put("proxyHost", s.proxyHost)
-                put("proxyPort", s.proxyPort)
-                put("proxyUser", s.proxyUser)
+                // A linked jump host is written as its link (re-pointed on restore) and as its
+                // current address, port, user and key: what the restored host keeps when the
+                // jump host is not restored with it. Its password is not copied here.
+                val shownJump = JumpHostLinks.shownJump(s, srvs, profiles)
+                JumpHostLinks.linkedId(s)?.let { put("jumpHostId", it) }
+                put("proxyHost", shownJump.host)
+                put("proxyPort", shownJump.port)
+                put("proxyUser", shownJump.username)
                 put("proxyPassword", s.proxyPassword)
-                put("proxyKeyAlias", s.proxyKeyAlias ?: "")
+                put("proxyKeyAlias", shownJump.keyAlias)
                 s.tunnelId?.let { put("tunnelId", it) }
                 put("tunnelHost", s.tunnelHost)
                 put("tags", s.tags)
@@ -28951,6 +29024,9 @@ class AppViewModel @JvmOverloads constructor(
         state.skippedExistingServers = mutableListOf<String>()
         state.skippedServersByLimit = 0
         var availableHostSlots = (hostLimit - repository.getAllServers().size).coerceAtLeast(0)
+        // Restored hosts' jump host links, new id to the jump host's backup id: set once every
+        // host is in, since a jump host may come later in the backup.
+        val pendingJumpLinks = mutableMapOf<Int, Int>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             if (!serverSelected(state, o, i)) continue
@@ -29033,10 +29109,14 @@ class AppViewModel @JvmOverloads constructor(
                 )
             ).toInt()
             if (oldId != 0) state.serverIdMap[oldId] = newId
+            if (o.optString("proxyType") == "ssh" && o.optInt("jumpHostId", 0) != 0) pendingJumpLinks[newId] = o.optInt("jumpHostId")
             restoredHosts.add(o.getString("host") to o.optInt("port", 22))
             state.imported++
             availableHostSlots--
         }
+        // Hosts already here keep their own jump settings; only restored hosts are linked.
+        JumpHostLinks.restoredLinks(pendingJumpLinks, state.serverIdMap, repository.getAllServers())
+            .forEach { (id, jumpId) -> repository.linkJumpHost(id, jumpId) }
 
         // Saved Fleet targets, on the hosts restored or already here; the phone's
         // own set of a name wins over the backup's.

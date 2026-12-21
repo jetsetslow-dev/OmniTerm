@@ -155,6 +155,7 @@ class AppRepository(private val db: AppDatabase) {
         afterConnectionStateReset { db.serverDao().updateAuthState(id, authStatus, authError) }
     suspend fun deleteServer(server: ServerEntity) = db.serverDao().deleteServer(server)
     suspend fun deleteServerAndDependents(serverId: Int) = db.withTransaction {
+        detachJumpDependents(setOf(serverId))
         db.metricHistoryDao().deleteForServer(serverId)
         db.alertRuleDao().deleteForServer(serverId)
         db.activeAlertDao().deleteForServer(serverId)
@@ -168,6 +169,28 @@ class AppRepository(private val db: AppDatabase) {
         db.serverDao().deleteById(serverId)
     }
 
+    /**
+     * Hosts that jump through one of [removedIds] get a manual jump to that host's current address,
+     * port, user and key alias ([JumpHostLinks.detached]) before it goes: Room reuses a freed id, so a
+     * link left behind could later point at a host the user never chose. The jump host's password is
+     * not copied. Callers run this inside their delete transaction.
+     */
+    private suspend fun detachJumpDependents(removedIds: Set<Int>) {
+        if (removedIds.isEmpty()) return
+        val all = getAllServers()
+        val dependents = JumpHostLinks.dependentsOf(all, removedIds)
+        if (dependents.isEmpty()) return
+        val profiles = getAllProfiles()
+        dependents.forEach { dependent ->
+            val target = all.firstOrNull { it.id == dependent.jumpHostId }
+            val manual = JumpHostLinks.detached(dependent, target, profiles)
+            db.serverDao().detachJumpHost(manual.id, manual.proxyHost, manual.proxyPort, manual.proxyUser, manual.proxyKeyAlias)
+        }
+    }
+
+    /** Links [id] to jump host [jumpHostId] alone (a restore links its hosts once all are in). */
+    suspend fun linkJumpHost(id: Int, jumpHostId: Int) = db.serverDao().linkJumpHost(id, jumpHostId)
+
     /** What [deleteServerAndDependents] takes with [serverIds], counted for the delete dialog. */
     suspend fun dependentCounts(serverIds: Set<Int>): HostDependentCounts = HostDependentCounts(
         bookmarks = serverIds.sumOf { id ->
@@ -179,6 +202,7 @@ class AppRepository(private val db: AppDatabase) {
         composeStacks = serverIds.sumOf { getStacksForServer(it).size },
         ansiblePlaybooks = getAllAnsiblePlaybooks().count { it.controlHostId in serverIds },
         terraformConfigs = getAllTerraformConfigs().count { it.controlHostId in serverIds },
+        jumpDependents = JumpHostLinks.dependentsOf(getAllServers(), serverIds).size,
     )
     suspend fun keepOnlyServers(keepServerIds: Set<Int>) {
         // Room expands an empty IN-list inconsistently across SQLite versions. A server ID is an
@@ -197,6 +221,7 @@ class AppRepository(private val db: AppDatabase) {
             db.ansiblePlaybookDao().deleteExceptControlHosts(ids)
             db.terraformConfigDao().deleteExceptControlHosts(ids)
             db.appSettingDao().deleteSftpBookmarksExcept(ids.map { "sftp_bookmarks_$it" })
+            detachJumpDependents(getAllServers().map { it.id }.filterTo(mutableSetOf()) { it !in keepServerIds })
             db.serverDao().deleteServersExcept(ids)
         }
     }
@@ -866,6 +891,8 @@ data class HostDependentCounts(
     val ansiblePlaybooks: Int = 0,
     val terraformConfigs: Int = 0,
     val trustedHostKeys: Int = 0,
+    // Hosts that jump through it: they keep its address as a manual jump (its password is not copied).
+    val jumpDependents: Int = 0,
 )
 
 /**

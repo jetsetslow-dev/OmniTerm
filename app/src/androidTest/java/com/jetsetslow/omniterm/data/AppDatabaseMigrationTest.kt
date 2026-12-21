@@ -885,4 +885,51 @@ class AppDatabaseMigrationTest {
         }
         context.deleteDatabase(databaseName)
     }
+
+    /**
+     * Database 38: a manual SSH jump that names exactly one saved host by address, port and user
+     * (and has no jump password of its own) is linked to it; an ambiguous, partial or
+     * password-carrying one stays manual, its fields untouched.
+     */
+    @Test
+    fun migrationToThirtyEightLinksOnlyExactUniqueJumpHosts() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-37-jump-links"
+        context.deleteDatabase(databaseName)
+        fun insert(db: androidx.sqlite.db.SupportSQLiteDatabase, id: Int, name: String, host: String, port: Int, user: String, jump: String = "none", jumpHost: String = "", jumpPort: Int = 0, jumpUser: String = "", jumpPassword: String = "") {
+            db.execSQL(
+                "INSERT INTO servers (id, name, host, port, username, serverColor, authType, sudoPassword, notes, keepAlive, " +
+                    "sshCompression, persistentSession, proxyCommand, proxyType, proxyHost, proxyPort, proxyUser, proxyPassword, " +
+                    "agentForwarding, healthScore, lastLatency, status, authStatus, tunnelHost, tags, autoRefresh, inFleet) VALUES " +
+                    "(?, ?, ?, ?, ?, 'Default', 'password', '', '', 30, 0, 0, '', ?, ?, ?, ?, ?, 0, -1, 0, 'offline', 'unknown', '', '', 1, 1)",
+                arrayOf<Any>(id, name, host, port, user, jump, jumpHost, jumpPort, jumpUser, jumpPassword),
+            )
+        }
+        helper.createDatabase(databaseName, 37).use { db ->
+            insert(db, 1, "bastion", "bastion.lan", 2203, "jump")
+            insert(db, 2, "exact", "a.lan", 22, "u", "ssh", "Bastion.lan", 2203, "jump")
+            insert(db, 3, "own password", "b.lan", 22, "u", "ssh", "bastion.lan", 2203, "jump", "stored-ciphertext")
+            insert(db, 4, "twin one", "twin.lan", 22, "t")
+            insert(db, 5, "twin two", "twin.lan", 22, "t")
+            insert(db, 6, "ambiguous", "c.lan", 22, "u", "ssh", "twin.lan", 22, "t")
+            insert(db, 7, "partial", "d.lan", 22, "u", "ssh", "bastion.lan", 2203, "other")
+            insert(db, 8, "socks", "e.lan", 22, "u", "socks5", "bastion.lan", 2203, "jump")
+        }
+        helper.runMigrationsAndValidate(databaseName, 38, true, *AppDatabase.ALL_MIGRATIONS).use { db ->
+            val links = mutableMapOf<Int, Int?>()
+            db.query("SELECT id, jumpHostId FROM servers ORDER BY id").use { c ->
+                while (c.moveToNext()) links[c.getInt(0)] = if (c.isNull(1)) null else c.getInt(1)
+            }
+            assertEquals(mapOf(1 to null, 2 to 1, 3 to null, 4 to null, 5 to null, 6 to null, 7 to null, 8 to null), links)
+            db.query("SELECT proxyHost, proxyPort, proxyUser, proxyPassword FROM servers WHERE id = 3").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("a manual jump keeps its fields", listOf("bastion.lan", "2203", "jump", "stored-ciphertext"), listOf(c.getString(0), c.getInt(1).toString(), c.getString(2), c.getString(3)))
+            }
+            db.query("SELECT proxyHost, proxyPort, proxyUser FROM servers WHERE id = 2").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("the linked host keeps its copy beside the link", listOf("Bastion.lan", "2203", "jump"), listOf(c.getString(0), c.getInt(1).toString(), c.getString(2)))
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
 }
