@@ -264,6 +264,31 @@ private const val TMUX_PANE_DEAD_POLL_MS = 10_000L
 internal fun shouldPollTmuxPaneDead(appInForeground: Boolean, connected: Boolean, ended: Boolean): Boolean =
     appInForeground && connected && !ended
 
+/**
+ * How long the stopped telemetry loop sleeps before offering the phone-side rounds again: until
+ * the earliest due check, at least a second (a due time in the past must not spin the loop), or
+ * null when nothing is scheduled, so it waits for the app to come back instead of waking up.
+ */
+internal fun nextStoppedSleepMs(now: Long, dueTimes: Collection<Long>): Long? {
+    val nextDue = dueTimes.minOrNull() ?: return null
+    return (nextDue - now).coerceAtLeast(1_000L)
+}
+
+/**
+ * A phone-side check's due time after its round could not run (alerts off, no network): moved one
+ * interval forward, so its past due time does not wake the stopped loop every second.
+ */
+internal fun postponedDueAt(due: Long, now: Long, intervalMs: Long): Long =
+    if (due <= now) now + intervalMs else due
+
+/**
+ * Whether the periodic share-availability probe may run now. Each probe opens a connection per
+ * share, so it runs only while the app is on screen (in the background the loop waits for it),
+ * never in battery saver, and never over a sweep that is still running.
+ */
+internal fun shouldProbeShares(inForeground: Boolean, batterySaver: Boolean, alreadyRunning: Boolean): Boolean =
+    inForeground && !batterySaver && !alreadyRunning
+
 /** Where a PageUp/PageDown press on a regular tmux shell goes: the local viewport or the app. */
 internal enum class LocalPageDecision { LOCAL, REMOTE }
 
@@ -5717,11 +5742,13 @@ class AppViewModel @JvmOverloads constructor(
                 if (telemetryProbingStopped.value) {
                     startEndpointChecks()
                     startDeviceChecks()
-                    // Sleep until the next due phone-side check (or one interval, when nothing
-                    // is scheduled): offering rounds every interval while stopped re-read the
-                    // rules each time for nothing, since the rounds themselves are due-gated.
-                    withTimeoutOrNull(nextStoppedSleepMs()) {
+                    // Sleep until the next due phone-side check; with none scheduled, wait for
+                    // the app to come back instead of waking up every interval for nothing.
+                    val next = nextStoppedSleep()
+                    if (next == null) {
                         telemetryProbingStopped.first { !it }
+                    } else {
+                        withTimeoutOrNull(next) { telemetryProbingStopped.first { !it } }
                     }
                     continue
                 }
@@ -6507,9 +6534,9 @@ class AppViewModel @JvmOverloads constructor(
     private fun startEndpointChecks() = endpointCheckRounds.request { runEndpointChecks() }
 
     private suspend fun runEndpointChecks() {
-        if (!alertsEnabled) return
+        if (!alertsEnabled) { postponePhoneChecks(); return }
         // From a phone with no network every check fails, which says nothing about the endpoints.
-        if (!phoneHasNetwork()) return
+        if (!phoneHasNetwork()) { postponePhoneChecks(); return }
         val rules = repository.getAllRules().filter { it.enabled && EndpointChecks.isEndpointMetric(it.metricName) }
         if (rules.isEmpty()) return
         val servers = repository.getAllServers()
@@ -6648,10 +6675,20 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    private fun nextStoppedSleepMs(): Long {
-        val interval = telemetryIntervalMs.coerceAtLeast(1_000L)
-        val nextDue = (endpointChecksDueAt.values + deviceChecksDueAt.values).minOrNull() ?: return interval
-        return (nextDue - System.currentTimeMillis()).coerceIn(1_000L, interval)
+    private fun nextStoppedSleep(): Long? =
+        nextStoppedSleepMs(System.currentTimeMillis(), endpointChecksDueAt.values + deviceChecksDueAt.values)
+
+    /**
+     * Moves the phone-side checks forward when their round cannot run (alerts off, no network):
+     * their due times would otherwise stay in the past, and the stopped loop would wake every
+     * second to offer them again.
+     */
+    private fun postponePhoneChecks() {
+        val now = System.currentTimeMillis()
+        val endpoint = telemetryIntervalMs.coerceAtLeast(60_000L)
+        val device = deviceCheckIntervalMs()
+        endpointChecksDueAt.replaceAll { _, due -> postponedDueAt(due, now, endpoint) }
+        deviceChecksDueAt.replaceAll { _, due -> postponedDueAt(due, now, device) }
     }
 
     /**
@@ -7039,9 +7076,9 @@ class AppViewModel @JvmOverloads constructor(
     private fun startDeviceChecks() = deviceCheckRounds.request { runDeviceChecks() }
 
     private suspend fun runDeviceChecks() {
-        if (!alertsEnabled) return
+        if (!alertsEnabled) { postponePhoneChecks(); return }
         // From a phone with no network every device fails to answer, which says nothing about it.
-        if (!phoneHasNetwork()) return
+        if (!phoneHasNetwork()) { postponePhoneChecks(); return }
         val rules = repository.getAllRules().filter { it.enabled && DeviceChecks.isDeviceCheck(it.metricName) && AlertSubjects.isDevice(it.serverId) }
         if (rules.isEmpty()) return
         val interval = deviceCheckIntervalMs()
@@ -19280,15 +19317,22 @@ class AppViewModel @JvmOverloads constructor(
         if (networkShareAvailabilityJob != null) return
         networkShareAvailabilityJob = safeScope.launch(Dispatchers.IO) {
             delay(3_000)
+            val foreground = TerminalSessionManager.appInForeground
             while (isActive) {
-                probeSavedNetworkShares(markChecking = false)
-                delay(NETWORK_SHARE_PROBE_INTERVAL_MS)
+                if (foreground.value) {
+                    probeSavedNetworkShares(markChecking = false)
+                    // The next probe after the interval; leaving the app cuts the wait short.
+                    withTimeoutOrNull(NETWORK_SHARE_PROBE_INTERVAL_MS) { foreground.first { !it } }
+                } else {
+                    // In the background no probe at all: each one opens a connection per share.
+                    foreground.first { it }
+                }
             }
         }
     }
 
     private suspend fun probeSavedNetworkShares(markChecking: Boolean) {
-        if (networkShareAvailabilityRunning || batterySaverActive) return
+        if (!shouldProbeShares(TerminalSessionManager.appInForeground.value, batterySaverActive, networkShareAvailabilityRunning)) return
         networkShareAvailabilityRunning = true
         try {
             val shares = repository.getAllNetworkShares()
