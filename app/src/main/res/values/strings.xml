@@ -619,6 +619,13 @@
     <string name="keep_alive_permissions_granted">"Notification access and the battery-optimization exemption are on."</string>
     <string name="long_operation_not_protected_title">"Background protection was refused"</string>
     <string name="long_operation_not_protected_text">"Android would not let OmniTerm run this operation in the background. It continues only while the app is open."</string>
+    <string name="background_checks">"Background checks"</string>
+    <string name="background_checks_card_summary">"Off by default. Android may delay these checks to save battery."</string>
+    <string name="background_checks_run_while_closed">"Check hosts while OmniTerm is closed"</string>
+    <string name="background_checks_summary">"Checks each host about every 15 minutes and stores its metrics, so the widget and history stay current."</string>
+    <string name="background_checks_warning_title">"Turn on background checks?"</string>
+    <string name="background_checks_warning">"Background checks keep running while OmniTerm is closed, and use more battery. Android may delay them when the phone is idle or low on battery (Doze, battery saver). You can turn them off here at any time."</string>
+    <string name="background_checks_turn_on">"Turn on"</string>
     <string name="theme">"Theme"</string>
     <string name="applies_to_new_terminal_sessions_existing">"Applies to new terminal sessions. Existing sessions keep their current buffer."</string>
     <string name="smart_swipe_input">"Smart swipe input"</string>
