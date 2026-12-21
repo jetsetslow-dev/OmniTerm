@@ -3,7 +3,12 @@ package com.jetsetslow.omniterm
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
@@ -15,6 +20,8 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.MetricHistoryCard
 import com.jetsetslow.omniterm.ui.localHourStart
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
+import java.util.TimeZone
+import java.util.concurrent.Executors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -22,6 +29,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
@@ -29,8 +37,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.util.TimeZone
-import java.util.concurrent.Executors
 
 /**
  * The history card reloads while it is open. It read the host's history once, when Monitor opened,
@@ -93,6 +99,60 @@ class MetricHistoryCardRobolectricTest {
                 try {
                     clearViewModelsAndAwaitTerminalJobs(store, main)
                     server?.let { repo.deleteServer(it) }
+                } finally {
+                    Dispatchers.resetMain()
+                    main.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun theKeepingLineShowsTheRetentionAndOpensThePruningCard() {
+        assumeFalse(
+            "Robolectric native runtime is not available on Linux aarch64 hosts.",
+            System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
+                System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
+        )
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        try {
+            val model = runBlocking { withContext(main) { AppViewModel(application, QuietHosts()) } }
+            store.put("test", model)
+            val host = ServerEntity(
+                id = 77,
+                name = "Retention fixture",
+                host = "retention.invalid",
+                username = "fixture",
+                status = "offline",
+            )
+            runBlocking { withContext(main) { model.saveRetentionSetting(5) } }
+
+            composeTestRule.setContent {
+                MyApplicationTheme {
+                    CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
+                        MetricHistoryCard(model, host, Color.Blue, refreshThrottleMs = 0)
+                    }
+                }
+            }
+
+            composeTestRule.onNodeWithText("Keeping 5 days", substring = true).performClick()
+            composeTestRule.onNodeWithTag("history.pruningPopup").assertExists()
+            composeTestRule.onNodeWithText("Retention Window: 5 days").assertExists()
+
+            composeTestRule.onNodeWithTag("metrics.pruning.slider")
+                .performSemanticsAction(SemanticsActions.SetProgress) { it(12f) }
+            val retentionAfterSlider = runBlocking { withContext(main) { model.metricsRetentionDays } }
+            assertEquals(12, retentionAfterSlider)
+
+            composeTestRule.onNodeWithTag("history.pruningPopup.close").performClick()
+            composeTestRule.onNodeWithText("Keeping 12 days", substring = true).assertExists()
+        } finally {
+            runBlocking {
+                try {
+                    clearViewModelsAndAwaitTerminalJobs(store, main)
                 } finally {
                     Dispatchers.resetMain()
                     main.close()

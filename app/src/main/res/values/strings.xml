@@ -906,6 +906,10 @@
         <item quantity="one">"History keeps %1$d day (Settings → Retention Window), so longer ranges are off."</item>
         <item quantity="other">"History keeps %1$d days (Settings → Retention Window), so longer ranges are off."</item>
     </plurals>
+    <plurals name="history_keeping_days">
+        <item quantity="one">"Keeping %1$d day · Change"</item>
+        <item quantity="other">"Keeping %1$d days · Change"</item>
+    </plurals>
     <plurals name="paste_characters">
         <item quantity="one">"Paste %1$d character?"</item>
         <item quantity="other">"Paste %1$d characters?"</item>
@@ -1189,6 +1193,7 @@
     <string name="engage_below">"Engage below: %1$s%%"</string>
     <string name="max_file_size_to_colourise_in">"Max file size to colourise in the code editor (SFTP files, Compose YAML). Lower it if editing large files feels slow; \"Off\" disables highlighting."</string>
     <string name="retention_window_days">"Retention Window: %1$s days"</string>
+    <string name="metrics_data_pruning">"Metrics Data Pruning"</string>
     <string name="font_size_sp">"Font size: %1$ssp"</string>
     <string name="scrollback_k_lines">"Scrollback: %1$sk lines"</string>
     <string name="lets_gesture_keyboards_correct_each_swiped">"Lets gesture keyboards correct each swiped word before it's sent. Turn off to disable swipe-typing and accept strict, literal keystrokes like a password field (no autocorrect or suggestions)."</string>

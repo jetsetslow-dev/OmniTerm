@@ -51,6 +51,7 @@ fun MetricHistoryCard(
     val retention = viewModel.metricsRetentionDays
     val ranges = remember(retention) { historyRanges(retention) }
     var picked by rememberSaveable(srv.id) { mutableIntStateOf(defaultHistoryDays(retention)) }
+    var pruningOpen by rememberSaveable(srv.id) { mutableStateOf(false) }
     // A range Settings no longer keeps falls back to the default.
     val days = if (ranges.any { it.days == picked && it.enabled }) picked else defaultHistoryDays(retention)
     var loaded by remember(srv.id) { mutableStateOf<MetricHistoryWindow?>(null) }
@@ -110,6 +111,18 @@ fun MetricHistoryCard(
                 modifier = Modifier.testTag("history.none"),
             )
             else -> HistoryCharts(window, accent, viewModel.measurementSystem)
+        }
+        TextButton(onClick = { pruningOpen = true }, modifier = Modifier.testTag("history.retention")) {
+            Text(pluralStringResource(R.plurals.history_keeping_days, retention, retention))
+        }
+        if (pruningOpen) {
+            ToolPopup(
+                title = stringResource(R.string.metrics_data_pruning),
+                tag = "history.pruningPopup",
+                onDismiss = { pruningOpen = false },
+            ) {
+                MetricsPruningCard(retention, { if (it != retention) viewModel.saveRetentionSetting(it) })
+            }
         }
     }
 }

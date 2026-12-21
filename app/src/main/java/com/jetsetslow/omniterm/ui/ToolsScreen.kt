@@ -5189,13 +5189,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                     }
                 }
 
-                OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        SettingsCardHeader("Metrics Data Pruning", "Pruning metric history logs prevents database overflow.", OmniTheme.status.warn)
-                        Text(stringResource(R.string.retention_window_days, draftRetention))
-                        IntSlider(draftRetention, { draftRetention = it }, 1..30, steps = 28)
-                    }
-                }
+                MetricsPruningCard(draftRetention, { draftRetention = it })
 
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -5601,6 +5595,18 @@ fun SettingsToolView(viewModel: AppViewModel) {
                 TextButton(onClick = { viewModel.cancelSettingsDiscard() }) { Text(stringResource(R.string.keep_editing)) }
             },
         )
+    }
+}
+
+/** The metrics pruning card, shared by Settings and a host's history popup: one slider, bound to whatever holds the value. */
+@Composable
+internal fun MetricsPruningCard(retention: Int, onRetentionChange: (Int) -> Unit, modifier: Modifier = Modifier) {
+    OmniCard(modifier = modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            SettingsCardHeader(stringResource(R.string.metrics_data_pruning), "Pruning metric history logs prevents database overflow.", OmniTheme.status.warn)
+            Text(stringResource(R.string.retention_window_days, retention))
+            IntSlider(retention, onRetentionChange, 1..30, steps = 28, modifier = Modifier.testTag("metrics.pruning.slider"))
+        }
     }
 }
 
