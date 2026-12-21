@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import android.app.Service
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
@@ -18,6 +19,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.net.ServerSocket
 import java.net.Socket
@@ -91,6 +93,35 @@ class McpServiceRobolectricTest {
                 // onDestroy resets the shared state.
                 while (McpService.state.value.running) delay(50)
             }
+        }
+        Unit
+    }
+
+    /**
+     * After process death Android restarts the service with a null intent (START_STICKY). The
+     * stored setting decides: off, the service stops and nothing is turned on; it never starts
+     * the MCP server by itself.
+     */
+    @Test
+    fun aStickyRestartWithMcpOffStopsAndTurnsNothingOn() = runBlocking {
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        val repository = AppRepository(db)
+        repository.insertSetting(McpSettings.ENABLED, "false")
+
+        val controller = Robolectric.buildService(McpService::class.java)
+        val service = controller.create().get()
+        try {
+            val result = service.onStartCommand(null, 0, 1)
+            assertThat(result).isEqualTo(Service.START_STICKY)
+            withTimeout(5_000) {
+                while (!shadowOf(service).isStoppedBySelf) delay(50)
+            }
+            assertThat(McpService.state.value.running).isFalse()
+            assertThat(repository.getSetting(McpSettings.ENABLED)).isEqualTo("false")
+        } finally {
+            controller.destroy()
         }
         Unit
     }

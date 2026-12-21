@@ -174,7 +174,10 @@ class McpService : Service() {
             return START_NOT_STICKY
         }
         if (watching == null) watching = watchSettings()
-        return START_NOT_STICKY
+        // Sticky: after process death the settings are read again (the watcher stops the
+        // service when MCP is off), so an enabled server comes back and a disabled one
+        // never turns on by the restart alone.
+        return START_STICKY
     }
 
     /** Follows the settings: a new token or host list applies at once, a new port or tunnel restarts. */
