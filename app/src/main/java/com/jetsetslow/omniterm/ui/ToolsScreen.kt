@@ -4374,6 +4374,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
     var draftIntervalSec by rememberSaveable { mutableStateOf((viewModel.telemetryIntervalMs / 1000).toInt()) }
     var draftKeepOn by rememberSaveable { mutableStateOf(viewModel.defaultKeepScreenOn) }
     var draftBgKeepAlive by rememberSaveable { mutableStateOf(viewModel.isBackgroundKeepAlive) }
+    var draftKeepAwake by rememberSaveable { mutableStateOf(viewModel.isKeepAwakeEnabled) }
     var draftBatterySaver by rememberSaveable { mutableStateOf(viewModel.batterySaverEnabled) }
     var draftBatterySaverPct by rememberSaveable { mutableStateOf(viewModel.batterySaverThresholdPct) }
     var draftRetention by rememberSaveable { mutableStateOf(viewModel.metricsRetentionDays) }
@@ -4426,6 +4427,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         draftIntervalSec != (viewModel.telemetryIntervalMs / 1000).toInt() ||
         draftKeepOn != viewModel.defaultKeepScreenOn ||
         draftBgKeepAlive != viewModel.isBackgroundKeepAlive ||
+        draftKeepAwake != viewModel.isKeepAwakeEnabled ||
         draftBatterySaver != viewModel.batterySaverEnabled ||
         draftBatterySaverPct != viewModel.batterySaverThresholdPct ||
         draftRetention != viewModel.metricsRetentionDays ||
@@ -4463,6 +4465,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         draftIntervalSec = (viewModel.telemetryIntervalMs / 1000).toInt()
         draftKeepOn = viewModel.defaultKeepScreenOn
         draftBgKeepAlive = viewModel.isBackgroundKeepAlive
+        draftKeepAwake = viewModel.isKeepAwakeEnabled
         draftBatterySaver = viewModel.batterySaverEnabled
         draftBatterySaverPct = viewModel.batterySaverThresholdPct
         draftRetention = viewModel.metricsRetentionDays
@@ -4504,6 +4507,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         if (draftIntervalSec != (viewModel.telemetryIntervalMs / 1000).toInt()) viewModel.saveTelemetryInterval(draftIntervalSec)
         if (draftKeepOn != viewModel.defaultKeepScreenOn) viewModel.saveKeepScreenOnToggle(draftKeepOn)
         if (draftBgKeepAlive != viewModel.isBackgroundKeepAlive) viewModel.saveBackgroundKeepAliveToggle(draftBgKeepAlive)
+        if (draftKeepAwake != viewModel.isKeepAwakeEnabled) viewModel.saveKeepAwakeToggle(draftKeepAwake)
         if (draftBatterySaver != viewModel.batterySaverEnabled) viewModel.saveBatterySaverEnabled(draftBatterySaver)
         if (draftBatterySaverPct != viewModel.batterySaverThresholdPct) viewModel.saveBatterySaverThreshold(draftBatterySaverPct)
         if (draftRetention != viewModel.metricsRetentionDays) viewModel.saveRetentionSetting(draftRetention)
@@ -4956,6 +4960,19 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             Switch(checked = draftBgKeepAlive, onCheckedChange = { draftBgKeepAlive = it })
                         }
                         if (draftBgKeepAlive) KeepAlivePermissionsRow(viewModel)
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(stringResource(R.string.keep_cpu_awake_for_sessions))
+                                Text(stringResource(R.string.keep_cpu_awake_for_sessions_note), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(checked = draftKeepAwake, onCheckedChange = { draftKeepAwake = it })
+                        }
                     }
                 }
 

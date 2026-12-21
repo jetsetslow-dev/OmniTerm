@@ -137,6 +137,11 @@ object TerminalSessionManager {
     /** The count of currently connected sessions, used for keep-alive service logic. */
     var activeKeepaliveSessionsCount by mutableStateOf(0)
 
+    /**
+     * Only counts: a drop that is about to reconnect passes through zero here, and stopping the
+     * service then would leave the reconnect to restart it from the background, which Android
+     * refuses. A path that settles a session's state calls [refreshKeepAlive] instead.
+     */
     fun updateKeepaliveCount() {
         activeKeepaliveSessionsCount = activeSessions.count { it.isConnected || it.reconnecting }
     }
@@ -208,7 +213,11 @@ object TerminalSessionManager {
         s.resizeChannel.close()
     }
 
-    private fun refreshKeepAlive() {
+    /**
+     * Brings the service in line with the sessions once their state is settled: with nothing
+     * connected or reconnecting it ends, and its wake lock with it; otherwise its rows are updated.
+     */
+    fun refreshKeepAlive() {
         updateKeepaliveCount()
         if (activeKeepaliveSessionsCount == 0) stopKeepAliveService()
         else startKeepAliveService() // Update remaining notifications
@@ -277,6 +286,7 @@ object TerminalSessionManager {
     }
 
     fun publishTerminalSnapshot(session: ShellSession) {
+        SessionService.noteSessionOutput()
         val (generation, snap) = synchronized(session.emulator) {
             val generation = session.snapshotGeneration.incrementAndGet()
             val total = session.emulator.rowCount()
