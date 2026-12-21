@@ -440,7 +440,13 @@ class AutomationRunnerRobolectricTest {
             withTimeout(15_000) {
                 while (transport.commands.none { it.first.host == NAS && it.second == "uptime" }) delay(20)
             }
-            delay(300)
+            // Both later hosts provably in flight (their probes entered, so the pre-probe
+            // guard has passed): the revocation below can only be caught by the recheck.
+            withTimeout(15_000) {
+                while (transport.commands.none { it.first.host == PI && it.second == RemoteCommands.OS_PROBE } ||
+                    transport.commands.none { it.first.host == THIRD && it.second == RemoteCommands.OS_PROBE }
+                ) delay(20)
+            }
             repository.deleteAutomationGrant(grant)
             transport.heldOsProbes.values.forEach { it.complete(Unit) }
             val result = withTimeout(15_000) { running.await() }
@@ -613,7 +619,9 @@ class AutomationRunnerRobolectricTest {
         withTimeout(15_000) {
             while (transport.commands.none { it.first.host == NAS && it.second == "uptime" }) delay(20)
         }
-        delay(300)
+        withTimeout(15_000) {
+            while (transport.commands.none { it.first.host == PI && it.second == RemoteCommands.OS_PROBE }) delay(20)
+        }
         val pi = repository.getServerById(piId)!!
         repository.updateServer(pi.copy(autoRefresh = false))
         transport.heldOsProbes.values.forEach { it.complete(Unit) }
@@ -651,7 +659,9 @@ class AutomationRunnerRobolectricTest {
         withTimeout(15_000) {
             while (transport.commands.none { it.first.host == NAS && it.second == "uptime" }) delay(20)
         }
-        delay(300)
+        withTimeout(15_000) {
+            while (transport.commands.none { it.first.host == PI && it.second == RemoteCommands.OS_PROBE }) delay(20)
+        }
         repository.deleteServer(repository.getServerById(piId)!!)
         transport.heldOsProbes.values.forEach { it.complete(Unit) }
         val result = withTimeout(15_000) { running.await() }
