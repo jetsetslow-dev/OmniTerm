@@ -1735,6 +1735,7 @@
     <string name="remove_this_saved_tunnel_if_it">"Remove this saved tunnel? If it's running it will be stopped."</string>
     <string name="attach_in_control_mode">"Attach in control mode"</string>
     <string name="start_new_sessions_in_control_mode">"Start new sessions in control mode"</string>
+    <string name="follows_default_settings">"Follows default (Settings)"</string>
     <string name="new_session_in_control_mode">"New session in control mode"</string>
     <string name="new_session_in_normal_mode">"New session in normal mode"</string>
     <string name="term_sessions_all_hosts">"All hosts"</string>

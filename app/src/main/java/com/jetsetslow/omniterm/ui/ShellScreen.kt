@@ -2385,6 +2385,7 @@ private fun PaneTerminalContent(
 ) {
     val currentSession = session
     val sessionId = currentSession.id
+    val servers by viewModel.servers.collectAsStateWithLifecycle()
     val snapshot = currentSession.terminalScreen
     val palette = currentTerminalPalette(viewModel.terminalTheme)
     val focusRequester = remember { FocusRequester() }
@@ -3702,6 +3703,16 @@ private fun PaneTerminalContent(
                                     // skip the battery-warning follow-up dialog.
                                     onCheckedChange = { viewModel.toggleKeepScreenOnDirect() },
                                 )
+                                val host = servers.find { it.id == currentSession.serverId }
+                                if (currentSession.persistent && host != null) {
+                                    HostTmuxControlModeRow(
+                                        value = host.tmuxControlMode,
+                                        default = viewModel.tmuxControlMode,
+                                        onCheckedChange = { viewModel.saveHostTmuxControlMode(host.id, it) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        tag = "terminal.tmuxControlMode",
+                                    )
+                                }
                             }
                         }
                         @Composable

@@ -4836,6 +4836,11 @@ class AppViewModel @JvmOverloads constructor(
     fun tmuxControlModeFor(server: ServerEntity): Boolean =
         server.tmuxControlMode ?: tmuxControlMode
 
+    /** Stores one host's control-mode choice from a session's options; null follows Settings. */
+    fun saveHostTmuxControlMode(serverId: Int, controlMode: Boolean?) {
+        safeScope.launch { repository.updateTmuxControlMode(serverId, controlMode) }
+    }
+
     // How tapped links open: true = in-app Chrome Custom Tab (page slides over the terminal, back
     // returns straight to it); false = hand off to the external browser app. Custom Tabs fall back
     // to an external open automatically when no capable browser is installed.
