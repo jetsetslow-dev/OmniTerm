@@ -1,0 +1,16 @@
+package com.jetsetslow.omniterm
+
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
+
+/** How every text under this node was laid out. */
+internal fun SemanticsNode.textLayouts(): List<TextLayoutResult> {
+    val own = mutableListOf<TextLayoutResult>()
+    val laidOut = config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(own) == true
+    return (if (laidOut) own else emptyList<TextLayoutResult>()) + children.flatMap { it.textLayouts() }
+}
+
+/** Text really cut: a line ends in an ellipsis, or the text runs past its height. (hasVisualOverflow alone also trips on a fitting middle-ellipsis chip.) */
+internal fun TextLayoutResult.isCut() = didOverflowHeight || (0 until lineCount).any { isLineEllipsized(it) }
