@@ -93,6 +93,12 @@ data class ServerEntity(
     val proxyPassword: String = "",
     // Saved SSH key alias for jump-host auth (proxyType == "ssh"); null = password only.
     val proxyKeyAlias: String? = null,
+    // The saved host (servers.id) this host jumps through when proxyType == "ssh"; null = the manual
+    // proxy fields above. A linked jump is resolved at connect time by HostCredentials from that
+    // host's current address, port, user and sign-in, so editing the jump host reaches every host
+    // that uses it. While linked, proxyHost/proxyPort/proxyUser keep the address it had when picked
+    // (shown if it goes missing) and proxyPassword/proxyKeyAlias stay empty: its secrets are never copied.
+    val jumpHostId: Int? = null,
     // Forward the SSH auth agent to this host (ssh -A) so onward hops can use our key.
     val agentForwarding: Boolean = false,
     val healthScore: Int = HEALTH_SCORE_UNKNOWN,

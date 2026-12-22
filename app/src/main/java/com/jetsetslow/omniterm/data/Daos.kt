@@ -48,6 +48,17 @@ interface ServerDao {
     @Delete
     suspend fun deleteServer(server: ServerEntity)
 
+    /** Links [id] to jump host [jumpHostId], dropping its copied jump key (the jump host's own is used). */
+    @Query("UPDATE servers SET jumpHostId = :jumpHostId, proxyKeyAlias = NULL WHERE id = :id")
+    suspend fun linkJumpHost(id: Int, jumpHostId: Int)
+
+    /** Replaces [id]'s jump host link with a manual jump to those fields; touches no secret column. */
+    @Query(
+        "UPDATE servers SET jumpHostId = NULL, proxyHost = :host, proxyPort = :port, proxyUser = :user, " +
+            "proxyKeyAlias = :keyAlias WHERE id = :id",
+    )
+    suspend fun detachJumpHost(id: Int, host: String, port: Int, user: String, keyAlias: String?)
+
     @Query("DELETE FROM servers WHERE id NOT IN (:keepIds)")
     suspend fun deleteServersExcept(keepIds: List<Int>)
 

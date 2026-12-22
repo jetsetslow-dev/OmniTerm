@@ -73,6 +73,7 @@ internal fun HostCompactBody(
     leading: @Composable () -> Unit,
     trailing: @Composable () -> Unit,
     moreActions: (@Composable () -> Unit)? = null,
+    jumpHost: ServerEntity? = null,
 ) {
     var open by rememberSaveable(server.id) { mutableStateOf(false) }
     val expandable = detail != null || moreActions != null
@@ -99,7 +100,7 @@ internal fun HostCompactBody(
             Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.actions))
         }
     }
-    HostCredentialLines(server, profile, showEndpoint = false, chipGap = 2.dp, leading = leading, trailing = trailing)
+    HostCredentialLines(server, profile, showEndpoint = false, chipGap = 2.dp, leading = leading, trailing = trailing, jumpHost = jumpHost)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         val toggle = stringResource(R.string.host_status_details)
         Row(
@@ -220,6 +221,7 @@ internal fun HostCompactServerBody(
         moreActions = moreActions,
         leading = { TunnelRouteBadge(server.id, nameMaxWidth = androidx.compose.ui.unit.Dp.Infinity) },
         trailing = { HostGroupAndTagBadges(server) },
+        jumpHost = linkedJumpHost(viewModel, server),
     )
 }
 

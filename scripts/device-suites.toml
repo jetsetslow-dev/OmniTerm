@@ -657,6 +657,13 @@ fixtures = ["omniterm-test-shares", "omniterm-test-runtime-docker"]
 lab_host = false
 seconds = 120
 
+[suite.jump-host-link]
+run = "E2eJumpHostLinkTest"
+args = ["omniterm_e2e_jump_link=yes", "network_host", "user", "pass"]
+fixtures = ["omniterm-test-bastion", "omniterm-test-internal-a"]
+lab_host = false
+seconds = 60
+
 [suite.terminal-options]
 run = "E2eTerminalOptionsTest"
 args = ["omniterm_e2e_terminal_options=yes"]
@@ -724,6 +731,9 @@ suites = ["proxmox", "proxmox-tailnet", "discovery", "crash-smoke"]
 
 [area.terminal]
 suites = ["terminal", "paste-confirm", "terminal-copy-links", "term-hosts", "app-surfaces", "crash-smoke", "term-scope", "terminal-lifecycle-stress", "terminal-navigation-matrix", "terminal-network-recovery-stress", "terminal-options", "terminal-paste-ownership", "terminal-repaint", "terminal-scroll-history-repro", "terminal-typing", "tmux-recovery-retention"]
+
+[area.jump-host]
+suites = ["jump-host-link", "terminal-network-recovery-stress", "app-surfaces", "crash-smoke"]
 
 [area.ping]
 suites = ["ping", "crash-smoke"]
@@ -842,6 +852,15 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/TuiScrollRouter.kt",
 ]
 areas = ["terminal"]
+
+[[rule]]
+# A saved host's jump host link and the one connect-time credential resolver that follows it.
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/data/HostCredentials.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/JumpHostLinks.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/JumpHostPicker.kt",
+]
+areas = ["jump-host"]
 
 [[rule]]
 paths = [
