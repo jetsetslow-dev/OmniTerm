@@ -577,6 +577,7 @@
     <string name="backup_export_no_screen_lock">"This phone has no screen lock, so OmniTerm cannot check it is you. Anyone holding the phone could export a backup with your keys and passwords."</string>
     <string name="crash_history_clear_text">"Deletes every crash report saved on this phone. Reports you have already saved or shared are not touched."</string>
     <string name="saved_targets_delete_text">"Removes this saved list of targets. The hosts and tags in it are not touched."</string>
+    <string name="forget_stack_failed">"Could not forget this stack, so it stays in the list: %1$s"</string>
     <string name="backup_export_start_again">"Android closed this screen while you chose where to save, so your backup choices are gone. No backup was written. Start the backup again."</string>
     <string name="backup_export_needs_app_lock">"Authenticate with App Lock before exporting a backup."</string>
     <string name="backup_restore_replaces_pin">"This backup would replace your App Lock PIN. Authenticate with App Lock, then restore again."</string>

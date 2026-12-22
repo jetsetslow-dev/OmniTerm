@@ -18439,7 +18439,18 @@ class AppViewModel @JvmOverloads constructor(
     /** Drop a downed stack from the registry (the containers are already gone — this is list-only). */
     fun forgetDownedStack(stack: StackRegistryEntity) {
         safeScope.launch {
-            runCatching { repository.deleteStack(stack.serverId, stack.runtime, stack.project) }
+            try {
+                repository.deleteStack(stack.serverId, stack.runtime, stack.project)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                val app = getApplication<Application>()
+                showActionMessage(
+                    app.getString(R.string.forget_2, stack.project),
+                    app.getString(R.string.forget_stack_failed, e.message ?: e.javaClass.simpleName),
+                    cancelRunningStream = false,
+                )
+                return@launch
+            }
             downedStacks = downedStacks.filter { it.id != stack.id }
         }
     }
