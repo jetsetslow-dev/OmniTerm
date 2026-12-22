@@ -19,11 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Fullscreen
@@ -979,6 +976,7 @@ private fun TaskEditorRow(
     bringIntoViewRequester: BringIntoViewRequester? = null,
 ) {
     var pickingModule by remember { mutableStateOf(false) }
+    var taskMenu by remember { mutableStateOf(false) }
     val nameRequiredText = stringResource(R.string.automation_name_required)
     val duplicateNameText = stringResource(R.string.automation_duplicate_task_name)
     val commandRequiredText = stringResource(R.string.automation_task_command_required)
@@ -1084,34 +1082,36 @@ private fun TaskEditorRow(
                     }
                 }
             }
-            IconButton(
-                onClick = { onMoveUp?.invoke() },
-                enabled = onMoveUp != null,
-                modifier = Modifier.testTag("$testTagPrefix.moveUp"),
-            ) {
-                Icon(
-                    Icons.Filled.ArrowUpward,
-                    contentDescription = stringResource(R.string.automation_move_task_up, index + 1),
-                )
-            }
-            IconButton(
-                onClick = { onMoveDown?.invoke() },
-                enabled = onMoveDown != null,
-                modifier = Modifier.testTag("$testTagPrefix.moveDown"),
-            ) {
-                Icon(
-                    Icons.Filled.ArrowDownward,
-                    contentDescription = stringResource(R.string.automation_move_task_down, index + 1),
-                )
-            }
-            IconButton(
-                onClick = onRemove,
-                modifier = Modifier.testTag("$testTagPrefix.delete"),
-            ) {
-                Icon(
-                    Icons.Filled.Delete,
-                    contentDescription = stringResource(R.string.automation_delete_task, index + 1),
-                    tint = OmniTheme.status.error,
+            Box {
+                MoreIconButton("$testTagPrefix.more", stringResource(R.string.more_actions_for, stringResource(R.string.automation_task_n, index + 1))) { taskMenu = true }
+                val moveActions = buildList {
+                    onMoveUp?.let {
+                        add(MenuAction(label = stringResource(R.string.automation_move_task_up, index + 1), testTag = "$testTagPrefix.moveUp", onClick = it))
+                    }
+                    onMoveDown?.let {
+                        add(MenuAction(label = stringResource(R.string.automation_move_task_down, index + 1), testTag = "$testTagPrefix.moveDown", onClick = it))
+                    }
+                }
+                ActionMenu(
+                    expanded = taskMenu,
+                    groups = listOfNotNull(
+                        moveActions.takeIf { it.isNotEmpty() }?.let { MenuGroup(null, it) },
+                        MenuGroup(R.string.action_group_remove, listOf(
+                            MenuAction(
+                                label = stringResource(R.string.automation_delete_task, index + 1),
+                                testTag = "$testTagPrefix.delete",
+                                destructive = true,
+                                onClick = {
+                                    confirm.ask(
+                                        confirm.str(R.string.automation_delete_task_title, index + 1),
+                                        confirm.str(R.string.automation_delete_task_text),
+                                        confirmLabel = confirm.str(R.string.delete),
+                                    ) { onRemove() }
+                                },
+                            ),
+                        )),
+                    ),
+                    onDismiss = { taskMenu = false },
                 )
             }
         }

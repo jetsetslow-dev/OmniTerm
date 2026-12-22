@@ -223,6 +223,8 @@
     <string name="automation_move_task_up">"Move task %1$d up"</string>
     <string name="automation_move_task_down">"Move task %1$d down"</string>
     <string name="automation_delete_task">"Delete task %1$d"</string>
+    <string name="automation_delete_task_title">"Delete task %1$d?"</string>
+    <string name="automation_delete_task_text">"The task is removed from this playbook. Nothing changes on the hosts until you save."</string>
     <string name="automation_expand_task">"Expand task %1$d"</string>
     <string name="automation_collapse_task">"Collapse task %1$d"</string>
     <string name="automation_switch_module">"Switch module"</string>
@@ -2396,6 +2398,7 @@
     <string name="run_notify_off">"Off"</string>
     <string name="run_notify_failures">"Running and failures"</string>
     <string name="run_notify_always">"Always"</string>
+    <string name="run_notify_current">"%1$s (current)"</string>
     <string name="run_notify_help">"Running and failures shows a run while it runs, then goes away when every host succeeds, or stays naming the hosts that failed. Always also keeps a success. Tap one to open the run in Fleet → History."</string>
     <string name="mcp_refused_token">"A request without the right token was refused."</string>
     <string name="mcp_refused_origin">"A request from a web page or another address was refused."</string>

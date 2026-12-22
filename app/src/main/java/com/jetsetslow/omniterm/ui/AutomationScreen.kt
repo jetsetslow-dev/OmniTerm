@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,6 +37,7 @@ import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
+import com.jetsetslow.omniterm.data.RunNotify
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
@@ -227,15 +229,45 @@ private fun GrantCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = onEdit, modifier = Modifier.testTag("automation.grant.${grant.id}.edit")) {
-                Text(stringResource(R.string.automation_edit_token))
-            }
-            TextButton(onClick = onRevoke, modifier = Modifier.testTag("automation.grant.${grant.id}.revoke")) {
-                Text(stringResource(R.string.automation_revoke), color = MaterialTheme.colorScheme.error)
+            var menu by remember { mutableStateOf(false) }
+            Box {
+                MoreIconButton("automation.grant.${grant.id}.more", stringResource(R.string.more_actions_for, grant.label)) { menu = true }
+                ActionMenu(
+                    expanded = menu,
+                    groups = listOf(
+                        MenuGroup(null, listOf(
+                            MenuAction(
+                                label = stringResource(R.string.automation_edit_token),
+                                testTag = "automation.grant.${grant.id}.edit",
+                                onClick = onEdit,
+                            ),
+                        )),
+                        MenuGroup(R.string.run_notify_title, RunNotify.ALL.map { choice ->
+                            val label = when (choice) {
+                                RunNotify.OFF -> stringResource(R.string.run_notify_off)
+                                RunNotify.ALWAYS -> stringResource(R.string.run_notify_always)
+                                else -> stringResource(R.string.run_notify_failures)
+                            }
+                            MenuAction(
+                                label = if (choice == RunNotify.of(grant.notify)) stringResource(R.string.run_notify_current, label) else label,
+                                testTag = "automation.grant.${grant.id}.notify.$choice",
+                                onClick = { viewModel.saveAutomationNotify(grant.id, choice) },
+                            )
+                        }),
+                        MenuGroup(R.string.action_group_remove, listOf(
+                            MenuAction(
+                                label = stringResource(R.string.automation_revoke),
+                                testTag = "automation.grant.${grant.id}.revoke",
+                                destructive = true,
+                                onClick = onRevoke,
+                            ),
+                        )),
+                    ),
+                    onDismiss = { menu = false },
+                )
             }
         }
         Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            RunNotifyPicker(grant.notify, { viewModel.saveAutomationNotify(grant.id, it) }, tag = "automation.grant.${grant.id}.notify")
             TextButton(
                 onClick = { showUses = !showUses },
                 modifier = Modifier.testTag("automation.grant.${grant.id}.uses"),
