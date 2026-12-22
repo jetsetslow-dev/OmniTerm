@@ -156,6 +156,19 @@ class MonitorActionsRobolectricTest {
     }
 
     @Test
+    fun anUnreadableCrontabShowsItsErrorInsteadOfNoEntries() {
+        transport.execHook = { command ->
+            if (command == RemoteCommands.CRON_READ_COMMAND) "crontab: permission denied\n${RemoteCommands.CRON_EXIT_MARKER}1\n" else null
+        }
+        setContent { CronMonitorTab(model, server) }
+        composeTestRule.waitUntil(10_000) {
+            composeTestRule.onAllNodesWithText("permission denied", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        // A crontab that could not be read is not an empty one.
+        composeTestRule.onNodeWithText("No crontab entries for", substring = true).assertDoesNotExist()
+    }
+
+    @Test
     fun cronLineKeepsEditAndPutsDeleteBehindAMenuThatStillAsks() {
         transport.execHook = { command -> if (command == RemoteCommands.CRON_READ_COMMAND) CRON_OUTPUT else null }
         setContent { CronMonitorTab(model, server) }

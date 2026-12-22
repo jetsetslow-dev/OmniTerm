@@ -816,6 +816,7 @@
     <string name="reboot_2">"Reboot %1$s?"</string>
     <string name="reboot_runs_on">"This runs `%1$s` on %2$s. The host will drop offline until it comes back up."</string>
     <string name="no_crontab_entries_for">"No crontab entries for %1$s."</string>
+    <string name="could_not_read_crontab">"Could not read this host's crontab."</string>
     <string name="preview_2">"Preview: %1$s"</string>
     <string name="retry_metrics">"Retry metrics"</string>
     <string name="temp">"Temp: %1$s"</string>
