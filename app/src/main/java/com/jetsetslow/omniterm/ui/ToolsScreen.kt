@@ -3804,10 +3804,8 @@ fun BackupToolView(viewModel: AppViewModel) {
     // A confirmed restore waiting on its App Lock check (U3-1): held here, between the
     // plain restore confirmation and the restore itself, only while this phone has a PIN.
     var pendingLockAuthenticatedRestore by remember { mutableStateOf<PendingAuthenticatedRestore?>(null) }
-    // While App Lock is on, an export first asks for App Lock / the device lock; this
-    // remembers that the check passed between the ask and the file being written.
+    // While App Lock is on, an export first asks for App Lock / the device lock.
     var showExportAuthDialog by remember { mutableStateOf(false) }
-    var exportAuthenticated by remember { mutableStateOf(false) }
     val exportSelection = viewModel.backupExportSelection
     fun setExportSelection(selection: BackupSelection) {
         viewModel.updateBackupExportSelection(selection)
@@ -3817,7 +3815,7 @@ fun BackupToolView(viewModel: AppViewModel) {
         showExportSelectionDialog = false
         showExportPasswordDialog = false
         showExportAuthDialog = false
-        exportAuthenticated = false
+        viewModel.clearPendingBackupExport()
         exportPassword = ""
         pendingExportPassword = ""
         pendingExportSelection = BackupSelection()
@@ -3912,18 +3910,25 @@ fun BackupToolView(viewModel: AppViewModel) {
                         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")
                     ) { uri ->
                         if (uri != null) {
-                            viewModel.exportBackup(
-                                uri, pendingExportPassword, context, pendingExportSelection,
-                                sensitiveActionAuthenticated = exportAuthenticated,
-                            ) { ok, msg ->
-                                viewModel.reportBackupFeedback(msg, ok)
-                                pendingExportPassword = ""
-                                pendingExportSelection = BackupSelection()
-                                exportAuthenticated = false
-                            }
+                            viewModel.exportStagedBackup(uri, context)
                         } else {
                             cancelExport()
                         }
+                    }
+
+                    // The choices go to the ViewModel for as long as the picker is open: this
+                    // screen's own state is gone if Android recreates it meanwhile.
+                    fun openExportPicker(authenticated: Boolean) {
+                        viewModel.stageBackupExport(
+                            AppViewModel.PendingBackupExport(pendingExportPassword, pendingExportSelection, authenticated),
+                        )
+                        pendingExportPassword = ""
+                        val opened = launcher.launchOrTell(
+                            "omniterm_backup_${System.currentTimeMillis() / 1000}.json",
+                            context,
+                            R.string.no_app_saves_files,
+                        )
+                        if (!opened) viewModel.clearPendingBackupExport()
                     }
 
                     // While App Lock is on the export asks for App Lock / the device
@@ -3932,11 +3937,7 @@ fun BackupToolView(viewModel: AppViewModel) {
                         if (viewModel.isAppLockEnabled) {
                             showExportAuthDialog = true
                         } else {
-                            launcher.launchOrTell(
-                                "omniterm_backup_${System.currentTimeMillis() / 1000}.json",
-                                context,
-                                R.string.no_app_saves_files,
-                            )
+                            openExportPicker(authenticated = false)
                         }
                     }
 
@@ -4106,12 +4107,7 @@ fun BackupToolView(viewModel: AppViewModel) {
                             onCancel = { cancelExport() },
                             onAuthenticated = {
                                 showExportAuthDialog = false
-                                exportAuthenticated = true
-                                launcher.launchOrTell(
-                                    "omniterm_backup_${System.currentTimeMillis() / 1000}.json",
-                                    context,
-                                    R.string.no_app_saves_files,
-                                )
+                                openExportPicker(authenticated = true)
                             },
                             confirmTag = "backup.export.confirm",
                         )
