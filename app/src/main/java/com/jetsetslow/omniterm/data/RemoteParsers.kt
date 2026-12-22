@@ -1291,6 +1291,17 @@ object RemoteCommands {
         return rows.joinToString("; ") { "${runtimeCommand(it.runtime)} $verb ${shellQuote(dockerImageRemoveTarget(it))} 2>&1" }
     }
 
+    /**
+     * For each of [volumes], [IMAGE_LEFT_MARK] with its index, then each container that uses it, as
+     * `name (status)`; read by [RemoteParsers.parseImageUsers]. No mark: the runtime could not say.
+     * Status, not State: Docker before 20.10 has no State column and would answer nothing.
+     */
+    fun dockerVolumeUsers(volumes: List<SimDockerVolume>): String = volumes.mapIndexed { index, volume ->
+        "if ot_users=\$(${runtimeCommand(volume.runtime)} ps -a --filter ${shellQuote("volume=${volume.name}")} " +
+            "--format '{{.Names}} ({{.Status}})' 2>/dev/null); then " +
+            "printf '%s\\n' '$IMAGE_LEFT_MARK$index' \"\$ot_users\"; fi"
+    }.joinToString("; ")
+
     /** Marks each of [dockerImageUsers]'s rows still on the host; see [RemoteParsers.parseImageUsers]. */
     const val IMAGE_LEFT_MARK = "---OMNITERM-IMAGE-LEFT---"
 
@@ -1307,14 +1318,16 @@ object RemoteCommands {
             "$cr ps -a --filter \"ancestor=\${ot_id#sha256:}\" --format '{{.Names}} ({{.State}})' 2>/dev/null; fi"
     }.joinToString("; ")
 
-    fun dockerVolumeAction(name: String, action: String, runtime: String = ""): String {
-        val cr = runtimeCommand(runtime)
-        val verb = when (action) {
-            "remove" -> "volume rm -f"
-            else -> action
-        }
-        return "$cr $verb ${shellQuote(name)} 2>&1"
-    }
+    /**
+     * Removes the volume [name]. Never forced: `podman volume rm --force` first removes the containers
+     * that use the volume, while without it Docker and Podman both refuse a volume in use. A volume
+     * that is already gone is reported as that, not as an error of the runtime.
+     */
+    fun dockerVolumeRemove(name: String, runtime: String = ""): String =
+        "if ot_out=\$(${runtimeCommand(runtime)} volume rm ${shellQuote(name)} 2>&1); then printf '%s\\n' \"\$ot_out\"; " +
+            "else case \"\$ot_out\" in *[Nn]'o such volume'*) " +
+            "printf '%s\\n' ${shellQuote("Volume $name is already gone. Nothing was removed.")} ;; " +
+            "*) printf '%s\\n' \"\$ot_out\"; false ;; esac; fi"
 
     fun dockerNetworkAction(id: String, action: String, runtime: String = ""): String {
         val cr = runtimeCommand(runtime)
