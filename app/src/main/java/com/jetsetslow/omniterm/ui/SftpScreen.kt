@@ -69,7 +69,6 @@ import com.jetsetslow.omniterm.data.shares.MAX_ENTRY_NAME_BYTES
 import com.jetsetslow.omniterm.data.shares.decodeWebDavPathForDisplay
 import com.jetsetslow.omniterm.data.shares.ShareRoute
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
-import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -1614,9 +1613,8 @@ internal fun NetworkShareDialog(
     // Why the tunnel picked cannot carry this protocol (a Cloudflare Access tunnel and an SMB share).
     val tunnelProblem = tunnelId?.let { id -> tunnels.firstOrNull { it.id == id } }
         ?.let { ShareRoute.cannotCarry(protocol, it.kind, it.name) }
-    // One of an Access tunnel's several hostnames must be picked; the tunnel picker shows them.
-    val accessUnchosen = tunnelId?.let { accessHostnames?.get(it) }?.let { TunnelRules.accessHostFor(it, address, tunnelHost) == null } == true
-    val accessChoose = stringResource(TunnelPickerText.SHARE.accessChoose)
+    // The share must name one of an Access tunnel's hostnames; the tunnel picker shows them.
+    val accessUnchosen = accessProblem(accessHostnames?.get(tunnelId), address, tunnelHost, TunnelPickerText.SHARE)?.resolve()
 
     fun validateDraft(): String? {
         val normalizedProtocol = protocol.uppercase(Locale.ROOT)
@@ -1634,7 +1632,7 @@ internal fun NetworkShareDialog(
             !anonymous && authProfileId == null && username.isBlank() ->
                 "Username is required when anonymous login is off and no profile is selected."
             tunnelProblem != null -> tunnelProblem
-            accessUnchosen -> accessChoose
+            accessUnchosen != null -> accessUnchosen
             else -> null
         }
     }

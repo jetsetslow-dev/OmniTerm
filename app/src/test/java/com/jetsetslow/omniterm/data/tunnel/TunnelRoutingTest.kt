@@ -6,12 +6,14 @@ import com.jcraft.jsch.JSchException
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.data.PingEngine
+import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.shares.ShareRoute
 import com.jetsetslow.omniterm.data.shares.ShareTunnelSockets
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.socketFactoryFor
+import com.jetsetslow.omniterm.ui.BulkHostEdit
 import org.junit.After
 import org.junit.Assert.assertThrows
 import org.junit.Before
@@ -171,9 +173,27 @@ class TunnelRoutingTest {
         fun refused(creds: SshCredentials, host: String) = assertThrows(JSchException::class.java) { socketFactoryFor(creds).createSocket(host, 22) }.message
         assertThat(refused(nas, "bastion.example")).contains("\"bastion.example\" is not one of them")
         assertThat(refused(nas.copy(tunnelHost = "evil.example.org"), "nas.lan")).contains("\"evil.example.org\" is not one of the Access hostnames")
-        assertThat(refused(nas.copy(tunnelHost = ""), "nas.lan")).contains("choose which one it uses")
+        assertThat(refused(nas.copy(tunnelHost = ""), "nas.lan")).contains("No Access hostname of tunnel \"Edge\" is chosen for \"nas.lan\"")
         assertWithMessage("nothing was dialled for them").that(engine.dials).hasSize(2)
         assertWithMessage("and the refused ones do not hold the tunnel open").that(TunnelManager.statuses.value.getValue(1).connections).isEqualTo(0)
+    }
+
+    /**
+     * A tunnel with one Access hostname put on two hosts at once: that hostname is one server, so
+     * neither may be sent to it for want of a choice, where one host's login and commands would reach
+     * the other's machine.
+     */
+    @Test
+    fun aBulkEditCannotSendTwoHostsToOneAccessHostname() {
+        accessTunnel("ssh.example.com")
+        for (name in listOf("nas.lan", "pi.lan")) {
+            val host = ServerEntity(name = name, host = name, username = "u", authType = "password")
+            val edited = BulkHostEdit(tunnelTouched = true, tunnelId = 1).applyTo(host)
+            val creds = SshCredentials(edited.host, edited.port, "u", tunnelId = edited.tunnelId, tunnelHost = edited.tunnelHost)
+            val outcome = runCatching { socketFactoryFor(creds).createSocket(creds.host, creds.port).close() }
+            assertWithMessage("dialled for $name").that(engine.dials).isEmpty()
+            assertThat(outcome.exceptionOrNull()).hasMessageThat().contains("is chosen for \"$name\", so nothing was sent")
+        }
     }
 
     private fun accessTunnel(vararg hostnames: String) {
@@ -184,7 +204,7 @@ class TunnelRoutingTest {
     private fun assertTunnelOnly(kind: String, tunnelHost: String = "") {
         if (kind == TunnelKinds.CLOUDFLARE_ACCESS) accessTunnel(tunnelHost) else tunnels[1] = tunnels.getValue(1).copy(kind = kind)
         Echo().use { direct ->
-            val creds = SshCredentials("127.0.0.1", direct.port, "u", tunnelId = 1)
+            val creds = SshCredentials("127.0.0.1", direct.port, "u", tunnelId = 1, tunnelHost = tunnelHost)
             val socket = socketFactoryFor(creds).createSocket(creds.host, creds.port)
             assertThat(roundTrip(socket)).isEqualTo("ping")
             socket.close()

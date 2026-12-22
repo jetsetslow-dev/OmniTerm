@@ -102,21 +102,27 @@ class CloudflareAccessRobolectricTest {
             assertEquals(original.copy(clientId = "new-id"), CloudflareAccessSettings.parse(repo.getTunnel(tunnel.id)!!.config))
             assertEquals(2, checks)
 
-            // A host and a share that name no hostname use the only one, and stay on it when a second is
-            // added; both follow when it is retyped; it cannot be removed under them.
-            val host = repo.insertServer(ServerEntity(name = "nas", host = "nas.lan", username = "u", authType = "password", tunnelId = tunnel.id)).toInt()
-            repo.insertNetworkShare(NetworkShareEntity(name = "files", protocol = "SFTP", address = "files.lan", port = 22, sharePath = "/srv", tunnelId = tunnel.id))
+            // A host that picked the hostname and a share that picked it stay on it when a second
+            // is added; both follow when it is retyped; it cannot be removed under them. A host that
+            // names none uses none: it is never moved onto one, and blocks nothing.
+            val host = repo.insertServer(ServerEntity(name = "nas", host = "nas.lan", username = "u", authType = "password", tunnelId = tunnel.id, tunnelHost = "ssh.example.com")).toInt()
+            repo.insertNetworkShare(NetworkShareEntity(name = "files", protocol = "SFTP", address = "files.lan", port = 22, sharePath = "/srv", tunnelId = tunnel.id, tunnelHost = "ssh.example.com"))
+            val named = repo.insertServer(ServerEntity(name = "own", host = "ssh.example.com", username = "u", authType = "password", tunnelId = tunnel.id)).toInt()
+            val unnamed = repo.insertServer(ServerEntity(name = "other", host = "other.lan", username = "u", authType = "password", tunnelId = tunnel.id)).toInt()
             suspend fun assertThrough(expected: String) {
                 assertEquals(expected, repo.getServerById(host)!!.tunnelHost)
                 assertEquals(expected, repo.getAllNetworkShares().single().tunnelHost)
+                assertEquals("", repo.getServerById(unnamed)!!.tunnelHost)
             }
             val two = editor.copy(hostnames = listOf("ssh.example.com", "pi.example.com"))
             save(tunnel.id, two)
             assertThrough("ssh.example.com")
+            assertEquals("", repo.getServerById(named)!!.tunnelHost)
             save(tunnel.id, two.copy(hostnames = listOf("box.example.com", "pi.example.com")), mapOf("ssh.example.com" to "box.example.com"))
             assertThrough("box.example.com")
+            assertEquals("box.example.com", repo.getServerById(named)!!.tunnelHost)
             val refused = saving(tunnel.id, editor.copy(hostnames = listOf("pi.example.com")))!!
-            assertTrue(refused, refused.startsWith("box.example.com is still used by nas, files."))
+            assertTrue(refused, refused.startsWith("box.example.com is still used by nas, own, files."))
             assertThrough("box.example.com")
             assertEquals(listOf("box.example.com", "pi.example.com"), CloudflareAccessSettings.parse(repo.getTunnel(tunnel.id)!!.config)!!.hostnames)
             // Without a name, a new tunnel is called after its hostname.

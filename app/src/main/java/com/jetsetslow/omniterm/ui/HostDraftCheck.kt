@@ -33,6 +33,8 @@ internal fun hostDraftProblems(
     proxyType: String,
     proxyHost: String,
     proxyPort: String,
+    // Why the Cloudflare Access tunnel picked cannot be used as the draft stands ([accessProblem]).
+    accessProblem: UiText? = null,
 ): List<HostDraftProblem> = buildList {
     if (name.isBlank() || host.isBlank()) {
         add(HostDraftProblem(HostEditorTab.Connection, UiText.Res(R.string.host_draft_name_and_host), stopsTest = host.isBlank()))
@@ -44,6 +46,7 @@ internal fun hostDraftProblems(
     if (authType != "profile" && user.isBlank()) add(HostDraftProblem(HostEditorTab.Credentials, UiText.Res(R.string.host_draft_user_required)))
     if (authType == "profile" && profileId == null) add(HostDraftProblem(HostEditorTab.Credentials, UiText.Res(R.string.host_draft_profile_required)))
     if (authType == "key" && keyAlias.isBlank()) add(HostDraftProblem(HostEditorTab.Credentials, UiText.Res(R.string.host_draft_key_required)))
+    accessProblem?.let { add(HostDraftProblem(HostEditorTab.Advanced, it, stopsTest = true)) }
     if (proxyType != "none") {
         // A named proxy with no host or port used to save and then dial directly, silently
         // bypassing the proxy the user asked for (and Test Connection passed over the direct
