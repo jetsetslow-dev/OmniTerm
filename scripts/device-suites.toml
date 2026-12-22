@@ -687,6 +687,13 @@ fixtures = ["omniterm-test-bastion", "omniterm-test-internal-a"]
 lab_host = false
 seconds = 60
 
+[suite.jump-host-screens]
+run = "E2eJumpHostScreensTest"
+args = ["omniterm_e2e_jump_screens=yes"]
+fixtures = []
+lab_host = false
+seconds = 120
+
 [suite.terminal-options]
 run = "E2eTerminalOptionsTest"
 args = ["omniterm_e2e_terminal_options=yes"]
@@ -756,7 +763,7 @@ suites = ["proxmox", "proxmox-tailnet", "discovery", "crash-smoke"]
 suites = ["terminal", "paste-confirm", "terminal-copy-links", "term-hosts", "app-surfaces", "crash-smoke", "term-scope", "terminal-lifecycle-stress", "terminal-navigation-matrix", "terminal-network-recovery-stress", "terminal-options", "terminal-paste-ownership", "terminal-repaint", "terminal-scroll-history-repro", "terminal-typing", "tmux-recovery-retention"]
 
 [area.jump-host]
-suites = ["jump-host-link", "vpn", "terminal-network-recovery-stress", "app-surfaces", "crash-smoke"]
+suites = ["jump-host-link", "jump-host-screens", "vpn", "terminal-network-recovery-stress", "app-surfaces", "crash-smoke"]
 
 [area.ping]
 suites = ["ping", "crash-smoke"]
