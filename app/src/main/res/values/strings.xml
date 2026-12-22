@@ -134,6 +134,9 @@
     <string name="could_not_query_containers">"Could not query containers"</string>
     <string name="monitor_services_failed">"Could not load services"</string>
     <string name="monitor_logs_failed">"Could not load logs"</string>
+    <string name="log_level_info">"Info"</string>
+    <string name="log_level_warn">"Warn"</string>
+    <string name="log_level_error">"Error"</string>
     <string name="copy_error">"Copy error"</string>
     <string name="is_docker_or_podman_installed_and">"Is Docker or Podman installed, and can this user access it?"</string>
     <string name="delete_selected">"Delete Selected"</string>
@@ -1475,8 +1478,8 @@
     <string name="cpu_hourly_avg">"CPU (hourly avg)"</string>
     <string name="ram_hourly_avg">"RAM (hourly avg)"</string>
     <string name="temperature_hourly_avg">"Temperature (hourly avg)"</string>
-    <string name="kill_15">"KILL -15"</string>
-    <string name="kill_9">"KILL -9"</string>
+    <string name="kill_15">"End process"</string>
+    <string name="kill_9">"Force kill"</string>
     <string name="restart">"Restart"</string>
     <string name="start">"Start"</string>
     <string name="disable">"Disable"</string>
