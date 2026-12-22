@@ -16591,6 +16591,12 @@ class AppViewModel @JvmOverloads constructor(
         pendingTerraformDelete = config
     }
 
+    /**
+     * The config whose "Destroy first" is running. Closing the delete dialog does not stop that,
+     * and the dialog says so; a destroy that fails after it was closed opens it again with the reason.
+     */
+    var destroyingTerraformId by mutableStateOf<Int?>(null); private set
+
     fun cancelTerraformDelete() {
         pendingTerraformDelete = null
         terraformDeleteError = null
@@ -16604,6 +16610,12 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun confirmTerraformDeleteChoice(destroyFirst: Boolean) {
         val config = pendingTerraformDelete ?: return
+        // Only this config waits for its destroy: another can still be deleted meanwhile, and
+        // destroying another is refused by the one-run lock, which says so.
+        if (destroyingTerraformId == config.id) return
+        val marksDestroy = destroyFirst && destroyingTerraformId == null
+        if (marksDestroy) destroyingTerraformId = config.id
+        terraformDeleteError = null
         safeScope.launch {
             try {
                 deleteTerraformConfig(config, destroyFirst = destroyFirst)
@@ -16613,10 +16625,13 @@ class AppViewModel @JvmOverloads constructor(
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                if (pendingTerraformDelete?.id == config.id) {
+                if (pendingTerraformDelete == null || pendingTerraformDelete?.id == config.id) {
+                    pendingTerraformDelete = config
                     terraformDeleteError = e.message
                         ?: getApplication<Application>().getString(R.string.automation_delete_failed)
                 }
+            } finally {
+                if (marksDestroy) destroyingTerraformId = null
             }
         }
     }
