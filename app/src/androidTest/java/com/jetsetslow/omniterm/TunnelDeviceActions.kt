@@ -45,6 +45,16 @@ internal fun AppRule.tunnelBroadcast(
     return runOnIdle { vm.broadcastResults.single { it.serverId == serverId }.let { it.status to it.output } }
 }
 
+/** Saves a new tunnel of [kind] from its [config], as its editor does, and returns its id. */
+internal fun AppRule.saveNewTunnel(vm: AppViewModel, name: String, config: String, kind: String): Int {
+    var saved: String? = "pending"
+    runOnUiThread { vm.saveTunnel(null, name, config, null, kind) { saved = it } }
+    waitUntil(15_000) { saved != "pending" }
+    assertEquals(null, saved)
+    waitUntil(15_000) { vm.tunnels.value.any { it.name == name } }
+    return vm.tunnels.value.single { it.name == name }.id
+}
+
 /** The tunnel host [serverId]'s connections go through now, the one its badge names; null for none. */
 internal fun liveTunnelOf(serverId: Int): LiveRoute? =
     LiveRoutes.route(LiveRoutes.through.value, TunnelManager.statuses.value, TunnelManager.names.value, LiveRoutes.host(serverId))
