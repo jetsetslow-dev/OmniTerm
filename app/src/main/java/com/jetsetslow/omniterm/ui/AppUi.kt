@@ -146,6 +146,9 @@ fun rememberDismissKeyboard(): () -> Unit {
 /** The host bar's name line (every [ServerSelectorBar]). */
 const val HOST_BAR_NAME_TAG = "hostbar.name"
 
+/** A host name wraps this far on the host bar and the Fleet card; one longer still must not fill the screen. */
+internal const val HOST_NAME_MAX_LINES = 3
+
 /** The host bar's user@host line under the name. */
 const val HOST_BAR_DETAIL_TAG = "hostbar.detail"
 
@@ -260,6 +263,8 @@ fun ServerSelectorBar(
                         fontWeight = FontWeight.Bold,
                         fontFamily = OmniFonts.mono,
                         fontSize = 16.sp,
+                        maxLines = HOST_NAME_MAX_LINES,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.testTag(HOST_BAR_NAME_TAG),
                     )
                     FlowRow(

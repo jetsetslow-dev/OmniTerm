@@ -92,6 +92,13 @@ class HostBarNameRobolectricTest {
         assertEquals(LONG_NAME, layout.layoutInput.text.text)
     }
 
+    /** Names have no length limit, so the bar stops at three lines and says the rest is cut. */
+    @Test
+    fun aVeryLongNameStopsAtThreeLines() = withScreen(LONG_NAME.repeat(6), terminal = false) { layout ->
+        assertEquals(3, layout.lineCount)
+        assertTrue(layout.isLineEllipsized(2))
+    }
+
     private fun withScreen(name: String, terminal: Boolean, check: (TextLayoutResult) -> Unit) = runBlocking {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
