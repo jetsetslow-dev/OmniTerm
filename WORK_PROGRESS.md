@@ -62,7 +62,7 @@ Branch `app-batch-dec21`: one pull request that carries the next set of app chan
 ## Editor drafts and contrast (`oc-ui-consist-1`)
 
 - The VPN, port-forward, cron, SNMP, Proxmox, alert-rule and bulk-edit editors keep their draft in memory through
-  rotation and ask before discarding; code-editor and on-accent colours meet contrast on every theme.
+  rotation, and Back or a tap outside asks before discarding changes; code-editor and on-accent colours meet contrast on every theme.
 - Tests: `EditorDraftRotationTest`, `DraftSaveableSourceTest`, `AutomationEditorDraftsTest`, `CodeEditorTest`,
   `ThemeContrastTest`, `StatusColorGuardTest`.
 

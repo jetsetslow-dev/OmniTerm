@@ -6580,6 +6580,14 @@ class PortForwardEditDraft(val initial: PortForwardEntity?, firstServerId: Int) 
     val autoStartState = mutableStateOf(initial?.autoStart ?: false)
     val errorState = mutableStateOf<String?>(null)
     val savingState = mutableStateOf(false)
+    private val seed = fields()
+
+    private fun fields(): List<Any?> = listOf(
+        nameState.value, kindState.value, serverIdState.value, bindHostState.value,
+        bindPortState.value, destHostState.value, destPortState.value, autoStartState.value,
+    )
+
+    fun hasChanges(): Boolean = fields() != seed
 }
 
 @Composable
@@ -6612,10 +6620,12 @@ private fun TunnelEditorDialog(
     val tunnelValid = name.isNotBlank() && bindPortError == null &&
         destPortError == null && destHostError == null
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) stringResource(R.string.new_tunnel) else stringResource(R.string.edit_tunnel)) },
-        text = {
+    EditorDialog(
+        title = stringResource(if (existing == null) R.string.new_tunnel else R.string.edit_tunnel),
+        hasChanges = draft::hasChanges,
+        saving = saving,
+        onClose = onDismiss,
+        content = {
             Column(
                 modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -6717,7 +6727,7 @@ private fun TunnelEditorDialog(
                 error?.let { Text(it, color = OmniTheme.status.error, fontSize = 12.sp) }
             }
         },
-        confirmButton = {
+        actions = {
             fun doSave() {
                 val pf = PortForwardEntity(
                     id = existing?.id ?: 0,
@@ -6740,7 +6750,7 @@ private fun TunnelEditorDialog(
                     }
                 }
             }
-            Button(enabled = tunnelValid && !saving, onClick = {
+            fun save() {
                 val h = bindHost.trim().ifBlank { "127.0.0.1" }
                 if (!isLoopbackBind(h)) {
                     confirm.ask(
@@ -6751,15 +6761,16 @@ private fun TunnelEditorDialog(
                 } else {
                     doSave()
                 }
-            }) {
-                if (saving) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(stringResource(if (saving) R.string.saving else R.string.save))
             }
+            EditorActionBar(
+                onCancel = onDismiss,
+                onSave = ::save,
+                saveLabel = stringResource(R.string.save),
+                saving = saving,
+                saveEnabled = tunnelValid,
+                savingLabel = stringResource(R.string.saving),
+            )
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
     ConfirmHost(confirm)
 }

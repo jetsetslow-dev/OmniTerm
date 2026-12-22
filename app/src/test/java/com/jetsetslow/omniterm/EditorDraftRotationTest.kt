@@ -112,6 +112,7 @@ class EditorDraftRotationTest {
         val slot = KeyedEditorDraftSlot<PortForwardEditDraft> { it.key }
         val first = slot.open("port-forward:0") { PortForwardEditDraft(null, firstServerId = 3) }
         assertEquals(3, first.serverIdState.value)
+        assertFalse(first.hasChanges())
         first.bindPortState.value = "8080"
         first.destHostState.value = "db.internal"
 
@@ -119,12 +120,14 @@ class EditorDraftRotationTest {
         assertSame(first, reopened)
         assertEquals("8080", reopened.bindPortState.value)
         assertEquals("db.internal", reopened.destHostState.value)
+        assertTrue(reopened.hasChanges())
     }
 
     @Test
     fun deviceDraftsKeepTheirSecretFields() {
         val snmpSlot = KeyedEditorDraftSlot<SnmpDeviceDraft> { it.key }
         val snmp = snmpSlot.open("snmp:0") { SnmpDeviceDraft(SnmpDeviceEntity(name = "switch", host = "10.0.0.2")) }
+        assertFalse(snmp.hasChanges())
         snmp.deviceState.value = snmp.deviceState.value.copy(community = "test-community", authPassword = "test-auth")
         snmp.portTextState.value = "1161"
 
@@ -133,13 +136,16 @@ class EditorDraftRotationTest {
         assertEquals("test-community", reopenedSnmp.deviceState.value.community)
         assertEquals("test-auth", reopenedSnmp.deviceState.value.authPassword)
         assertEquals("1161", reopenedSnmp.portTextState.value)
+        assertTrue(reopenedSnmp.hasChanges())
 
         val pxSlot = KeyedEditorDraftSlot<ProxmoxServerDraft> { it.key }
         val px = pxSlot.open("proxmox:0") { ProxmoxServerDraft(ProxmoxServerEntity(name = "pve", host = "10.0.0.3")) }
+        assertFalse(px.hasChanges())
         px.serverState.value = px.serverState.value.copy(tokenSecret = "test-token")
         val reopenedPx = pxSlot.open("proxmox:0") { ProxmoxServerDraft(ProxmoxServerEntity(name = "pve", host = "10.0.0.3")) }
         assertSame(px, reopenedPx)
         assertEquals("test-token", reopenedPx.serverState.value.tokenSecret)
+        assertTrue(reopenedPx.hasChanges())
     }
 
     @Test

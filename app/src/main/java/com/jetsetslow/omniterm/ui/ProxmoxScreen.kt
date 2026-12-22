@@ -344,6 +344,8 @@ class ProxmoxServerDraft(val start: ProxmoxServerEntity) {
     val portTextState = mutableStateOf(start.port.toString())
     val errorState = mutableStateOf<String?>(null)
     val savingState = mutableStateOf(false)
+
+    fun hasChanges(): Boolean = serverState.value != start || portTextState.value != start.port.toString()
 }
 
 /** Adds or edits a server. The token's secret is shown hidden and saved encrypted. */
@@ -367,7 +369,7 @@ internal fun ProxmoxServerDialog(viewModel: AppViewModel, draft: ProxmoxServerDr
         }
     }
     DeviceFormDialog(
-        stringResource(if (start.id == 0) R.string.proxmox_add_title else R.string.proxmox_edit_title), "proxmox", error, saving, ::save, onDone,
+        stringResource(if (start.id == 0) R.string.proxmox_add_title else R.string.proxmox_edit_title), "proxmox", error, saving, draft::hasChanges, ::save, onDone,
     ) {
         NameAddressPortFields(
             s.name, { s = s.copy(name = it) }, s.host, { s = s.copy(host = it) }, portText, { portText = it },

@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import com.jetsetslow.omniterm.data.ServerEntity
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
@@ -55,5 +56,23 @@ class HostSelectionBackRobolectricTest {
         assertTrue("hosts are still selected", model.selectedServerIdsForBulk.isEmpty())
         assertNull("Back showed the press-again-to-exit toast", ShadowToast.getLatestToast())
         assertEquals("exit dialog shown", 0, compose.onAllNodesWithText("Exit OmniTerm?").fetchSemanticsNodes().size)
+    }
+
+    /** Beside the count, the actions squeezed Group into a sliver with no room for its label. */
+    @Test
+    fun theSelectionBarGivesEveryActionRoomForItsLabel() = withHostsScreen(
+        compose,
+        ServerEntity(name = "select-me", host = "sel.invalid", username = "fixture"),
+        RecordingShellTransport(),
+    ) {
+        withContext(main) {
+            model.isMultiSelectMode = true
+            model.selectedServerIdsForBulk.add(hostId)
+        }
+        compose.waitForIdle()
+        listOf("bulk.edit", "bulk.test", "bulk.group").forEach { tag ->
+            val bounds = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+            assertTrue("$tag is ${bounds.width} x ${bounds.height}", bounds.width > bounds.height)
+        }
     }
 }

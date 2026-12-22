@@ -315,6 +315,8 @@ class SnmpDeviceDraft(val start: SnmpDeviceEntity) {
     val portTextState = mutableStateOf(start.port.toString())
     val errorState = mutableStateOf<String?>(null)
     val savingState = mutableStateOf(false)
+
+    fun hasChanges(): Boolean = deviceState.value != start || portTextState.value != start.port.toString()
 }
 
 /** Adds or edits a device. Secrets are shown hidden and saved encrypted. */
@@ -339,7 +341,7 @@ internal fun SnmpDeviceDialog(viewModel: AppViewModel, draft: SnmpDeviceDraft, o
         }
     }
     DeviceFormDialog(
-        stringResource(if (start.id == 0) R.string.snmp_add_title else R.string.snmp_edit_title), "snmp", error, saving, ::save, onDone,
+        stringResource(if (start.id == 0) R.string.snmp_add_title else R.string.snmp_edit_title), "snmp", error, saving, draft::hasChanges, ::save, onDone,
     ) {
         NameAddressPortFields(
             d.name, { d = d.copy(name = it) }, d.host, { d = d.copy(host = it) }, portText, { portText = it },

@@ -4046,8 +4046,11 @@ private fun PaneTerminalContent(
                                 .clip(RoundedCornerShape(8.dp)),
                         )
                         Spacer(Modifier.height(10.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { dismiss() }, modifier = Modifier.weight(1f)) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            TextButton(onClick = { dismiss() }) {
                                 Text(stringResource(R.string.close))
                             }
                             OutlinedButton(
@@ -4062,7 +4065,6 @@ private fun PaneTerminalContent(
                                     }
                                 },
                                 enabled = currentSession.copyDialogText.isNotBlank(),
-                                modifier = Modifier.weight(1f),
                             ) {
                                 Text(stringResource(R.string.copy_unwrapped))
                             }
@@ -4081,7 +4083,6 @@ private fun PaneTerminalContent(
                                     }
                                 },
                                 enabled = currentSession.copyDialogText.isNotBlank(),
-                                modifier = Modifier.weight(1f),
                             ) {
                                 Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))

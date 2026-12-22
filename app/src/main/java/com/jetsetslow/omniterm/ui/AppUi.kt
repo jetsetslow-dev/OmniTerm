@@ -2540,33 +2540,13 @@ fun ServersMainView(viewModel: AppViewModel) {
                         .padding(12.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(text = stringResource(R.string.servers_selected, viewModel.selectedServerIdsForBulk.size), fontWeight = FontWeight.Medium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { viewModel.selectAllServers() }) { Text(stringResource(R.string.select_all)) }
-                            TextButton(
-                                enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
-                                onClick = { viewModel.openBulkEditDialog() },
-                                modifier = Modifier.testTag("bulk.edit"),
-                            ) { Text(stringResource(R.string.bulk_edit_hosts)) }
-                            TextButton(
-                                enabled = viewModel.selectedServerIdsForBulk.isNotEmpty() && !viewModel.bulkTestRunning,
-                                onClick = { viewModel.testSelectedHosts() },
-                                modifier = Modifier.testTag("bulk.test"),
-                            ) { Text(stringResource(R.string.bulk_test_hosts)) }
-                            Button(
-                                enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
-                                onClick = {
-                                    bulkGroupName = viewModel.selectedGroupChips.singleOrNull().orEmpty()
-                                    showBulkGroupDialog = true
-                                }
-                            ) { Text(stringResource(R.string.group)) }
+                    Column(modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, bottom = 4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = stringResource(R.string.servers_selected, viewModel.selectedServerIdsForBulk.size),
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                            )
                             IconButton(
                                 enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
                                 onClick = {
@@ -2587,6 +2567,31 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 )
                             }
                             IconButton(onClick = { viewModel.clearBulkSelect() }) { Icon(Icons.Filled.Close, stringResource(R.string.cancel)) }
+                        }
+                        // Its own line, and it wraps: beside the count these squeezed Group into a sliver.
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(onClick = { viewModel.selectAllServers() }) { Text(stringResource(R.string.select_all)) }
+                            TextButton(
+                                enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
+                                onClick = { viewModel.openBulkEditDialog() },
+                                modifier = Modifier.testTag("bulk.edit"),
+                            ) { Text(stringResource(R.string.bulk_edit_hosts)) }
+                            TextButton(
+                                enabled = viewModel.selectedServerIdsForBulk.isNotEmpty() && !viewModel.bulkTestRunning,
+                                onClick = { viewModel.testSelectedHosts() },
+                                modifier = Modifier.testTag("bulk.test"),
+                            ) { Text(stringResource(R.string.bulk_test_hosts)) }
+                            Button(
+                                enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
+                                onClick = {
+                                    bulkGroupName = viewModel.selectedGroupChips.singleOrNull().orEmpty()
+                                    showBulkGroupDialog = true
+                                },
+                                modifier = Modifier.testTag("bulk.group"),
+                            ) { Text(stringResource(R.string.group)) }
                         }
                     }
                 }
