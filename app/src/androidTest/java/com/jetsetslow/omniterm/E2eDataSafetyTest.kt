@@ -24,6 +24,7 @@ import com.jetsetslow.omniterm.data.FleetTargetSetEntity
 import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
+import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.StackRegistryEntity
 import com.jetsetslow.omniterm.data.TerraformConfigEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
@@ -109,15 +110,12 @@ class E2eDataSafetyTest {
     @Test fun eachDeleteAsksFirstAndSaysWhatGoes() = runBlocking<Unit> {
         val vm = model()
         val blocked = composeRule.allowE2eScreenshots(vm)
-        await("the lab host", 15_000) { vm.servers.value.any { it.name == LAB } }
-        val lab = vm.servers.value.single { it.name == LAB }
         repository.insertScript(QuickScriptEntity(emoji = "", name = "ds script", command = "true", color = "cyan", category = "AAA"))
         val script = repository.getAllScripts().last { it.name == "ds script" }
         repository.insertAutomationGrant(AutomationGrantEntity(scriptId = script.id, serverIds = "1", tokenHash = "00", label = "Tasker", createdAt = 1))
         val schedule = repository.saveFleetSchedule(FleetScheduleEntity(name = "ds schedule", scriptId = script.id, mode = FleetTargetMode.Tags.name, tags = "[\"ds-none\"]"))
         val share = repository.insertNetworkShare(NetworkShareEntity(name = "ds share", protocol = "SFTP", address = "nas.invalid", port = 22)).toInt()
         repository.insertSetting("share_bookmarks_$share", "[\"/a\",\"/b\"]")
-        repository.upsertStacks(listOf(StackRegistryEntity(serverId = lab.id, runtime = "docker", project = "ds-gone", workingDir = "/srv/ds-gone", configFiles = "docker-compose.yml", lastSeenAt = System.currentTimeMillis())))
         try {
             open(vm, Screen.QuickScripts)
             find(hasContentDescription(string(R.string.delete_script_cd)))
@@ -143,16 +141,6 @@ class E2eDataSafetyTest {
             composeRule.onNode(hasText(string(R.string.cancel)) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
             await("Cancel closes the editor") { vm.shareDialogDraft == null }
 
-            composeRule.runOnUiThread { vm.selectedServerId = lab.id; vm.infraSection = INFRA_SECTION_CONTAINERS; vm.activeInfraTab = 0 }
-            open(vm, Screen.Infra)
-            composeRule.runOnUiThread { vm.loadDocker() }
-            await("downed stack listed", 60_000) { !vm.dockerLoading && vm.downedStacks.any { it.project == "ds-gone" } }
-            find(hasTestTag("infra.stack.docker.ds-gone.more"))
-            fromMenu("infra.stack.docker.ds-gone.more", "infra.stack.docker.ds-gone.forget")
-            await("the forget question") { shows(hasTestTag("confirm.ok")) }
-            yes("ds-forget-stack")
-            await("stack forgotten") { vm.downedStacks.none { it.project == "ds-gone" } }
-
             CrashLog.record(context, "ds fixture crash")
             open(vm, Screen.About)
             composeRule.onNode(hasText(string(R.string.clear_history_2)) and hasClickAction()).performScrollTo().performClick()
@@ -167,6 +155,52 @@ class E2eDataSafetyTest {
             composeRule.runOnUiThread { vm.selectedServerId = null; vm.navigateTo(Screen.Servers) }
             composeRule.blockE2eScreenshots(vm, blocked)
         }
+    }
+
+    @Test fun aStackIsForgottenOnlyAfterAYesWithDocker() = runBlocking<Unit> {
+        val vm = model()
+        val blocked = composeRule.allowE2eScreenshots(vm)
+        try {
+            forgetsAStackAfterAYes(vm, lab(vm), "docker")
+        } finally {
+            composeRule.runOnUiThread { vm.selectedServerId = null; vm.navigateTo(Screen.Servers) }
+            composeRule.blockE2eScreenshots(vm, blocked)
+        }
+    }
+
+    @Test fun aStackIsForgottenOnlyAfterAYesWithPodman() = runBlocking<Unit> {
+        val vm = model()
+        val blocked = composeRule.allowE2eScreenshots(vm)
+        val host = E2eLabHosts.add(vm, HOST, "127.0.0.1", 2206, E2eArgs.require("user"), E2eArgs.require("pass"))
+        try {
+            E2eLabHosts.connectOnce(vm, host)
+            forgetsAStackAfterAYes(vm, host, "podman")
+        } finally {
+            composeRule.runOnUiThread { vm.selectedServerId = null; vm.navigateTo(Screen.Servers) }
+            E2eLabHosts.remove(vm, HOST)
+            composeRule.blockE2eScreenshots(vm, blocked)
+        }
+    }
+
+    /** A stack taken down earlier: only the app's own record of it is left, and forgetting it is for good. */
+    private suspend fun forgetsAStackAfterAYes(vm: AppViewModel, host: ServerEntity, runtime: String) {
+        val stack = "ds-gone-$runtime"
+        repository.upsertStacks(listOf(StackRegistryEntity(serverId = host.id, runtime = runtime, project = stack, workingDir = "/srv/$stack", configFiles = "docker-compose.yml")))
+        suspend fun recorded() = repository.getStacksForServer(host.id).any { it.project == stack }
+        composeRule.runOnUiThread { vm.selectedServerId = host.id; vm.infraSection = INFRA_SECTION_CONTAINERS; vm.activeInfraTab = 0 }
+        open(vm, Screen.Infra)
+        await("downed stack listed", 60_000, {
+            "host ${host.id}, selected ${vm.selectedServerId}, loading ${vm.dockerLoading}, error ${vm.dockerError}, " +
+                "containers ${vm.dockerContainers.size}, down ${vm.downedStacks.map { it.project }}, recorded ${runBlocking { recorded() }}, on ${vm.currentScreen}"
+        }) { !vm.dockerLoading && vm.downedStacks.any { it.project == stack } }
+        val card = "infra.stack.$runtime.$stack"
+        find(hasTestTag("$card.more"))
+        fromMenu("$card.more", "$card.forget")
+        await("the forget question") { shows(hasTestTag("confirm.ok")) }
+        assertTrue("nothing is forgotten by the first tap", recorded())
+        yes("ds-forget-stack-$runtime")
+        await("stack forgotten") { vm.downedStacks.none { it.project == stack } }
+        assertTrue("its record is gone", !recorded())
     }
 
     @Test fun aSavedTargetSetIsDeletedOnlyAfterAYes() = runBlocking<Unit> {
@@ -195,9 +229,8 @@ class E2eDataSafetyTest {
     @Test fun theNewTokenAndTheTerraformQuestionStayUpWhenTheScreenIsRebuilt() = runBlocking<Unit> {
         val vm = model()
         val blocked = composeRule.allowE2eScreenshots(vm)
-        await("the lab host", 15_000) { vm.servers.value.any { it.name == LAB } }
-        val lab = vm.servers.value.single { it.name == LAB }
-        val config = repository.insertTerraformConfig(TerraformConfigEntity(name = "ds terraform", controlHostId = lab.id, mainTf = "", createdAt = 1, updatedAt = 1)).toInt()
+        val lab = lab(vm)
+        val config = repository.insertTerraformConfig(TerraformConfigEntity(name = "ds terraform", controlHostId = lab.id, mainTf = "resource \"ds_broken\" {", createdAt = 1, updatedAt = 1)).toInt()
         try {
             open(vm, Screen.Mcp)
             composeRule.onNode(hasTestTag("mcp.token.make")).performScrollTo().performClick()
@@ -217,15 +250,19 @@ class E2eDataSafetyTest {
             composeRule.runOnUiThread { vm.beginTerraformDelete(saved) }
             await("the Terraform question") { shows(hasTestTag("automation.terraform.delete.warning")) }
             save("ds-terraform-delete")
-            // The config was never applied here, so the destroy fails and has to say so.
+            // The config does not parse, so the destroy fails and has to say so.
             composeRule.onNode(hasTestTag("automation.terraform.delete.destroy")).performClick()
-            await("the destroy's failure", 90_000) { shows(hasTestTag("automation.terraform.delete.error")) }
+            await("the destroy's failure", 90_000, {
+                "busy ${vm.automationBusy}, error ${vm.terraformDeleteError}, asked ${vm.pendingTerraformDelete != null}, " +
+                    "config kept ${runBlocking { repository.getTerraformConfig(config) != null }}, output ${vm.automationOutput.takeLast(400)}"
+            }) { shows(hasTestTag("automation.terraform.delete.error")) }
             save("ds-terraform-destroy-failed")
             assertTrue("the config is kept", repository.getTerraformConfig(config) != null)
             composeRule.onNode(hasTestTag("automation.terraform.delete.confirm")).performClick()
             await("Keep state deletes the config") { runBlocking { repository.getTerraformConfig(config) == null } }
         } finally {
             repository.getTerraformConfig(config)?.let { repository.deleteTerraformConfig(it) }
+            vm.executeSshCommand(lab, "rm -rf \"\$HOME/.omniterm-tf/config-$config\"")
             composeRule.runOnUiThread { vm.revokeMcpToken(); vm.selectedServerId = null; vm.navigateTo(Screen.Servers) }
             composeRule.blockE2eScreenshots(vm, blocked)
         }
@@ -234,6 +271,11 @@ class E2eDataSafetyTest {
     private fun model(): AppViewModel {
         assumeTrue(E2eArgs.on("omniterm_e2e_data_safety"))
         return ViewModelProvider(composeRule.activity)[AppViewModel::class.java].also { vm -> composeRule.runOnUiThread { vm.isAppLocked = false } }
+    }
+
+    private suspend fun lab(vm: AppViewModel): ServerEntity {
+        await("the lab host", 15_000) { vm.servers.value.any { it.name == LAB } }
+        return vm.servers.value.single { it.name == LAB }
     }
 
     private fun open(vm: AppViewModel, screen: Screen) {
@@ -281,8 +323,11 @@ class E2eDataSafetyTest {
         composeRule.onNode(hasTestTag("confirm.ok")).performClick()
     }
 
-    private suspend fun await(what: String, timeoutMs: Long = 10_000, done: () -> Boolean) =
-        assertTrue("$what: not within $timeoutMs ms", withTimeoutOrNull(timeoutMs) { while (!done()) delay(100); true } == true)
+    private suspend fun await(what: String, timeoutMs: Long = 10_000, state: () -> String = { "" }, done: () -> Boolean) {
+        val came = withTimeoutOrNull(timeoutMs) { while (!done()) delay(100); true } == true
+        if (!came) runCatching { composeRule.saveScreen("ds-timeout") }
+        assertTrue("$what: not within $timeoutMs ms; ${if (came) "" else state()}", came)
+    }
 
     private companion object {
         const val HOST = "E2E data safety podman"

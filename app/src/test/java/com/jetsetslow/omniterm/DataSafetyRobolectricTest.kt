@@ -7,7 +7,6 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -44,8 +43,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * One tap, a rotation or a closed dialog must not cost the user data without a word. Dialogs with a
- * text field never become idle here, so Fleet's saved targets are in `E2eDataSafetyTest` instead.
+ * One tap, a rotation or a closed dialog must not cost the user data without a word. Fleet's saved
+ * targets, the volumes and the forgotten stack are in `E2eDataSafetyTest`, on a device.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
