@@ -18,7 +18,7 @@ import org.junit.Test
  */
 class MonitorPercentMainApiTest {
     private val utc = TimeZone.getTimeZone("UTC")
-    private val cores = RemoteCommands.PROCESS_CORES_MARKER
+    private val cores = "##OMNI-CORES" // the marker the fix adds; plain text so this file compiles on main
 
     // ps -eo pid,user,%cpu,%mem,vsz,etime,stat,comm on a 4-core host: a 4-thread encoder at 350%, two
     // `yes` loops at 99% each, and one process whose shared memory pushes %mem past 100.
