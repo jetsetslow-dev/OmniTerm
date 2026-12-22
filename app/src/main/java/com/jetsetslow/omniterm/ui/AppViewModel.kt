@@ -2061,22 +2061,13 @@ internal const val HOMELAB_UPDATES_COMMAND =
         "elif command -v pacman >/dev/null 2>&1; then checkupdates 2>/dev/null || pacman -Qu 2>/dev/null || true; " +
         "elif command -v apk >/dev/null 2>&1; then apk version -l '<'; " +
         "elif command -v pkg >/dev/null 2>&1; then pkg version -vRL=; " +
-        "elif command -v brew >/dev/null 2>&1; then brew outdated 2>/dev/null; " +
+        "elif command -v brew >/dev/null 2>&1; then brew outdated; " +
         "else echo 'Package updates are not supported on this host.'; fi"
 
-/**
- * Whether a reboot is pending, where the host can tell: Debian's flag, the Red Hat family's
- * needs-restarting, FreeBSD's running kernel against the installed one, or Arch's running
- * kernel modules. A host that can tell none of them says so, not "no reboot needed".
- */
-internal const val HOMELAB_REBOOT_COMMAND =
-    "if [ -f /var/run/reboot-required ]; then echo 'reboot required'; " +
-        "elif command -v needs-restarting >/dev/null 2>&1; then needs-restarting -r >/dev/null 2>&1; s=\$?; " +
-        "if [ \$s -eq 0 ]; then echo 'no reboot needed'; elif [ \$s -eq 1 ]; then echo 'reboot required'; else echo 'not supported on this host'; fi; " +
-        "elif command -v freebsd-version >/dev/null 2>&1; then [ \"\$(freebsd-version -k 2>/dev/null)\" = \"\$(freebsd-version -r 2>/dev/null)\" ] && echo 'no reboot needed' || echo 'reboot required'; " +
-        "elif command -v apt-get >/dev/null 2>&1; then echo 'no reboot needed'; " +
-        "elif [ -f /etc/arch-release ] && [ -d /usr/lib/modules ]; then [ -d \"/usr/lib/modules/\$(uname -r)\" ] && echo 'no reboot needed' || echo 'reboot required'; " +
-        "else echo 'not supported on this host'; fi"
+/** Whether a reboot is pending ([HostChecks.rebootCheck]); a host that cannot tell says so, not "no reboot needed". */
+internal val HOMELAB_REBOOT_COMMAND: String =
+    HostChecks.rebootCheck() +
+        "case \"\$rb\" in yes) echo 'reboot required';; no) echo 'no reboot needed';; *) echo 'This host cannot tell whether a reboot is needed.';; esac"
 
 /**
  * Curated read-mostly command snippets popular in the homelab community (Proxmox VE, CasaOS,
@@ -2114,6 +2105,19 @@ internal val retiredPresetScripts: List<QuickScriptEntity> = listOf(
     QuickScriptEntity(0, "RUN", "PVE: start VM <id>", "qm start 100", "orange", false, "Proxmox", presetKey = "homelab.pve_start_vm"),
     QuickScriptEntity(0, "STP", "PVE: stop VM <id>", "qm stop 100", "orange", false, "Proxmox", presetKey = "homelab.pve_stop_vm"),
     QuickScriptEntity(0, "UPD", "Updates available", "apt list --upgradable 2>/dev/null | tail -n +2 || (command -v dnf >/dev/null && dnf check-update)", "amber", false, "Homelab", presetKey = "homelab.updates"),
+    QuickScriptEntity(
+        0, "UPD", "Updates available",
+        "if command -v apt >/dev/null 2>&1; then apt list --upgradable 2>/dev/null | tail -n +2; " +
+            "elif command -v dnf >/dev/null 2>&1; then dnf -q check-update; r=\$?; [ \"\$r\" -eq 0 ] || [ \"\$r\" -eq 100 ]; " +
+            "elif command -v yum >/dev/null 2>&1; then yum -q check-update; r=\$?; [ \"\$r\" -eq 0 ] || [ \"\$r\" -eq 100 ]; " +
+            "elif command -v zypper >/dev/null 2>&1; then zypper -q list-updates; " +
+            "elif command -v pacman >/dev/null 2>&1; then checkupdates 2>/dev/null || pacman -Qu 2>/dev/null || true; " +
+            "elif command -v apk >/dev/null 2>&1; then apk version -l '<'; " +
+            "elif command -v pkg >/dev/null 2>&1; then pkg version -vRL=; " +
+            "else echo 'No supported package manager found.'; fi",
+        "amber", false, "Homelab", presetKey = "homelab.updates",
+    ),
+    QuickScriptEntity(0, "RBT", "Reboot required?", "test -f /var/run/reboot-required && echo 'reboot required' || echo 'no reboot needed'", "amber", false, "Homelab", presetKey = "homelab.reboot_required"),
 )
 
 /**

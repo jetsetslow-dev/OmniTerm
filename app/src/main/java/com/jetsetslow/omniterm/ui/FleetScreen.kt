@@ -358,6 +358,7 @@ fun FleetBroadcastView(
         if (viewModel.isBroadcastExecuting || viewModel.broadcastResults.isEmpty()) {
             expandedOutputs.clear()
             outputFilter = FleetOutputFilter()
+            shareFailure = null
         }
     }
 
@@ -1845,7 +1846,7 @@ private fun shareFleetReport(context: android.content.Context, report: String): 
             chooserTitle = context.resources.getString(R.string.broadcast_share_chooser),
             cacheFolder = "shared-text",
         )
-    }.exceptionOrNull()?.let { it.message.orEmpty() }
+    }.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
 
 /** A host's status colour on its result card. */
 @Composable

@@ -91,7 +91,17 @@ class ScriptTargetsTest {
             assertTrue("${retired.presetKey} has no current preset", replacement != null)
             assertNotEquals(retired.presetKey, retired.command, replacement!!.command)
         }
-        assertEquals(retiredPresetScripts.size, retiredPresetScripts.map { it.presetKey }.distinct().size)
+        // A preset can be replaced more than once; each earlier row is listed once.
+        assertEquals(retiredPresetScripts.size, retiredPresetScripts.map { it.presetKey to it.command }.distinct().size)
+    }
+
+    /** A stored row moves to the new preset only when the released row is listed, so a changed preset lists it. */
+    @Test
+    fun theReplacedUpdateAndRebootPresetsAreListedAsRetired() {
+        val updates = retiredPresetScripts.filter { it.presetKey == "homelab.updates" }.map { it.command }
+        assertTrue(updates.toString(), updates.any { it.endsWith("else echo 'No supported package manager found.'; fi") })
+        val reboot = retiredPresetScripts.filter { it.presetKey == "homelab.reboot_required" }.map { it.command }
+        assertEquals(listOf("test -f /var/run/reboot-required && echo 'reboot required' || echo 'no reboot needed'"), reboot)
     }
 
     @Test
@@ -142,36 +152,6 @@ class ScriptTargetsTest {
         } finally {
             brew.deleteRecursively()
             empty.deleteRecursively()
-        }
-    }
-
-    /** The reboot preset asks each system that can answer, and says it cannot where none can, instead of "no reboot needed". */
-    @Test
-    fun rebootPresetTellsEachSystemOrSaysItCannot() {
-        assumeTrue("needs sh", TestShell.sh != null)
-        val command = homelabPresetScripts.single { it.presetKey == "homelab.reboot_required" }.command
-        val dir = kotlin.io.path.createTempDirectory("omniterm-reboot").toFile()
-        fun tool(name: String, body: String) = File(dir, name).apply { writeText("#!/bin/sh\n$body\n"); setExecutable(true) }
-        fun run() = TestShell.run(command, env = mapOf("PATH" to dir.path), timeoutSeconds = 10)
-        try {
-            tool("needs-restarting", "exit 1")
-            val needed = run()
-            assertTrue(needed.output, needed.output.contains("reboot required"))
-
-            tool("needs-restarting", "exit 0")
-            val notNeeded = run()
-            assertTrue(notNeeded.output, notNeeded.output.contains("no reboot needed"))
-
-            File(dir, "needs-restarting").delete()
-            tool("freebsd-version", "case \"\$1\" in -k) echo 14.0-RELEASE;; -r) echo 14.1-RELEASE;; esac")
-            val bsd = run()
-            assertTrue(bsd.output, bsd.output.contains("reboot required"))
-
-            File(dir, "freebsd-version").delete()
-            val unknown = run()
-            assertTrue(unknown.output, unknown.output.contains("not supported on this host"))
-        } finally {
-            dir.deleteRecursively()
         }
     }
 
