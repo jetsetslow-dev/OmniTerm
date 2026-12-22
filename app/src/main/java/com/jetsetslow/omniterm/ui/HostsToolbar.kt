@@ -12,8 +12,6 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.ViewAgenda
-import androidx.compose.material.icons.filled.ViewStream
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilledIconButton
@@ -33,8 +31,8 @@ import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 
 /**
- * The Hosts control row: Filter and Sort as labelled chips (the state shown on them), the card
- * density toggle, multi-select, and Add at the right end. It uses the whole width and wraps at
+ * The Hosts control row: Filter and Sort as labelled chips (the state shown on them), multi-select,
+ * and Add at the right end. Card density is in the Sort menu. It uses the whole width and wraps at
  * large font sizes; nothing in it is ellipsized.
  */
 @Composable
@@ -44,12 +42,10 @@ internal fun HostsToolbar(viewModel: AppViewModel, addEnabled: Boolean, onFilter
         sortFields = hostSortFields(viewModel),
         sorted = viewModel.hostSort != HostSort.Name || viewModel.hostSortDirection != SortDirection.Natural,
         sortName = stringResource(viewModel.hostSort.label),
-        density = viewModel.hostDensity,
         multiSelect = viewModel.isMultiSelectMode,
         addEnabled = addEnabled,
         onFilter = onFilter,
         onAdd = onAdd,
-        onDensity = viewModel::updateHostDensity,
         onMultiSelect = {
             viewModel.isMultiSelectMode = !viewModel.isMultiSelectMode
             viewModel.selectedServerIdsForBulk.clear()
@@ -65,12 +61,10 @@ internal fun <F> HostsToolbarRow(
     sortFields: SortFields<F>,
     sorted: Boolean,
     sortName: String,
-    density: HostListDensity,
     multiSelect: Boolean,
     addEnabled: Boolean,
     onFilter: () -> Unit,
     onAdd: () -> Unit,
-    onDensity: (HostListDensity) -> Unit,
     onMultiSelect: () -> Unit,
     sortMenuExtra: (@Composable (close: () -> Unit) -> Unit)? = null,
 ) {
@@ -105,18 +99,7 @@ internal fun <F> HostsToolbarRow(
                     )
                 },
             )
-            val compact = density == HostListDensity.Compact
-            IconButton(
-                onClick = { onDensity(if (compact) HostListDensity.Comfortable else HostListDensity.Compact) },
-                modifier = Modifier.testTag("servers.density"),
-            ) {
-                Icon(
-                    if (compact) Icons.Filled.ViewAgenda else Icons.Filled.ViewStream,
-                    contentDescription = stringResource(R.string.host_density_toggle, stringResource((if (compact) HostListDensity.Comfortable else HostListDensity.Compact).label)),
-                    tint = if (compact) MaterialTheme.colorScheme.primary else OmniTheme.status.muted,
-                )
-            }
-            IconButton(onClick = onMultiSelect) {
+            IconButton(onClick = onMultiSelect, modifier = Modifier.testTag("servers.multi_select")) {
                 Icon(
                     if (multiSelect) Icons.Filled.Checklist else Icons.Outlined.Checklist,
                     contentDescription = stringResource(R.string.multi_select),

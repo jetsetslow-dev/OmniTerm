@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
@@ -278,12 +277,18 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
                                     run(confirm.str(R.string.proxmox_rebooting, guest.label)) { power(guest, Proxmox.Power.REBOOT) }
                                 }
                             }, small = true, enabled = enabled, modifier = Modifier.testTag("proxmox.power.reboot"))
-                            OmniActionButton(stringResource(R.string.proxmox_stop), {
-                                confirm.ask(confirm.str(R.string.proxmox_stop_title, guest.label), confirm.str(R.string.proxmox_stop_text),
-                                    confirmLabel = confirm.str(R.string.proxmox_stop)) {
-                                    run(confirm.str(R.string.proxmox_stopping, guest.label)) { power(guest, Proxmox.Power.STOP) }
-                                }
-                            }, small = true, containerColor = OmniTheme.status.error, enabled = enabled, modifier = Modifier.testTag("proxmox.power.stop"))
+                            ActionMenuButton(
+                                listOf(
+                                    MenuAction(stringResource(R.string.proxmox_stop), "proxmox.power.stop", enabled = enabled, destructive = true) {
+                                        confirm.ask(confirm.str(R.string.proxmox_stop_title, guest.label), confirm.str(R.string.proxmox_stop_text),
+                                            confirmLabel = confirm.str(R.string.proxmox_stop)) {
+                                            run(confirm.str(R.string.proxmox_stopping, guest.label)) { power(guest, Proxmox.Power.STOP) }
+                                        }
+                                    },
+                                ),
+                                testTag = "proxmox.power.more",
+                                description = stringResource(R.string.more_actions_for, guest.label),
+                            )
                         }
                     }
                 }
@@ -299,22 +304,30 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
                 list?.forEach { s ->
                     val at = s.time?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it * 1000)) }.orEmpty()
                     Column(Modifier.fillMaxWidth().testTag("proxmox.snap.${s.name}")) {
-                        Text(s.name, fontSize = 12.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.SemiBold)
-                        Text(listOf(at, s.description).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row {
-                            OmniActionButton(stringResource(R.string.proxmox_rollback), {
-                                confirm.ask(confirm.str(R.string.proxmox_rollback_title, guest.label, s.name), confirm.str(R.string.proxmox_rollback_text),
-                                    confirmLabel = confirm.str(R.string.proxmox_rollback)) {
-                                    run(confirm.str(R.string.proxmox_rolling_back, guest.label, s.name)) { rollback(guest, s.name) }
-                                }
-                            }, small = true, containerColor = OmniTheme.status.warn, enabled = busy == null, modifier = Modifier.testTag("proxmox.snap.rollback.${s.name}"))
-                            Spacer(Modifier.width(6.dp))
-                            OmniActionButton(stringResource(R.string.delete), {
-                                confirm.ask(confirm.str(R.string.proxmox_delete_snapshot_title, guest.label, s.name), confirm.str(R.string.proxmox_delete_snapshot_text),
-                                    confirmLabel = confirm.str(R.string.delete)) {
-                                    run(confirm.str(R.string.proxmox_deleting_snapshot, guest.label, s.name)) { deleteSnapshot(guest, s.name) }
-                                }
-                            }, small = true, containerColor = OmniTheme.status.error, enabled = busy == null, modifier = Modifier.testTag("proxmox.snap.delete.${s.name}"))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(s.name, fontSize = 12.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.SemiBold)
+                                Text(listOf(at, s.description).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            ActionMenuButton(
+                                listOf(
+                                    // Rolling back loses everything since the snapshot, so it is marked like Delete.
+                                    MenuAction(stringResource(R.string.proxmox_rollback), "proxmox.snap.rollback.${s.name}", enabled = busy == null, destructive = true) {
+                                        confirm.ask(confirm.str(R.string.proxmox_rollback_title, guest.label, s.name), confirm.str(R.string.proxmox_rollback_text),
+                                            confirmLabel = confirm.str(R.string.proxmox_rollback)) {
+                                            run(confirm.str(R.string.proxmox_rolling_back, guest.label, s.name)) { rollback(guest, s.name) }
+                                        }
+                                    },
+                                    MenuAction(stringResource(R.string.delete), "proxmox.snap.delete.${s.name}", enabled = busy == null, destructive = true) {
+                                        confirm.ask(confirm.str(R.string.proxmox_delete_snapshot_title, guest.label, s.name), confirm.str(R.string.proxmox_delete_snapshot_text),
+                                            confirmLabel = confirm.str(R.string.delete)) {
+                                            run(confirm.str(R.string.proxmox_deleting_snapshot, guest.label, s.name)) { deleteSnapshot(guest, s.name) }
+                                        }
+                                    },
+                                ),
+                                testTag = "proxmox.snap.more.${s.name}",
+                                description = stringResource(R.string.more_actions_for, s.name),
+                            )
                         }
                     }
                 }

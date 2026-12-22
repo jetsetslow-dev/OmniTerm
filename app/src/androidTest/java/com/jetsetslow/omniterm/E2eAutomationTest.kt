@@ -111,6 +111,7 @@ class E2eAutomationTest {
 
             // Edit the token's scope in place: rename it and re-pick its host. Unpicking the
             // only host disables Save; picking it again re-enables. The token keeps working.
+            composeRule.onNodeWithTag("automation.grant.${grant.id}.more").performClick()
             composeRule.onNodeWithTag("automation.grant.${grant.id}.edit").performClick()
             composeRule.onNodeWithTag("automation.edit.label").performTextReplacement(EDITED_LABEL)
             composeRule.onNodeWithContentDescription("Choose hosts").performClick()
@@ -152,7 +153,8 @@ class E2eAutomationTest {
             composeRule.waitUntil(5_000) { TestNotifications.posted(RunNotifications.idFor(taskerRun)) == null }
 
             // On the token's card: keep the result however it ends.
-            composeRule.onNodeWithTag("automation.grant.${grant.id}.notify.${RunNotify.ALWAYS}").performScrollTo().performClick()
+            composeRule.onNodeWithTag("automation.grant.${grant.id}.notify").performScrollTo().performClick()
+            composeRule.onNodeWithTag("automation.grant.${grant.id}.notify.${RunNotify.ALWAYS}").performClick()
             composeRule.waitUntil(5_000) { runBlocking { repository.automationGrantById(grant.id) }?.notify == RunNotify.ALWAYS }
 
             // A plain broadcast and its reply.
@@ -203,7 +205,8 @@ class E2eAutomationTest {
             composeRule.waitUntil(5_000) { composeRule.showsNode(hasTestTag("automation.grant.${grant.id}")) }
 
             // Revoke: the token stops working.
-            composeRule.onNodeWithTag("automation.grant.${grant.id}.revoke").performScrollTo().performClick()
+            composeRule.onNodeWithTag("automation.grant.${grant.id}.more").performScrollTo().performClick()
+            composeRule.onNodeWithTag("automation.grant.${grant.id}.revoke").performClick()
             composeRule.onNodeWithTag("automation.revoke.confirm").performClick()
             composeRule.waitUntil(10_000) { grants().isEmpty() }
             composeRule.waitUntil(5_000) { composeRule.onAllNodes(hasTestTag("automation.grant.${grant.id}")).fetchSemanticsNodes().isEmpty() }

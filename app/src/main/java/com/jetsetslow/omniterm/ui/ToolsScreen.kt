@@ -289,7 +289,7 @@ private fun ScriptPresetToggleCard(title: String, subtitle: String, checked: Boo
 fun ToolsScreen(viewModel: AppViewModel) {
 
     Column(modifier = Modifier.fillMaxSize()) {
-        SectionHeader("OmniTerm utilities")
+        SectionHeader(stringResource(R.string.tools_utilities))
 
         // Direction A: tools as a hairline list, not an icon-tile grid. Icon and label both
         // keep the tool's name as their semantics (tests navigate by them).
@@ -1288,63 +1288,59 @@ fun AlertsToolView(viewModel: AppViewModel) {
                             }
                         },
                     )
-                    Text(stringResource(R.string.select_metric_key))
-                    val metricsOptions = listOf(
-                        "CPU Usage", "Memory Usage", "Disk Usage", "Latency", "Temperature",
-                        EndpointChecks.TLS_EXPIRY, EndpointChecks.URL_CHECK,
-                        EndpointChecks.PING, EndpointChecks.TCP_PORT, EndpointChecks.DNS_CHECK,
-                    ) + HostChecks.ALL +
-                        // Device checks once there is a device to check (or the rule is one already).
-                        (if (snmpDevices.isNotEmpty() || DeviceChecks.isSnmp(existing?.metricName.orEmpty())) DeviceChecks.SNMP else emptyList()) +
-                        (if (proxmoxServers.isNotEmpty() || DeviceChecks.isProxmox(existing?.metricName.orEmpty())) DeviceChecks.PROXMOX else emptyList())
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        metricsOptions.forEach { opt ->
-                            FilterChip(
-                                selected = metricSelect == opt,
-                                onClick = {
-                                    if (metricSelect != opt) {
-                                        metricSelect = opt
-                                        threshInput = when (opt) {
-                                            "Latency" -> "250"
-                                            "Temperature" ->
-                                                celsiusToDisplay(80f, measurementSystem).toString()
-                                            EndpointChecks.TLS_EXPIRY -> "14"
-                                            EndpointChecks.URL_CHECK -> "2000"
-                                            EndpointChecks.PING -> "200"
-                                            EndpointChecks.TCP_PORT -> "1000"
-                                            EndpointChecks.DNS_CHECK -> "500"
-                                            in HostChecks.ALL -> HostChecks.defaultThreshold(opt).roundToInt().toString()
-                                            in DeviceChecks.ALL -> DeviceChecks.defaultThreshold(opt).roundToInt().toString()
-                                            else -> "90"
-                                        }
-                                        // A device of the other kind, and its items, do not carry over.
-                                        if (DeviceChecks.isSnmp(opt) != (deviceSubject?.let { AlertSubjects.kind(it) } == AlertSubjects.Kind.SNMP)) {
-                                            deviceSubject = null
-                                        }
-                                        if (deviceSubject == null) {
-                                            deviceSubject = when {
-                                                DeviceChecks.isSnmp(opt) -> snmpDevices.singleOrNull()?.let { AlertSubjects.snmp(it.id) }
-                                                DeviceChecks.isDeviceCheck(opt) -> proxmoxServers.singleOrNull()?.let { AlertSubjects.proxmox(it.id) }
-                                                else -> null
-                                            }
-                                        }
-                                        pickedItems.clear()
-                                        // A certificate's expiry needs no sustained window; host
-                                        // checks have their own; the others start from five minutes.
-                                        windowSelect = when {
-                                            HostChecks.isHostCheck(opt) -> HostChecks.defaultWindow(opt)
-                                            DeviceChecks.isDeviceCheck(opt) -> DeviceChecks.defaultWindow(opt)
-                                            opt == EndpointChecks.TLS_EXPIRY -> "0m"
-                                            windowSelect == "0m" -> "5m"
-                                            else -> windowSelect
-                                        }
-                                    }
-                                },
-                                label = { Text(opt) },
-                            )
+                    fun selectMetric(opt: String) {
+                        if (metricSelect == opt) return
+                        metricSelect = opt
+                        threshInput = when (opt) {
+                            "Latency" -> "250"
+                            "Temperature" ->
+                                celsiusToDisplay(80f, measurementSystem).toString()
+                            EndpointChecks.TLS_EXPIRY -> "14"
+                            EndpointChecks.URL_CHECK -> "2000"
+                            EndpointChecks.PING -> "200"
+                            EndpointChecks.TCP_PORT -> "1000"
+                            EndpointChecks.DNS_CHECK -> "500"
+                            in HostChecks.ALL -> HostChecks.defaultThreshold(opt).roundToInt().toString()
+                            in DeviceChecks.ALL -> DeviceChecks.defaultThreshold(opt).roundToInt().toString()
+                            else -> "90"
+                        }
+                        // A device of the other kind, and its items, do not carry over.
+                        if (DeviceChecks.isSnmp(opt) != (deviceSubject?.let { AlertSubjects.kind(it) } == AlertSubjects.Kind.SNMP)) {
+                            deviceSubject = null
+                        }
+                        if (deviceSubject == null) {
+                            deviceSubject = when {
+                                DeviceChecks.isSnmp(opt) -> snmpDevices.singleOrNull()?.let { AlertSubjects.snmp(it.id) }
+                                DeviceChecks.isDeviceCheck(opt) -> proxmoxServers.singleOrNull()?.let { AlertSubjects.proxmox(it.id) }
+                                else -> null
+                            }
+                        }
+                        pickedItems.clear()
+                        // A certificate's expiry needs no sustained window; host
+                        // checks have their own; the others start from five minutes.
+                        windowSelect = when {
+                            HostChecks.isHostCheck(opt) -> HostChecks.defaultWindow(opt)
+                            DeviceChecks.isDeviceCheck(opt) -> DeviceChecks.defaultWindow(opt)
+                            opt == EndpointChecks.TLS_EXPIRY -> "0m"
+                            windowSelect == "0m" -> "5m"
+                            else -> windowSelect
                         }
                     }
+                    AlertMetricPicker(
+                        selected = metricSelect,
+                        hostMetrics = listOf(
+                            "CPU Usage", "Memory Usage", "Disk Usage", "Latency", "Temperature",
+                        ) + HostChecks.ALL,
+                        endpointMetrics = listOf(
+                            EndpointChecks.TLS_EXPIRY, EndpointChecks.URL_CHECK,
+                            EndpointChecks.PING, EndpointChecks.TCP_PORT, EndpointChecks.DNS_CHECK,
+                        ),
+                        // Device checks once there is a device to check (or the rule is one already).
+                        deviceMetrics =
+                            (if (snmpDevices.isNotEmpty() || DeviceChecks.isSnmp(existing?.metricName.orEmpty())) DeviceChecks.SNMP else emptyList()) +
+                                (if (proxmoxServers.isNotEmpty() || DeviceChecks.isProxmox(existing?.metricName.orEmpty())) DeviceChecks.PROXMOX else emptyList()),
+                        onSelect = ::selectMetric,
+                    )
                     // CPU temperature comes from the host's thermal sensors, which plenty of hosts
                     // (most VMs and containers) simply don't expose. The rule is harmless there, it
                     // just never evaluates — say so rather than let it look silently broken.
@@ -1427,13 +1423,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                     if (metricSelect != EndpointChecks.TLS_EXPIRY && !(HostChecks.isHostCheck(metricSelect) && HostChecks.defaultWindow(metricSelect) == "0m") &&
                         !(deviceMetric && DeviceChecks.defaultWindow(metricSelect) == "0m")
                     ) {
-                        Text(stringResource(R.string.trigger_window_label))
-                        @OptIn(ExperimentalLayoutApi::class)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("2m", "5m", "10m", "15m").forEach { opt ->
-                                FilterChip(selected = windowSelect == opt, onClick = { windowSelect = opt }, label = { Text(opt) })
-                            }
-                        }
+                        AlertWindowPicker(selected = windowSelect, onSelect = { windowSelect = it })
                     }
                     Text(stringResource(R.string.alert_severity))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1591,6 +1581,46 @@ internal fun ScriptChoiceField(
 }
 
 
+
+/**
+ * The alert rule's metric choice, grouped by where the metric comes from: the host's own
+ * figures and checks, the phone-side endpoint checks, and the SNMP/Proxmox device checks.
+ */
+@Composable
+internal fun AlertMetricPicker(
+    selected: String,
+    hostMetrics: List<String>,
+    endpointMetrics: List<String>,
+    deviceMetrics: List<String>,
+    onSelect: (String) -> Unit,
+) {
+    ChoiceRow(
+        label = stringResource(R.string.select_metric_key),
+        current = selected,
+        groups = listOf(
+            MenuGroup(R.string.host, hostMetrics.map { metricOption(it, selected, onSelect) }),
+            MenuGroup(R.string.alert_metric_group_endpoint, endpointMetrics.map { metricOption(it, selected, onSelect) }),
+            MenuGroup(R.string.alert_rule_device, deviceMetrics.map { metricOption(it, selected, onSelect) }),
+        ),
+        testTag = "alertRule.metric",
+    )
+}
+
+private fun metricOption(metric: String, current: String, onSelect: (String) -> Unit) =
+    MenuAction(label = metric, testTag = "alertRule.metric.option.$metric", selected = metric == current) { onSelect(metric) }
+
+/** How long a reading must hold before the rule alerts. */
+@Composable
+internal fun AlertWindowPicker(selected: String, onSelect: (String) -> Unit) {
+    ChoiceRow(
+        label = stringResource(R.string.trigger_window_label),
+        current = selected,
+        groups = listOf(MenuGroup(null, listOf("2m", "5m", "10m", "15m").map { opt ->
+            MenuAction(opt, selected = opt == selected) { onSelect(opt) }
+        })),
+        testTag = "alertRule.window",
+    )
+}
 
 /**
  * The target field of a phone-side check: its [label], an example as [placeholder], and a [hint]
@@ -2535,35 +2565,52 @@ private fun ScannedHostActionsSheet(
                     HostActionRow(Icons.Filled.NetworkPing, stringResource(R.string.ping), pingDetail, tag = "hostScan.tool.ping") {
                         act { viewModel.pingTargetFromScan(host.ip) }
                     }
-                    HostActionRow(Icons.Filled.Route, stringResource(R.string.traceroute), stringResource(R.string.host_scan_trace_detail)) {
-                        act { viewModel.tracerouteTargetFromScan(host.ip) }
-                    }
-                    HostActionRow(
-                        icon = Icons.Filled.NetworkCheck,
-                        label = stringResource(R.string.port_scan),
-                        detail = if (host.openPorts.isEmpty()) {
-                            stringResource(R.string.host_scan_ports_common)
-                        } else {
-                            pluralStringResource(R.plurals.host_scan_ports_found, host.openPorts.size, host.openPorts.size)
-                        },
-                    ) { act { viewModel.portScanTargetFromScan(host.ip, host.openPorts) } }
-                    HostActionRow(Icons.Filled.Dns, stringResource(R.string.dns_lookup), stringResource(R.string.host_scan_resolve, host.displayName)) {
-                        act { viewModel.dnsLookupTargetFromScan(host.displayName) }
-                    }
-
-                    if (host.mac.isNotBlank()) {
-                        HostActionRow(
-                            icon = Icons.Filled.PowerSettingsNew,
-                            label = stringResource(R.string.add_as_wake_on_lan_target),
-                            detail = stringResource(R.string.host_scan_wol_detail, host.mac),
-                        ) { act { viewModel.addWolTargetFromScan(host) } }
-                    }
                 }
 
                 HostActionRow(Icons.Filled.ContentCopy, stringResource(R.string.copy_ip_address), host.ip) {
                     act {
                         val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                         clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("IP address", host.ip))
+                    }
+                }
+
+                val addAs = buildList {
+                    if (networkTools && host.mac.isNotBlank()) add(MenuAction(
+                        label = stringResource(R.string.add_as_wake_on_lan_target),
+                        testTag = "hostScan.add.wol",
+                    ) { act { viewModel.addWolTargetFromScan(host) } })
+                }
+                val diagnose = buildList {
+                    if (networkTools) {
+                        add(MenuAction(
+                            label = stringResource(R.string.traceroute),
+                            testTag = "hostScan.tool.traceroute",
+                        ) { act { viewModel.tracerouteTargetFromScan(host.ip) } })
+                        add(MenuAction(
+                            label = stringResource(R.string.port_scan),
+                            testTag = "hostScan.tool.portScan",
+                        ) { act { viewModel.portScanTargetFromScan(host.ip, host.openPorts) } })
+                        add(MenuAction(
+                            label = stringResource(R.string.dns_lookup),
+                            testTag = "hostScan.tool.dns",
+                        ) { act { viewModel.dnsLookupTargetFromScan(host.displayName) } })
+                    }
+                }
+                if (addAs.isNotEmpty() || diagnose.isNotEmpty()) {
+                    var moreOpen by remember { mutableStateOf(false) }
+                    Box {
+                        HostActionRow(
+                            icon = Icons.Filled.MoreHoriz,
+                            label = stringResource(R.string.more_actions),
+                            tag = "hostScan.more",
+                        ) { moreOpen = true }
+                        ActionMenu(
+                            moreOpen,
+                            listOf(
+                                MenuGroup(R.string.add_as, addAs),
+                                MenuGroup(R.string.diagnose, diagnose),
+                            ),
+                        ) { moreOpen = false }
                     }
                 }
             }
@@ -2576,7 +2623,7 @@ private fun ScannedHostActionsSheet(
 private fun HostActionRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
-    detail: String,
+    detail: String? = null,
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     tag: String? = null,
     onClick: () -> Unit,
@@ -2593,7 +2640,9 @@ private fun HostActionRow(
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(label, fontSize = 14.sp)
-            Text(detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (detail != null) {
+                Text(detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
@@ -3397,7 +3446,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                 item {
                     val hosts = viewModel.knownHosts
                     Column {
-                        SectionHeader("Trusted host keys", modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
+                        SectionHeader(stringResource(R.string.trusted_host_keys), modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
                         if (hosts.isEmpty()) {
                             Text(stringResource(R.string.no_trusted_host_keys_yet), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                         } else {
@@ -4779,38 +4828,30 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             }
 
                             Spacer(Modifier.height(8.dp))
-                            Text(stringResource(R.string.lock_when_returning_after), fontSize = 13.sp)
-                            Text(
-                                stringResource(R.string.the_countdown_starts_once_omniterm_is),
-                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            @OptIn(ExperimentalLayoutApi::class)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                APP_LOCK_TIMEOUT_PRESETS.forEach { (label, timeoutMs) ->
-                                    FilterChip(
-                                        selected = !draftCustomLockSelected &&
-                                            draftAppLockTimeout == timeoutMs,
-                                        onClick = {
-                                            val updated = appLockTimeoutDraft.selectPreset(timeoutMs)
-                                            draftAppLockTimeout = updated.timeoutMs
-                                            draftCustomLockSelected = updated.customSelected
-                                        },
-                                        label = { Text(label, fontSize = 12.sp) },
-                                    )
-                                }
-                                FilterChip(
-                                    selected = draftCustomLockSelected,
-                                    onClick = {
-                                        val updated = appLockTimeoutDraft.selectCustom()
+                            ChoiceRow(
+                                label = stringResource(R.string.lock_when_returning_after),
+                                detail = stringResource(R.string.the_countdown_starts_once_omniterm_is),
+                                current = if (draftCustomLockSelected) {
+                                    stringResource(R.string.custom)
+                                } else {
+                                    APP_LOCK_TIMEOUT_PRESETS.firstOrNull { it.second == draftAppLockTimeout }?.first
+                                        ?: stringResource(R.string.custom)
+                                },
+                                testTag = "settings.appLockTimeout",
+                                groups = listOf(MenuGroup(null, APP_LOCK_TIMEOUT_PRESETS.map { (label, timeoutMs) ->
+                                    MenuAction(label, selected = !draftCustomLockSelected && timeoutMs == draftAppLockTimeout) {
+                                        val updated = appLockTimeoutDraft.selectPreset(timeoutMs)
                                         draftAppLockTimeout = updated.timeoutMs
-                                        draftCustomLockValue = updated.customValue
-                                        draftCustomLockUnit = updated.customUnit
                                         draftCustomLockSelected = updated.customSelected
-                                    },
-                                    label = { Text(stringResource(R.string.custom), fontSize = 12.sp) },
-                                )
-                            }
+                                    }
+                                } + MenuAction(stringResource(R.string.custom), selected = draftCustomLockSelected) {
+                                    val updated = appLockTimeoutDraft.selectCustom()
+                                    draftAppLockTimeout = updated.timeoutMs
+                                    draftCustomLockValue = updated.customValue
+                                    draftCustomLockUnit = updated.customUnit
+                                    draftCustomLockSelected = updated.customSelected
+                                })),
+                            )
                             if (draftCustomLockSelected) {
                                 Spacer(Modifier.height(6.dp))
                                 Row(
@@ -4905,38 +4946,28 @@ fun SettingsToolView(viewModel: AppViewModel) {
 
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        SettingsCardHeader("Display Behavior", "App appearance, refresh cadence, and screen power.", OmniTheme.status.ok)
+                        SettingsCardHeader(
+                            stringResource(R.string.display_behavior),
+                            stringResource(R.string.display_behavior_summary),
+                            OmniTheme.status.ok,
+                        )
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(stringResource(R.string.measurement_system))
-                                Text(
-                                    stringResource(R.string.applies_to_temperatures_and_other_physical),
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(
-                                    selected = draftMeasurementSystem == MeasurementSystem.Metric.settingValue,
-                                    onClick = {
-                                        draftMeasurementSystem = MeasurementSystem.Metric.settingValue
-                                    },
-                                    label = { Text(stringResource(R.string.metric)) },
-                                )
-                                FilterChip(
-                                    selected = draftMeasurementSystem == MeasurementSystem.Imperial.settingValue,
-                                    onClick = {
-                                        draftMeasurementSystem = MeasurementSystem.Imperial.settingValue
-                                    },
-                                    label = { Text(stringResource(R.string.imperial)) },
-                                )
-                            }
-                        }
+                        ChoiceRow(
+                            label = stringResource(R.string.measurement_system),
+                            detail = stringResource(R.string.applies_to_temperatures_and_other_physical),
+                            current = stringResource(
+                                if (draftMeasurementSystem == MeasurementSystem.Metric.settingValue) R.string.metric else R.string.imperial,
+                            ),
+                            testTag = "settings.measurementSystem",
+                            groups = listOf(MenuGroup(null, listOf(
+                                MenuAction(stringResource(R.string.metric), selected = draftMeasurementSystem == MeasurementSystem.Metric.settingValue) {
+                                    draftMeasurementSystem = MeasurementSystem.Metric.settingValue
+                                },
+                                MenuAction(stringResource(R.string.imperial), selected = draftMeasurementSystem == MeasurementSystem.Imperial.settingValue) {
+                                    draftMeasurementSystem = MeasurementSystem.Imperial.settingValue
+                                },
+                            ))),
+                        )
 
                         Spacer(modifier = Modifier.height(10.dp))
 
@@ -4966,17 +4997,14 @@ fun SettingsToolView(viewModel: AppViewModel) {
                         }
                         if (draftBatterySaver) {
                             Spacer(modifier = Modifier.height(6.dp))
-                            Text(stringResource(R.string.engage_below, draftBatterySaverPct), fontSize = 12.sp)
-                            @OptIn(ExperimentalLayoutApi::class)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(10, 15, 20, 30).forEach { pct ->
-                                    FilterChip(
-                                        selected = draftBatterySaverPct == pct,
-                                        onClick = { draftBatterySaverPct = pct },
-                                        label = { Text("$pct%", fontSize = 12.sp) },
-                                    )
-                                }
-                            }
+                            ChoiceRow(
+                                label = stringResource(R.string.low_battery_saver_threshold),
+                                current = "$draftBatterySaverPct%",
+                                testTag = "settings.batterySaverPct",
+                                groups = listOf(MenuGroup(null, listOf(10, 15, 20, 30).map { pct ->
+                                    MenuAction("$pct%", selected = pct == draftBatterySaverPct) { draftBatterySaverPct = pct }
+                                })),
+                            )
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -5008,26 +5036,19 @@ fun SettingsToolView(viewModel: AppViewModel) {
                         Spacer(modifier = Modifier.height(10.dp))
 
                         // Applies at once, like the Hosts sort: it is a view choice, not a setting to save.
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(stringResource(R.string.host_density_title))
-                                Text(stringResource(R.string.host_density_detail), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                HostListDensity.entries.forEach { density ->
-                                    FilterChip(
-                                        selected = viewModel.hostDensity == density,
-                                        onClick = { viewModel.updateHostDensity(density) },
-                                        label = { Text(stringResource(density.label)) },
-                                        modifier = Modifier.testTag("settings.hostDensity.${density.settingValue}"),
-                                    )
-                                }
-                            }
-                        }
+                        ChoiceRow(
+                            label = stringResource(R.string.host_density_title),
+                            detail = stringResource(R.string.host_density_detail),
+                            current = stringResource(viewModel.hostDensity.label),
+                            testTag = "settings.hostDensity",
+                            groups = listOf(MenuGroup(null, HostListDensity.entries.map { density ->
+                                MenuAction(
+                                    label = stringResource(density.label),
+                                    testTag = "settings.hostDensity.${density.settingValue}",
+                                        selected = density == viewModel.hostDensity,
+                                ) { viewModel.updateHostDensity(density) }
+                            })),
+                        )
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -5071,24 +5092,32 @@ fun SettingsToolView(viewModel: AppViewModel) {
                                 enabled = draftDark != false,
                             )
                         }
+                        if (draftDark == false) {
+                            Text(
+                                stringResource(R.string.amoled_needs_dark_mode),
+                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
 
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text(stringResource(R.string.editor_syntax_highlighting), fontWeight = FontWeight.Bold)
-                        Text(
-                            stringResource(R.string.max_file_size_to_colourise_in),
-                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val highlightOptions = listOf(
                             // 0 = off; the largest option is the enforced cap (users can only lower it).
-                            listOf(0 to "Off", 50_000 to "50 KB", 100_000 to "100 KB", HIGHLIGHT_MAX_CHARS_CAP to "Max").forEach { (value, label) ->
-                                FilterChip(
-                                    selected = draftHighlightLimit == value,
-                                    onClick = { draftHighlightLimit = value },
-                                    label = { Text(label) },
-                                )
-                            }
-                        }
+                            0 to stringResource(R.string.settings_choice_off),
+                            50_000 to stringResource(R.string.settings_choice_kb, 50),
+                            100_000 to stringResource(R.string.settings_choice_kb, 100),
+                            HIGHLIGHT_MAX_CHARS_CAP to stringResource(R.string.settings_choice_max),
+                        )
+                        ChoiceRow(
+                            label = stringResource(R.string.editor_syntax_highlighting),
+                            detail = stringResource(R.string.max_file_size_to_colourise_in),
+                            // A limit saved by another version or restored from a backup may be none of these.
+                            current = highlightOptions.firstOrNull { it.first == draftHighlightLimit }?.second
+                                ?: stringResource(R.string.settings_choice_kb, draftHighlightLimit / 1_000),
+                            testTag = "settings.highlightLimit",
+                            groups = listOf(MenuGroup(null, highlightOptions.map { (value, label) ->
+                                MenuAction(label, selected = value == draftHighlightLimit) { draftHighlightLimit = value }
+                            })),
+                        )
 
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(
@@ -5106,18 +5135,20 @@ fun SettingsToolView(viewModel: AppViewModel) {
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text(stringResource(R.string.text_size), fontWeight = FontWeight.Bold)
-                        Text(stringResource(R.string.scales_text_across_all_screens), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("small" to "Small", "normal" to "Default", "large" to "Large").forEach { (key, label) ->
-                                FilterChip(
-                                    selected = draftTextScale == key,
-                                    onClick = { draftTextScale = key },
-                                    label = { Text(label) }
-                                )
-                            }
-                        }
+                        val textScaleOptions = listOf(
+                            "small" to stringResource(R.string.text_size_small),
+                            "normal" to stringResource(R.string.text_size_default),
+                            "large" to stringResource(R.string.text_size_large),
+                        )
+                        ChoiceRow(
+                            label = stringResource(R.string.text_size),
+                            detail = stringResource(R.string.scales_text_across_all_screens),
+                            current = textScaleOptions.firstOrNull { it.first == draftTextScale }?.second ?: draftTextScale,
+                            testTag = "settings.textScale",
+                            groups = listOf(MenuGroup(null, textScaleOptions.map { (key, label) ->
+                                MenuAction(label, selected = key == draftTextScale) { draftTextScale = key }
+                            })),
+                        )
 
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(
@@ -5191,7 +5222,11 @@ fun SettingsToolView(viewModel: AppViewModel) {
 
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        SettingsCardHeader("Metrics Data Pruning", "Pruning metric history logs prevents database overflow.", OmniTheme.status.warn)
+                        SettingsCardHeader(
+                            stringResource(R.string.metrics_data_pruning),
+                            stringResource(R.string.metrics_data_pruning_summary),
+                            OmniTheme.status.warn,
+                        )
                         Text(stringResource(R.string.retention_window_days, draftRetention))
                         IntSlider(draftRetention, { draftRetention = it }, 1..30, steps = 28)
                     }
@@ -5199,22 +5234,21 @@ fun SettingsToolView(viewModel: AppViewModel) {
 
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SettingsCardHeader("Terminal", "Persistent terminal display preferences.", OmniTheme.status.accent)
+                        SettingsCardHeader(
+                            stringResource(R.string.terminal_settings),
+                            stringResource(R.string.terminal_settings_summary),
+                            OmniTheme.status.accent,
+                        )
                         Text(stringResource(R.string.font_size_sp, draftTerminalFontSize), fontSize = 12.sp)
                         IntSlider(draftTerminalFontSize, { draftTerminalFontSize = it }, 8..28, steps = 19)
-                        Text(stringResource(R.string.theme), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        @OptIn(ExperimentalLayoutApi::class)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            TERMINAL_SCHEMES.forEach { scheme ->
-                                val key = scheme.key
-                                val label = scheme.label
-                                FilterChip(
-                                    selected = draftTerminalTheme == key,
-                                    onClick = { draftTerminalTheme = key },
-                                    label = { Text(label, fontSize = 11.sp, maxLines = 1) },
-                                )
-                            }
-                        }
+                        ChoiceRow(
+                            label = stringResource(R.string.theme),
+                            current = TERMINAL_SCHEMES.firstOrNull { it.key == draftTerminalTheme }?.label ?: draftTerminalTheme,
+                            testTag = "settings.terminalTheme",
+                            groups = listOf(MenuGroup(null, TERMINAL_SCHEMES.map { scheme ->
+                                MenuAction(scheme.label, selected = scheme.key == draftTerminalTheme) { draftTerminalTheme = scheme.key }
+                            })),
+                        )
                         Text(stringResource(R.string.scrollback_k_lines, draftTerminalScrollbackLimit / 1000), fontSize = 12.sp)
                         IntSlider(draftTerminalScrollbackLimit, { draftTerminalScrollbackLimit = it }, 1_000..50_000, steps = 48)
                         Text(stringResource(R.string.applies_to_new_terminal_sessions_existing),
@@ -5325,7 +5359,11 @@ fun SettingsToolView(viewModel: AppViewModel) {
 
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        SettingsCardHeader("Alert History", "Keep the newest acknowledged, muted, and resolved incidents per host.", OmniTheme.status.error)
+                        SettingsCardHeader(
+                            stringResource(R.string.alert_history),
+                            stringResource(R.string.alert_history_summary),
+                            OmniTheme.status.error,
+                        )
                         Text(stringResource(R.string.history_entries_per_host, draftAlertHistoryLimit))
                         IntSlider(draftAlertHistoryLimit, { draftAlertHistoryLimit = it }, 10..100, steps = 8)
                     }
@@ -5333,7 +5371,11 @@ fun SettingsToolView(viewModel: AppViewModel) {
 
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SettingsCardHeader("SFTP Transfer Warnings", "Warn before large multi-file uploads or downloads.", OmniTheme.status.info)
+                        SettingsCardHeader(
+                            stringResource(R.string.sftp_transfer_warnings),
+                            stringResource(R.string.sftp_transfer_warnings_summary),
+                            OmniTheme.status.info,
+                        )
                         OutlinedTextField(
                             value = draftSftpWarnFileCount,
                             onValueChange = { draftSftpWarnFileCount = it.filter(Char::isDigit).take(5) },
@@ -5833,7 +5875,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            SectionHeader("Crash history")
+            SectionHeader(stringResource(R.string.crash_history))
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
 
             if (entries.isEmpty()) {

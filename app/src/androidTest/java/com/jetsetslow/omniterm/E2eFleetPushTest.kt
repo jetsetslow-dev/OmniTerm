@@ -5,7 +5,6 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
@@ -77,7 +76,8 @@ class E2eFleetPushTest {
             composeRule.waitForIdle()
 
             // The system file picker is not the app's to drive; the picked file is handed over as it would be.
-            composeRule.onNodeWithTag("fleet.broadcast.push").performScrollTo().performClick()
+            composeRule.onNodeWithTag("fleet.broadcast.more").performClick()
+            composeRule.onNodeWithTag("fleet.broadcast.push").performClick()
             composeRule.onNodeWithTag("fleet.push.choose").assertExists()
             composeRule.runOnUiThread { vm.pickFleetPushFile(Uri.fromFile(source)) }
             withTimeout(10_000) { while (vm.fleetPushReading || vm.fleetPushPick == null && vm.fleetPushError == null) delay(20) }

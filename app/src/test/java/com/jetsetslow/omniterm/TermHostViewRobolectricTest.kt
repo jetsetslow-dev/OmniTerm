@@ -2,6 +2,8 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
@@ -9,6 +11,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -113,17 +116,45 @@ class TermHostViewRobolectricTest {
         assertTrue("B's saved session is not A's to show", nodes(B_SESSION).isEmpty())
     }
 
+    /** A saved session card resumes on tap; removal sits in its menu and queues the removal dialog. */
+    @Test
+    fun aSavedSessionCardHasNoResumeIconAndRemovesFromItsMenu() = withTerm(savedOnB = false, scope = TermSessionScope.ThisHost) { model, main, a, _ ->
+        show(model, main, a)
+        composeTestRule.waitUntil(10_000) { nodes(A_SESSION).isNotEmpty() }
+        assertTrue(
+            "no duplicate resume icon beside the tappable card",
+            composeTestRule.onAllNodesWithContentDescription("Resume").fetchSemanticsNodes().isEmpty(),
+        )
+        val actionsTag = "term.savedSession.actions.$a.${tmuxName(A_SESSION)}"
+        composeTestRule.onNodeWithTag(actionsTag).assertExists()
+        composeTestRule.onNodeWithTag(actionsTag).performClick()
+        composeTestRule.waitUntil(10_000) { nodes("Remove saved session").isNotEmpty() }
+        composeTestRule.onNodeWithText("Remove saved session").performClick()
+        waitWhileOnMain(main, 10_000) { model.savedSessionPendingRemoval == null }
+        assertEquals(
+            "removal queued for the removal dialog",
+            tmuxName(A_SESSION),
+            withContext(main) { model.savedSessionPendingRemoval?.tmuxName },
+        )
+    }
+
     /**
      * A failed connect on a host with no sessions shows its connect card with the error: one Retry,
      * in the card, which also offers Dismiss. The row above the screen said the same again, with a
      * second Retry (item 10b).
      */
     @Test
-    fun aFailedConnectShowsOneRetryAndCanBeDismissed() = withTerm(savedOnB = false) { model, main, _, b ->
+    fun aFailedConnectShowsOneRetryAndCanBeDismissed() = withTerm(savedOnB = false, savedOnA = false) { model, main, _, b ->
         failOn(model, main, b)
         show(model, main, b)
         composeTestRule.onNodeWithText(FAILURE).assertExists()
         assertEquals("one Retry", 1, nodes("Retry").size)
+        composeTestRule.onNodeWithTag("terminal.connectCard.connect").assertExists()
+        assertEquals(
+            "Retry is a button",
+            Role.Button,
+            composeTestRule.onNodeWithTag("terminal.connectCard.connect").fetchSemanticsNode().config[SemanticsProperties.Role],
+        )
         composeTestRule.onNodeWithText("Dismiss").performClick()
         composeTestRule.waitForIdle()
         assertTrue("dismissed", nodes(FAILURE).isEmpty() && nodes("Retry").isEmpty())
@@ -251,6 +282,7 @@ class TermHostViewRobolectricTest {
 
     private fun withTerm(
         savedOnB: Boolean,
+        savedOnA: Boolean = true,
         offlineB: Boolean = false,
         scope: TermSessionScope = TermSessionScope.All,
         body: suspend (AppViewModel, CoroutineDispatcher, Int, Int) -> Unit,
@@ -266,7 +298,9 @@ class TermHostViewRobolectricTest {
             withContext(Dispatchers.IO) { db.clearAllTables() }
             val a = repo.insertServer(tmuxHost(HOST_A)).toInt()
             val b = repo.insertServer(tmuxHost(HOST_B)).toInt()
-            repo.upsertPersistentSession(PersistentSessionEntity(tmuxName = tmuxName(A_SESSION), serverId = a, serverName = HOST_A))
+            if (savedOnA) {
+                repo.upsertPersistentSession(PersistentSessionEntity(tmuxName = tmuxName(A_SESSION), serverId = a, serverName = HOST_A))
+            }
             if (savedOnB) {
                 repo.upsertPersistentSession(PersistentSessionEntity(tmuxName = tmuxName(B_SESSION), serverId = b, serverName = HOST_B))
             }
@@ -274,7 +308,8 @@ class TermHostViewRobolectricTest {
             val model = withContext(main) { AppViewModel(application, TmuxFixtureHost(unreachable = down)) }
             store.put("term", model)
             waitWhileOnMain(main, 10_000) {
-                model.servers.value.size < 2 || model.resumableSavedSessions.size < if (savedOnB) 2 else 1
+                model.servers.value.size < 2 ||
+                    model.resumableSavedSessions.size < (if (savedOnA) 1 else 0) + (if (savedOnB) 1 else 0)
             }
             // The model marks every host offline as it starts and its first check brings each back
             // online in turn. Term shows, and selects, an online host in place of a selected one that
