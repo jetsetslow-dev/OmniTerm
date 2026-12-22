@@ -59,7 +59,8 @@ class HostCardStatusRobolectricTest {
             listener.soTimeout = 10_000
             // Bound but not listening: the host's SSH port refuses, and nobody else can take it.
             val asleep = Socket().apply { bind(InetSocketAddress(loopback, 0)) }
-            withHost(density, asleep.localPort, wolPort = listener.localPort) {
+            val transport = SleepingHost()
+            withHost(density, asleep.localPort, wolPort = listener.localPort, transport.ssh) {
                 awaitText("WAKE")
                 compose.onNodeWithText("WAKE").performClick()
                 compose.waitForIdle()
@@ -74,6 +75,7 @@ class HostCardStatusRobolectricTest {
                 ServerSocket().use { awake ->
                     awake.reuseAddress = true
                     awake.bind(InetSocketAddress(loopback, port))
+                    transport.awake = true
                     waitWhileOnMain(main, 40_000) { model.servers.value.single().status != "online" }
                     compose.waitUntil("Wake is gone", 20_000) { count("WAKE") == 0 }
                     compose.waitForIdle()
@@ -90,7 +92,7 @@ class HostCardStatusRobolectricTest {
     private fun offersSetUp(density: HostListDensity) {
         Socket().use { asleep ->
             asleep.bind(InetSocketAddress(loopback, 0))
-            withHost(density, asleep.localPort, wolPort = null) {
+            withHost(density, asleep.localPort, wolPort = null, SleepingHost().ssh) {
                 // Compact keeps it with the details its status opens.
                 if (density == HostListDensity.Compact) {
                     awaitText("Offline")
@@ -125,11 +127,18 @@ class HostCardStatusRobolectricTest {
             val transport = QuietHosts().apply { execHook = { "SSH Error: Auth fail" } }
             withHost(HostListDensity.Comfortable, reachable.localPort, wolPort = null, transport) {
                 awaitText(AUTH_DETAIL)
-                val detail = compose.onNodeWithText(AUTH_DETAIL).fetchSemanticsNode().boundsInRoot
+                // Unmerged: the card is clickable, so its merged node has every line's text and the whole card's bounds.
+                val detail = compose.onNodeWithText(AUTH_DETAIL, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
                 val retry = compose.onNodeWithText("Retry").fetchSemanticsNode().boundsInRoot
                 assertTrue("detail $detail is below Retry $retry", detail.bottom <= retry.top)
             }
         }
+    }
+
+    /** SSH to a machine that is down is refused, as its port is, until it is [awake]. */
+    private class SleepingHost {
+        @Volatile var awake = false
+        val ssh = QuietHosts().apply { execHook = { if (awake) null else "SSH Error: Connection refused" } }
     }
 
     private fun HostsScreen.count(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().size
