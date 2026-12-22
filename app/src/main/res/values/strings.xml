@@ -1918,8 +1918,12 @@
     <string name="n_terraform_configs">"%1$d Terraform configs"</string>
     <string name="one_trusted_host_key">"1 trusted host key"</string>
     <string name="n_trusted_host_keys">"%1$d trusted host keys"</string>
-    <string name="one_jump_dependent_kept_manual">"1 other host goes through it as its jump host. That host keeps its address as a manual jump host; its jump password is not copied, so type it there if one is needed."</string>
-    <string name="n_jump_dependents_kept_manual">"%1$d other hosts go through it as their jump host. They keep its address as a manual jump host; its jump password is not copied, so type it there if one is needed."</string>
+    <string name="one_jump_dependent_kept_manual">"1 other host goes through it as its jump host: %1$s. It keeps its current plain address as a manual jump host, so if it was reached through this host’s VPN tunnel address it may no longer connect. Its jump password is not copied, so type it there if one is needed."</string>
+    <string name="n_jump_dependents_kept_manual">"%1$d other hosts go through it as their jump host: %2$s. They keep its current plain address as a manual jump host, so hosts that were reached through its VPN tunnel address may no longer connect. Its jump password is not copied, so type it there if one is needed."</string>
+    <string name="listed_names_one">"%1$s"</string>
+    <string name="listed_names_two">"%1$s and %2$s"</string>
+    <string name="listed_names_three">"%1$s, %2$s and %3$s"</string>
+    <string name="listed_names_and_more">"%1$s and %2$d more"</string>
     <string name="jump_via_host">"Via %1$s"</string>
     <string name="jump_via_host_detail">"Its current address, user, key and password are used at each connection."</string>
     <string name="jump_via_host_through_tunnel">"Through the VPN tunnel it is reached at %1$s."</string>
@@ -1927,6 +1931,10 @@
     <string name="jump_host_missing">"Its jump host no longer exists. Choose another one or unlink it."</string>
     <string name="jump_change">"Change"</string>
     <string name="jump_unlink">"Unlink"</string>
+    <string name="jump_unlink_keeps_plain_address">"Unlinking keeps the jump host’s current address, %1$s, for this host. The jump password is not copied."</string>
+    <string name="jump_unlink_loses_tunnel_address">"Unlinking keeps the jump host’s plain address, %1$s, not its VPN tunnel address, so this host may no longer connect. The jump password is not copied."</string>
+    <string name="jump_host_change_cut_off_title">"Hosts behind a jump host"</string>
+    <string name="jump_host_change_cut_off_message">"No longer reachable through their VPN tunnel after this change, because they go through a host you edited: %1$s."</string>
     <string name="monitoring_and_alert_history_and_launcher_shortcuts">"Monitoring and alert history, and launcher shortcuts"</string>
     <string name="ping_2">"PING"</string>
     <string name="ping_host">"Ping %1$s"</string>

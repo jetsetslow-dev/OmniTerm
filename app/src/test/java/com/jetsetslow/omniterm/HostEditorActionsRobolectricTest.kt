@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -298,6 +299,101 @@ class HostEditorActionsRobolectricTest {
             }
             awaitAccessText("Reaches this host’s proxy or jump host, ssh.example.com, through Cloudflare Access.")
             composeTestRule.onNodeWithTag("serverForm.jump.tunnelHost").assertTextEquals("Through the VPN tunnel it is reached at ssh.example.com.")
+        }
+    }
+
+    /** Unlinking copies the jump host's plain address; a host that connects to that address already loses nothing by it. */
+    @Test
+    fun unlinkingADirectHostSaysWhichAddressItKeeps() = assertUnlinkNote(onItsTunnel = false)
+
+    /** A host dialled at its jump host's tunnel address is told that it may stop connecting. */
+    @Test
+    fun unlinkingAHostOnItsJumpHostsTunnelSaysItMayStopConnecting() = assertUnlinkNote(onItsTunnel = true)
+
+    private fun assertUnlinkNote(onItsTunnel: Boolean) {
+        val linked = runBlocking {
+            val repo = repository()
+            val tunnel = repo.insertTunnel(TunnelEntity(name = "Home", kind = TunnelKinds.WIREGUARD, config = ""))
+            val jumpId = repo.insertServer(
+                ServerEntity(
+                    name = "Unlink bastion", host = "bastion.invalid", port = 2203, username = "fixture-user",
+                    tunnelId = tunnel, tunnelHost = "bastion.tunnel.invalid",
+                ),
+            ).toInt()
+            val id = repo.insertServer(
+                ServerEntity(
+                    name = "Unlink inner", host = "inner.invalid", username = "fixture-user", tunnelId = tunnel.takeIf { onItsTunnel },
+                    proxyType = "ssh", proxyHost = "bastion.invalid", proxyPort = 2203, jumpHostId = jumpId,
+                ),
+            ).toInt()
+            repo.getServerById(id)!!
+        }
+        withEditor(serverToEdit = linked) { model, _ ->
+            composeTestRule.waitUntil(10_000) { model.servers.value.any { it.id == linked.id } }
+            composeTestRule.onNodeWithText("Advanced").performClick()
+            val note = composeTestRule.onNodeWithTag("serverForm.jump.unlinkNote").performScrollTo()
+            note.assertTextContains("bastion.invalid", substring = true)
+            note.assertTextContains("password is not copied", substring = true)
+            val warns = composeTestRule.onAllNodesWithText("may no longer connect", substring = true).fetchSemanticsNodes().isNotEmpty()
+            check(warns == onItsTunnel) { "the tunnel address warning is ${if (warns) "shown" else "missing"}" }
+            composeTestRule.onNodeWithTag("serverForm.jump.unlink").performScrollTo().performClick()
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodes(hasTestTag("serverForm.jump.unlinkNote")).fetchSemanticsNodes().isEmpty()
+            }
+        }
+    }
+
+    /**
+     * Editing a jump host so its Access tunnel no longer reaches it warns before anything is
+     * saved, naming the hosts behind it: Cancel keeps the saved row, Save anyway saves the change.
+     */
+    @Test
+    fun editingAJumpHostThatCutsOffTheHostsBehindItWarnsBeforeSave() {
+        val (jump, tunnelId, innerId) = runBlocking {
+            val repo = repository()
+            val settings = CloudflareAccessSettings("ssh.example.com", "fixture-id", "fixture-value")
+            val tunnel = repo.insertTunnel(TunnelEntity(name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = settings.toConfig()))
+            val jumpId = repo.insertServer(
+                ServerEntity(
+                    name = "Cut bastion", host = "bastion.invalid", username = "fixture-user",
+                    tunnelId = tunnel, tunnelHost = "ssh.example.com",
+                ),
+            ).toInt()
+            val innerId = repo.insertServer(
+                ServerEntity(
+                    name = "Cut inner", host = "inner.invalid", username = "fixture-user", tunnelId = tunnel,
+                    proxyType = "ssh", proxyHost = "bastion.invalid", proxyPort = 22, jumpHostId = jumpId,
+                ),
+            ).toInt()
+            Triple(repo.getServerById(jumpId)!!, tunnel, innerId)
+        }
+        withEditor(serverToEdit = jump) { model, _ ->
+            composeTestRule.waitUntil(10_000) { model.accessHostnames.value != null && model.servers.value.any { it.id == innerId } }
+            composeTestRule.onNodeWithText("Advanced").performClick()
+            composeTestRule.onNodeWithTag("host.tunnel.none").performScrollTo().performClick()
+
+            composeTestRule.onNodeWithText("Update Server").performClick()
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodes(hasTestTag("serverForm.jumpCutOff.dialog")).fetchSemanticsNodes().isNotEmpty()
+            }
+            check(composeTestRule.onAllNodesWithText("Cut inner", substring = true).fetchSemanticsNodes().isNotEmpty()) {
+                "the warning does not name the host behind the jump host"
+            }
+            composeTestRule.onNodeWithTag("serverForm.jumpCutOff.cancel").performClick()
+            composeTestRule.waitForIdle()
+            check(model.servers.value.first { it.id == jump.id }.tunnelId == tunnelId) { "Cancel saved the change" }
+
+            composeTestRule.onNodeWithText("Update Server").performClick()
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodes(hasTestTag("serverForm.jumpCutOff.dialog")).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithTag("serverForm.jumpCutOff.save").performClick()
+            // The existing save-without-testing confirmation still follows: it is not weakened.
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodes(hasTestTag("serverForm.unverified.dialog")).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithText("Save anyway").performClick()
+            composeTestRule.waitUntil(10_000) { model.servers.value.first { it.id == jump.id }.tunnelId == null }
         }
     }
 

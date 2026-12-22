@@ -611,6 +611,33 @@ fun ConfirmHost(controller: ConfirmController) {
     )
 }
 
+/**
+ * Warns, before saving, that [hosts] behind an edited jump host can no longer reach it through
+ * their VPN tunnel: Cancel keeps the saved rows, Save anyway saves the edit.
+ */
+@Composable
+private fun JumpCutOffDialog(hosts: List<ServerEntity>, tagPrefix: String, onDismiss: () -> Unit, onSaveAnyway: () -> Unit) {
+    val (namesId, namesArgs) = listedHostNames(hosts.map { it.name })
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("$tagPrefix.jumpCutOff.dialog"),
+        title = { Text(stringResource(R.string.jump_host_change_cut_off_title)) },
+        text = {
+            Text(stringResource(R.string.jump_host_change_cut_off_message, stringResource(namesId, *namesArgs.toTypedArray())))
+        },
+        confirmButton = {
+            Button(onClick = onSaveAnyway, modifier = Modifier.testTag("$tagPrefix.jumpCutOff.save")) {
+                Text(stringResource(R.string.save_anyway))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.testTag("$tagPrefix.jumpCutOff.cancel")) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
+}
+
 /** Asks before discarding unsaved edits to [subject] ("this schedule", say), then runs [onDiscard]. */
 fun ConfirmController.askDiscardUnsavedEdits(subject: String, onDiscard: () -> Unit) {
     ask(
@@ -650,6 +677,18 @@ fun ConfirmController.askHistoryLimitShrink(
 }
 
 /**
+ * Host names as a dialog lists them, with the string resource for them: up to three are named,
+ * then "and N more". A composable reads it with stringResource, a click handler with
+ * [ConfirmController.str].
+ */
+internal fun listedHostNames(names: List<String>): Pair<Int, List<Any>> = when {
+    names.size <= 1 -> R.string.listed_names_one to listOf(names.firstOrNull().orEmpty())
+    names.size == 2 -> R.string.listed_names_two to listOf(names[0], names[1])
+    names.size == 3 -> R.string.listed_names_three to listOf(names[0], names[1], names[2])
+    else -> R.string.listed_names_and_more to listOf(names.take(3).joinToString(", "), names.size - 3)
+}
+
+/**
  * The host delete dialog's text: [lead], then what else OmniTerm deletes with the hosts. Counted
  * rows are listed only when there are some.
  */
@@ -670,7 +709,16 @@ internal fun hostDeleteMessage(confirm: ConfirmController, lead: String, counts:
         line(counts.trustedHostKeys, R.string.one_trusted_host_key, R.string.n_trusted_host_keys),
         confirm.str(R.string.monitoring_and_alert_history_and_launcher_shortcuts),
     )
-    val jumpNote = line(counts.jumpDependents, R.string.one_jump_dependent_kept_manual, R.string.n_jump_dependents_kept_manual)
+    val (namesId, namesArgs) = listedHostNames(counts.jumpDependentNames)
+    val jumpNote = when (counts.jumpDependentNames.size) {
+        0 -> null
+        1 -> confirm.str(R.string.one_jump_dependent_kept_manual, *namesArgs.toTypedArray())
+        else -> confirm.str(
+            R.string.n_jump_dependents_kept_manual,
+            counts.jumpDependentNames.size,
+            confirm.str(namesId, *namesArgs.toTypedArray()),
+        )
+    }
     return lead + "\n\n" + confirm.str(R.string.also_deleted_from_omniterm) + "\n" +
         lines.joinToString("\n") { "• $it" } + jumpNote?.let { "\n\n$it" }.orEmpty()
 }
@@ -3346,6 +3394,8 @@ fun ServersMainView(viewModel: AppViewModel) {
             val withheldTunnels = tunnelsNotForAll(savedTunnels, accessHostnames, bulkHosts.filter { it.id in viewModel.selectedServerIdsForBulk }, bulkHosts)
             val bulkTunnels = savedTunnels - withheldTunnels.toSet()
             val draft = checkNotNull(viewModel.bulkEditDrafts.current) { "the bulk-edit dialog is open without its draft" }
+            // Hosts that go through a selected jump host and would stop reaching it through their Access tunnel.
+            var bulkCutOff by remember { mutableStateOf<List<ServerEntity>>(emptyList()) }
             var groupText by draft.groupTextState
             var tagsText by draft.tagsTextState
             var colorTouched by draft.colorTouchedState
@@ -3374,6 +3424,25 @@ fun ServersMainView(viewModel: AppViewModel) {
                 } else {
                     viewModel.closeBulkEditDialog()
                 }
+            }
+            fun bulkEditOf() = BulkHostEdit(
+                groupName = groupText.takeIf { it.isNotBlank() },
+                serverColor = if (colorTouched) colorChoice else null,
+                addTags = tagsText,
+                credentialProfileId = credentialProfileId,
+                credentialKeyAlias = credentialKeyAlias,
+                tunnelTouched = tunnelTouched,
+                tunnelId = tunnelChoice,
+                keepAlive = keepAliveChoice,
+                notes = notesText.takeIf { it.isNotBlank() },
+                inFleet = inFleetChoice,
+                autoRefresh = autoRefreshChoice,
+                persistentSession = persistentChoice,
+                compression = compressionChoice,
+                agentForwarding = agentForwardingChoice,
+            )
+            fun applyBulkEdit() {
+                viewModel.applyBulkEditToSelected(bulkEditOf(), onFinished = { viewModel.closeBulkEditDialog() })
             }
             AlertDialog(
                 onDismissRequest = { attemptDismiss() },
@@ -3580,25 +3649,14 @@ fun ServersMainView(viewModel: AppViewModel) {
                     Button(
                         enabled = editDirty && viewModel.selectedServerIdsForBulk.isNotEmpty() && !viewModel.bulkEditRunning,
                         onClick = {
-                            viewModel.applyBulkEditToSelected(
-                                BulkHostEdit(
-                                    groupName = groupText.takeIf { it.isNotBlank() },
-                                    serverColor = if (colorTouched) colorChoice else null,
-                                    addTags = tagsText,
-                                    credentialProfileId = credentialProfileId,
-                                    credentialKeyAlias = credentialKeyAlias,
-                                    tunnelTouched = tunnelTouched,
-                                    tunnelId = tunnelChoice,
-                                    keepAlive = keepAliveChoice,
-                                    notes = notesText.takeIf { it.isNotBlank() },
-                                    inFleet = inFleetChoice,
-                                    autoRefresh = autoRefreshChoice,
-                                    persistentSession = persistentChoice,
-                                    compression = compressionChoice,
-                                    agentForwarding = agentForwardingChoice,
-                                ),
-                                onFinished = { viewModel.closeBulkEditDialog() },
+                            val edit = bulkEditOf()
+                            val after = bulkHosts.map { if (it.id in viewModel.selectedServerIdsForBulk) edit.applyTo(it) else it }
+                            val cutOff = cutOffHosts(
+                                after.filter { it.id in viewModel.selectedServerIdsForBulk },
+                                bulkHosts,
+                                accessHostnames.orEmpty(),
                             )
+                            if (cutOff.isEmpty()) applyBulkEdit() else bulkCutOff = cutOff
                             // The dialog stays open with progress while the run applies; it
                             // closes from onFinished (all saved or some skipped — the skipped
                             // report dialog follows), or from Cancel below.
@@ -3610,6 +3668,17 @@ fun ServersMainView(viewModel: AppViewModel) {
                     TextButton(onClick = { attemptDismiss() }) { Text(stringResource(R.string.cancel)) }
                 },
             )
+            if (bulkCutOff.isNotEmpty()) {
+                JumpCutOffDialog(
+                    hosts = bulkCutOff,
+                    tagPrefix = "bulk",
+                    onDismiss = { bulkCutOff = emptyList() },
+                    onSaveAnyway = {
+                        bulkCutOff = emptyList()
+                        applyBulkEdit()
+                    },
+                )
+            }
         }
 
         val bulkEditSkipped = viewModel.bulkEditSkippedNames
@@ -3995,6 +4064,8 @@ fun AddServerSheet(
     var testResultText by remember { mutableStateOf<String?>(null) }
     var confirmDuplicateHost by remember { mutableStateOf<ServerEntity?>(null) }
     var confirmUnverifiedSave by remember { mutableStateOf(false) }
+    // Hosts that go through this one and would stop reaching it through their Access tunnel.
+    var jumpCutOff by remember { mutableStateOf<List<ServerEntity>>(emptyList()) }
     val coroutineScope = rememberSafeCoroutineScope("AppUi")
 
     DisposableEffect(Unit) {
@@ -4235,7 +4306,8 @@ fun AddServerSheet(
     }
 
     // Save checks every tab, from any tab, and opens the first one with a problem.
-    fun trySave() {
+    // [skipJumpWarning] is the "Save anyway" of the hosts-behind-it warning.
+    fun trySave(skipJumpWarning: Boolean = false) {
         checkedTabs = HostEditorTab.entries.map { it.ordinal }.toSet()
         problems.firstOrNull()?.let { problem ->
             errorText = null
@@ -4293,6 +4365,20 @@ fun AddServerSheet(
             return
         }
         errorText = null
+        // Hosts behind this one are dialled through it: an edit that leaves their Access tunnel
+        // unable to reach it is named before it is saved.
+        if (!skipJumpWarning) {
+            val edited = serverToEdit?.copy(
+                host = host,
+                tunnelId = tunnelId,
+                tunnelHost = tunnelHost.trim().takeIf { tunnelId != null }.orEmpty(),
+            )
+            val cutOff = edited?.let { cutOffHosts(listOf(it), allServers, accessHostnames.orEmpty()) }.orEmpty()
+            if (cutOff.isNotEmpty()) {
+                jumpCutOff = cutOff
+                return
+            }
+        }
         // An untested configuration can still be saved, but only deliberately: a host
         // may be reachable through a route this phone's check cannot reproduce. The
         // real SSH handshake still asks to trust the host key on first connect.
@@ -4678,6 +4764,19 @@ fun AddServerSheet(
                                 tagPrefix = "serverForm",
                                 ownTunnelId = tunnelId,
                             )
+                            if (linkedJumpRow != null) {
+                                // Only a host on its jump host's own tunnel is dialled at that tunnel address now.
+                                val tunnelAddressLost = JumpHostLinks.addressFrom(linkedJumpRow, tunnelId).through.isNotEmpty()
+                                Text(
+                                    stringResource(
+                                        if (tunnelAddressLost) R.string.jump_unlink_loses_tunnel_address else R.string.jump_unlink_keeps_plain_address,
+                                        linkedJumpRow.host,
+                                    ),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("serverForm.jump.unlinkNote"),
+                                )
+                            }
                             Spacer(Modifier.height(4.dp))
                         }
                         if (proxyType != "none" && linkedJump() == null) {
@@ -4768,6 +4867,18 @@ fun AddServerSheet(
     }
     generatedForHost?.let { generated ->
         GeneratedKeyDialog(viewModel = viewModel, generated = generated, onDismiss = { generatedForHost = null })
+    }
+
+    if (jumpCutOff.isNotEmpty()) {
+        JumpCutOffDialog(
+            hosts = jumpCutOff,
+            tagPrefix = "serverForm",
+            onDismiss = { jumpCutOff = emptyList() },
+            onSaveAnyway = {
+                jumpCutOff = emptyList()
+                trySave(skipJumpWarning = true)
+            },
+        )
     }
 
     if (confirmUnverifiedSave) {

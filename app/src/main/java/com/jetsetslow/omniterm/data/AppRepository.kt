@@ -206,7 +206,7 @@ class AppRepository(private val db: AppDatabase) {
         composeStacks = serverIds.sumOf { getStacksForServer(it).size },
         ansiblePlaybooks = getAllAnsiblePlaybooks().count { it.controlHostId in serverIds },
         terraformConfigs = getAllTerraformConfigs().count { it.controlHostId in serverIds },
-        jumpDependents = JumpHostLinks.dependentsOf(getAllServers(), serverIds).size,
+        jumpDependentNames = JumpHostLinks.dependentsOf(getAllServers(), serverIds).map { it.name },
     )
     suspend fun keepOnlyServers(keepServerIds: Set<Int>) {
         // Room expands an empty IN-list inconsistently across SQLite versions. A server ID is an
@@ -986,8 +986,8 @@ data class HostDependentCounts(
     val ansiblePlaybooks: Int = 0,
     val terraformConfigs: Int = 0,
     val trustedHostKeys: Int = 0,
-    // Hosts that jump through it: they keep its address as a manual jump (its password is not copied).
-    val jumpDependents: Int = 0,
+    // Hosts that jump through it, by name: they keep its plain address as a manual jump (its password is not copied).
+    val jumpDependentNames: List<String> = emptyList(),
 )
 
 /**

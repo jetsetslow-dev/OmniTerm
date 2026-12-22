@@ -164,7 +164,7 @@ class JumpHostResolutionRobolectricTest {
         val jump = bastion()
         val inner = dependentOf(jump)
         runBlocking { repository.updateServer(repository.getServerById(jump.id)!!.copy(port = 2204)) }
-        assertEquals(1, runBlocking { repository.dependentCounts(setOf(jump.id)) }.jumpDependents)
+        assertEquals(listOf("Fixture inner"), runBlocking { repository.dependentCounts(setOf(jump.id)) }.jumpDependentNames)
         runBlocking { repository.deleteServerAndDependents(jump.id) }
         val manual = runBlocking { repository.getServerById(inner.id)!! }
         assertNull(manual.jumpHostId)
