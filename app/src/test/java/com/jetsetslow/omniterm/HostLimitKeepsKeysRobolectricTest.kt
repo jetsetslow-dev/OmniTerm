@@ -21,12 +21,10 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.Screen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -143,9 +141,7 @@ class HostLimitKeepsKeysRobolectricTest {
                     model.keepOnlyHostAfterLimitChange(keep)
                 }
                 // Back to Hosts is its last step, after everything it deletes.
-                withTimeout(10_000) {
-                    while (withContext(main) { model.currentScreen } != Screen.Servers) delay(20)
-                }
+                waitWhileOnMain(main, 10_000) { model.currentScreen != Screen.Servers }
             }
         } finally {
             try {
