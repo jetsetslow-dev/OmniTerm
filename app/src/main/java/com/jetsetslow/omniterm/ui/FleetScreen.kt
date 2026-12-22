@@ -1828,21 +1828,10 @@ private fun broadcastAccent(status: BroadcastStatus): Color = when (status) {
 private fun FleetOutputFilterBar(filter: FleetOutputFilter, onChange: (FleetOutputFilter) -> Unit, shown: Int, total: Int) {
     Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
+            OmniFilterField(
                 value = filter.query,
                 onValueChange = { onChange(filter.copy(query = it)) },
-                placeholder = { Text(stringResource(R.string.fleet_outputs_search), fontSize = 13.sp) },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (filter.query.isNotEmpty()) {
-                        IconButton(onClick = { onChange(filter.copy(query = "")) }) {
-                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.clear))
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(8.dp),
-                colors = omniTextFieldColors(),
+                placeholder = stringResource(R.string.fleet_outputs_search),
                 modifier = Modifier.weight(1f).testTag("fleet.outputs.search"),
             )
             FilterChip(

@@ -169,15 +169,15 @@ private fun SnmpDeviceCard(
                     )
                 }
                 OmniActionButton(stringResource(R.string.snmp_poll), onPoll, small = true, enabled = !polling, loading = polling, modifier = Modifier.testTag("snmp.poll.${device.id}"))
-                AutomationCardOverflowMenu(
+                ActionMenuButton(
                     testTag = "snmp.actions.${device.id}",
                     actions = listOf(
-                        AutomationCardAction(
+                        MenuAction(
                             label = stringResource(R.string.edit),
                             testTag = "snmp.edit.${device.id}",
                             onClick = onEdit,
                         ),
-                        AutomationCardAction(
+                        MenuAction(
                             label = stringResource(R.string.delete),
                             testTag = "snmp.delete.${device.id}",
                             onClick = onDelete,

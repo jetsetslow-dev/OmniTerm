@@ -1,5 +1,12 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.selection.selectableGroup
 import android.content.ClipData
 import android.content.res.Configuration
 import androidx.annotation.StringRes
@@ -1394,4 +1401,63 @@ internal fun hostMatchesSearch(server: ServerEntity, query: String): Boolean {
         server.host.contains(q, ignoreCase = true) ||
         server.groupName.orEmpty().contains(q, ignoreCase = true) ||
         HostTags.parse(server.tags).any { it.contains(q.removePrefix("#"), ignoreCase = true) }
+}
+
+/** One choice of [OmniSectionChips]: its [label] and test tag. */
+data class OmniSection(val label: String, val testTag: String)
+
+/**
+ * A screen's sections as chips that never break a word: narrow enough for four on a 360 dp phone,
+ * and wrapping whole chips to a second row at larger text sizes.
+ */
+@Composable
+fun OmniSectionChips(sections: List<OmniSection>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    FlowRow(
+        modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        sections.forEachIndexed { index, section ->
+            val isSelected = index == selected
+            Box(
+                Modifier.heightIn(min = 48.dp)
+                    .selectable(selected = isSelected, role = Role.Tab, onClick = { onSelect(index) })
+                    .testTag(section.testTag),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                    contentColor = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    border = if (isSelected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Text(
+                        section.label, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** A one-line field that narrows the list under it as you type, with a clear button once it holds text. */
+@Composable
+fun OmniFilterField(value: String, onValueChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        placeholder = { Text(placeholder, fontSize = 13.sp) },
+        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+        trailingIcon = if (value.isEmpty()) null else {
+            {
+                IconButton(onClick = { onValueChange("") }) {
+                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.clear))
+                }
+            }
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(8.dp),
+        colors = omniTextFieldColors(),
+        modifier = modifier,
+    )
 }

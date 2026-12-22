@@ -373,12 +373,10 @@ private fun KubeCluster(viewModel: AppViewModel, serverId: Int, snapshot: KubeSn
             }
             if (loading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
         }
-        OutlinedTextField(
+        OmniFilterField(
             value = search,
             onValueChange = { search = it },
-            placeholder = { Text(stringResource(R.string.search), fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            singleLine = true,
+            placeholder = stringResource(R.string.search),
             modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp).testTag("k8s.search"),
         )
         val viewError = snapshot.errors[scope.view]

@@ -51,7 +51,7 @@ val STACK_MUTATING_ACTIONS: List<Pair<String, Int>> = listOf(
     "up" to R.string.stack_action_up,
     "forceRecreate" to R.string.stack_action_force_recreate,
     "restart" to R.string.restart,
-    "down" to R.string.down,
+    "down" to R.string.stack_action_down,
     "removeOrphans" to R.string.stack_action_remove_orphans,
 )
 
@@ -93,7 +93,7 @@ fun stackActionConfirm(action: String, stackName: String, workingDir: String): S
             R.string.stack_warn_build_message,
             R.string.stack_action_build,
         )
-        // Same warning as the downed-stack UP -D, which already confirmed. This path is the more
+        // Same warning as a downed stack's Start, which already confirmed. This path is the more
         // disruptive of the two, because containers that are already running get recreated.
         "up" -> StackActionConfirm(
             R.string.stack_warn_up_title,
@@ -127,3 +127,49 @@ fun stackActionConfirm(action: String, stackName: String, workingDir: String): S
         )
         else -> null
     }
+
+/** The headings a stack's, service's or container's actions are grouped under in its menu. */
+enum class StackActionGroup(@param:StringRes val titleRes: Int) {
+    VIEW(R.string.action_group_view),
+    UPDATE(R.string.action_group_update),
+    RUN(R.string.action_group_run),
+    REMOVE(R.string.action_group_remove),
+}
+
+/** Where a [STACK_READ_ONLY_ACTIONS] or [STACK_MUTATING_ACTIONS] entry sits in the menu. */
+fun stackActionGroup(action: String): StackActionGroup = when (action) {
+    in STACK_READ_ONLY_ACTIONS.map { it.first } -> StackActionGroup.VIEW
+    "update", "pull", "build" -> StackActionGroup.UPDATE
+    "down", "removeOrphans" -> StackActionGroup.REMOVE
+    else -> StackActionGroup.RUN
+}
+
+/**
+ * The actions shown on a stack's card itself, by its [state]; Edit joins them and the menu holds
+ * every other one. A stack that is up offers its logs and a restart; one that is not, a start.
+ */
+fun stackCardActions(state: StackState): List<String> = when (state) {
+    StackState.RUNNING, StackState.UNHEALTHY, StackState.RESTARTING, StackState.PAUSED -> listOf("restart", "logs")
+    StackState.PARTLY, StackState.STOPPED -> listOf("up", "logs")
+    StackState.DOWN -> listOf("up")
+}
+
+/** What can be done to one container that changes it. [verb] is the runtime's own word for it. */
+enum class ContainerAction(val verb: String, @param:StringRes val labelRes: Int, val group: StackActionGroup) {
+    START("start", R.string.start, StackActionGroup.RUN),
+    RESTART("restart", R.string.restart, StackActionGroup.RUN),
+    STOP("stop", R.string.stop, StackActionGroup.RUN),
+    PAUSE("pause", R.string.container_pause, StackActionGroup.RUN),
+    UNPAUSE("unpause", R.string.container_unpause, StackActionGroup.RUN),
+    REMOVE("remove", R.string.remove, StackActionGroup.REMOVE),
+}
+
+/** The [ContainerAction]s that make sense for a container in [status]; all of them for a status not known here. */
+fun containerActions(status: String): List<ContainerAction> = when (status.lowercase()) {
+    "running" -> listOf(ContainerAction.RESTART, ContainerAction.STOP, ContainerAction.PAUSE, ContainerAction.REMOVE)
+    "restarting" -> listOf(ContainerAction.RESTART, ContainerAction.STOP, ContainerAction.REMOVE)
+    "paused" -> listOf(ContainerAction.UNPAUSE, ContainerAction.STOP, ContainerAction.REMOVE)
+    "exited", "created" -> listOf(ContainerAction.START, ContainerAction.REMOVE)
+    "dead" -> listOf(ContainerAction.REMOVE)
+    else -> ContainerAction.entries
+}

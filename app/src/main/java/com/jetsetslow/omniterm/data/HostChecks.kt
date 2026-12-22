@@ -147,14 +147,15 @@ object HostChecks {
 
     /** Containers that are unhealthy, restarting, or exited with an error (not a stop). */
     fun containerProblems(dockerPs: String): List<String> =
-        RemoteParsers.parseDockerPs(dockerPs).mapNotNull { c ->
-            when {
-                c.health == "unhealthy" -> "${c.name} (unhealthy)"
-                c.status == "restarting" -> "${c.name} (restarting)"
-                c.status == "exited" && c.exitCode != null && c.exitCode !in STOPPED_EXIT_CODES -> "${c.name} (exited ${c.exitCode})"
-                else -> null
-            }
-        }
+        RemoteParsers.parseDockerPs(dockerPs).mapNotNull { c -> containerProblem(c)?.let { "${c.name} ($it)" } }
+
+    /** What is wrong with [c], or null when nothing is. The Containers tab marks the same ones. */
+    fun containerProblem(c: SimContainer): String? = when {
+        c.health == "unhealthy" -> "unhealthy"
+        c.status == "restarting" -> "restarting"
+        c.status == "exited" && c.exitCode != null && c.exitCode !in STOPPED_EXIT_CODES -> "exited ${c.exitCode}"
+        else -> null
+    }
 
     /** md arrays with a missing member (`[U_]`) or not running, from /proc/mdstat. */
     fun mdArrayProblems(lines: List<String>): List<String> {
