@@ -1373,6 +1373,7 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
         )
     }
     viewModel.pendingTerraformDelete?.let { config ->
+        val destroying = viewModel.destroyingTerraformId == config.id
         AlertDialog(
             onDismissRequest = { viewModel.cancelTerraformDelete() },
             title = { Text(stringResource(R.string.automation_delete_confirm, config.name)) },
@@ -1388,7 +1389,7 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                 } else {
                     Text(
                         stringResource(
-                            if (viewModel.terraformDestroying) R.string.automation_tf_destroying else R.string.automation_tf_delete_warning,
+                            if (destroying) R.string.automation_tf_destroying else R.string.automation_tf_delete_warning,
                         ),
                         fontSize = 13.sp,
                         modifier = Modifier.testTag("automation.terraform.delete.warning"),
@@ -1407,7 +1408,7 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = { viewModel.cancelTerraformDelete() }, enabled = !viewModel.terraformDestroying) { Text(stringResource(R.string.cancel)) }
+                    TextButton(onClick = { viewModel.cancelTerraformDelete() }) { Text(stringResource(if (destroying) R.string.close else R.string.cancel)) }
                     // The plain delete: only this config goes; its state stays on the host.
                     TextButton(
                         onClick = { viewModel.confirmTerraformDelete() },
