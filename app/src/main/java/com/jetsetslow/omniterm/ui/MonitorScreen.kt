@@ -270,8 +270,10 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
             },
         )
     }
+    // A live reading knows the OS; without one, the OS the last probe knew still decides which scripts fit.
+    val filterMetrics = quickScriptFilterMetrics(metrics, hostOs)
     val visibleScripts = scripts
-        .filter { quickScriptMatchesHost(it, metrics) }
+        .filter { quickScriptMatchesHost(it, filterMetrics) }
         .sortedWith(compareBy<QuickScriptEntity> { it.category }.thenBy { it.sortOrder }.thenBy { it.name.lowercase() })
     val grouped = visibleScripts.groupBy { it.category.ifBlank { "General" } }
 
@@ -319,6 +321,15 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
         if (metrics == null) {
             item {
                 Text(stringResource(R.string.host_os_and_system_details_will),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        if (quickScriptsHiddenByUnknownOs(scripts, hostOs)) {
+            item {
+                Text(stringResource(R.string.some_scripts_are_hidden_until_host_os_known),
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
