@@ -55,6 +55,9 @@ val STACK_MUTATING_ACTIONS: List<Pair<String, Int>> = listOf(
     "removeOrphans" to R.string.stack_action_remove_orphans,
 )
 
+/** Actions that fetch newer registry images, after which what the last image check found no longer holds. */
+val STACK_IMAGE_ACTIONS: Set<String> = setOf("update", "pull")
+
 /**
  * `down` is the one mutating action with no entry here, because its dialog is not just copy: it
  * carries a "remove orphans too" choice, so the screen routes it to a dedicated dialog instead.

@@ -189,6 +189,10 @@ class MainActivity : AppCompatActivity() {
         intent.data?.pathSegments?.let(com.jetsetslow.omniterm.ui.NotificationLinks::parseFleetRun)?.let { runKey ->
           add(ExternalLaunchRequest.OpenFleetRun(runKey))
         }
+        // An Image Updates alert (NotificationLinks.imageUpdates).
+        intent.data?.pathSegments?.let(com.jetsetslow.omniterm.ui.NotificationLinks::parseImageUpdates)?.let { serverId ->
+          add(ExternalLaunchRequest.OpenImageUpdates(serverId))
+        }
         when (intent.data?.lastPathSegment) {
           "transfers" -> add(ExternalLaunchRequest.OpenTransfers)
           "network" -> add(ExternalLaunchRequest.OpenNetworkTools)

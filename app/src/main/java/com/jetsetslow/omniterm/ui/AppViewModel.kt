@@ -1162,6 +1162,8 @@ sealed interface ExternalLaunchRequest {
     data object OpenBackup : ExternalLaunchRequest
     /** An alert's "Run" action: its rule's runbook on that host, after the usual confirmation. */
     data class OpenRunbook(val ruleId: Int, val serverId: Int) : ExternalLaunchRequest
+    /** An Image Updates alert: the images with an update on that host. */
+    data class OpenImageUpdates(val serverId: Int) : ExternalLaunchRequest
     /** An `ssh://` link, text or files another app handed over; each opens a screen and waits. */
     data class FromApp(val incoming: com.jetsetslow.omniterm.incoming.Incoming) : ExternalLaunchRequest
 }
@@ -7033,19 +7035,24 @@ class AppViewModel @JvmOverloads constructor(
     val imageUpdateReports = mutableStateMapOf<Int, ImageUpdates.Report>()
     /** Hosts whose images are being checked now. */
     val imageUpdatesChecking = mutableStateListOf<Int>()
+    /** Hosts whose last image check got no answer, until one does. */
+    val imageUpdatesUnreachable = mutableStateListOf<Int>()
+    /** The host whose list of updatable images is open ([ImageUpdateListPopup]), or null. */
+    var imageUpdateListHostId by mutableStateOf<Int?>(null)
     private val imageUpdateLocks = java.util.concurrent.ConcurrentHashMap<Int, Mutex>()
 
     /**
      * [srv]'s image-update report, no older than [maxAgeMs] unless [force]: the last one when it
-     * is that fresh, else a new check, one at a time per host. Null when the host could not be
-     * asked. A manual tap forces a fresh check — the button is disabled while one runs, which
+     * is that fresh and no update ran since, else a new check, one at a time per host. Null when
+     * the host could not be asked. A manual tap forces a fresh check — the button is disabled while one runs, which
      * is throttle enough for a deliberate tap; automatic (rule) checks stay throttled.
      */
     private suspend fun imageUpdateReport(srv: ServerEntity, maxAgeMs: Long, force: Boolean = false): ImageUpdates.Report? =
         imageUpdateLocks.computeIfAbsent(srv.id) { Mutex() }.withLock {
             val last = withContext(Dispatchers.Main) { imageUpdateReports[srv.id] }
-            if (!force && last != null && System.currentTimeMillis() - last.checkedAt < maxAgeMs) return@withLock last
+            if (!force && last != null && !last.outdated && System.currentTimeMillis() - last.checkedAt < maxAgeMs) return@withLock last
             withContext(Dispatchers.Main) { imageUpdatesChecking.add(srv.id) }
+            var answered = false
             try {
                 val app = getApplication<Application>()
                 val raw = executeSshCommand(srv, ImageUpdates.LIST)
@@ -7069,11 +7076,51 @@ class AppViewModel @JvmOverloads constructor(
                     }
                 }
                 withContext(Dispatchers.Main) { imageUpdateReports[srv.id] = report }
+                answered = true
                 report
             } finally {
-                withContext(NonCancellable + Dispatchers.Main) { imageUpdatesChecking.remove(srv.id) }
+                withContext(NonCancellable + Dispatchers.Main) {
+                    imageUpdatesChecking.remove(srv.id)
+                    imageUpdatesUnreachable.remove(srv.id)
+                    if (!answered) imageUpdatesUnreachable.add(srv.id)
+                }
             }
         }
+
+    /**
+     * The verdicts of [project]'s images no longer hold: an update or a pull of it ran on
+     * [serverId]. Nor do those of images no container has any more. The next rule check asks the
+     * registries again instead of reusing the report.
+     */
+    private suspend fun imagesChanged(serverId: Int, runtime: String, project: String) {
+        imageUpdateLocks.computeIfAbsent(serverId) { Mutex() }.withLock {
+            withContext(Dispatchers.Main) {
+                val report = imageUpdateReports[serverId] ?: return@withContext
+                val containers = dockerContainers.filter { it.serverId == serverId && it.runtime == runtime }
+                val changed = containers.filter { it.group == project }.map { it.image }
+                val inUse = containers.mapNotNullTo(mutableSetOf()) { report.statusOf(runtime, it.image) }
+                val gone = report.updates.filter { it.runtime == runtime && containers.isNotEmpty() && it !in inUse }.map { it.reference }
+                imageUpdateReports[serverId] =
+                    report.outdatedFor(runtime, changed + gone, getApplication<Application>().getString(R.string.image_changed_since_check))
+            }
+        }
+    }
+
+    /**
+     * An Image Updates alert's tap: Containers → Stacks on [serverId] with the list of images over
+     * it. The reports are not kept across a restart of the app, so a missing one is read again.
+     */
+    fun openImageUpdates(serverId: Int) {
+        safeScope.launch {
+            val srv = repository.getServerById(serverId) ?: return@launch
+            selectedServerId = serverId
+            infraSection = INFRA_SECTION_CONTAINERS
+            activeInfraTab = INFRA_TAB_STACKS
+            imageUpdateListHostId = serverId
+            navigateTo(Screen.Infra)
+            if (imageUpdateReports[serverId] == null) withContext(Dispatchers.IO) { imageUpdateReport(srv, ImageUpdates.RULE_INTERVAL_MS) }
+        }
+    }
 
     /**
      * Containers → Images: checks the selected host's images now. A tap is deliberate, so it
@@ -7979,15 +8026,21 @@ class AppViewModel @JvmOverloads constructor(
         val nm = notificationChannel(ALERT_CHANNEL_ID, "Monitoring alerts", NotificationManager.IMPORTANCE_HIGH) ?: return
         val openAppIntent = Intent(app, MainActivity::class.java)
         openAppIntent.setClass(app, MainActivity::class.java)
-        openAppIntent.data = Uri.parse("omniterm://notification/alert/${rule.id}/${subject.id}")
+        openAppIntent.data = Uri.parse(
+            if (rule.metricName == HostChecks.IMAGE_UPDATES) NotificationLinks.imageUpdates(subject.id)
+            else "omniterm://notification/alert/${rule.id}/${subject.id}",
+        )
         openAppIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         val contentIntent = PendingIntent.getActivity(
             app, alertNotificationId(rule.id, subject.id), openAppIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val text = alertNotificationText(subject, rule, value, target, detail)
         val builder = NotificationCompat.Builder(app, ALERT_CHANNEL_ID)
             .setContentTitle(alertNotificationTitle(rule, subject))
-            .setContentText(alertNotificationText(subject, rule, value, target, detail))
+            .setContentText(text)
+            // Several names do not fit one line: expanded, the notification shows them all.
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setSmallIcon(R.drawable.ic_stat_omniterm)
             .setLargeIcon(launcherNotificationBitmap())
             .setContentIntent(contentIntent)
@@ -8832,6 +8885,7 @@ class AppViewModel @JvmOverloads constructor(
                 ExternalLaunchRequest.OpenInfra -> navigateTo(Screen.Infra)
                 ExternalLaunchRequest.OpenBackup -> navigateTo(Screen.Backup)
                 is ExternalLaunchRequest.OpenRunbook -> openRunbook(request.ruleId, request.serverId)
+                is ExternalLaunchRequest.OpenImageUpdates -> openImageUpdates(request.serverId)
                 is ExternalLaunchRequest.FromApp -> openIncoming(request.incoming)
             }
         }
@@ -17193,8 +17247,7 @@ class AppViewModel @JvmOverloads constructor(
                         if (srv.id != selectedServerId) return@coroutineScope
                         dockerImages = RemoteParsers.parseDockerImages(imgOut).map { img ->
                             val inUse = parsedContainers.any { c ->
-                                c.runtime == img.runtime &&
-                                    (c.image == img.repository || c.image == "${img.repository}:${img.tag}" || c.image.contains(img.id.take(12)))
+                                c.runtime == img.runtime && (ImageUpdates.isRow(c.image, img) || c.image.contains(img.id.take(12)))
                             }
                             img.copy(inUse = inUse)
                         }
@@ -18309,8 +18362,14 @@ class AppViewModel @JvmOverloads constructor(
                     RemoteCommands.dockerComposeAction(project, workingDir, configFiles, action, removeOrphans = removeOrphans, runtime = runtime, profiles = resolved),
                     server = srv,
                     mutating = mutating,
-                ) { loadDocker() }
+                ) {
+                    loadDocker()
+                    if (action in STACK_IMAGE_ACTIONS) safeScope.launch { imagesChanged(srv.id, runtime, project) }
+                }
                 if (!started) endActionResolution(resolutionEpoch)
+                // From the start on, and again at its end: a stopped or failed update may have pulled
+                // some of the images, and a rule's check may have run in between.
+                else if (action in STACK_IMAGE_ACTIONS) imagesChanged(srv.id, runtime, project)
             } catch (e: CancellationException) {
                 endActionResolution(resolutionEpoch)
                 throw e

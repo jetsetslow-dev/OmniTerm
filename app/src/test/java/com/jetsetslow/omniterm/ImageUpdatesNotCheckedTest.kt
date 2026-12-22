@@ -41,10 +41,23 @@ class ImageUpdatesNotCheckedTest {
                 ),
                 ImageUpdates.Status(
                     "docker", "unchecked:latest", "unchecked:latest",
-                    ImageUpdates.State.NOT_CHECKED, "more than 40 images; not asked",
+                    ImageUpdates.State.NOT_CHECKED, "the registry gave no answer",
                 ),
             ),
             report.images,
         )
+        assertEquals("nothing was left out", 0, report.overLimit)
+    }
+
+    @Test
+    fun onlyImagesPastTheLimitAreSaidToBeLeftOut() {
+        val images = (1..ImageUpdates.MAX_IMAGES + 2).map { ImageUpdates.Local("docker", "app$it:1", setOf("sha256:a")) }
+        val listing = ImageUpdates.Listing(images, curl = true)
+        val answers = ImageUpdates.refsToCheck(listing).drop(1).associate { it.key to ImageUpdates.Remote.Digest("sha256:a") }
+        val report = ImageUpdates.report(listing, answers, now = 1L)
+        assertEquals(2, report.overLimit)
+        assertEquals("the registry gave no answer", report.images.first().reason)
+        assertEquals(listOf("more than 40 images; not asked"), report.images.takeLast(2).map { it.reason }.distinct())
+        assertEquals(ImageUpdates.MAX_IMAGES - 1, report.images.count { it.state == ImageUpdates.State.CURRENT })
     }
 }

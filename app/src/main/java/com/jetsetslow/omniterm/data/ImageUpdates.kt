@@ -184,19 +184,71 @@ object ImageUpdates {
     data class Status(val runtime: String, val reference: String, val display: String, val state: State, val reason: String = "")
 
     /** A host's last check: when, each image's verdict, or why nothing could be checked. */
-    data class Report(val checkedAt: Long, val images: List<Status>, val problem: String? = null) {
+    data class Report(
+        val checkedAt: Long,
+        val images: List<Status>,
+        val problem: String? = null,
+        /** How many images were left out because a check asks about [MAX_IMAGES] at most. */
+        val overLimit: Int = 0,
+        /** Whether an action changed images after the check, so it must not stand in for a new one. */
+        val outdated: Boolean = false,
+    ) {
         val updates: List<Status> get() = images.filter { it.state == State.UPDATE }
         /** Whether any image was compared at all; when none was, the check says nothing. */
         val anyCompared: Boolean get() = images.any { it.state != State.NOT_CHECKED }
+
+        // Two spellings of one image agree; should they ever not, an update is not hidden.
+        private val byImage: Map<String, Status> by lazy {
+            images.sortedBy { it.state == State.UPDATE }.associateBy { imageKey(it.runtime, it.reference) }
+        }
+
+        /**
+         * What the check found for the image [reference] names on [runtime]: a container's image as
+         * `ps` prints it, or `repository:tag` of an images row. The one place an image is matched,
+         * so every screen marks the same ones. Null when the check did not cover it.
+         */
+        fun statusOf(runtime: String, reference: String): Status? = byImage[imageKey(runtime, reference)]
+
+        /** [statusOf] a row of the images list: by its name, else by its ID, which is all `ps` shows once a tag moved on. */
+        fun statusOfRow(row: SimDockerImage): Status? =
+            statusOf(row.runtime, "${row.repository}:${row.tag}") ?: statusOf(row.runtime, row.id)
+
+        /** This report after an action that may have changed [references] on [runtime]: their verdicts no longer hold. */
+        fun outdatedFor(runtime: String, references: Collection<String>, reason: String): Report {
+            val changed = references.mapTo(mutableSetOf()) { imageKey(runtime, it) }
+            return copy(
+                images = images.map {
+                    if (it.state != State.NOT_CHECKED && imageKey(it.runtime, it.reference) in changed) it.copy(state = State.NOT_CHECKED, reason = reason) else it
+                },
+                outdated = true,
+            )
+        }
     }
 
-    /** The images [listing] asks the registries about, at most [MAX_IMAGES], each once. */
-    fun refsToCheck(listing: Listing): List<Ref> =
+    /** One image on one runtime, however it is written: `nginx`, `docker.io/library/nginx:latest`, a long or short ID. */
+    private fun imageKey(runtime: String, reference: String): String {
+        val text = reference.trim()
+        val image = parse(text)?.key ?: if (IMAGE_ID.matches(text)) text.removePrefix("sha256:").take(12) else text
+        return "$runtime $image"
+    }
+
+    /** Whether [reference], a container's image as `ps` prints it, is [row] of the images list. */
+    fun isRow(reference: String, row: SimDockerImage): Boolean {
+        val key = imageKey(row.runtime, reference)
+        return key == imageKey(row.runtime, "${row.repository}:${row.tag}") || key == imageKey(row.runtime, row.id)
+    }
+
+    /** The images of [listing] a registry can be asked about, each once. */
+    private fun checkable(listing: Listing): List<Ref> =
         listing.images.filter { !it.missing && !it.digests.isNullOrEmpty() && skipReason(it.reference) == null }
-            .mapNotNull { parse(it.reference) }.distinctBy { it.key }.take(MAX_IMAGES)
+            .mapNotNull { parse(it.reference) }.distinctBy { it.key }
+
+    /** The images [listing] asks the registries about, at most [MAX_IMAGES], each once. */
+    fun refsToCheck(listing: Listing): List<Ref> = checkable(listing).take(MAX_IMAGES)
 
     /** Each image of [listing] judged against what the registries said ([remote], by key). */
     fun report(listing: Listing, remote: Map<String, Remote>, now: Long): Report {
+        val leftOut = checkable(listing).drop(MAX_IMAGES).mapTo(mutableSetOf()) { it.key }
         val statuses = listing.images.map { local ->
             val ref = parse(local.reference)
             val display = ref?.display ?: local.reference
@@ -212,18 +264,11 @@ object ImageUpdates {
                         if (answer.digest in local.digests) State.CURRENT else State.UPDATE,
                     )
                     is Remote.Failed -> notChecked(answer.reason)
-                    null -> notChecked("more than $MAX_IMAGES images; not asked")
+                    null -> notChecked(if (ref.key in leftOut) "more than $MAX_IMAGES images; not asked" else "the registry gave no answer")
                 }
             }
         }
-        return Report(now, statuses)
-    }
-
-    /** Whether [status] is about the image shown as [repository]:[tag] on [runtime]. */
-    fun matches(status: Status, runtime: String, repository: String, tag: String): Boolean {
-        if (status.runtime != runtime) return false
-        val shown = parse("$repository:$tag") ?: return false
-        return parse(status.reference)?.key == shown.key
+        return Report(now, statuses, overLimit = leftOut.size)
     }
 
     /** The reading for an alert rule: how many images have an update. */

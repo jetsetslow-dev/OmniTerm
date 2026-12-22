@@ -1134,10 +1134,26 @@
         <item quantity="one">"%1$d image has an update"</item>
         <item quantity="other">"%1$d images have updates"</item>
     </plurals>
-    <plurals name="image_updates_banner">
-        <item quantity="one">"%1$d image has an update. See Images."</item>
-        <item quantity="other">"%1$d images have updates. See Images."</item>
+    <string name="image_updates_names_more">"%1$s +%2$d more"</string>
+    <string name="image_updates_title">"Image updates"</string>
+    <string name="image_updates_unreachable">"The host could not be asked. Check that it is online, then try again."</string>
+    <string name="image_updates_over_limit">"Only the first %1$d images were checked; %2$d were left out."</string>
+    <string name="image_updates_outdated">"An update or a pull ran since then. Check again to see what is left."</string>
+    <string name="image_changed_since_check">"an update or a pull ran since the last check"</string>
+    <string name="image_not_in_last_check">"it was not part of the last check"</string>
+    <string name="image_no_container_uses_it">"no container uses it"</string>
+    <string name="image_update_for">"Update available: %1$s"</string>
+    <string name="image_update_stack">"Update %1$s"</string>
+    <plurals name="image_used_by_services">
+        <item quantity="one">"Service: %1$s"</item>
+        <item quantity="other">"Services: %1$s"</item>
     </plurals>
+    <string name="image_stack_no_folder">"The folder of its Compose file is not known, so it cannot be updated from here."</string>
+    <string name="image_used_outside_compose">"Started without Compose, so it cannot be updated from here. Pull the image on the host, then create the container again."</string>
+    <string name="image_unused_since_check">"No container runs it under this name any more. Check again to refresh this list."</string>
+    <string name="image_unlisted">"This host no longer lists the image under this name. Check again to refresh this list."</string>
+    <string name="image_section_updates">"Updates available"</string>
+    <string name="image_section_other">"Other images"</string>
     <string name="script_check_unknown">"Not checked: %1$s"</string>
     <string name="script_check_wrong_target">"the script is for %1$s"</string>
     <string name="script_check_timed_out">"did not finish within %1$d seconds"</string>

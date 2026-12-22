@@ -14,6 +14,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -74,6 +76,8 @@ internal class StackCardCallbacks(
     val onForget: () -> Unit,
     val onPorts: () -> Unit,
     val onToggleServices: () -> Unit,
+    /** Opens the images with an update. */
+    val onImageUpdates: () -> Unit = {},
 )
 
 /**
@@ -89,13 +93,15 @@ internal fun StackCard(
     editEnabled: Boolean,
     editLoading: Boolean,
     callbacks: StackCardCallbacks,
+    /** Whether an image of one of its containers has an update. */
+    updateAvailable: Boolean = false,
     content: @Composable ColumnScope.() -> Unit = {},
 ) {
     val tag = "infra.stack.${stack.runtime}.${stack.name}"
     OmniCard(modifier = Modifier.fillMaxWidth().testTag(tag)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             StackHeading(stack)
-            StackFacts(stack, tag, callbacks.onPorts)
+            StackFacts(stack, tag, callbacks.onPorts, callbacks.onImageUpdates.takeIf { updateAvailable })
             if (stack.canCompose) StackActions(stack, tag, actionsEnabled, editEnabled, editLoading, callbacks)
             if (stack.services.isNotEmpty()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -140,9 +146,9 @@ private fun StackHeading(stack: StackSummary) {
     }
 }
 
-/** Ports to open, restarts when there were any, and the age. Nothing is shown for a zero. */
+/** An image update and ports to open, restarts when there were any, and the age. Nothing is shown for a zero. */
 @Composable
-private fun StackFacts(stack: StackSummary, tag: String, onPorts: () -> Unit) {
+private fun StackFacts(stack: StackSummary, tag: String, onPorts: () -> Unit, onImageUpdates: (() -> Unit)?) {
     if (stack.down != null) {
         Text(
             stringResource(R.string.taken_down_its_containers_and_networks),
@@ -151,6 +157,9 @@ private fun StackFacts(stack: StackSummary, tag: String, onPorts: () -> Unit) {
         return
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+        if (onImageUpdates != null) {
+            FactChip(stringResource(R.string.image_update_available), Modifier.testTag("$tag.imageUpdate"), color = MaterialTheme.colorScheme.primary, onClick = onImageUpdates)
+        }
         if (stack.portRows.isNotEmpty()) {
             val shown = stack.ports.take(MAX_PORTS_SHOWN).joinToString(", ")
             val more = stack.ports.size - MAX_PORTS_SHOWN
@@ -160,7 +169,7 @@ private fun StackFacts(stack: StackSummary, tag: String, onPorts: () -> Unit) {
                     more > 0 -> stringResource(R.string.stack_ports_more, shown, more)
                     else -> stringResource(R.string.stack_ports, shown)
                 },
-                Modifier.testTag("$tag.ports"), onPorts,
+                Modifier.testTag("$tag.ports"), onClick = onPorts,
             )
         }
         if (stack.restarts > 0) {
@@ -174,15 +183,15 @@ private fun StackFacts(stack: StackSummary, tag: String, onPorts: () -> Unit) {
 
 /** A fact that opens more about it: bordered, with an arrow, and a full 48 dp to tap. */
 @Composable
-internal fun FactChip(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun FactChip(label: String, modifier: Modifier = Modifier, color: Color = Color.Unspecified, onClick: () -> Unit) {
     Box(modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
         Surface(
             shape = RoundedCornerShape(8.dp),
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            border = BorderStroke(1.dp, if (color.isSpecified) color else MaterialTheme.colorScheme.outlineVariant),
         ) {
             Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f, fill = false))
+                Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = color, modifier = Modifier.weight(1f, fill = false))
                 Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
             }
         }
@@ -297,11 +306,13 @@ internal fun StackServiceRows(
     canCompose: Boolean,
     actionsEnabled: Boolean,
     callbacks: StackServiceCallbacks,
+    /** The images of its containers that have an update, by name. */
+    updates: List<String> = emptyList(),
 ) {
     val scale = MenuAction(stringResource(R.string.scale), "infra.service.$runtime.${service.name}.scale", actionsEnabled, onClick = callbacks.onScale)
     val only = service.containers.singleOrNull()
     if (only != null) {
-        ContainerRow(only, service.name, runtime, actionsEnabled, callbacks, extra = if (canCompose) listOf(scale) else emptyList())
+        ContainerRow(only, service.name, runtime, actionsEnabled, callbacks, extra = if (canCompose) listOf(scale) else emptyList(), updates = updates)
         return
     }
     val (word, dot) = stateLook(service.state, service.needsAttention)
@@ -326,7 +337,7 @@ internal fun StackServiceRows(
         )),
     )
     Column {
-        MenuRow(service.name, stringResource(R.string.stack_state_count, word, service.running, service.containers.size), dot, service.ports.joinToString(", "), tag, groups)
+        MenuRow(service.name, stringResource(R.string.stack_state_count, word, service.running, service.containers.size), dot, service.ports.joinToString(", "), tag, groups, updates = updates)
         service.containers.forEach { container ->
             Box(Modifier.padding(start = 14.dp)) {
                 ContainerRow(container, container.name, runtime, actionsEnabled, callbacks)
@@ -343,6 +354,7 @@ private fun ContainerRow(
     enabled: Boolean,
     callbacks: StackServiceCallbacks,
     extra: List<MenuAction> = emptyList(),
+    updates: List<String> = emptyList(),
 ) {
     val tag = "infra.container.$runtime.${container.id}"
     val (word, dot) = containerLook(container)
@@ -367,7 +379,8 @@ private fun ContainerRow(
     )
     val ports = publishedPorts(container.ports).joinToString(", ")
     MenuRow(
-        title, word, dot, ports.ifEmpty { container.image }, tag, groups,
+        // The update line names the image already.
+        title, word, dot, ports.ifEmpty { container.image.takeIf { updates.isEmpty() }.orEmpty() }, tag, groups, updates,
         details = {
             Text(container.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Text(container.image, fontSize = 12.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -395,6 +408,7 @@ private fun MenuRow(
     fact: String,
     tag: String,
     groups: List<MenuGroup>,
+    updates: List<String> = emptyList(),
     details: (@Composable () -> Unit)? = null,
     action: @Composable () -> Unit = {},
 ) {
@@ -406,6 +420,12 @@ private fun MenuRow(
         Column(Modifier.weight(1f).padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium, fontFamily = OmniFonts.ui)
             StateLine(state, dot, fact)
+            if (updates.isNotEmpty()) {
+                Text(
+                    stringResource(R.string.image_update_for, updates.joinToString(", ")),
+                    fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.testTag("$tag.imageUpdate"),
+                )
+            }
         }
         action()
         Box {

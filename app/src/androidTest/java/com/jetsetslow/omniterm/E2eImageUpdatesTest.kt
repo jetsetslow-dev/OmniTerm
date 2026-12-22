@@ -38,8 +38,8 @@ import org.junit.Test
  * registry`), on the Docker runtime host (2205) and the Podman one (2206). Each holds
  * omniterm/steady:1 as the registry has it and omniterm/app:latest one push behind it.
  * - Containers → Images: Check for updates marks app:latest "Update available" and steady:1
- *   "Up to date", and the button rests for 10 minutes.
- * - Stacks says how many images have updates and leads to Images.
+ *   "Up to date", with app:latest first.
+ * - Stacks names the image, and a tap lists it with the container that uses it, on the same screen.
  * - An Image Updates rule alerts naming app:latest, reusing that check instead of asking the
  *   registry again.
  * The Podman run adds its own host for 2206 and removes it afterwards. Run with
@@ -73,11 +73,16 @@ class E2eImageUpdatesTest {
             withContainers(vm, host, "docker") {
                 val checkedAt = checkImages(vm, host, "docker")
 
-                // Stacks: the count, and a tap leads to Images.
+                // Stacks: the image by name, and a tap opens the list of them here.
                 composeRule.runOnUiThread { vm.activeInfraTab = 0 }
                 composeRule.waitForIdle()
-                composeRule.onNodeWithTag("stacks.imageUpdates").assertTextEquals("1 image has an update. See Images.").performClick()
-                composeRule.waitUntil(5_000) { vm.activeInfraTab == 2 }
+                composeRule.onNodeWithTag("stacks.imageUpdates").assertTextEquals("1 image has an update", APP).performClick()
+                composeRule.waitUntil(5_000) { vm.imageUpdateListHostId == host.id }
+                composeRule.onNodeWithTag("imageUpdates.$APP").assertExists()
+                composeRule.onNode(hasText("ot-e2e-img-app"), useUnmergedTree = true).assertExists()
+                assertEquals("the list opens in place", 0, vm.activeInfraTab)
+                composeRule.onNodeWithTag("imageUpdates.close").performClick()
+                composeRule.waitUntil(5_000) { vm.imageUpdateListHostId == null }
 
                 // The rule reads the check just made, and names the image.
                 vm.saveAlertsEnabled(true)
@@ -163,7 +168,7 @@ class E2eImageUpdatesTest {
         for ((image, expected) in listOf(APP to "Update available", STEADY to "Up to date")) {
             val tag = "images.update.$runtime.${image.substringBeforeLast(':')}:${image.substringAfterLast(':')}"
             list.performScrollToNode(hasTestTag(tag))
-            composeRule.onNodeWithTag(tag, useUnmergedTree = true).assertTextEquals(expected)
+            composeRule.onNodeWithTag(tag).assertTextEquals(expected)
         }
         assertEquals(listOf(APP), report.updates.map { it.display })
         assertFalse("nothing was pulled", vm.dockerImages.count { it.runtime == runtime && it.repository == "$REG/omniterm/app" } > 1)
