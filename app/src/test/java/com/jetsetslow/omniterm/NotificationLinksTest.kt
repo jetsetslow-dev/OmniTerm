@@ -51,4 +51,15 @@ class NotificationLinksTest {
         assertNull(NotificationLinks.parseFleetRun(listOf("fleet-run", "key", "more")))
         assertNull(NotificationLinks.parseFleetRun(listOf("runbook", "12", "3")))
     }
+
+    @Test
+    fun anAlertLinkReadsBackAsItsRuleAndHost() {
+        val link = NotificationLinks.alert(12, 3)
+        assertEquals("omniterm://notification/alert/12/3", link)
+        assertEquals(12 to 3, NotificationLinks.parseAlert(link.removePrefix("omniterm://notification/").split('/')))
+        assertNull(NotificationLinks.parseAlert(listOf("alert", "12")))
+        assertNull(NotificationLinks.parseAlert(listOf("alert", "0", "3")))
+        assertNull(NotificationLinks.parseAlert(listOf("alert", "12", "x")))
+        assertNull(NotificationLinks.parseAlert(listOf("runbook", "12", "3")))
+    }
 }

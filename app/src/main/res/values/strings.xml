@@ -16,6 +16,7 @@
     <string name="shortcut_network_short">Net tools</string>
     <string name="shortcut_network_long">Ping, port scan and Wake-on-LAN</string>
     <string name="pin_to_home_screen">Pin to home screen</string>
+    <string name="pin_shortcut_unsupported">This launcher does not support pinning shortcuts.</string>
     <string name="shortcut_host_missing">This host no longer exists.</string>
     <string name="shortcut_share_missing">This network share no longer exists.</string>
     <string name="widget_description">Monitor your fleet: online status, health and live metrics on the home screen.</string>

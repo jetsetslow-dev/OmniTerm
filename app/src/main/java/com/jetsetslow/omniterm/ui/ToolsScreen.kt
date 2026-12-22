@@ -438,6 +438,7 @@ fun AlertsPopup(
                         deviceNames = rememberDeviceNames(viewModel),
                         measurementSystem = viewModel.measurementSystem,
                         modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                        selectedId = viewModel.alertsPopupSelectedId,
                         onAcknowledge = viewModel::acknowledgeAlert,
                         onMute = viewModel::muteAlertForOneHour,
                         onUnmute = viewModel::unmuteAlert,
@@ -509,14 +510,25 @@ fun AlertPopupIncidentList(
     onRefresh: (Int) -> Unit,
     modifier: Modifier = Modifier,
     deviceNames: Map<Int, String> = emptyMap(),
+    selectedId: Int? = null,
 ) {
+    val state = rememberTopAnchoredLazyListState(
+        order = Unit,
+        keys = active.map { "active-${it.id}" } + muted.map { "muted-${it.id}" } + paused.map { "paused-${it.id}" },
+    )
+    // A notification's incident is brought into view once, as soon as it is listed. Later changes to
+    // the list leave the user where they scrolled, and without a selection nothing scrolls.
+    val shownIds = active.map { it.id } +
+        (if (muted.isNotEmpty()) listOf(null) else emptyList()) + muted.map { it.id } +
+        (if (paused.isNotEmpty()) listOf(null) else emptyList()) + paused.map { it.id }
+    val selectedIndex = if (selectedId == null) -1 else shownIds.indexOf(selectedId)
+    SafeLaunchedEffect(selectedId, selectedIndex >= 0) {
+        if (selectedIndex >= 0) state.scrollToItem(selectedIndex)
+    }
     OverflowLazyColumn(
         modifier = modifier.testTag("alerts-popup-list"),
         // An alert that fires while the list is open joins it at the top: shown there, not above.
-        state = rememberTopAnchoredLazyListState(
-            order = Unit,
-            keys = active.map { "active-${it.id}" } + muted.map { "muted-${it.id}" } + paused.map { "paused-${it.id}" },
-        ),
+        state = state,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         uniqueItems(active, key = { "active-${it.id}" }) { alert ->

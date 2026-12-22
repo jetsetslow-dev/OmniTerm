@@ -193,6 +193,10 @@ class MainActivity : AppCompatActivity() {
         intent.data?.pathSegments?.let(com.jetsetslow.omniterm.ui.NotificationLinks::parseImageUpdates)?.let { serverId ->
           add(ExternalLaunchRequest.OpenImageUpdates(serverId))
         }
+        // An alert's notification (NotificationLinks.alert): its incident, or the alerts list.
+        intent.data?.pathSegments?.let(com.jetsetslow.omniterm.ui.NotificationLinks::parseAlert)?.let { (ruleId, serverId) ->
+          add(ExternalLaunchRequest.OpenAlert(ruleId, serverId))
+        }
         when (intent.data?.lastPathSegment) {
           "transfers" -> add(ExternalLaunchRequest.OpenTransfers)
           "network" -> add(ExternalLaunchRequest.OpenNetworkTools)
