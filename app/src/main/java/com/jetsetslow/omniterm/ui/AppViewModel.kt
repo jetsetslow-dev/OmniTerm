@@ -6388,12 +6388,25 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Reboot the selected host (sudo). Streams output; the connection drops as it goes down. */
-    fun rebootSelectedServer() {
-        val srv = selectedServer ?: return
+    fun rebootSelectedServer(srv: ServerEntity) {
+        runHostPowerAction(srv, reboot = true)
+    }
+
+    /** Shut the selected host down (sudo). Streams output; the connection drops as it goes down. */
+    fun shutDownSelectedServer(srv: ServerEntity) {
+        runHostPowerAction(srv, reboot = false)
+    }
+
+    private fun runHostPowerAction(srv: ServerEntity, reboot: Boolean) {
         safeScope.launch {
             val os = hostOs(srv)
-            withSudoIfUsed(srv, RemoteCommands.rebootUsesSudo(os)) { stdin ->
-                runStreamingAction("reboot · ${srv.name}", RemoteCommands.reboot(srv.sudoPassword, os), stdin = stdin, server = srv)
+            withSudoIfUsed(srv, RemoteCommands.hasSudo(os)) { stdin ->
+                runStreamingAction(
+                    "${if (reboot) "reboot" else "shut down"} · ${srv.name}",
+                    if (reboot) RemoteCommands.reboot(srv.sudoPassword, os) else RemoteCommands.powerOff(srv.sudoPassword, os),
+                    stdin = stdin,
+                    server = srv,
+                )
             }
         }
     }

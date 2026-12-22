@@ -42,6 +42,7 @@
     <string name="allow_nearby_devices">Allow nearby devices</string>
     <string name="no_online_hosts_available_to_monitor">"No online hosts available to monitor. Offline hosts reappear after the next successful probe."</string>
     <string name="reboot">"Reboot"</string>
+    <string name="shut_down">"Shut down"</string>
     <string name="cancel">"Cancel"</string>
     <string name="sign_in">"Sign in"</string>
     <string name="sign_in_to">"Sign in to %1$s"</string>
@@ -808,6 +809,9 @@
     <string name="container">"%1$s container%2$s"</string>
     <string name="reboot_2">"Reboot %1$s?"</string>
     <string name="reboot_runs_on">"This runs `%1$s` on %2$s. The host will drop offline until it comes back up."</string>
+    <string name="shut_down_host_title">"Shut down %1$s?"</string>
+    <string name="shut_down_host_runs_on">"This runs `%1$s` on %2$s. The host stays off until someone turns it on."</string>
+    <string name="shut_down_host_runs_on_wake">"This runs `%1$s` on %2$s. You can wake it from Hosts with Wake-on-LAN, if the machine supports it."</string>
     <string name="no_crontab_entries_for">"No crontab entries for %1$s."</string>
     <string name="preview_2">"Preview: %1$s"</string>
     <string name="retry_metrics">"Retry metrics"</string>
@@ -1375,6 +1379,7 @@
     <string name="unused">"Unused"</string>
     <string name="remove">"Remove"</string>
     <string name="reboot_host">"Reboot host"</string>
+    <string name="shut_down_host">"Shut down host"</string>
     <string name="add_cron_schedule">"Add cron schedule"</string>
     <string name="edit_cron_schedule">"Edit cron schedule"</string>
     <string name="edit_cron_entry">"Edit cron entry"</string>
