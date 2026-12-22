@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -654,7 +655,7 @@ private fun AccessEditDialog(
     var result by remember(hostnames, clientId, secret) { mutableStateOf<Pair<Boolean, String>?>(null) }
     var directWifi by draft.directWifiState
     val scope = rememberSafeCoroutineScope("VpnTunnelsScreen")
-    val context = LocalContext.current
+    val resources = LocalResources.current
     SafeLaunchedEffect(existing?.id) {
         existing?.let {
             if (loaded) return@SafeLaunchedEffect
@@ -688,7 +689,7 @@ private fun AccessEditDialog(
                     val config = viewModel.accessSettings(existing?.id, settings).toConfig()
                     result = withContext(Dispatchers.IO) {
                         runCatching { TunnelProbe.access(config) }.fold(
-                            { tried -> tried.all { it.second == null } to tried.joinToString("\n") { (host, why) -> why ?: context.getString(R.string.vpn_access_test_ok, host) } },
+                            { tried -> tried.all { it.second == null } to tried.joinToString("\n") { (host, why) -> why ?: resources.getString(R.string.vpn_access_test_ok, host) } },
                             { false to (it.message ?: "Connection failed.") },
                         )
                     }
