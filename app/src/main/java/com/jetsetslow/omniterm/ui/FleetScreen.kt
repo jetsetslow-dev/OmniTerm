@@ -263,6 +263,8 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
 /** One host's quick checks: Uptime on the card, Disk space and Processes in its menu. */
 @Composable
 private fun FleetHostQuickChecks(viewModel: AppViewModel, s: ServerEntity) {
+    // One tap runs one check: a second tap superseded the running one, so they wait for it.
+    val busy = viewModel.actionStreamRunning
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -274,17 +276,18 @@ private fun FleetHostQuickChecks(viewModel: AppViewModel, s: ServerEntity) {
             label = stringResource(R.string.uptime_label),
             modifier = Modifier.testTag("fleet.host.${s.id}.uptime"),
             onClick = { viewModel.runQuickCheck(s, RemoteCommands.QuickCheck.Uptime) },
-            small = true
+            small = true,
+            enabled = !busy,
         )
         GroupedActionMenuButton(
             groups = listOf(
                 MenuGroup(
                     R.string.action_group_view,
                     listOf(
-                        MenuAction(stringResource(R.string.fleet_quick_check_disk), "fleet.host.${s.id}.df") {
+                        MenuAction(stringResource(R.string.fleet_quick_check_disk), "fleet.host.${s.id}.df", enabled = !busy) {
                             viewModel.runQuickCheck(s, RemoteCommands.QuickCheck.Disk)
                         },
-                        MenuAction(stringResource(R.string.fleet_quick_check_processes), "fleet.host.${s.id}.ps") {
+                        MenuAction(stringResource(R.string.fleet_quick_check_processes), "fleet.host.${s.id}.ps", enabled = !busy) {
                             viewModel.runQuickCheck(s, RemoteCommands.QuickCheck.Processes)
                         },
                     ),

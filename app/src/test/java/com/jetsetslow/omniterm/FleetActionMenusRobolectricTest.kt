@@ -19,6 +19,7 @@ import com.jetsetslow.omniterm.data.FleetRunHistory
 import com.jetsetslow.omniterm.data.FleetScheduleEntity
 import com.jetsetslow.omniterm.data.FleetScheduleTiming
 import com.jetsetslow.omniterm.data.QuickScriptEntity
+import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.RunNotify
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
@@ -33,6 +34,7 @@ import com.jetsetslow.omniterm.ui.FleetSchedulesView
 import com.jetsetslow.omniterm.ui.FleetTargetMode
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -52,7 +54,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Fleet's crowded rows after the button audit: each state keeps its frequent actions visible and
@@ -183,6 +187,30 @@ class FleetActionMenusRobolectricTest {
         compose.onNodeWithTag("fleet.host.${host.id}.ps").assertExists()
     }
 
+    /** A second quick check superseded the first, so every check waits while one runs. */
+    @Test
+    fun quickChecksWaitWhileOneRuns() {
+        val hosts = BlockingHosts()
+        withModel(hosts) { model, main ->
+            val host = addHost()
+            show { FleetDashboardView(model, listOf(host), allHosts = listOf(host)) }
+            compose.onNodeWithTag("fleet.host.${host.id}.uptime").assertIsEnabled()
+
+            runBlocking { withContext(main) { model.runQuickCheck(host, RemoteCommands.QuickCheck.Uptime) } }
+            assertTrue("the check started", hosts.started.await(10, TimeUnit.SECONDS))
+            compose.waitForIdle()
+            compose.onNodeWithTag("fleet.host.${host.id}.uptime").assertIsNotEnabled()
+            compose.onNodeWithTag("fleet.host.${host.id}.more").performClick()
+            compose.onNodeWithTag("fleet.host.${host.id}.df").assertIsNotEnabled()
+            compose.onNodeWithTag("fleet.host.${host.id}.ps").assertIsNotEnabled()
+
+            hosts.release.complete(Unit)
+            compose.waitUntil(10_000) { runBlocking { withContext(main) { !model.actionStreamRunning } } }
+            compose.waitForIdle()
+            compose.onNodeWithTag("fleet.host.${host.id}.uptime").assertIsEnabled()
+        }
+    }
+
     // ---- BT-30 and BT-31: schedules ----
 
     @Test
@@ -244,7 +272,7 @@ class FleetActionMenusRobolectricTest {
 
     private lateinit var repository: AppRepository
 
-    private fun withModel(block: (AppViewModel, CoroutineDispatcher) -> Unit) {
+    private fun withModel(transport: SshTransport = QuietHosts(), block: (AppViewModel, CoroutineDispatcher) -> Unit) {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
@@ -257,7 +285,7 @@ class FleetActionMenusRobolectricTest {
                 repository.insertSetting("broadcast_in_tmux", "false")
                 repository.insertSetting("broadcast_batch_size", "0")
                 repository.insertSetting("broadcast_stop_on_failure", "false")
-                val created = withContext(main) { AppViewModel(application, QuietHosts()) }
+                val created = withContext(main) { AppViewModel(application, transport) }
                 store.put("test", created)
                 created
             }
@@ -357,6 +385,20 @@ class FleetActionMenusRobolectricTest {
     private class QuietHosts : SshTransport {
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = ""
         override suspend fun execStream(creds: SshCredentials, command: String, stdin: String?, onChunk: suspend (String) -> Unit): String = ""
+        override suspend fun testConnection(creds: SshCredentials): String? = null
+        override suspend fun openShell(creds: SshCredentials, cols: Int, rows: Int, onPhaseChange: ((String) -> Unit)?): TerminalSession = IdleShell()
+    }
+
+    /** Holds its stream open from [started] until [release], so a running check can be looked at. */
+    private class BlockingHosts : SshTransport {
+        val started = CountDownLatch(1)
+        val release = CompletableDeferred<Unit>()
+        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = ""
+        override suspend fun execStream(creds: SshCredentials, command: String, stdin: String?, onChunk: suspend (String) -> Unit): String {
+            started.countDown()
+            release.await()
+            return ""
+        }
         override suspend fun testConnection(creds: SshCredentials): String? = null
         override suspend fun openShell(creds: SshCredentials, cols: Int, rows: Int, onPhaseChange: ((String) -> Unit)?): TerminalSession = IdleShell()
     }
