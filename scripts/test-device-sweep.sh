@@ -38,6 +38,7 @@ case "$*" in
   *"cmd wifi status") [[ ${WIFI_CONNECTED:-1} == 1 || -f "$(dirname "$CALLS")/wifi-joined" ]] && echo "Wifi is connected" ;;
   *"connect-network"*) touch "$(dirname "$CALLS")/wifi-joined" ;;
   *"id -u") echo 0 ;;
+  *"kill -3"*) echo '"main" prio=5 tid=1 Runnable' ;;
   *"dumpsys fingerprint") echo '{"service":"Fingerprint Manager","isUdfps":false,"prints":[{"id":0,"count":'"${BIOMETRIC_ENROLLED:-0}"',"accept":0,"reject":0}]}' ;;
 esac
 EOF
@@ -70,6 +71,7 @@ case "$2" in
       echo "Tests run: 1,  Failures: 1"; exit 1; fi ;;
   E2eVpnTunnelTest) echo "java.lang.AssertionError: expected the badge"; echo "Tests run: 2,  Failures: 1"
     echo "== $2: Tests run: 2,  Failures: 1 (0 skipped by their opt-in)"; exit 1 ;;
+  E2eUxScreensTest) [[ ${HANG:-} == 1 ]] && { echo "No compose hierarchies found"; sleep 60; } ;;
   E2eAutoRefreshTest)  # U7-5: not a setup failure any more; would pass on a rerun
     if [[ "$seen" == 1 ]]; then echo "SSH Error: connection is closed by foreign host"
       echo "Tests run: 1,  Failures: 1"; exit 1; fi ;;
@@ -129,6 +131,17 @@ grep -q '| vpn | .* | 2 | 0 | 1 | .* | failed (log: ' <<<"$out" || fail "the fai
 [[ "$(grep -c '^suite E2eVpnTunnelTest' "$LOG")" == 1 ]] || fail "a real failure was rerun"
 [[ "$(sort "$WORK/results.tsv" | paste -sd' ' -)" == "app-surfaces	passed host-sort	passed vpn	failed" ]] ||
   fail "results file: $(cat "$WORK/results.tsv")"
+
+# A suite that never ends: stopped at the limit, failed with the app's threads kept, not run again
+# even though its output shows a setup failure, and the next suite still runs.
+: >"$LOG"
+rc=0; out="$(HANG=1 OMNITERM_SUITE_LIMIT=2 ANDROID_SERIAL=emulator-5582 sweep --suite ux-screens --suite app-surfaces --no-build 2>&1)" || rc=$?
+[[ $rc -eq 1 ]] || fail "a hung suite must fail the sweep (exit $rc): $out"
+grep -q '| ux-screens | .* | failed: hung, stopped after 2 s (threads: ' <<<"$out" || fail "the hung row: $out"
+[[ "$(grep -c '^suite E2eUxScreensTest' "$LOG")" == 1 ]] || fail "a hung suite was rerun"
+grep -q 'am force-stop com.jetsetslow.omniterm.app.oss$' "$LOG" || fail "the hung test was left running on the device"
+grep -rqs '"main" prio=5' "$TREE"/build/device-sweep/*/ux-screens.threads.txt || fail "no thread dump of the hung suite"
+grep -q '| app-surfaces | .* | passed |' <<<"$out" || fail "the suite after a hung one did not run: $out"
 
 # A fixture down: that suite is not run, the others pass, and the sweep says it is incomplete.
 : >"$LOG"

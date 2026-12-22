@@ -1,6 +1,8 @@
 package com.jetsetslow.omniterm
 
 import android.app.Activity
+import android.content.res.Configuration
+import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleCallback
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
@@ -24,6 +26,36 @@ internal fun resumedMainActivity(): MainActivity? {
     }
     return result.get()
 }
+
+/**
+ * Turns the screen with [turn] and returns once the [MainActivity] Android rebuilt for it is on
+ * screen in [orientation] (a `Configuration.ORIENTATION_*`).
+ *
+ * It asks Android only, never the Compose rule: every wait of that rule (ui-test 1.13.1) hands its
+ * "a frame was drawn" callback to the first window it finds and has no time limit. When the old
+ * activity's window is taken away in between, the callback never runs and the test hangs for good.
+ * So a test must not use the rule between asking for a turn and the new activity being up.
+ */
+internal fun turnScreen(orientation: Int, turn: () -> Unit) {
+    val before = checkNotNull(resumedMainActivity()) { "no MainActivity on screen to turn" }
+    val rebuilds = before.resources.configuration.orientation != orientation
+    turn()
+    val deadline = SystemClock.uptimeMillis() + TURN_TIMEOUT_MS
+    while (!isShownIn(orientation, before.takeIf { rebuilds })) {
+        check(SystemClock.uptimeMillis() < deadline) { "MainActivity did not come back in orientation $orientation" }
+        SystemClock.sleep(50)
+    }
+}
+
+/** Whether a [MainActivity] other than [replaced] is resumed and laid out in [orientation]. */
+private fun isShownIn(orientation: Int, replaced: MainActivity?): Boolean {
+    val shown = resumedMainActivity()?.takeIf { it !== replaced } ?: return false
+    val decor = shown.window.decorView
+    return shown.resources.configuration.orientation == orientation && decor.isAttachedToWindow &&
+        decor.width > 0 && (decor.width > decor.height) == (orientation == Configuration.ORIENTATION_LANDSCAPE)
+}
+
+private const val TURN_TIMEOUT_MS = 20_000L
 
 /**
  * Follows every [MainActivity] instance while [close] has not been called: the last lifecycle stage
