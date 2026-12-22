@@ -4,6 +4,9 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import com.jetsetslow.omniterm.ui.CODE_GUTTER_ALPHA
+import com.jetsetslow.omniterm.ui.highlightPalette
 import com.jetsetslow.omniterm.ui.theme.OmniPalette
 import com.jetsetslow.omniterm.ui.theme.OmniThemeKind
 import com.jetsetslow.omniterm.ui.theme.contrastRatio
@@ -135,6 +138,31 @@ class ThemeContrastTest {
             } + listOf(status.ok, status.warn, status.error, status.caution).mapNotNull {
                 "$kind tunnel badge is a status colour".takeIf { _ -> it == badge }
             }
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    /**
+     * The code editor's syntax colours and its line-number gutter are text on the editor's
+     * surfaceContainer (= [OmniPalette.surface]): each is 4.5:1 there in every theme. The gutter is
+     * [OmniPalette.textSecondary] at [CODE_GUTTER_ALPHA], so it is blended before measuring.
+     */
+    @Test
+    fun codeEditorHighlightPaletteAndGutterAreReadableOnTheEditor() {
+        val bad = OmniThemeKind.entries.flatMap { kind ->
+            val p = omniPalette(kind)
+            val bg = p.surface
+            val palette = highlightPalette(p.isDark)
+            val tokens = mapOf(
+                "comment" to palette.comment, "string" to palette.string, "number" to palette.number,
+                "key" to palette.key, "keyword" to palette.keyword,
+            )
+            val gutter = p.textSecondary.copy(alpha = CODE_GUTTER_ALPHA).compositeOver(bg)
+            tokens.mapNotNull { (name, color) ->
+                contrastRatio(color, bg).takeIf { it < 4.5f }?.let { "$kind code $name on the editor: %.2f".format(it) }
+            } + listOfNotNull(
+                contrastRatio(gutter, bg).takeIf { it < 4.5f }?.let { "$kind line-number gutter on the editor: %.2f".format(it) },
+            )
         }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }

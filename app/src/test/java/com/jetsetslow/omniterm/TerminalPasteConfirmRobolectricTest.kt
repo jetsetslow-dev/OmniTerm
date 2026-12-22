@@ -131,6 +131,19 @@ class TerminalPasteConfirmRobolectricTest {
         assertEquals("echo one\recho two\r", drain(shell))
     }
 
+    /** A keyboard that commits a suggestion and Enter together is typing: sent once, with no dialog. */
+    @Test
+    fun aSuggestionCommittedWithItsEnterIsSentAsTyped() = aCommittedLineIsSentAsTyped(swipe = false)
+
+    @Test
+    fun aSuggestionCommittedWithItsEnterIsSentAsTypedInSwipeMode() = aCommittedLineIsSentAsTyped(swipe = true)
+
+    private fun aCommittedLineIsSentAsTyped(swipe: Boolean) = withTerminal(swipe) { shell, _ ->
+        ime { commitText("/context\n", 1) }
+        assertEquals("/context\r", drain(shell))
+        assertTrue("no paste dialog", composeRule.onAllNodesWithText("characters?", substring = true).fetchSemanticsNodes().isEmpty())
+    }
+
     /** Typing a command and pressing Enter is not a paste: it is sent as typed, with no dialog. */
     @Test
     fun typingAndEnterAreNotAPaste() = withTerminal { shell, _ ->

@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -110,8 +111,10 @@ class E2eAppSurfaceStressTest {
         try {
             walkEveryScreenSubtabAndTheme(vm)
             navigationPathsAndRotation(vm)
-            composeRule.runOnUiThread {
-                composeRule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            turnScreen(Configuration.ORIENTATION_PORTRAIT) {
+                composeRule.runOnUiThread {
+                    composeRule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
             }
             composeRule.waitForIdle()
             backGesturesOnEveryScreenAndDialog(vm)
@@ -132,8 +135,10 @@ class E2eAppSurfaceStressTest {
         Screen.entries.forEachIndexed { index, screen ->
             if (screen == Screen.Shell) return@forEachIndexed // terminal has dedicated physical soaks
             if (index == Screen.entries.size / 2) {
-                composeRule.runOnUiThread {
-                    composeRule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                turnScreen(Configuration.ORIENTATION_PORTRAIT) {
+                    composeRule.runOnUiThread {
+                        composeRule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    }
                 }
             }
             composeRule.runOnUiThread { vm.navigateTo(screen) }
@@ -236,8 +241,10 @@ class E2eAppSurfaceStressTest {
         assertEquals(Screen.SFTP, vm.currentScreen)
         assertEquals(0, vm.activeSftpTab)
 
-        composeRule.runOnUiThread {
-            composeRule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        turnScreen(Configuration.ORIENTATION_LANDSCAPE) {
+            composeRule.runOnUiThread {
+                composeRule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            }
         }
         composeRule.waitForIdle()
         assertEquals(Screen.SFTP, vm.currentScreen)

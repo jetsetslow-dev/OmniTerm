@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 
 	"tailscale.com/net/netmon"
 )
@@ -18,17 +19,23 @@ type Network interface {
 	Interfaces() string
 }
 
-// SetNetwork makes every Tailscale tunnel ask network for the interfaces.
+var networkOnce sync.Once
+
+// SetNetwork makes every Tailscale tunnel ask the first network it is given for the interfaces;
+// later calls do nothing.
 func SetNetwork(network Network) {
-	netmon.RegisterInterfaceGetter(func() ([]netmon.Interface, error) {
-		return parseInterfaces(network.Interfaces()), nil
+	networkOnce.Do(func() {
+		netmon.RegisterInterfaceGetter(func() ([]netmon.Interface, error) {
+			return parseInterfaces(network.Interfaces()), nil
+		})
 	})
 }
 
-// NetworkChanged tells the Tailscale tunnels that are up that the phone's connections now go over
-// the interface named defaultInterface ("" for none), so they find their paths again at once.
+// NetworkChanged tells the tunnels that are up that the phone's connections now go over the
+// interface named defaultInterface ("" for none), so they find their paths again at once.
 func NetworkChanged(defaultInterface string) {
 	setDefaultInterface(defaultInterface)
+	wireGuardNetworkChanged()
 	nebulaNetworkChanged()
 	live.each(func(ts *tailscale) {
 		if mon, ok := ts.srv.Sys().NetMon.GetOK(); ok {

@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -194,9 +195,28 @@ fun Modifier.swipeTabs(motion: SwipeMotion): Modifier = pointerInput(motion) {
  * The screen area: shows [target]'s [content] and moves between screens. A swipe slides the next
  * screen in beside the one the finger let go of and settles it; any other change (a bottom-bar tap,
  * opening a tool) fades through.
+ *
+ * Each screen keeps its saved UI state (list and scroll positions, expanded rows, typed filters)
+ * while it is off screen, as a back stack entry does: Back, or a tab tapped again, returns to it
+ * where the user left it instead of scrolled to the top. A screen [keep] no longer wants is
+ * forgotten once it has left, so a screen popped by Back opens fresh the next time.
  */
 @Composable
-fun <T> ScreenSwipeHost(target: T, motion: SwipeMotion, modifier: Modifier = Modifier, content: @Composable (T) -> Unit) {
+fun <T : Any> ScreenSwipeHost(
+    target: T,
+    motion: SwipeMotion,
+    modifier: Modifier = Modifier,
+    keep: (T) -> Boolean = { true },
+    content: @Composable (T) -> Unit,
+) {
+    val states = rememberSaveableStateHolder()
+    val saved = remember { mutableSetOf<T>() }
+    SafeLaunchedEffect(target) {
+        saved.filter { it != target && !keep(it) }.forEach { screen ->
+            states.removeState(screen)
+            saved.remove(screen)
+        }
+    }
     if (motion.current != target) {
         // The pages registered belonged to the screen being left, and the offset is the leaving
         // screen's (it keeps it, as [SwipeCommit.offset]) until this composition makes it leave.
@@ -243,7 +263,10 @@ fun <T> ScreenSwipeHost(target: T, motion: SwipeMotion, modifier: Modifier = Mod
                     else -> 0f
                 }
             },
-        ) { content(screen) }
+        ) {
+            saved.add(screen)
+            states.SaveableStateProvider(screen) { content(screen) }
+        }
     }
 }
 

@@ -137,6 +137,18 @@ class LongOperationService : Service() {
                 foreground = true
             }.onFailure {
                 android.util.Log.w(TAG, "Could not start long-operation foreground service", it)
+                notificationManager().notify(
+                    REFUSED_NOTIFICATION_ID,
+                    NotificationCompat.Builder(this, CHANNEL_ID)
+                        .setContentTitle(getString(R.string.long_operation_not_protected_title))
+                        .setContentText(getString(R.string.long_operation_not_protected_text))
+                        .setSmallIcon(R.drawable.ic_stat_omniterm)
+                        .setCategory(NotificationCompat.CATEGORY_ERROR)
+                        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                        .setAutoCancel(true)
+                        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                        .build(),
+                )
                 active.clear()
                 stopSelf()
             }
@@ -265,6 +277,7 @@ class LongOperationService : Service() {
         const val CHANNEL_ID = "omniterm_long_operations"
         const val PROGRESS_NOTIFICATION_ID = 0x4f50
         const val COMPLETION_NOTIFICATION_ID = 0x4f51
+        const val REFUSED_NOTIFICATION_ID = 0x4f52
         private const val COMPLETION_MIN_DURATION_MS = 3_000L
         private const val TAG = "LongOperationService"
     }

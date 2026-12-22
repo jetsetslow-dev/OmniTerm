@@ -65,6 +65,8 @@ object CrashGuard {
         if (loud) throw error
         Log.e(TAG, "Kept running after an error in $where", error)
         runCatching { CrashRecorder.recordKeptRunning(where, Thread.currentThread(), error) }
+        // A fatal VM error leaves the process unusable: let Android's handler end it as a real crash.
+        if (error is VirtualMachineError || error is ThreadDeath) throw error
         val context = CrashRecorder.context ?: return
         if (tellUser) tell(context, error)
     }

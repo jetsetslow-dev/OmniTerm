@@ -10,6 +10,8 @@ import com.jetsetslow.omniterm.ui.filterHosts
 import com.jetsetslow.omniterm.ui.SortDirection
 import com.jetsetslow.omniterm.ui.sortHosts
 import com.jetsetslow.omniterm.ui.sshCommandFor
+import com.jetsetslow.omniterm.ui.HostWolMenuAction
+import com.jetsetslow.omniterm.ui.hostWolMenuAction
 import com.jetsetslow.omniterm.ui.wolTargetFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -348,5 +350,20 @@ class HostListTest {
         assertEquals(2, wolTargetFor(host(1, "desk", host = "192.168.1.20"), targets)?.id)
         // A target without an address never matches, even by name.
         assertNull(wolTargetFor(host(1, "nas", host = "nas.lan"), targets))
+    }
+
+    @Test
+    fun `a host's wake menu wakes its linked target or offers set-up at any status`() {
+        val target = WolTargetEntity(id = 2, name = "desk", macAddress = "00:11:22:33:44:66", ipAddress = "192.168.1.20")
+        for (status in listOf("online", "offline", "connecting", "paused")) {
+            assertEquals(
+                HostWolMenuAction.Wake(target),
+                hostWolMenuAction(host(1, "desk", status = status, host = "192.168.1.20"), listOf(target)),
+            )
+            assertEquals(
+                HostWolMenuAction.SetUp,
+                hostWolMenuAction(host(1, "nas", status = status, host = "nas.lan"), listOf(target)),
+            )
+        }
     }
 }

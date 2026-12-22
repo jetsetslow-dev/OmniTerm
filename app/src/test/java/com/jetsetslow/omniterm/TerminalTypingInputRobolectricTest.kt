@@ -192,6 +192,14 @@ class TerminalTypingInputRobolectricTest {
         assertEquals("one\rtwo\r", drain(second))
     }
 
+    @Test fun typedLineWithTrailingEnterDoesNotWaitForConfirmation() = exercise {
+        all()
+        model.pasteText("/context\n")
+        assertNull(model.pendingTerminalPaste)
+        assertEquals("/context\r", drain(first))
+        assertEquals("/context\r", drain(second))
+    }
+
     @Test fun cancelledPasteSendsNothing() = exercise {
         all()
         model.pasteText("one\ntwo")

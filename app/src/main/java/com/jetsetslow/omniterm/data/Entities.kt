@@ -226,6 +226,22 @@ data class MetricHistoryEntity(
     val cpuTemperatureC: Float? = null,
 )
 
+/** [this] reading as one stored history row for [serverId], the shape the charts, the widget and Monitor read. */
+fun HostMetrics.historyRow(serverId: Int, timestamp: Long, latency: Int): MetricHistoryEntity = MetricHistoryEntity(
+    serverId = serverId,
+    timestamp = timestamp,
+    cpuUsage = cpuPercent,
+    ramUsage = memPercent,
+    diskUsage = diskPercent,
+    latency = latency,
+    // The columns are KB/s and the interface rates are bytes/s. These were written as 0f on every
+    // sample, so the retained history could only ever draw a flat network chart -- for data the
+    // poller had already computed one line earlier.
+    networkIn = netInterfaces.sumOf { it.rxPerSec } / 1024f,
+    networkOut = netInterfaces.sumOf { it.txPerSec } / 1024f,
+    cpuTemperatureC = cpuTempC,
+)
+
 @Entity(tableName = "ssh_keys")
 data class SshKeyEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
