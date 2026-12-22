@@ -16,6 +16,13 @@
 # Each rule is also shown failing on a copy of the gate broken the way it guards against.
 set -euo pipefail
 
+# A signal ignored on entry cannot be trapped, so under nohup the SIGHUP case below would fail
+# without a reason: stop here and say so instead.
+if [[ "$(trap -p HUP)" == "trap -- '' SIGHUP" ]]; then
+  echo "SIGHUP is ignored (nohup does that), so it cannot be trapped: run under setsid instead." >&2
+  exit 2
+fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The gate running this test exports its own snapshot; the records below are of the files as they are.
 unset OMNITERM_GATE_SNAPSHOT
@@ -412,6 +419,12 @@ if [[ ${#STOP_PROBLEMS[@]} -gt 0 ]]; then
   printf 'test-local-pr-check: %s\n' "${STOP_PROBLEMS[@]}" >&2
   exit 1
 fi
+
+# SIGHUP ignored on entry (nohup) cannot be trapped: the gate says so and stops instead of running
+# on with a HUP trap that will never fire. --plan keeps it from running any step.
+rc=0; out="$(bash -c 'trap "" HUP; exec "$@"' _ "$GATE" --plan 2>&1)" || rc=$?
+[[ $rc -eq 2 && "$out" == *"SIGHUP is ignored (nohup does that), so it cannot be trapped: run under setsid instead."* ]] ||
+  { echo "test-local-pr-check: a gate started with SIGHUP ignored (exit $rc): $out" >&2; exit 1; }
 
 # Behaviour of the machine lock, on a stand-in lock that keeps its holder in a file: a lock another
 # owner holds stops the gate before anything runs; a free one is taken for the owner named and given
