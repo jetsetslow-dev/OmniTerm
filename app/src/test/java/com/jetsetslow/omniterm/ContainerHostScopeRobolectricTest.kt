@@ -124,6 +124,143 @@ class ContainerHostScopeRobolectricTest {
         assertFalse("a's batch has run, so its multi-select ends", model.volumeSelection.isSelecting(a))
     }
 
+    /** `podman volume rm --force` removes the containers that use the volume, then the volume. */
+    @Test
+    fun noVolumeRemovalIsForced() = withHosts { model, transport, a, _ ->
+        val hostA = model.servers.value.single { it.id == a }
+        transport.imageUsers = "${RemoteCommands.IMAGE_LEFT_MARK}0\n\n${RemoteCommands.IMAGE_LEFT_MARK}1\n"
+        withContext(main) { model.removeDockerVolumes(listOf(dataVolume, dataVolume.copy(name = "db", runtime = "podman")), hostA) }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        val sent = transport.streamed.single().second
+        assertTrue(sent, "docker volume rm 'data'" in sent && "podman volume rm 'db'" in sent)
+        assertFalse(sent, "-f" in sent)
+    }
+
+    /** Cancel used to close the dialog over a running destroy, and its failure was then never shown. */
+    @Test
+    fun aDestroyThatFailsAfterItsDialogWasClosedStillSaysSo() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        val id = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "t", controlHostId = a, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
+        val config = checkNotNull(repository.getTerraformConfig(id))
+        transport.pwdHome = "/home/fixture"
+        transport.destroyOutput = "Error: fixture refused\nOMNITERM_RC=1\n"
+        val gate = CompletableDeferred<Unit>()
+        transport.streamGate = gate
+        withContext(main) {
+            model.beginTerraformDelete(config)
+            model.confirmTerraformDestroy()
+        }
+        withTimeout(10_000) { transport.streamStarted.await() }
+        withContext(main) { model.cancelTerraformDelete() }
+        gate.complete(Unit)
+        waitWhileOnMain(main, 10_000) { model.automationBusy }
+
+        assertTrue("the config is kept", repository.getTerraformConfig(id) != null)
+        assertTrue("the failure is shown", clearsOnMainWithin(main, 5_000) { model.terraformDeleteError == null })
+        assertTrue(model.terraformDeleteError, "fixture refused" in model.terraformDeleteError.orEmpty())
+        assertEquals("the dialog is open again with the reason", id, model.pendingTerraformDelete?.id)
+        withContext(main) { model.cancelTerraformDelete() }
+        assertEquals(null, model.pendingTerraformDelete)
+    }
+
+    /** A destroy can take minutes: it must not hold up the deletion of any other config. */
+    @Test
+    fun anotherConfigCanBeDeletedWhileOneIsBeingDestroyed() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        val (slow, other) = listOf("slow", "other").map { name ->
+            val id = repository.insertTerraformConfig(TerraformConfigEntity(name = name, controlHostId = a, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1)).toInt()
+            checkNotNull(repository.getTerraformConfig(id))
+        }
+        transport.pwdHome = "/home/fixture"
+        transport.destroyOutput = "Destroy complete!\nOMNITERM_RC=0\n"
+        val gate = CompletableDeferred<Unit>()
+        transport.streamGate = gate
+        withContext(main) {
+            model.beginTerraformDelete(slow)
+            model.confirmTerraformDestroy()
+        }
+        withTimeout(10_000) { transport.streamStarted.await() }
+        withContext(main) {
+            model.cancelTerraformDelete()
+            model.beginTerraformDelete(other)
+            model.confirmTerraformDelete()
+        }
+        withTimeout(5_000) { while (repository.getTerraformConfig(other.id) != null) delay(10) }
+        assertEquals("the first is still being destroyed", slow.id, withContext(main) { model.destroyingTerraformId })
+        gate.complete(Unit)
+        withTimeout(10_000) { while (repository.getTerraformConfig(slow.id) != null) delay(10) }
+    }
+
+    /** A failed Forget used to hide the row, which came back at the next refresh. */
+    @Test
+    fun aStackThatCouldNotBeForgottenStaysListedAndSaysWhy() = withHosts { model, transport, a, _ ->
+        val db = AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>())
+        val repository = AppRepository(db)
+        transport.psOutput = "docker\tc0ffee000001\tweb-1\tnginx\tUp 1 minute\t—\tweb\tweb\t/srv/web\tdocker-compose.yml\t2026-12-12"
+        repository.upsertStacks(
+            listOf(StackRegistryEntity(serverId = a, runtime = "docker", project = "gone", workingDir = "/srv/gone", configFiles = "docker-compose.yml", lastSeenAt = 1L)),
+        )
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { model.dockerLoading || model.downedStacks.none { it.project == "gone" } }
+        val stack = withContext(main) { model.downedStacks.single { it.project == "gone" } }
+        withContext(Dispatchers.IO) {
+            db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_forget BEFORE DELETE ON stack_registry BEGIN SELECT RAISE(ABORT, 'fixture disk full'); END")
+        }
+        try {
+            withContext(main) { model.forgetDownedStack(stack) }
+            waitWhileOnMain(main) { model.downedStacks.any { it.id == stack.id } && "fixture disk full" !in model.actionStreamOutput }
+            assertTrue("still in the database, so still listed", withContext(main) { model.downedStacks.any { it.id == stack.id } })
+        } finally {
+            withContext(Dispatchers.IO) { db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS reject_forget") }
+        }
+        withContext(main) { model.forgetDownedStack(stack) }
+        waitWhileOnMain(main) { model.downedStacks.any { it.id == stack.id } }
+    }
+
+    @Test
+    fun aVolumeAContainerUsesIsKeptAndNamesItsContainers() = withHosts { model, transport, a, _ ->
+        val hostA = model.servers.value.single { it.id == a }
+        val db = dataVolume.copy(name = "db", runtime = "podman")
+        transport.imageUsers = "${RemoteCommands.IMAGE_LEFT_MARK}0\n\n${RemoteCommands.IMAGE_LEFT_MARK}1\npostgres (Exited (0) 2 days ago)\nbackup (Up 3 hours)\n"
+        withContext(main) { model.removeDockerVolumes(listOf(dataVolume, db), hostA) }
+        waitWhileOnMain(main) { model.volumesInUse == null }
+
+        assertEquals(listOf("db" to listOf("postgres (Exited (0) 2 days ago)", "backup (Up 3 hours)")), model.volumesInUse?.users)
+        assertEquals(a, model.volumesInUse?.server?.id)
+        assertTrue("nothing was removed: ${transport.streamed}", transport.streamed.isEmpty())
+    }
+
+    /** Listed as in use, but the host names no container: still not removed, and the list is read again. */
+    @Test
+    fun aVolumeListedAsInUseIsNeverRemoved() = withHosts { model, transport, a, _ ->
+        val hostA = model.servers.value.single { it.id == a }
+        transport.imageUsers = "${RemoteCommands.IMAGE_LEFT_MARK}0\n\n"
+        withContext(main) { model.removeDockerVolumes(listOf(dataVolume.copy(inUse = true)), hostA, knownInUse = true) }
+        waitWhileOnMain(main) { model.volumesInUse == null }
+
+        assertEquals(null, model.volumesInUse?.users)
+        assertTrue("nothing was removed: ${transport.streamed}", transport.streamed.isEmpty())
+        withTimeout(5_000) { while (RemoteCommands.DOCKER_VOLUMES !in transport.execs) delay(10) }
+    }
+
+    /** A host that cannot say who uses a volume must not make every clean-up impossible: the runtime refuses for itself. */
+    @Test
+    fun anUnusedVolumeCanBeRemovedWhenTheHostCannotNameUsers() = withHosts { model, transport, a, _ ->
+        val hostA = model.servers.value.single { it.id == a }
+        transport.imageUsers = ""
+        withContext(main) {
+            model.removeDockerVolumes(listOf(dataVolume), hostA)
+            // A second tap before the host answered must not start a second removal over the first.
+            model.removeDockerVolumes(listOf(dataVolume), hostA)
+        }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        waitWhileOnMain(main) { model.actionStreamRunning }
+        assertEquals(listOf(RemoteCommands.dockerVolumeRemove("data", "docker")), transport.streamed.map { it.second })
+        assertEquals(null, model.volumesInUse)
+    }
+
     @Test
     fun aBulkImageRemovalNamesEveryPickedImage() = withHosts { model, transport, a, _ ->
         val images = listOf("sha256:1" to "latest", "sha256:2" to "stable").map { (id, tag) ->
