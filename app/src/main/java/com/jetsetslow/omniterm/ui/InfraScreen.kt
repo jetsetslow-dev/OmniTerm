@@ -89,7 +89,7 @@ fun InfraScreen(viewModel: AppViewModel) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(stringResource(R.string.infra_title, srv.name), fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
+            Text(stringResource(R.string.infra_title), fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
             val refreshing = if (viewModel.infraSection == INFRA_SECTION_KUBERNETES) {
                 viewModel.isKubernetesLoading(srv)
             } else {

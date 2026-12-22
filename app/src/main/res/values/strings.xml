@@ -166,7 +166,7 @@
     <string name="infra_section_ansible">"Ansible"</string>
     <string name="infra_section_containers">"Containers"</string>
     <string name="infra_section_terraform">"Terraform"</string>
-    <string name="infra_title">"Infrastructure · %1$s"</string>
+    <string name="infra_title">"Infrastructure"</string>
     <string name="automation_new_playbook">"New playbook"</string>
     <string name="automation_edit_playbook">"Edit playbook"</string>
     <string name="automation_new_terraform">"New config"</string>
