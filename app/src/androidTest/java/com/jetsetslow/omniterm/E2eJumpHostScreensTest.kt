@@ -116,7 +116,7 @@ class E2eJumpHostScreensTest {
         check(!shows(hasText(OLD_ADDRESS))) { "the typed fields show beside a link" }
         check(!shows(hasTestTag("serverForm.jump.ownRoute")))
         composeRule.saveScreen("jump-editor-$theme")
-        composeRule.onNodeWithTag("serverForm.jump.unlink").performClick()
+        composeRule.onNodeWithTag("serverForm.jump.unlink").performScrollTo().performClick()
         composeRule.waitUntil(5_000) { !shows(hasTestTag("serverForm.jump.via")) }
         composeRule.onNodeWithTag("serverForm.proxyHost.pick").performScrollTo()
         composeRule.saveScreen("jump-editor-unlinked-$theme")
