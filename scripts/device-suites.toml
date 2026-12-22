@@ -117,7 +117,7 @@ run = "E2eHostPowerTest#cancellingOrARefusedPasswordLeavesTheHostRunning"
 args = ["omniterm_e2e_host_power=yes", "host", "user", "pass", "second_port"]
 fixtures = ["omniterm-test-bastion", "omniterm-test-direct"]
 lab_host = false
-seconds = 60
+seconds = 27
 
 [suite.fleet-tags]
 run = "E2eFleetTagsTest"
