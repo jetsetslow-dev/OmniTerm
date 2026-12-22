@@ -837,9 +837,7 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
         }
         if (images.isEmpty()) {
             item {
-                Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
-                    Text(stringResource(R.string.no_images_found_on_this_host), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                EmptyState(stringResource(R.string.no_images_found_on_this_host), icon = Icons.Filled.Inventory2)
             }
         }
         fun imageCards(rows: List<SimDockerImage>) = uniqueItems(rows, key = ::rowKey) { img ->
@@ -943,9 +941,7 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
         }
         if (volumes.isEmpty()) {
             item {
-                Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
-                    Text(stringResource(R.string.no_volumes_found_on_this_host), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                EmptyState(stringResource(R.string.no_volumes_found_on_this_host), icon = Icons.Filled.Storage)
             }
         }
         uniqueItems(volumes, key = { volumeKey(it) }) { vol ->
@@ -954,7 +950,7 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
                     if (isSelectionMode) {
                         Checkbox(checked = vol in picked, onCheckedChange = { selection.toggle(server?.id, volumeKey(vol)) })
                     }
-                    Column(modifier = Modifier.weight(1f).padding(12.dp)) {
+                    Column(modifier = Modifier.weight(1f)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -967,9 +963,7 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
                         if (vol.size.isNotBlank()) {
                             Text(vol.size, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(end = 8.dp))
                         }
-                        StatusDot(online = vol.inUse, size = 8.dp, contentDescription = "")
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (vol.inUse) stringResource(R.string.in_use) else stringResource(R.string.unused), fontSize = 10.sp, color = if (vol.inUse) OmniTheme.status.ok else OmniTheme.status.error, fontWeight = FontWeight.Bold)
+                        Text(if (vol.inUse) stringResource(R.string.in_use) else stringResource(R.string.unused), fontSize = 12.sp, color = if (vol.inUse) OmniTheme.status.ok else MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Medium)
                     }
                     if (vol.mountpoint.isNotBlank()) {
                         Spacer(Modifier.height(4.dp))
@@ -1026,15 +1020,13 @@ private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork
         }
         if (networks.isEmpty()) {
             item {
-                Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
-                    Text(stringResource(R.string.no_networks_found_on_this_host), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                EmptyState(stringResource(R.string.no_networks_found_on_this_host), icon = Icons.Filled.Lan)
             }
         }
         uniqueItems(networks, key = { "${it.runtime}:${it.id}" }) { net ->
             val isBuiltin = net.name in setOf("bridge", "host", "none")
-            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+            OmniCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
