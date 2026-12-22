@@ -54,4 +54,16 @@ class UntaggedImageCardRobolectricTest {
         assertFalse("the raw placeholder is shown: $texts", texts.any { "<none>" in it })
         assertEquals("actions still target the full image ID", FULL_ID, RemoteCommands.dockerImageRemoveTarget(image))
     }
+
+    /** An image whose tag moved on to a newer pull can still know its repository, which says more than an ID. */
+    @Test
+    fun anUntaggedImageOfAKnownRepositoryKeepsItsName() {
+        val image = SimDockerImage(id = FULL_ID, repository = "nginx", tag = "<none>", size = "12.8MB", created = "2 days ago")
+        compose.setContent {
+            MyApplicationTheme { ImageCard(image, updates = null, picked = null, onPick = {}, removeEnabled = true, onRemove = {}) }
+        }
+        compose.waitForIdle()
+        val texts = compose.onRoot(useUnmergedTree = true).fetchSemanticsNode().textLayouts().map { it.layoutInput.text.text }
+        assertTrue("named: $texts", texts.any { it == "Untagged · nginx" })
+    }
 }

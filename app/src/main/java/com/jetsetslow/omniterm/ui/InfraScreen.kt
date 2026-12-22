@@ -880,8 +880,10 @@ internal fun ImageCard(
     onRemove: () -> Unit,
 ) {
     val name = "${img.repository}:${img.tag}"
-    // A row with no tag is "<none>:<none>"; name it by what it is and its short ID instead.
-    val shownName = if (img.repository == "<none>" || img.tag == "<none>") stringResource(R.string.untagged_image, img.id.take(12)) else name
+    // An image with no tag is listed as "<none>:<none>", or "nginx:<none>" when its repository is still
+    // known: name it by what it is, and that repository or its short ID.
+    val shownName = if (img.tag != "<none>") name
+    else stringResource(R.string.untagged_image, img.repository.takeIf { it != "<none>" } ?: img.id.take(12))
     OmniCard(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (picked != null) Checkbox(checked = picked, onCheckedChange = { onPick() })
