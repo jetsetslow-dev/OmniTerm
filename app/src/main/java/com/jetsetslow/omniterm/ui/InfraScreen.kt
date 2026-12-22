@@ -871,7 +871,7 @@ private fun ImagesHeading(@StringRes title: Int) =
 
 /** One tag of an image. [picked] is null while images are not being picked. */
 @Composable
-private fun ImageCard(
+internal fun ImageCard(
     img: SimDockerImage,
     updates: ImageUpdates.Report?,
     picked: Boolean?,
@@ -880,11 +880,13 @@ private fun ImageCard(
     onRemove: () -> Unit,
 ) {
     val name = "${img.repository}:${img.tag}"
+    // A row with no tag is "<none>:<none>"; name it by what it is and its short ID instead.
+    val shownName = if (img.repository == "<none>" || img.tag == "<none>") stringResource(R.string.untagged_image, img.id.take(12)) else name
     OmniCard(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (picked != null) Checkbox(checked = picked, onCheckedChange = { onPick() })
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(shownName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 if (updates != null) ImageUpdateLine(updates, img)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
