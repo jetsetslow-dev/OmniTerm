@@ -1531,6 +1531,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
     var proxyUser by rememberSaveable { mutableStateOf("") }
     var proxyPassword by remember { mutableStateOf("") }
     var proxyKeyAlias by rememberSaveable { mutableStateOf("") }
+    var proxyExpanded by rememberSaveable { mutableStateOf(false) }
     var showProxyHostPicker by rememberSaveable { mutableStateOf(false) }
 
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -1646,12 +1647,12 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
 
                 Text(stringResource(R.string.authentication), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("password" to "Password", "key" to "SSH key", "profile" to "Profile")
-                        .forEach { (key, label) ->
+                    listOf("password" to R.string.password, "key" to R.string.ssh_key, "profile" to R.string.profile)
+                        .forEach { (key, labelRes) ->
                             FilterChip(
                                 selected = authType == key,
                                 onClick = { authType = key },
-                                label = { Text(label, fontSize = 11.sp) },
+                                label = { Text(stringResource(labelRes), fontSize = 11.sp) },
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             )
                         }
@@ -1722,14 +1723,36 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                 }
 
                 HorizontalDivider()
-                Text(stringResource(R.string.proxy_jump_host), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                val proxyTypeLabelRes = when (proxyType) {
+                    "ssh" -> R.string.proxy_type_ssh_jump
+                    "http" -> R.string.proxy_type_http
+                    "socks5" -> R.string.proxy_type_socks5
+                    else -> R.string.proxy_type_none
+                }
+                OutlinedButton(
+                    onClick = { proxyExpanded = !proxyExpanded },
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("quickConnect.proxy.toggle"),
+                ) {
+                    Text(
+                        stringResource(R.string.proxy_jump_host_value, stringResource(proxyTypeLabelRes)),
+                        modifier = Modifier.weight(1f),
+                        fontSize = 12.sp,
+                    )
+                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                }
+                if (proxyExpanded) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("none" to "None", "ssh" to "SSH jump", "http" to "HTTP", "socks5" to "SOCKS5")
-                        .forEach { (key, label) ->
+                    listOf(
+                        "none" to R.string.proxy_type_none,
+                        "ssh" to R.string.proxy_type_ssh_jump,
+                        "http" to R.string.proxy_type_http,
+                        "socks5" to R.string.proxy_type_socks5,
+                    )
+                        .forEach { (key, labelRes) ->
                             FilterChip(
                                 selected = proxyType == key,
                                 onClick = { proxyType = key },
-                                label = { Text(label, fontSize = 11.sp) },
+                                label = { Text(stringResource(labelRes), fontSize = 11.sp) },
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             )
                         }
@@ -1801,6 +1824,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                         }
                     }
                 }
+                }
 
                 errorText?.let {
                     Text(it, color = OmniTheme.status.error, fontSize = 12.sp)
@@ -1816,7 +1840,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                     // Field-level checks first so the message points at the offending field; the VM
                     // repeats them because it is also the entry point for any non-UI caller.
                     portIssue?.let { errorText = "SSH port: $it"; return@Button }
-                    proxyPortIssue?.let { errorText = "Proxy port: $it"; return@Button }
+                    proxyPortIssue?.let { proxyExpanded = true; errorText = "Proxy port: $it"; return@Button }
                     viewModel.quickConnect(
                         host = host,
                         port = port.trim().toIntOrNull() ?: 22,
