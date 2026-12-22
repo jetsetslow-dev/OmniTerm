@@ -118,7 +118,9 @@ fun MetricHistoryCard(
         }
         if (pruningOpen) {
             var draftRetention by rememberSaveable(srv.id) { mutableIntStateOf(retention) }
-            val confirm = rememberVmConfirm(viewModel, "history.retention.${srv.id}")
+            // Not the ViewModel's controller: after a rotation its queued answer would act on the
+            // popup that is gone. This one is dropped with it: the draft stays and nothing is saved.
+            val confirm = rememberConfirm()
             ConfirmHost(confirm)
             val discardSubject = stringResource(R.string.discard_subject_retention)
             val close = {

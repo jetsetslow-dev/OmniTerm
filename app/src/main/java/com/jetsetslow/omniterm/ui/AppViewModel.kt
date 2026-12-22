@@ -28849,6 +28849,8 @@ class AppViewModel @JvmOverloads constructor(
     private class BackupRestoreTxnState(
         val selectedBackupServerIds: Set<Int>? = null,
     ) {
+        /** This phone's longer history limits, kept over the backup's: one sentence each. */
+        val keptHistoryNotes = mutableListOf<String>()
         var backupProfiles: List<CredentialProfileEntity> = emptyList()
         var localTunnelsAtStart: List<TunnelEntity> = emptyList()
         var backupTunnels: Map<Int, org.json.JSONObject> = emptyMap()
@@ -29128,6 +29130,7 @@ class AppViewModel @JvmOverloads constructor(
                     else -> ""
                 } +
                 (if (restoredLock.isNotEmpty()) " App Lock now asks for the backup's PIN." else "") +
+                state.keptHistoryNotes.joinToString("") { " $it" } +
                 skippedSuffix +
                 skippedUnreferencedSuffix +
                 automationReportSuffix +
@@ -29909,6 +29912,30 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /**
+     * A restore never deletes this phone's history: when the backup's [value] for a history limit
+     * is shorter and something stored here is beyond it, the phone's own limit stays, and this
+     * returns what the restore's result says about it. Null when the backup's value can be used.
+     */
+    private suspend fun longerHistoryLimitToKeep(key: String, value: String): String? {
+        val app = getApplication<Application>()
+        return when (key) {
+            "metrics_retention" -> {
+                val here = (repository.getSetting(key)?.toIntOrNull() ?: 7).coerceIn(1, 30)
+                val incoming = (value.toIntOrNull() ?: 7).coerceIn(1, 30)
+                if (incoming >= here || !repository.hasMetricsBefore(System.currentTimeMillis() - incoming * 86_400_000L)) return null
+                app.resources.getQuantityString(R.plurals.restore_kept_retention, here, here, incoming)
+            }
+            "alert_history_limit" -> {
+                val here = (repository.getSetting(key)?.toIntOrNull() ?: 100).coerceIn(10, 100)
+                val incoming = (value.toIntOrNull() ?: 100).coerceIn(10, 100)
+                if (incoming >= here || !repository.hasAlertHistoryBeyond(incoming)) return null
+                app.resources.getQuantityString(R.plurals.restore_kept_alert_history, here, here, incoming)
+            }
+            else -> null
+        }
+    }
+
     private suspend fun restoreBackupSettings(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState, crashLogsBefore: List<CrashLog.Entry>) {
         // App settings / config (overwrite by key — full restore of preferences).
         val settingsObj = root.optJSONObject("settings")
@@ -29938,6 +29965,11 @@ class AppViewModel @JvmOverloads constructor(
                     val mapped = state.shareIdMap[oldShareId]
                     if (mapped == null) continue // owning share not restored (or pre-id backup)
                     newKey = "$sharePrefix$mapped"
+                }
+                val kept = longerHistoryLimitToKeep(newKey, settingsObj.getString(originalKey))
+                if (kept != null) {
+                    state.keptHistoryNotes += kept
+                    continue
                 }
                 repository.insertSetting(newKey, settingsObj.getString(originalKey))
                 state.importedSettings++

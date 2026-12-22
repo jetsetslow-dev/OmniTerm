@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.ActiveAlertEntity
+import com.jetsetslow.omniterm.data.AlertHistoryEntity
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
@@ -940,6 +941,56 @@ class HistoryBackupRobolectricTest {
         assertTrue(message, "Skipped \"brokenproxy\"" in message)
         assertTrue(message, "proxy is incomplete" in message)
     }
+
+    @Test
+    fun aRestoreKeepsThisPhonesLongerHistoryLimitsWhenShorterOnesWouldDeleteHistory() = withModel { model, main, repo, db ->
+        val backup = backupWithShortHistoryLimits(model, main, repo, db)
+        val web = repo.insertServer(host("web")).toInt()
+        repo.insertSetting("metrics_retention", "30")
+        repo.insertSetting("alert_history_limit", "100")
+        val old = System.currentTimeMillis() - 20 * 86_400_000L
+        repo.insertMetric(sample(web, old, cpu = 10f))
+        repeat(15) { repo.insertAlertHistory(incident(web, old + it)) }
+
+        val message = restore(model, main, backup, BackupSelection())
+
+        assertEquals("30", repo.getSetting("metrics_retention"))
+        assertEquals("100", repo.getSetting("alert_history_limit"))
+        assertEquals("no incident was pruned", 15, repo.getAlertHistory().size)
+        assertTrue(message, "This phone still keeps 30 days of monitoring history, not the backup's 5" in message)
+        assertTrue(message, "This phone still keeps 100 alert history entries per host, not the backup's 10" in message)
+    }
+
+    @Test
+    fun aRestoreTakesShorterHistoryLimitsWhenNothingHereWouldBeDeleted() = withModel { model, main, repo, db ->
+        val backup = backupWithShortHistoryLimits(model, main, repo, db)
+
+        val message = restore(model, main, backup, BackupSelection())
+
+        assertEquals("5", repo.getSetting("metrics_retention"))
+        assertEquals("10", repo.getSetting("alert_history_limit"))
+        assertFalse(message, "This phone still keeps" in message)
+    }
+
+    /** A backup from a phone that keeps 5 days and 10 incidents; the phone is left empty. */
+    private suspend fun backupWithShortHistoryLimits(
+        model: AppViewModel,
+        main: CoroutineDispatcher,
+        repo: AppRepository,
+        db: AppDatabase,
+    ): String {
+        repo.insertServer(host("web"))
+        repo.insertSetting("metrics_retention", "5")
+        repo.insertSetting("alert_history_limit", "10")
+        val backup = export(model, main, BackupSelection())
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        return backup
+    }
+
+    private fun incident(serverId: Int, time: Long) = AlertHistoryEntity(
+        activeAlertId = time.toInt(), serverId = serverId, serverName = "web", metricName = "CPU Usage",
+        currentValue = 95f, thresholdValue = 90f, severity = "Warning", triggeredTime = time, historyTime = time, status = "Resolved",
+    )
 
     private suspend fun export(model: AppViewModel, main: CoroutineDispatcher, selection: BackupSelection): String {
         val uri = Uri.parse("content://backup-fixture/history-${System.nanoTime()}.json")

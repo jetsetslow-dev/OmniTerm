@@ -157,6 +157,9 @@ interface MetricHistoryDao {
     @Query("SELECT MIN(timestamp) AS firstAt, MAX(timestamp) AS lastAt FROM metric_history WHERE serverId = :serverId")
     suspend fun historySpan(serverId: Int): MetricHistorySpan
 
+    @Query("SELECT EXISTS(SELECT 1 FROM metric_history WHERE timestamp < :cutoffTimestamp)")
+    suspend fun hasMetricsBefore(cutoffTimestamp: Long): Boolean
+
     @Query("DELETE FROM metric_history WHERE timestamp < :cutoffTimestamp")
     suspend fun pruneMetrics(cutoffTimestamp: Long)
 
@@ -281,6 +284,10 @@ interface ActiveAlertDao {
 
 @Dao
 interface AlertHistoryDao {
+    /** Whether some host has more than [limit] alert history rows. */
+    @Query("SELECT EXISTS(SELECT 1 FROM alert_history GROUP BY serverId HAVING COUNT(*) > :limit)")
+    suspend fun hasMoreThanPerServer(limit: Int): Boolean
+
     @Query("SELECT * FROM alert_history ORDER BY historyTime DESC")
     fun getAlertHistoryFlow(): Flow<List<AlertHistoryEntity>>
 

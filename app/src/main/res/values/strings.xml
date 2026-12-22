@@ -915,8 +915,8 @@
         <item quantity="other">"Keep only %1$d days of history?"</item>
     </plurals>
     <plurals name="retention_shrink_message">
-        <item quantity="one">"Monitoring history older than %1$d day, on all hosts, will be deleted and cannot be brought back, except from a backup that includes monitoring history. It is deleted with the next daily clean-up."</item>
-        <item quantity="other">"Monitoring history older than %1$d days, on all hosts, will be deleted and cannot be brought back, except from a backup that includes monitoring history. It is deleted with the next daily clean-up."</item>
+        <item quantity="one">"Monitoring history older than %1$d day, on all hosts, will be deleted. The next clean-up does it: OmniTerm cleans up once a day and each time it starts. After that it cannot be undone."</item>
+        <item quantity="other">"Monitoring history older than %1$d days, on all hosts, will be deleted. The next clean-up does it: OmniTerm cleans up once a day and each time it starts. After that it cannot be undone."</item>
     </plurals>
     <plurals name="alert_history_shrink_title">
         <item quantity="one">"Keep only %1$d alert history entry per host?"</item>
@@ -925,6 +925,14 @@
     <plurals name="alert_history_shrink_message">
         <item quantity="one">"Alert history beyond the newest %1$d incident per host will be deleted now and cannot be undone."</item>
         <item quantity="other">"Alert history beyond the newest %1$d incidents per host will be deleted now and cannot be undone."</item>
+    </plurals>
+    <plurals name="restore_kept_retention">
+        <item quantity="one">"This phone still keeps %1$d day of monitoring history, not the backup's %2$d, so nothing here is deleted."</item>
+        <item quantity="other">"This phone still keeps %1$d days of monitoring history, not the backup's %2$d, so nothing here is deleted."</item>
+    </plurals>
+    <plurals name="restore_kept_alert_history">
+        <item quantity="one">"This phone still keeps %1$d alert history entry per host, not the backup's %2$d, so nothing here is deleted."</item>
+        <item quantity="other">"This phone still keeps %1$d alert history entries per host, not the backup's %2$d, so nothing here is deleted."</item>
     </plurals>
     <string name="delete_older_history">"Delete older history"</string>
     <string name="discard_subject_retention">"this retention setting"</string>
@@ -1210,7 +1218,10 @@
     <string name="below_the_threshold_unplugged_turn_off">"Below the threshold (unplugged): turn off keep-screen-on, pause auto-refresh, and park tmux terminals resumably. Resumes on charge, recovery, or pull-to-refresh."</string>
     <string name="engage_below">"Engage below: %1$s%%"</string>
     <string name="max_file_size_to_colourise_in">"Max file size to colourise in the code editor (SFTP files, Compose YAML). Lower it if editing large files feels slow; \"Off\" disables highlighting."</string>
-    <string name="retention_window_days">"Retention Window: %1$s days"</string>
+    <plurals name="retention_window_days">
+        <item quantity="one">"Retention Window: %1$d day"</item>
+        <item quantity="other">"Retention Window: %1$d days"</item>
+    </plurals>
     <string name="metrics_data_pruning">"Metrics Data Pruning"</string>
     <string name="font_size_sp">"Font size: %1$ssp"</string>
     <string name="scrollback_k_lines">"Scrollback: %1$sk lines"</string>

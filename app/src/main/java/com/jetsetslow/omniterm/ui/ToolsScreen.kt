@@ -5614,7 +5614,7 @@ internal fun MetricsPruningCard(retention: Int, onRetentionChange: (Int) -> Unit
     OmniCard(modifier = modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp)) {
             SettingsCardHeader(stringResource(R.string.metrics_data_pruning), "Pruning metric history logs prevents database overflow.", OmniTheme.status.warn)
-            Text(stringResource(R.string.retention_window_days, retention))
+            Text(pluralStringResource(R.plurals.retention_window_days, retention, retention))
             IntSlider(retention, onRetentionChange, 1..30, steps = 28, modifier = Modifier.testTag("metrics.pruning.slider"))
         }
     }

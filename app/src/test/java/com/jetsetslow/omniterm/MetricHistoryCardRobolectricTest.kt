@@ -7,6 +7,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -112,7 +113,93 @@ class MetricHistoryCardRobolectricTest {
     }
 
     @Test
-    fun thePruningPopupSavesALongerRetentionAtOnceAndCannotSaveNoChange() {
+    fun thePruningPopupSavesALongerRetentionAtOnceAndCannotSaveNoChange() = withPruningPopup(savedDays = 5) { saved ->
+        composeTestRule.onNodeWithText("Retention Window: 5 days").assertExists()
+        composeTestRule.onNodeWithTag("history.pruningSave").assertIsNotEnabled()
+
+        chooseDays(12)
+        composeTestRule.onNodeWithTag("history.pruningSave").performClick()
+        // A longer window deletes nothing, so it never asks.
+        composeTestRule.onNodeWithText("Keep only", substring = true).assertDoesNotExist()
+        assertEquals(12, saved())
+        composeTestRule.onNodeWithTag("history.pruningSave").assertIsNotEnabled()
+
+        composeTestRule.onNodeWithTag("history.pruningPopup.close").performClick()
+        composeTestRule.onNodeWithText("Keeping 12 days", substring = true).assertExists()
+    }
+
+    @Test
+    fun aShorterRetentionAsksAndCancelKeepsTheSavedValueAndDraft() = withPruningPopup(savedDays = 10) { saved ->
+        chooseDays(1)
+        composeTestRule.onNodeWithTag("history.pruningSave").performClick()
+
+        composeTestRule.onNodeWithText("Keep only 1 day of history?").assertExists()
+        composeTestRule.onNodeWithText("older than 1 day,", substring = true).assertExists()
+        composeTestRule.onNodeWithText("once a day and each time it starts", substring = true).assertExists()
+        composeTestRule.onNodeWithTag("confirm.cancel").performClick()
+
+        assertEquals(10, saved())
+        composeTestRule.onNodeWithText("Retention Window: 1 day").assertExists()
+        composeTestRule.onNodeWithTag("history.pruningSave").assertIsEnabled()
+    }
+
+    @Test
+    fun rotatingWithTheWarningOpenSavesNothingAndKeepsTheDraft() = withPruningPopup(savedDays = 10) { saved ->
+        chooseDays(4)
+        composeTestRule.onNodeWithTag("history.pruningSave").performClick()
+        composeTestRule.onNodeWithText("Keep only 4 days of history?").assertExists()
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        composeTestRule.onNodeWithText("Keep only 4 days of history?").assertDoesNotExist()
+        assertEquals(10, saved())
+        composeTestRule.onNodeWithText("Retention Window: 4 days").assertExists()
+        // The popup that is there now is the one its buttons act on.
+        composeTestRule.onNodeWithTag("history.pruningPopup.close").performClick()
+        composeTestRule.onNodeWithTag("confirm.ok").performClick()
+        composeTestRule.onNodeWithTag("history.pruningPopup").assertDoesNotExist()
+        assertEquals(10, saved())
+    }
+
+    @Test
+    fun confirmingAShorterRetentionSavesIt() = withPruningPopup(savedDays = 10) { saved ->
+        chooseDays(4)
+        composeTestRule.onNodeWithTag("history.pruningSave").performClick()
+        composeTestRule.onNodeWithText("Keep only 4 days of history?").assertExists()
+        composeTestRule.onNodeWithTag("confirm.ok").performClick()
+
+        assertEquals(4, saved())
+        val repo = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext()))
+        runBlocking { withTimeout(5_000) { while (repo.getSetting("metrics_retention") != "4") delay(20) } }
+        composeTestRule.onNodeWithTag("history.pruningSave").assertIsNotEnabled()
+    }
+
+    @Test
+    fun closingThePruningPopupWithAnUnsavedDraftAsksFirst() = withPruningPopup(savedDays = 10) { saved ->
+        chooseDays(4)
+        composeTestRule.onNodeWithTag("history.pruningPopup.close").performClick()
+
+        composeTestRule.onNodeWithText("Discard changes?").assertExists()
+        composeTestRule.onNodeWithTag("confirm.cancel").performClick()
+        composeTestRule.onNodeWithTag("history.pruningPopup").assertExists()
+        composeTestRule.onNodeWithText("Retention Window: 4 days").assertExists()
+
+        composeTestRule.onNodeWithTag("history.pruningPopup.close").performClick()
+        composeTestRule.onNodeWithTag("confirm.ok").performClick()
+        composeTestRule.onNodeWithTag("history.pruningPopup").assertDoesNotExist()
+        assertEquals(10, saved())
+    }
+
+    private val restoration by lazy { StateRestorationTester(composeTestRule) }
+
+    private fun chooseDays(days: Int) {
+        composeTestRule.onNodeWithTag("metrics.pruning.slider")
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(days.toFloat()) }
+        composeTestRule.onNodeWithText("Retention Window: $days day", substring = true).assertExists()
+    }
+
+    /** Runs [block] with the retention popup open on a phone that keeps [savedDays]; its argument reads the saved value. */
+    private fun withPruningPopup(savedDays: Int, block: (saved: () -> Int) -> Unit) {
         assumeFalse(
             "Robolectric native runtime is not available on Linux aarch64 hosts.",
             System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
@@ -125,212 +212,25 @@ class MetricHistoryCardRobolectricTest {
         try {
             val model = runBlocking { withContext(main) { AppViewModel(application, QuietHosts()) } }
             store.put("test", model)
-            val host = ServerEntity(
-                id = 77,
-                name = "Retention fixture",
-                host = "retention.invalid",
-                username = "fixture",
-                status = "offline",
-            )
-            runBlocking { withContext(main) { model.saveRetentionSetting(5) } }
-
-            composeTestRule.setContent {
+            val host = ServerEntity(id = 77, name = "Retention fixture", host = "retention.invalid", username = "fixture", status = "offline")
+            // Saved after the stored settings have loaded, and on disk before the popup opens, so no
+            // late read of either puts an older value back.
+            val repo = AppRepository(AppDatabase.getDatabase(application))
+            runBlocking {
+                waitWhileOnMain(main, 10_000) { !model.securitySettingsLoaded }
+                withContext(main) { model.saveRetentionSetting(savedDays) }
+                withTimeout(5_000) { while (repo.getSetting("metrics_retention") != "$savedDays") delay(20) }
+            }
+            restoration.setContent {
                 MyApplicationTheme {
                     CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
                         MetricHistoryCard(model, host, Color.Blue, refreshThrottleMs = 0)
                     }
                 }
             }
-
-            composeTestRule.onNodeWithText("Keeping 5 days", substring = true).performClick()
+            composeTestRule.onNodeWithText("Keeping $savedDays days", substring = true).performClick()
             composeTestRule.onNodeWithTag("history.pruningPopup").assertExists()
-            composeTestRule.onNodeWithText("Retention Window: 5 days").assertExists()
-            composeTestRule.onNodeWithTag("history.pruningSave").assertIsNotEnabled()
-
-            composeTestRule.onNodeWithTag("metrics.pruning.slider")
-                .performSemanticsAction(SemanticsActions.SetProgress) { it(12f) }
-            composeTestRule.onNodeWithText("Retention Window: 12 days").assertExists()
-            composeTestRule.onNodeWithTag("history.pruningSave").performClick()
-            // A longer window deletes nothing, so it never asks.
-            composeTestRule.onNodeWithText("Keep only", substring = true).assertDoesNotExist()
-            val retentionAfterSave = runBlocking { withContext(main) { model.metricsRetentionDays } }
-            assertEquals(12, retentionAfterSave)
-            composeTestRule.onNodeWithTag("history.pruningSave").assertIsNotEnabled()
-
-            composeTestRule.onNodeWithTag("history.pruningPopup.close").performClick()
-            composeTestRule.onNodeWithText("Keeping 12 days", substring = true).assertExists()
-        } finally {
-            runBlocking {
-                try {
-                    clearViewModelsAndAwaitTerminalJobs(store, main)
-                } finally {
-                    Dispatchers.resetMain()
-                    main.close()
-                }
-            }
-        }
-    }
-
-    @Test
-    fun aShorterRetentionAsksAndCancelKeepsTheSavedValueAndDraft() {
-        assumeFalse(
-            "Robolectric native runtime is not available on Linux aarch64 hosts.",
-            System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
-                System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
-        )
-        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
-        Dispatchers.setMain(main)
-        val store = ViewModelStore()
-        val application = ApplicationProvider.getApplicationContext<Application>()
-        try {
-            val model = runBlocking { withContext(main) { AppViewModel(application, QuietHosts()) } }
-            store.put("test", model)
-            val host = ServerEntity(
-                id = 78,
-                name = "Shorter retention fixture",
-                host = "shorter.invalid",
-                username = "fixture",
-                status = "offline",
-            )
-            runBlocking { withContext(main) { model.saveRetentionSetting(10) } }
-
-            composeTestRule.setContent {
-                MyApplicationTheme {
-                    CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
-                        MetricHistoryCard(model, host, Color.Blue, refreshThrottleMs = 0)
-                    }
-                }
-            }
-
-            composeTestRule.onNodeWithText("Keeping 10 days", substring = true).performClick()
-            composeTestRule.onNodeWithTag("metrics.pruning.slider")
-                .performSemanticsAction(SemanticsActions.SetProgress) { it(1f) }
-            composeTestRule.onNodeWithTag("history.pruningSave").performClick()
-
-            composeTestRule.onNodeWithText("Keep only 1 day of history?").assertExists()
-            composeTestRule.onNodeWithText("older than 1 day", substring = true).assertExists()
-            composeTestRule.onNodeWithTag("confirm.cancel").performClick()
-
-            val savedAfterCancel = runBlocking { withContext(main) { model.metricsRetentionDays } }
-            assertEquals(10, savedAfterCancel)
-            composeTestRule.onNodeWithTag("history.pruningSave").assertIsEnabled()
-        } finally {
-            runBlocking {
-                try {
-                    clearViewModelsAndAwaitTerminalJobs(store, main)
-                } finally {
-                    Dispatchers.resetMain()
-                    main.close()
-                }
-            }
-        }
-    }
-
-    @Test
-    fun confirmingAShorterRetentionSavesIt() {
-        assumeFalse(
-            "Robolectric native runtime is not available on Linux aarch64 hosts.",
-            System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
-                System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
-        )
-        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
-        Dispatchers.setMain(main)
-        val store = ViewModelStore()
-        val application = ApplicationProvider.getApplicationContext<Application>()
-        val repo = AppRepository(AppDatabase.getDatabase(application))
-        try {
-            val model = runBlocking { withContext(main) { AppViewModel(application, QuietHosts()) } }
-            store.put("test", model)
-            val host = ServerEntity(
-                id = 79,
-                name = "Confirmed retention fixture",
-                host = "confirmed.invalid",
-                username = "fixture",
-                status = "offline",
-            )
-            runBlocking { withContext(main) { model.saveRetentionSetting(10) } }
-
-            composeTestRule.setContent {
-                MyApplicationTheme {
-                    CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
-                        MetricHistoryCard(model, host, Color.Blue, refreshThrottleMs = 0)
-                    }
-                }
-            }
-
-            composeTestRule.onNodeWithText("Keeping 10 days", substring = true).performClick()
-            composeTestRule.onNodeWithTag("metrics.pruning.slider")
-                .performSemanticsAction(SemanticsActions.SetProgress) { it(4f) }
-            composeTestRule.onNodeWithTag("history.pruningSave").performClick()
-            composeTestRule.onNodeWithText("Keep only 4 days of history?").assertExists()
-            composeTestRule.onNodeWithTag("confirm.ok").performClick()
-
-            val savedAfterConfirm = runBlocking { withContext(main) { model.metricsRetentionDays } }
-            assertEquals(4, savedAfterConfirm)
-            runBlocking {
-                withTimeout(5_000) {
-                    while (repo.getSetting("metrics_retention") != "4") delay(20)
-                }
-            }
-            composeTestRule.onNodeWithTag("history.pruningSave").assertIsNotEnabled()
-        } finally {
-            runBlocking {
-                try {
-                    clearViewModelsAndAwaitTerminalJobs(store, main)
-                } finally {
-                    Dispatchers.resetMain()
-                    main.close()
-                }
-            }
-        }
-    }
-
-    @Test
-    fun closingThePruningPopupWithAnUnsavedDraftAsksFirst() {
-        assumeFalse(
-            "Robolectric native runtime is not available on Linux aarch64 hosts.",
-            System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
-                System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
-        )
-        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
-        Dispatchers.setMain(main)
-        val store = ViewModelStore()
-        val application = ApplicationProvider.getApplicationContext<Application>()
-        try {
-            val model = runBlocking { withContext(main) { AppViewModel(application, QuietHosts()) } }
-            store.put("test", model)
-            val host = ServerEntity(
-                id = 80,
-                name = "Discard retention fixture",
-                host = "discard.invalid",
-                username = "fixture",
-                status = "offline",
-            )
-            runBlocking { withContext(main) { model.saveRetentionSetting(10) } }
-
-            composeTestRule.setContent {
-                MyApplicationTheme {
-                    CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
-                        MetricHistoryCard(model, host, Color.Blue, refreshThrottleMs = 0)
-                    }
-                }
-            }
-
-            composeTestRule.onNodeWithText("Keeping 10 days", substring = true).performClick()
-            composeTestRule.onNodeWithTag("metrics.pruning.slider")
-                .performSemanticsAction(SemanticsActions.SetProgress) { it(4f) }
-            composeTestRule.onNodeWithTag("history.pruningPopup.close").performClick()
-
-            composeTestRule.onNodeWithText("Discard changes?").assertExists()
-            composeTestRule.onNodeWithTag("confirm.cancel").performClick()
-            composeTestRule.onNodeWithTag("history.pruningPopup").assertExists()
-            composeTestRule.onNodeWithText("Retention Window: 4 days").assertExists()
-
-            composeTestRule.onNodeWithTag("history.pruningPopup.close").performClick()
-            composeTestRule.onNodeWithTag("confirm.ok").performClick()
-            composeTestRule.onNodeWithTag("history.pruningPopup").assertDoesNotExist()
-            val savedAfterDiscard = runBlocking { withContext(main) { model.metricsRetentionDays } }
-            assertEquals(10, savedAfterDiscard)
+            block { runBlocking { withContext(main) { model.metricsRetentionDays } } }
         } finally {
             runBlocking {
                 try {
