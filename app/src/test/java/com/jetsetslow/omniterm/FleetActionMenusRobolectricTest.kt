@@ -52,6 +52,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.CountDownLatch
@@ -209,6 +210,20 @@ class FleetActionMenusRobolectricTest {
             compose.waitForIdle()
             compose.onNodeWithTag("fleet.host.${host.id}.uptime").assertIsEnabled()
         }
+    }
+
+    /** A Share with nowhere to share says why beside its output, not only in a toast that goes. */
+    @Test
+    fun aFailedShareSaysWhyInTheOutputsHeader() = withModel { model, main ->
+        val host = addHost()
+        runBlocking { withContext(main) { model.runFleetBroadcast("uptime", listOf(host.id)) } }
+        runBlocking { waitWhileOnMain(main, 10_000) { model.isBroadcastExecuting } }
+        show { FleetBroadcastView(model, listOf(host), allHosts = listOf(host)) }
+        awaitTag("fleet.broadcast.share")
+
+        shadowOf(ApplicationProvider.getApplicationContext<Application>()).checkActivities(true)
+        compose.onNodeWithTag("fleet.broadcast.share").performClick()
+        awaitTag("fleet.broadcast.share.error")
     }
 
     // ---- BT-30 and BT-31: schedules ----
