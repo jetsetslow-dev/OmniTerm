@@ -46,7 +46,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -253,8 +252,8 @@ class FilesStatesUiRobolectricTest {
                         remotePath = "/b.bin", bytesTransferred = 1L, totalBytes = 20L,
                     ),
                 )
-                model.beginTransferBatch(3)
-                model.beginTransferBatch(5)
+                model.beginTransferBatch(3, endpointId = 1)
+                model.beginTransferBatch(5, endpointId = -2)
             }
         }
 
@@ -263,8 +262,8 @@ class FilesStatesUiRobolectricTest {
         }
 
         assertTrue(
-            "one endpoint's bar does not show every endpoint's batch position",
-            composeTestRule.onAllNodesWithText("Transferring file", substring = true).fetchSemanticsNodes().isEmpty(),
+            "one endpoint's bar shows its own batch position, not every endpoint's",
+            composeTestRule.onAllNodesWithText("Transferring file 1 of 3", substring = true).fetchSemanticsNodes().isNotEmpty(),
         )
     }
 
@@ -353,7 +352,6 @@ class FilesStatesUiRobolectricTest {
                 val model = withContext(main) { AppViewModel(application, IdleTransport()) }
                 store.put("files-states-ui", model)
                 every { anyConstructed<JschSftp>().close() } just Runs
-                delay(3_500)
                 model to repository
             }
             body(model, main, repository)

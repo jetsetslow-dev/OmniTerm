@@ -21,13 +21,13 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockkConstructor
+import io.mockk.spyk
 import io.mockk.unmockkConstructor
 import java.io.IOException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -105,7 +105,7 @@ class FilesStatesViewModelRobolectricTest {
     }
 
     @Test
-    fun transferRollupNeverReportsMoreDoneThanItsTotal() = withModel { model, main, _ ->
+    fun transferRollupCountsTheSameFilesInDoneAndTotal() = withModel { model, main, _ ->
         withContext(main) {
             model.sftpTransfers.add(
                 SftpTransferItem(
@@ -121,7 +121,8 @@ class FilesStatesViewModelRobolectricTest {
             )
         }
         val aggregate = requireNotNull(model.transferAggregate())
-        assertThat(aggregate.bytesTransferred).isAtMost(aggregate.totalBytes)
+        assertThat(aggregate.totalBytes).isEqualTo(4L * 1024 * 1024)
+        assertThat(aggregate.bytesTransferred).isEqualTo(2L * 1024 * 1024)
     }
 
     @Test
@@ -142,6 +143,54 @@ class FilesStatesViewModelRobolectricTest {
         val reloaded = clearsOnMainWithin(main, 5_000) { model.allBookmarks.size < 2 }
         assertThat(reloaded).isTrue()
         assertThat(withContext(main) { model.allBookmarks.map { it.path }}).contains("/starred")
+        assertThat(withContext(main) { model.shareBookmarks.toList() }).containsExactly("/starred")
+    }
+
+    @Test
+    fun aStarThatCouldNotBeSavedIsNotShown() = withModel { model, main, repository ->
+        val browsed = insertBrowsableShare(repository)
+        coEvery { anyConstructed<JschSftp>().home() } returns "/"
+        coEvery { anyConstructed<JschSftp>().list(any()) } returns emptyList()
+        withContext(main) { model.openShareBrowser(browsed) }
+        waitWhileOnMain(main, 10_000) { model.sharePath != "/" || model.shareLoading }
+        val repositoryField = AppViewModel::class.java.getDeclaredField("repository").apply { isAccessible = true }
+        val failing = spyk(repositoryField.get(model) as AppRepository)
+        coEvery { failing.insertSetting("share_bookmarks_${browsed.id}", any()) } throws IOException("disk full")
+        repositoryField.set(model, failing)
+
+        withContext(main) { model.addShareBookmark("/starred") }
+        waitWhileOnMain(main, 5_000) { model.shareError == null }
+
+        withContext(main) {
+            assertThat(model.shareError).contains("disk full")
+            assertThat(model.shareBookmarks).isEmpty()
+            assertThat(model.shareStatus).isNull()
+        }
+    }
+
+    @Test
+    fun anotherSharesSearchResultsAreNotShownUnderTheShareOpenedNext() = withModel { model, main, repository ->
+        val first = insertBrowsableShare(repository)
+        val second = insertBrowsableShare(repository, name = "other")
+        coEvery { anyConstructed<JschSftp>().home() } returns "/"
+        coEvery { anyConstructed<JschSftp>().list(any()) } returns listOf(SftpFile("needle.txt", false, 3L, ""))
+        withContext(main) { model.openShareBrowser(first) }
+        waitWhileOnMain(main, 10_000) { model.sharePath != "/" || model.shareLoading }
+        withContext(main) {
+            model.shareSearchActive = true
+            model.shareSearchQuery = "needle"
+            model.shareSearchToggleRecursive()
+            model.runShareSearch()
+        }
+        waitWhileOnMain(main, 10_000) { model.shareSearchResults == null }
+
+        // Even when the second share never answers.
+        coEvery { anyConstructed<JschSftp>().home() } throws IOException("second share is down")
+        coEvery { anyConstructed<JschSftp>().list(any()) } throws IOException("second share is down")
+        withContext(main) {
+            model.openShareBrowser(second)
+            assertThat(model.shareSearchResults).isNull()
+        }
     }
 
     private suspend fun insertBrowsableShare(repository: AppRepository, name: String = "share"): NetworkShareEntity {
@@ -175,7 +224,6 @@ class FilesStatesViewModelRobolectricTest {
             val model = withContext(main) { AppViewModel(application, IdleTransport()) }
             store.put("files-states", model)
             every { anyConstructed<JschSftp>().close() } just Runs
-            delay(3_500)
             body(model, main, repository)
         } finally {
             try {

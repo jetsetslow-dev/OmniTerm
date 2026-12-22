@@ -3123,7 +3123,7 @@ private fun SftpSecondPane(viewModel: AppViewModel, confirm: ConfirmController, 
                 CircularProgressIndicator()
             }
             viewModel.paneBEntries.isEmpty() -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                Text(viewModel.paneBError ?: stringResource(R.string.empty_folder), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                Text(stringResource(if (viewModel.paneBError != null) R.string.could_not_open_this_folder else R.string.empty_folder), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
             }
             else -> OverflowLazyColumn(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 uniqueItems(viewModel.paneBEntries, key = { it.name }) { file ->
@@ -3182,10 +3182,9 @@ fun TransferAggregateBar(viewModel: AppViewModel, endpointId: Int? = null, modif
         else if (agg.speedKbps > 0f) "%.0f KB/s".format(agg.speedKbps) else ""
     // Batches run one file at a time, so the in-flight count alone would always read "1 file".
     // When a batch is active, show the overall position instead: current index + done/pending.
-    // Several batches can run at once for different endpoints; this bar is per endpoint, so a
-    // summed position would name another endpoint's files. Only one batch has one position.
-    val batchTotal = if (viewModel.transferBatchCount == 1) viewModel.transferBatchTotal else 0
-    val batchDone = if (viewModel.transferBatchCount == 1) viewModel.transferBatchDone else 0
+    val batch = viewModel.transferBatchOn(endpointId)
+    val batchTotal = batch?.total ?: 0
+    val batchDone = batch?.done ?: 0
     val title = if (batchTotal > 1) {
         val pending = (batchTotal - batchDone - 1).coerceAtLeast(0)
         "Transferring file ${(batchDone + 1).coerceAtMost(batchTotal)} of $batchTotal · $batchDone done, $pending pending"
