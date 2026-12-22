@@ -71,6 +71,9 @@ class E2eTerminalCopyLinksTest {
             // 1. The keyboard commits a typed line and its Enter in one edit: it runs, no dialog.
             composeRule.onNodeWithTag("terminal.input.${shell.id}")
                 .performTextInput("printf '%s%s\\n' 'TYPED-' 'RAN'\n")
+            // A line committed together with its Enter is sent one frame later (HeldTypedLine), and
+            // this rule's clock only draws frames while the test waits for idle.
+            composeRule.waitForIdle()
             await("typed line ran") { buffer(vm, shell).contains("TYPED-RAN") }
             assertEquals("no paste dialog for a typed line", 0,
                 composeRule.onAllNodesWithText("Terminal paste").fetchSemanticsNodes().size)

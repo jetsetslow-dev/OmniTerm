@@ -6,6 +6,7 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import com.jetsetslow.omniterm.CrashGuard
 import com.jetsetslow.omniterm.automation.AutomationJobs
@@ -75,12 +76,12 @@ object BackgroundChecks {
         val job = JobInfo.Builder(JOB_ID, ComponentName(context, BackgroundCheckJobService::class.java))
             .setPeriodic(TimeUnit.MINUTES.toMillis(PERIOD_MINUTES))
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-            // The warning promises it spares a low battery; Android holds the job until it is not low.
-            .setRequiresBatteryNotLow(true)
             // Survives a restart, as the fleet schedules' jobs do (RECEIVE_BOOT_COMPLETED).
             .setPersisted(true)
-            .build()
-        scheduler.schedule(job)
+        // The warning promises it spares a low battery; Android holds the job until it is not low.
+        // Android 7 has no such constraint; its battery saver still delays the job.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) job.setRequiresBatteryNotLow(true)
+        scheduler.schedule(job.build())
     }
 
     fun cancel(context: Context) {

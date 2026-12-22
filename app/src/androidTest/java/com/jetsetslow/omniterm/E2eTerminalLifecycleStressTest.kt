@@ -266,7 +266,9 @@ class E2eTerminalLifecycleStressTest {
             val (displayWidth, displayHeight) = physicalDisplaySize()
             instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_APP_SWITCH").close()
             delay(1_000)
-            assertTrue("OmniTerm card missing before Recents swipe", recentsContainsOmniTermCard())
+            // Overview can still be settling after that second, and its cards are not readable until it
+            // has: wait for the card itself, not for a guessed time.
+            await("OmniTerm card in Recents before the swipe", 10_000) { recentsContainsOmniTermCard() }
             instrumentation.uiAutomation.executeShellCommand(
                 "input swipe ${displayWidth / 2} ${(displayHeight * 2) / 3} " +
                     "${displayWidth / 2} ${displayHeight / 12} 200",

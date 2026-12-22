@@ -96,6 +96,17 @@ class BackgroundChecksRobolectricTest {
      * A job started in a fresh process, with no screen open, must have the host-key store the
      * interactive sessions use: without it every connection fails before it checks the key.
      */
+    /** Android 7 has no "battery not low" constraint: turning the checks on there must not crash. */
+    @Test
+    @Config(sdk = [24])
+    fun thePeriodicJobIsArmedOnAndroid7() {
+        BackgroundChecks.ensureScheduled(application)
+        val scheduler = application.getSystemService(JobScheduler::class.java)
+        assertTrue(scheduler.getPendingJob(BackgroundChecks.JOB_ID)!!.isPeriodic)
+        BackgroundChecks.cancel(application)
+        assertNull(scheduler.getPendingJob(BackgroundChecks.JOB_ID))
+    }
+
     @Test
     fun aRoundInAFreshProcessHasTheHostKeyStore() = runBlocking {
         val (repository, _) = freshRepository()
