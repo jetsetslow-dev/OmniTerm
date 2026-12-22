@@ -325,7 +325,8 @@ class HostListTest {
         val ssh = host(1, "ssh").copy(host = "SSH.example.com")
         val nas = host(2, "nas").copy(host = "nas.example.com")
         val lan = host(3, "lan").copy(host = "nas.lan")
-        fun withheld(vararg hosts: ServerEntity, known: Map<Int, List<String>>? = names) = tunnelsNotForAll(listOf(edge, home), known, hosts.toList())
+        fun withheld(vararg hosts: ServerEntity, known: Map<Int, List<String>>? = names) =
+            tunnelsNotForAll(listOf(edge, home), known, hosts.toList(), hosts.toList())
         assertEquals(emptyList<TunnelEntity>(), withheld(ssh, nas))
         assertEquals(listOf(edge), withheld(ssh, lan))
         assertEquals(listOf(edge), withheld(lan, known = mapOf(1 to listOf("ssh.example.com"))))
@@ -335,6 +336,19 @@ class HostListTest {
         assertEquals(listOf(edge), withheld(ssh.copy(proxyType = "ssh", proxyHost = "bastion.lan")))
         assertEquals(emptyList<TunnelEntity>(), withheld(lan.copy(proxyType = "ssh", proxyHost = "ssh.example.com")))
         assertEquals("nothing is offered before the hostnames are read", listOf(edge), withheld(ssh, known = null))
+    }
+
+    // A linked host keeps the address its jump host had when it was picked; the jump host's address now is dialled.
+    @Test
+    fun `bulk edit judges a linked host by the current address of its jump host`() {
+        val edge = TunnelEntity(id = 1, name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = "")
+        fun withheld(kept: String, now: String): List<TunnelEntity> {
+            val jump = host(1, "bastion").copy(host = now)
+            val linked = host(2, "nas").copy(host = "nas.lan", proxyType = "ssh", proxyHost = kept, jumpHostId = 1)
+            return tunnelsNotForAll(listOf(edge), mapOf(1 to listOf("ssh.example.com")), listOf(linked), listOf(jump, linked))
+        }
+        assertEquals("moved to an Access hostname", emptyList<TunnelEntity>(), withheld(kept = "bastion.lan", now = "ssh.example.com"))
+        assertEquals("moved away from one", listOf(edge), withheld(kept = "ssh.example.com", now = "bastion.lan"))
     }
 
     @Test
