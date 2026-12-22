@@ -135,11 +135,11 @@ private fun sortMenuGroup(fields: SortFields<FileSortField>) = MenuGroup(
 
 @Composable
 fun SftpScreen(viewModel: AppViewModel) {
-    // Online hosts only, as the SFTP host bar lists: an offline selection is left for the first online host.
+    // Online hosts only, as the SFTP host bar lists: opened with an offline host selected, it shows the first online one.
     val srv = screenHost(viewModel, onlineOnly = true) {
         if (it != null) viewModel.ensureSftpLoadedForSelectedServer()
         // Only the SFTP subtab needs an online SSH host; Bookmarks/Shares/Transfers work without.
-        else if (viewModel.activeSftpTab == 1) viewModel.activeSftpTab = 0
+        else if (viewModel.activeSftpTab == 1) viewModel.redirectSubtab(Screen.SFTP, 0)
     }
 
     val typing = typingInLandscape()
@@ -154,7 +154,7 @@ fun SftpScreen(viewModel: AppViewModel) {
             enter = expandVertically(tween(OmniMotion.EXPAND_MS, easing = OmniMotion.Standard)),
             exit = shrinkVertically(tween(OmniMotion.EXPAND_MS, easing = OmniMotion.Standard)),
         ) {
-            ServerSelectorBar(viewModel, onlineOnly = true, onServerChange = {
+            ServerSelectorBar(viewModel, onlineOnly = true, alsoOffer = { it.id == srv?.id }, onServerChange = {
                 viewModel.activeSftpTab = 1
             })
         }
@@ -775,12 +775,12 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
     }
 
     val atRoot = viewModel.sharePath.trim('/').isEmpty()
-    // Back peels off state one layer at a time: selection → search → up a folder → close browser.
+    // Back peels off state one layer at a time: selection → search → up the folders gone down → close browser.
     BackHandler {
         when {
             selectionMode -> viewModel.shareClearSelection()
             viewModel.shareSearchActive -> viewModel.shareSearchClear()
-            !atRoot -> viewModel.shareNavigateUp()
+            viewModel.shareBackGoesUp -> viewModel.shareNavigateUp()
             else -> viewModel.closeShareBrowser()
         }
     }
@@ -1978,8 +1978,8 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         pendingFolderDownloadNames = emptyList()
     }
 
-    // Back exits selection mode first, then closes the search bar, then navigates up the tree.
-    BackHandler(enabled = selectionMode || viewModel.sftpSearchActive || (viewModel.sftpPath.isNotEmpty() && viewModel.sftpPath != "/")) {
+    // Back exits selection mode first, then closes the search bar, then goes up the folders the user went down.
+    BackHandler(enabled = selectionMode || viewModel.sftpSearchActive || viewModel.sftpBackGoesUp) {
         when {
             selectionMode -> viewModel.sftpClearSelection()
             viewModel.sftpSearchActive -> viewModel.sftpSearchClear()

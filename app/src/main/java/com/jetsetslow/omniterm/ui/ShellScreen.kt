@@ -464,8 +464,10 @@ fun ShellScreen(viewModel: AppViewModel) {
     // session picker stays reachable when every host is offline at once.
     // A Quick connect, Telnet or serial session is no saved host; it stands for itself, and keeps
     // the session picker reachable when no saved host is online (or none exists).
+    // The host shown stays when it goes offline: Connect must never quietly point at another host.
+    var shownHostId by rememberSaveable { mutableStateOf<Int?>(null) }
     val srv = headerSession?.let { s -> servers.find { it.id == s.serverId } ?: s.unsavedHost }
-        ?: onlineServers.find { it.id == viewModel.selectedServerId }
+        ?: servers.find { it.id == viewModel.selectedServerId && (viewModel.isPickableHost(it) || it.id == shownHostId) }
         // A failed connect shows on its own host's card, offline as such a host often is, not on
         // the first online host's view in its place.
         ?: viewModel.selectedServer?.takeIf { viewModel.hasOwnConnectError(it.id) }
@@ -520,6 +522,7 @@ fun ShellScreen(viewModel: AppViewModel) {
     // Keep the VM selection on the host shown here so Connect / NEW / split-pane actions target
     // exactly what's displayed (the displayed host can differ when the selected one went offline).
     SafeLaunchedEffect(srv.id, headerSession?.id) {
+        shownHostId = srv.id
         if (headerSession == null && !viewModel.isTerminalConnecting && srv.id > 0 && viewModel.selectedServerId != srv.id) {
             viewModel.selectedServerId = srv.id
         }
