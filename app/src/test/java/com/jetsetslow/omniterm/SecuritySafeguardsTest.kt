@@ -43,6 +43,7 @@ class SecuritySafeguardsTest {
             RemoteCommands.sudoShWrap("cp -f -- /tmp/a /etc/b && rm -f /tmp/a", password),
             RemoteCommands.serviceAction("nginx", "restart", password),
             RemoteCommands.reboot(password),
+            RemoteCommands.powerOff(password),
         )
         for (cmd in commands) {
             assertFalse("password must not be embedded: $cmd", cmd.contains(password))

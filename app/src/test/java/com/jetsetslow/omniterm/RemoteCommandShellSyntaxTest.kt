@@ -56,6 +56,8 @@ class RemoteCommandShellSyntaxTest {
             "serviceAction(FreeBSD)" to RemoteCommands.serviceAction("sshd", "enable", "", "FreeBSD"),
             "serviceAction(Darwin)" to RemoteCommands.serviceAction("com.example.web", "stop", "", "Darwin"),
             "reboot(FreeBSD)" to RemoteCommands.reboot("", "FreeBSD"),
+            "powerOff(FreeBSD)" to RemoteCommands.powerOff("", "FreeBSD"),
+            "powerOff(Darwin)" to RemoteCommands.powerOff("", "Darwin"),
             "PROCESSES" to RemoteCommands.PROCESSES,
             "OS_PROBE" to RemoteCommands.OS_PROBE,
             "broadcastTmuxStart" to RemoteCommands.broadcastTmuxStart("run1"),

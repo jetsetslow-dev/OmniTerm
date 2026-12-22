@@ -1147,15 +1147,16 @@ object RemoteCommands {
      * Reboot the host: try sudo first, then the bare command (already root / NOPASSWD wrappers).
      * BSD and macOS use `shutdown -r now`, because their `reboot` skips the shutdown scripts.
      */
-    fun reboot(sudoPassword: String = "", os: String = ""): String {
-        if (normaliseOs(os) == "Windows") return "shutdown /r /t 0 2>&1"
-        val command = rebootCommand(os)
-        return "${sudoWrap(command, sudoPassword)} || $command 2>&1"
-    }
+    fun reboot(sudoPassword: String = "", os: String = ""): String = hostPower(HostPowerAction.Reboot, sudoPassword, os)
+
+    /** Shut the host down, in the same sudo-then-bare form as [reboot]. */
+    fun powerOff(sudoPassword: String = "", os: String = ""): String = hostPower(HostPowerAction.ShutDown, sudoPassword, os)
 
     /** What [reboot] runs, as the confirmation names it. */
-    fun rebootLabel(os: String): String =
-        if (normaliseOs(os) == "Windows") "shutdown /r /t 0" else "sudo ${rebootCommand(os)}"
+    fun rebootLabel(os: String): String = hostPowerLabel(HostPowerAction.Reboot, os)
+
+    /** What [powerOff] runs, as the confirmation names it. */
+    fun powerOffLabel(os: String): String = hostPowerLabel(HostPowerAction.ShutDown, os)
 
     fun rebootUsesSudo(os: String): Boolean = hasSudo(os)
 
@@ -1218,9 +1219,24 @@ object RemoteCommands {
     fun sudoPushMissingFolder(output: String): String? =
         output.lineSequence().firstOrNull { it.startsWith("$SUDO_PUSH_NO_FOLDER ") }?.removePrefix("$SUDO_PUSH_NO_FOLDER ")?.trim()
 
-    private fun rebootCommand(os: String) = when (normaliseOs(os)) {
-        "FreeBSD", "Darwin" -> "shutdown -r now"
-        else -> "reboot"
+    private enum class HostPowerAction { Reboot, ShutDown }
+
+    private fun hostPower(action: HostPowerAction, sudoPassword: String, os: String): String {
+        val command = hostPowerCommand(action, os)
+        if (normaliseOs(os) == "Windows") return "$command 2>&1"
+        return "${sudoWrap(command, sudoPassword)} || $command 2>&1"
+    }
+
+    private fun hostPowerLabel(action: HostPowerAction, os: String): String {
+        val command = hostPowerCommand(action, os)
+        return if (normaliseOs(os) == "Windows") command else "sudo $command"
+    }
+
+    private fun hostPowerCommand(action: HostPowerAction, os: String): String = when (normaliseOs(os)) {
+        "Windows" -> if (action == HostPowerAction.Reboot) "shutdown /r /t 0" else "shutdown /s /t 0"
+        "FreeBSD" -> if (action == HostPowerAction.Reboot) "shutdown -r now" else "shutdown -p now"
+        "Darwin" -> if (action == HostPowerAction.Reboot) "shutdown -r now" else "shutdown -h now"
+        else -> if (action == HostPowerAction.Reboot) "reboot" else "poweroff"
     }
 
     /**

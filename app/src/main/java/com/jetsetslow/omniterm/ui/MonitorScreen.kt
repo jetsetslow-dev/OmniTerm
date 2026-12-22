@@ -55,7 +55,8 @@ fun MonitorScreen(viewModel: AppViewModel) {
     }
 
     var showScoreDialog by remember { mutableStateOf(false) }
-    var showRebootDialog by remember { mutableStateOf(false) }
+    var powerRequest by remember { mutableStateOf<HostPowerRequest?>(null) }
+    val wolTargets by viewModel.wolTargets.collectAsStateWithLifecycle()
 
     val typing = typingInLandscape()
     Column(modifier = Modifier.fillMaxSize()) {
@@ -77,25 +78,30 @@ fun MonitorScreen(viewModel: AppViewModel) {
                 UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true, intervalMs = viewModel.telemetryIntervalMs)
             },
             trailingContent = {
-                // Compact, so the bar's width goes to the host's name; still a 48 dp touch.
-                CompactIconButton(onClick = { showRebootDialog = true }, enabled = srv.status == "online") {
-                    Icon(Icons.Filled.RestartAlt, contentDescription = stringResource(R.string.reboot_host), tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
-                }
+                HostPowerButtons(
+                    srv = srv,
+                    onReboot = { powerRequest = HostPowerRequest(srv, shutDown = false) },
+                    onShutDown = { powerRequest = HostPowerRequest(srv, shutDown = true) },
+                )
             }
         )
 
-        if (showRebootDialog) {
-            AlertDialog(
-                onDismissRequest = { showRebootDialog = false },
-                title = { Text(stringResource(R.string.reboot_2, srv.name)) },
-                text = { Text(stringResource(R.string.reboot_runs_on, RemoteCommands.rebootLabel(viewModel.knownOs(srv)), HostDisplay.host(srv))) },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showRebootDialog = false
-                        viewModel.rebootSelectedServer()
-                    }) { Text(stringResource(R.string.reboot), color = OmniTheme.status.error) }
+        powerRequest?.let { request ->
+            val host = request.server
+            HostPowerDialog(
+                srv = host,
+                shutDown = request.shutDown,
+                command = if (request.shutDown) RemoteCommands.powerOffLabel(viewModel.knownOs(host))
+                else RemoteCommands.rebootLabel(viewModel.knownOs(host)),
+                canWake = wolTargetFor(host, wolTargets) != null,
+                onConfirm = {
+                    // A second tap before the dialog is gone finds its request already used.
+                    if (powerRequest === request) {
+                        powerRequest = null
+                        if (request.shutDown) viewModel.shutDownSelectedServer(host) else viewModel.rebootSelectedServer(host)
+                    }
                 },
-                dismissButton = { TextButton(onClick = { showRebootDialog = false }) { Text(stringResource(R.string.cancel)) } },
+                onDismiss = { powerRequest = null },
             )
         }
 
@@ -135,6 +141,64 @@ fun MonitorScreen(viewModel: AppViewModel) {
             HealthBreakdownDialog(viewModel, srv) { showScoreDialog = false }
         }
     }
+}
+
+/**
+ * Which host a power dialog is for, captured when its button was tapped, and which action it asks
+ * about: the host named in the dialog must be the one acted on even if the selection changes.
+ */
+private data class HostPowerRequest(val server: ServerEntity, val shutDown: Boolean)
+
+/** The host bar's power actions, Reboot then Shut down, for an online host only. */
+@Composable
+internal fun HostPowerButtons(srv: ServerEntity, onReboot: () -> Unit, onShutDown: () -> Unit) {
+    // Compact, so the bar's width goes to the host's name; still a 48 dp touch. Amber for the one
+    // that comes back by itself, red for the one that does not: they sit side by side.
+    CompactIconButton(onClick = onReboot, enabled = srv.status == "online") {
+        Icon(Icons.Filled.RestartAlt, contentDescription = stringResource(R.string.reboot_host), tint = OmniTheme.status.warn, modifier = Modifier.size(18.dp))
+    }
+    // The bar spaces its icons 8 dp apart; 4 dp more keeps the two 48 dp touch targets from overlapping.
+    CompactIconButton(onClick = onShutDown, enabled = srv.status == "online", modifier = Modifier.padding(start = 4.dp)) {
+        Icon(Icons.Filled.PowerSettingsNew, contentDescription = stringResource(R.string.shut_down_host), tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
+    }
+}
+
+/** Asks before rebooting or shutting down [srv]; the command it names runs only on confirm. */
+@Composable
+private fun HostPowerDialog(
+    srv: ServerEntity,
+    shutDown: Boolean,
+    command: String,
+    canWake: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                if (shutDown) Icons.Filled.PowerSettingsNew else Icons.Filled.RestartAlt,
+                contentDescription = null,
+                tint = if (shutDown) OmniTheme.status.error else OmniTheme.status.warn,
+            )
+        },
+        title = { Text(stringResource(if (shutDown) R.string.shut_down_host_title else R.string.reboot_2, srv.name)) },
+        text = {
+            Text(
+                when {
+                    !shutDown -> stringResource(R.string.reboot_runs_on, command, HostDisplay.host(srv))
+                    canWake -> stringResource(R.string.shut_down_host_runs_on_wake, command, HostDisplay.host(srv))
+                    else -> stringResource(R.string.shut_down_host_runs_on, command, HostDisplay.host(srv))
+                },
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(stringResource(if (shutDown) R.string.shut_down else R.string.reboot), color = OmniTheme.status.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
 }
 
 @Composable

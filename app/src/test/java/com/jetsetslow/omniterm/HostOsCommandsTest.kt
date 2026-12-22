@@ -177,6 +177,25 @@ class HostOsCommandsTest {
     }
 
     @Test
+    fun powerOffUsesEachOsShutdown() {
+        // Without a saved password sudo runs non-interactively; with one it reads it from stdin.
+        assertEquals("sudo -n poweroff 2>&1 || poweroff 2>&1", RemoteCommands.powerOff("", "Linux"))
+        assertEquals("sudo -n poweroff 2>&1 || poweroff 2>&1", RemoteCommands.powerOff("", ""))
+        assertEquals("sudo -S -p '' poweroff 2>&1 || poweroff 2>&1", RemoteCommands.powerOff("pw", "Linux"))
+        assertEquals("sudo -n shutdown -p now 2>&1 || shutdown -p now 2>&1", RemoteCommands.powerOff("", "FreeBSD"))
+        assertEquals("sudo -S -p '' shutdown -p now 2>&1 || shutdown -p now 2>&1", RemoteCommands.powerOff("pw", "FreeBSD"))
+        assertEquals("sudo -n shutdown -h now 2>&1 || shutdown -h now 2>&1", RemoteCommands.powerOff("", "Darwin"))
+        assertEquals("sudo -S -p '' shutdown -h now 2>&1 || shutdown -h now 2>&1", RemoteCommands.powerOff("pw", "Darwin"))
+        assertEquals("shutdown /s /t 0 2>&1", RemoteCommands.powerOff("", "Windows"))
+        assertEquals("shutdown /s /t 0 2>&1", RemoteCommands.powerOff("pw", "Windows"))
+        assertFalse(RemoteCommands.hasSudo("Windows"))
+        assertEquals("sudo poweroff", RemoteCommands.powerOffLabel("Linux"))
+        assertEquals("sudo shutdown -p now", RemoteCommands.powerOffLabel("FreeBSD"))
+        assertEquals("sudo shutdown -h now", RemoteCommands.powerOffLabel("Darwin"))
+        assertEquals("shutdown /s /t 0", RemoteCommands.powerOffLabel("Windows"))
+    }
+
+    @Test
     fun endingAProcessUsesTaskkillOnWindows() {
         assertEquals("taskkill /PID 42", RemoteCommands.killProcess(42, 15, "Windows"))
         assertEquals("taskkill /PID 42 /F", RemoteCommands.killProcess(42, 9, "Windows"))

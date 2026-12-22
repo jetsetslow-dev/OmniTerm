@@ -79,6 +79,66 @@ class HostCheckAlertsRobolectricTest {
         assertEquals("offline", model.hostCheckResults.getValue(ruleId to hostId).summary)
     }
 
+    /** Off because the user shut it down from here is no incident; going down by itself later is. */
+    @Test
+    fun aHostShutDownFromHereOpensNoIncidentUntilItHasBeenBack() {
+        val host = SwitchedHost()
+        withModel(host) { repository, model, hostId ->
+            shutDownFromHere(repository, model, hostId)
+            host.up = false
+            refreshUntil(model, hostId) { repository.getServerById(hostId)?.status == "offline" }
+            val ruleId = repository.getAllRules().single().id
+            refreshUntil(model, hostId) { model.hostCheckResults[ruleId to hostId]?.summary == "offline" }
+            repeat(3) { withContext(main) { model.refreshServer(hostId) }; delay(300) }
+            withContext(main) { model.awaitAlertSampleApplied() }
+            assertEquals(emptyList<Any>(), repository.getActiveAlerts())
+
+            host.up = true
+            refreshUntil(model, hostId) { repository.getServerById(hostId)?.status == "online" }
+            host.up = false
+            refreshUntil(model, hostId) { repository.getActiveAlerts().isNotEmpty() }
+        }
+    }
+
+    @Test
+    fun aHostThatRefusedToShutDownStillAlertsWhenItGoesOffline() {
+        val host = SwitchedHost(powerAnswer = "SSH Error: command failed (1): sudo: a password is required")
+        withModel(host) { repository, model, hostId ->
+            shutDownFromHere(repository, model, hostId)
+            host.up = false
+            refreshUntil(model, hostId) { repository.getActiveAlerts().isNotEmpty() }
+        }
+    }
+
+    /** Adds a Host Offline rule, waits for the host to be online and shuts it down as Monitor does. */
+    private suspend fun shutDownFromHere(repository: AppRepository, model: AppViewModel, hostId: Int) {
+        withContext(main) { model.addAlertRule(hostId, HostChecks.HOST_OFFLINE, "/", 0f, "CRITICAL", "0m") }
+        refreshUntil(model, hostId) { repository.getServerById(hostId)?.status == "online" && repository.getAllRules().isNotEmpty() }
+        val row = repository.getServerById(hostId)!!
+        withContext(main) { model.shutDownSelectedServer(row) }
+        waitWhileOnMain(main, 10_000) { model.pendingSudoAction == null }
+        withContext(main) { model.confirmPendingSudoAction() }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning || model.actionStreamOutput.isBlank() }
+    }
+
+    private suspend fun refreshUntil(model: AppViewModel, hostId: Int, reached: suspend () -> Boolean) = withTimeout(20_000) {
+        while (!reached()) {
+            withContext(main) { model.refreshServer(hostId) }
+            delay(200)
+        }
+    }
+
+    /** A host that answers while [up], and [powerAnswer] to a power command. */
+    private class SwitchedHost(private val powerAnswer: String = "") : FakeTransport() {
+        @Volatile var up = true
+        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = when {
+            !up -> "SSH Error: connect timed out"
+            "poweroff" in command -> powerAnswer
+            else -> ""
+        }
+        override suspend fun testConnection(creds: SshCredentials): String? = if (up) null else "connect timed out"
+    }
+
     /** A rule set to run its runbook starts it on the host when the incident opens; one that only offers it does not. */
     @Test
     fun anIncidentStartsTheRunbookOnlyForARuleSetToRunIt() {

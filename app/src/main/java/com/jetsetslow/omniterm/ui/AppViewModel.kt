@@ -79,6 +79,11 @@ import com.jetsetslow.omniterm.data.shares.TEXT_EDITOR_MAX_BYTES
 import com.jetsetslow.omniterm.data.carryUnreadableFlagFrom
 import com.jetsetslow.omniterm.data.decodeBookmarkPaths
 import com.jetsetslow.omniterm.data.encodeBookmarkPaths
+import com.jetsetslow.omniterm.data.HostPowerOutcome
+import com.jetsetslow.omniterm.data.ShutDownHosts
+import com.jetsetslow.omniterm.data.SudoFailure
+import com.jetsetslow.omniterm.data.hostPowerOutcome
+import com.jetsetslow.omniterm.data.sudoFailure
 import com.jetsetslow.omniterm.data.shares.CommitBackupDispositionKind
 import com.jetsetslow.omniterm.data.shares.SUDO_SAVE_B64_BEGIN
 import com.jetsetslow.omniterm.data.shares.SUDO_SAVE_B64_END
@@ -2151,6 +2156,7 @@ internal val DEVICE_LOCAL_SETTINGS = setOf(
     BackgroundChecks.SETTING_KEY,
     AlertRunbooks.COOLDOWN_SETTING,
     FORWARD_PENDING_SETTING,
+    ShutDownHosts.SETTING,
     FLEET_PRESET_TOMBSTONES, HOMELAB_PRESET_TOMBSTONES,
 ) + McpSettings.ALL
 
@@ -2196,6 +2202,12 @@ class AppViewModel @JvmOverloads constructor(
 ) : AndroidViewModel(application) {
     private val db = AppDatabase.getDatabase(application)
     private val repository = AppRepository(db)
+
+    /** See [ShutDownHosts]: their going offline is no incident, and their terminals wait for the user. */
+    private val shutDownHosts = ShutDownHosts(
+        read = { repository.getSetting(ShutDownHosts.SETTING) },
+        write = { repository.insertSetting(ShutDownHosts.SETTING, it) },
+    )
 
     /**
      * Every coroutine this view model starts: the view model's own scope (cancelled when it is
@@ -3974,7 +3986,13 @@ class AppViewModel @JvmOverloads constructor(
     var serviceActionFeedback by mutableStateOf<String?>(null)
 
     /** A privileged action waiting on the sudo check, and the name of the host it would run on. [onCancel], when set, runs instead of [run] when the check is abandoned (a confirmed Fleet run says so on its cards). */
-    class PendingSudoAction(val hostName: String, val run: () -> Unit, val onCancel: (() -> Unit)? = null)
+    /** [question] is what the check asks, for an action worth naming; else it asks to run "this" on [hostName]. */
+    class PendingSudoAction(
+        val hostName: String,
+        val run: () -> Unit,
+        val onCancel: (() -> Unit)? = null,
+        val question: String? = null,
+    )
 
     // Every privileged action (reboot, service control, Read with sudo, installs, SFTP sudo mode)
     // waits here for the user's say-so. Non-null while the SudoAuthDialog is shown; cleared on
@@ -6346,8 +6364,8 @@ class AppViewModel @JvmOverloads constructor(
      * not. [block] waits in [pendingSudoAction] for the SudoAuthDialog, which checks App Lock when
      * it is on ([sudoAuthUsesAppLock]), else the phone's own screen lock, else asks plainly.
      */
-    private fun withSudoAuth(srv: ServerEntity, block: () -> Unit) {
-        pendingSudoAction = PendingSudoAction(srv.name, block)
+    private fun withSudoAuth(srv: ServerEntity, question: String? = null, block: () -> Unit) {
+        pendingSudoAction = PendingSudoAction(srv.name, block, question = question)
     }
 
     /**
@@ -6362,8 +6380,8 @@ class AppViewModel @JvmOverloads constructor(
      * Run [block] with a command that elevates with sudo only when [usesSudo] says so for the host's
      * OS: the saved password is then gated and sent, otherwise neither happens.
      */
-    private fun withSudoIfUsed(srv: ServerEntity, usesSudo: Boolean, block: (stdin: String?) -> Unit) {
-        if (usesSudo) withSudoAuth(srv) { block(RemoteCommands.sudoStdin(srv.sudoPassword)) } else block(null)
+    private fun withSudoIfUsed(srv: ServerEntity, usesSudo: Boolean, question: String? = null, block: (stdin: String?) -> Unit) {
+        if (usesSudo) withSudoAuth(srv, question) { block(RemoteCommands.sudoStdin(srv.sudoPassword)) } else block(null)
     }
 
     /**
@@ -6388,15 +6406,61 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Reboot the selected host (sudo). Streams output; the connection drops as it goes down. */
-    fun rebootSelectedServer() {
-        val srv = selectedServer ?: return
+    fun rebootSelectedServer(srv: ServerEntity) {
+        runHostPowerAction(srv, reboot = true)
+    }
+
+    /** Shut the selected host down (sudo). Streams output; the connection drops as it goes down. */
+    fun shutDownSelectedServer(srv: ServerEntity) {
+        runHostPowerAction(srv, reboot = false)
+    }
+
+    /**
+     * Runs it on [srv] and says in the action panel what became of it, in words: the connection
+     * drops as the host goes down, so the raw output can read as an error when all went well, or as
+     * nothing when sudo refused.
+     */
+    private fun runHostPowerAction(srv: ServerEntity, reboot: Boolean) {
+        val app = getApplication<Application>()
         safeScope.launch {
             val os = hostOs(srv)
-            withSudoIfUsed(srv, RemoteCommands.rebootUsesSudo(os)) { stdin ->
-                runStreamingAction("reboot · ${srv.name}", RemoteCommands.reboot(srv.sudoPassword, os), stdin = stdin, server = srv)
+            val question = app.getString(if (reboot) R.string.reboot_with_sudo else R.string.shut_down_with_sudo, srv.name)
+            withSudoIfUsed(srv, RemoteCommands.hasSudo(os), question) { stdin ->
+                streamToActionPanel("${app.getString(if (reboot) R.string.reboot else R.string.shut_down)} · ${srv.name}", onComplete = null) {
+                    val command = if (reboot) RemoteCommands.reboot(srv.sudoPassword, os) else RemoteCommands.powerOff(srv.sudoPassword, os)
+                    val creds = buildCredentials(srv)
+                    // Before it is sent: the connection can drop, and a check fail, before it returns.
+                    if (reboot) shutDownHosts.remove(srv.id) else shutDownHosts.add(srv.id, System.currentTimeMillis())
+                    val outcome = hostPowerOutcome(sshTransport.execStream(creds, command, stdin) {})
+                    if (outcome is HostPowerOutcome.Refused || outcome is HostPowerOutcome.NotSent) shutDownHosts.remove(srv.id)
+                    hostPowerMessage(srv.name, reboot, outcome)
+                }
             }
         }
     }
+
+    private fun hostPowerMessage(host: String, reboot: Boolean, outcome: HostPowerOutcome): String {
+        val app = getApplication<Application>()
+        return when (outcome) {
+            HostPowerOutcome.Accepted -> app.getString(if (reboot) R.string.reboot_accepted else R.string.shut_down_accepted, host)
+            HostPowerOutcome.Unconfirmed -> app.getString(if (reboot) R.string.reboot_unconfirmed else R.string.shut_down_unconfirmed, host)
+            is HostPowerOutcome.Refused -> app.getString(
+                if (reboot) R.string.reboot_refused else R.string.shut_down_refused,
+                host,
+                sudoFailureText(outcome.output) ?: outcome.output.ifBlank { app.getString(R.string.power_refused_no_reason) },
+            )
+            is HostPowerOutcome.NotSent ->
+                app.getString(if (reboot) R.string.reboot_not_sent else R.string.shut_down_not_sent, host, cleanSshError(outcome.error))
+        }
+    }
+
+    /** What to tell the user when sudo is why a command failed, or null when its [output] does not say so. */
+    private fun sudoFailureText(output: String): String? = when (sudoFailure(output)) {
+        SudoFailure.WrongPassword -> R.string.sudo_refused_saved_password
+        SudoFailure.PasswordNeeded -> R.string.sudo_needs_a_password
+        SudoFailure.NotAllowed -> R.string.sudo_not_allowed
+        null -> null
+    }?.let { getApplication<Application>().getString(it) }
 
     /**
      * The host's OS family as far as it is already known, for wording that differs per OS. Commands
@@ -7306,6 +7370,13 @@ class AppViewModel @JvmOverloads constructor(
      * that left the host still being checked.
      */
     private suspend fun evaluateHostOffline(srv: ServerEntity) {
+        // Noted before anything returns below: a host with no such rule comes back as well.
+        val status = repository.getServerById(srv.id)?.status
+        val shutDownHere = when {
+            status == "online" || (status == "offline" && phoneHasNetwork()) ->
+                shutDownHosts.checked(srv.id, online = status == "online", System.currentTimeMillis())
+            else -> shutDownHosts.contains(srv.id)
+        }
         if (!alertsEnabled || !srv.autoRefresh) return
         val rules = (repository.getRulesForServer(srv.id) + repository.getRulesForServer(0))
             .filter { it.enabled && it.metricName == HostChecks.HOST_OFFLINE }
@@ -7338,6 +7409,8 @@ class AppViewModel @JvmOverloads constructor(
                 withContext(Dispatchers.Main) {
                     hostCheckResults[rule.id to srv.id] = EndpointChecks.Result(currentValue, HostChecks.describe(HostChecks.HOST_OFFLINE, currentValue), "")
                 }
+                // Offline because the user shut it down from here: shown, but no incident.
+                if (currentValue > 0f && shutDownHere) continue
                 applyAlertSample(
                     rule, host.alertSubject(), currentValue, currentValue > rule.thresholdValue, activeAlerts, now,
                     staleGapMs = (telemetryIntervalMs * 3).coerceAtLeast(90_000L),
@@ -9600,6 +9673,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Drops every per-host cache keyed by [serverId]. See the call in [deleteServer]. */
     private fun forgetTelemetryFor(serverId: Int) {
+        safeScope.launch { shutDownHosts.remove(serverId) }
         hostMetricsById.remove(serverId)
         lastSeenAt.remove(serverId)
         cpuSparklineCache.remove(serverId)
@@ -13715,6 +13789,7 @@ class AppViewModel @JvmOverloads constructor(
             val hasCreds = shellSession.creds != null
             val shouldReconnect = !isUserClose && hasCreds && !cleanExit
             val shouldTearDown = !shouldReconnect && (cleanExit || isUserClose)
+            val shutDownHere = shouldReconnect && shutDownHosts.contains(shellSession.serverId)
             android.util.Log.i(
                 "OmniTermSession",
                 "teardown decision: cleanExit=$cleanExit shouldReconnect=$shouldReconnect " +
@@ -13729,10 +13804,13 @@ class AppViewModel @JvmOverloads constructor(
                     TerminalSessionManager.refreshKeepAlive()
                     return@withContext
                 }
-                if (shouldReconnect && !autoRefreshOn(shellSession.serverId)) {
-                    // Auto refresh off: the terminal stays as it is, with Reconnect, until the user taps it.
+                if (shouldReconnect && (shutDownHere || !autoRefreshOn(shellSession.serverId))) {
+                    // Shut down from here, or auto refresh off: the terminal stays as it is, with
+                    // Reconnect, until the user taps it.
                     rememberRestorablePersistentSession(shellSession)
-                    shellSession.disconnectError = getApplication<Application>().getString(R.string.connection_lost_auto_refresh_off)
+                    shellSession.disconnectError = getApplication<Application>().getString(
+                        if (shutDownHere) R.string.connection_lost_shut_down_here else R.string.connection_lost_auto_refresh_off,
+                    )
                     TerminalSessionManager.refreshKeepAlive()
                 } else if (shouldReconnect) {
                     invalidateCurrentHealth(shellSession.serverId, "Connection lost. Waiting for current metrics.")
@@ -18031,11 +18109,7 @@ class AppViewModel @JvmOverloads constructor(
                     stdin = RemoteCommands.sudoStdin(srv.sudoPassword),
                 )
                 val exit = sshCommandExit(out)
-                val lower = out.lowercase()
-                val failure = when {
-                    "a password is required" in lower -> "sudo needs a password on this host. Save one for it in the host editor, or run the command in a terminal."
-                    "not in the sudoers" in lower -> "This user is not allowed to use sudo on this host."
-                    "incorrect password" in lower -> "sudo refused the saved password for this host."
+                val failure = sudoFailureText(out) ?: when {
                     exit == null -> cleanSshError(out)
                     exit != 0 -> sshCommandOutput(out).trim().ifBlank { "Copying k3s's config failed." }
                     else -> null
