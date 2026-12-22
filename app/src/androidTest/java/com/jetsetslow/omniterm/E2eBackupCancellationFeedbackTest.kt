@@ -47,12 +47,18 @@ class E2eBackupCancellationFeedbackTest {
                     failure,
                 )
             }
+            // One Back can close the keyboard, go up a folder or close the picker. The next is sent only
+            // when the picker is still there well after the last: a Back sent while it closes lands on
+            // the app and leaves the Backup screen.
             repeat(3) {
-                if (!pickerFocused()) return
+                val sent = SystemClock.uptimeMillis()
                 DeviceShell.run("input keyevent KEYCODE_BACK")
-                delay(150)
+                if (withTimeoutOrNull(3_000) { while (pickerFocused()) delay(20); true } == true) {
+                    println("BACKUP_PICKER closed ${SystemClock.uptimeMillis() - sent} ms after Back ${it + 1}")
+                    return
+                }
             }
-            assertTrue("The real document picker must close", !pickerFocused())
+            throw AssertionError("The real document picker must close")
         }
         fun tap(text: String) {
             val node = composeRule.onNodeWithText(text)
@@ -65,7 +71,7 @@ class E2eBackupCancellationFeedbackTest {
                     composeRule.onAllNodesWithText(message).fetchSemanticsNodes().isNotEmpty()
                 }
             } catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
-                throw AssertionError("Cancelling a backup step must visibly explain that no work was completed", failure)
+                throw AssertionError("Cancelling a backup step must visibly explain that no work was completed; on ${vm.currentScreen}, message '${vm.backupFeedback}'", failure)
             }
             composeRule.onNodeWithText(message).performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithText(context.getString(R.string.backup)).assertIsEnabled()
@@ -117,7 +123,14 @@ class E2eBackupCancellationFeedbackTest {
 
     /** "Don't keep activities": the choices are gone with the screen, so nothing is written and the app says why. */
     @Test fun aScreenAndroidDroppedBehindThePickerWritesNothingAndSaysWhy() {
-        val saved = exportWhile(keepActivities = false) {}
+        val saved = exportWhile { before ->
+            // What Android does to a stopped activity when it needs the memory; refused until it has stopped.
+            var dropped = false
+            repeat(50) {
+                if (!dropped) { SystemClock.sleep(100); InstrumentationRegistry.getInstrumentation().runOnMainSync { dropped = before.releaseInstance() } }
+            }
+            check(dropped) { "Android did not drop the screen behind the picker" }
+        }
         assertTrue("saved ${saved.bytes} bytes", saved.bytes == 0)
         assertTrue("the app said: ${saved.message}", "Start the backup again" in saved.message)
     }
@@ -125,7 +138,7 @@ class E2eBackupCancellationFeedbackTest {
     private class Saved(val bytes: Int, val content: String, val message: String, val vm: AppViewModel)
 
     /** An encrypted backup of the settings, saved with the real picker while [meanwhile] happens to the screen behind it. */
-    private fun exportWhile(keepActivities: Boolean = true, meanwhile: (MainActivity) -> Unit): Saved {
+    private fun exportWhile(meanwhile: (MainActivity) -> Unit): Saved {
         assumeTrue(InstrumentationRegistry.getArguments().getString("omniterm_e2e_backup_cancellation") == "yes")
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -148,26 +161,21 @@ class E2eBackupCancellationFeedbackTest {
         composeRule.onNodeWithText(context.getString(R.string.continue_label)).performClick()
         composeRule.onNodeWithText("Passphrase (min 12 chars)").performTextInput("fixture-passphrase")
         val files = DeviceShell.run("ls $DOWNLOADS").lines().toSet()
-        if (!keepActivities) DeviceShell.run("settings put global always_finish_activities 1")
-        try {
-            composeRule.onNodeWithText(context.getString(R.string.choose_location)).performClick()
-            // From here on the Compose rule is not used: the screen it follows is replaced.
-            fun save() = automation.rootInActiveWindow?.takeIf { it.packageName?.endsWith(".documentsui") == true }
-                ?.findAccessibilityNodeInfosByViewId("android:id/button1")?.firstOrNull { it.isEnabled }
-            await("the picker's Save") { save() != null }
-            meanwhile(before)
-            SystemClock.sleep(2_000)
-            checkNotNull(save()) { "the picker closed" }.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            await("a rebuilt screen") { resumedMainActivity().let { it != null && it !== before } }
-            val after = ViewModelProvider(checkNotNull(resumedMainActivity()))[AppViewModel::class.java]
-            await("the app's answer") { after.backupFeedback.isNotEmpty() && !after.backupExportRunning }
-            val name = DeviceShell.run("ls $DOWNLOADS").lines().single { it.startsWith("omniterm_backup_") && it !in files }
-            val content = DeviceShell.run("cat $DOWNLOADS/$name")
-            DeviceShell.run("rm $DOWNLOADS/$name")
-            return Saved(content.toByteArray().size, content, after.backupFeedback, after)
-        } finally {
-            if (!keepActivities) DeviceShell.run("settings put global always_finish_activities 0")
-        }
+        composeRule.onNodeWithText(context.getString(R.string.choose_location)).performClick()
+        // From here on the Compose rule is not used: the screen it follows is replaced.
+        fun save() = automation.rootInActiveWindow?.takeIf { it.packageName?.endsWith(".documentsui") == true }
+            ?.findAccessibilityNodeInfosByViewId("android:id/button1")?.firstOrNull { it.isEnabled }
+        await("the picker's Save") { save() != null }
+        meanwhile(before)
+        SystemClock.sleep(2_000)
+        checkNotNull(save()) { "the picker closed" }.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        await("a rebuilt screen") { resumedMainActivity().let { it != null && it !== before } }
+        val after = ViewModelProvider(checkNotNull(resumedMainActivity()))[AppViewModel::class.java]
+        await("the app's answer") { after.backupFeedback.isNotEmpty() && !after.backupExportRunning }
+        val name = DeviceShell.run("ls $DOWNLOADS").lines().single { it.startsWith("omniterm_backup_") && it !in files }
+        val content = DeviceShell.run("cat $DOWNLOADS/$name")
+        DeviceShell.run("rm $DOWNLOADS/$name")
+        return Saved(content.toByteArray().size, content, after.backupFeedback, after)
     }
 
     private companion object {
