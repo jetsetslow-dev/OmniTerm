@@ -9970,6 +9970,8 @@ class AppViewModel @JvmOverloads constructor(
         newName: String,
         newUser: String,
         newPass: String,
+        /** The key a key profile signs in with; a password profile ignores it. */
+        newKeyAlias: String? = original.keyAlias,
         onResult: (Boolean, String) -> Unit = { _, _ -> },
     ) {
         safeScope.launch {
@@ -9985,8 +9987,12 @@ class AppViewModel @JvmOverloads constructor(
                     val password = if (original.authType == "password") {
                         newPass.ifBlank { original.password }
                     } else original.password
+                    val keyAlias = if (original.authType == "password") original.keyAlias else newKeyAlias
+                    if (keyAlias != original.keyAlias && (keyAlias == null || repository.getKeyByAlias(keyAlias) == null)) {
+                        return@withContext Pair(false, "That SSH key no longer exists. Choose another key.")
+                    }
                     repository.insertProfile(
-                        original.copy(profileName = name, username = user, password = password)
+                        original.copy(profileName = name, username = user, password = password, keyAlias = keyAlias)
                     )
                     Pair(true, "Updated profile '$name'.")
                 } catch (error: CancellationException) {
@@ -27089,19 +27095,9 @@ class AppViewModel @JvmOverloads constructor(
         return result.exceptionOrNull()?.let { it.message ?: "The tunnel could not be saved." }
     }
 
-    /** Deletes tunnel [id], unless a host still goes through it; then says which. */
-    fun deleteTunnel(id: Int, onResult: (String?) -> Unit) {
-        safeScope.launch {
-            val users = repository.deleteTunnel(id)
-            if (users.isNotEmpty()) {
-                onResult("Still used by ${users.joinToString(", ")}. Choose another tunnel, or none, for them first.")
-                return@launch
-            }
-            withContext(Dispatchers.IO) { TunnelManager.stop(id) }
-            TailscaleNetwork.forget(id)
-            onResult(null)
-        }
-    }
+    /** Deletes tunnel [id], unless something still goes through it; then says what ([inUseRefusal]). */
+    fun deleteTunnel(id: Int, onResult: (String?) -> Unit) =
+        deleteSharedResource(SharedResource.Tunnel(id)) { users -> onResult(users.takeIf { it.isNotEmpty() }?.let(::inUseRefusal)) }
 
     /**
      * The phone joined or left a Wi-Fi ([was], [now]; null is none, or not known): the hosts of
@@ -27643,23 +27639,55 @@ class AppViewModel @JvmOverloads constructor(
         alertBreachTracker.forgetRule(ruleId)
     }
 
-    fun deleteKey(key: SshKeyEntity) {
-        safeScope.launch {
-            // Evict pooled sessions signed in with this key (directly, via a profile, or as a
-            // jump key) while it still exists to build their credentials: after the delete they
-            // would keep authenticating with a key the user just removed.
-            evictPooledSessionsForHosts { srv, profilesById ->
-                srv.authKeyAlias == key.alias || srv.proxyKeyAlias == key.alias ||
-                    profilesById[srv.authProfileId]?.keyAlias == key.alias
-            }
-            repository.deleteKey(key)
-        }
-    }
+    fun deleteKey(key: SshKeyEntity, onResult: (List<ResourceUser>) -> Unit = {}) = deleteSharedResource(SharedResource.Key(key.alias), onResult)
 
-    fun deleteProfile(profile: CredentialProfileEntity) {
+    fun deleteProfile(profile: CredentialProfileEntity, onResult: (List<ResourceUser>) -> Unit = {}) =
+        deleteSharedResource(SharedResource.Profile(profile.id), onResult)
+
+    /**
+     * Who uses [resource] now ([ResourceUsage]): the refusal dialog lists them, and a delete goes
+     * ahead only when none use it directly.
+     */
+    suspend fun usageOf(resource: SharedResource): List<ResourceUser> = repository.usageOf(resource)
+
+    /**
+     * What [ResourceUsage] counts against, secrets blanked, for "Used by" lists and dialogs; null
+     * until the first read, so a screen never shows "nothing uses it" before it knows.
+     */
+    val usageRows: StateFlow<UsageRows?> = repository.usageRowsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /**
+     * Deletes [resource] unless something still uses it, then calls [onResult] on the main thread
+     * with what does: empty means it is gone. The repository makes the same check in the same
+     * transaction as the delete, so no path (this one, restore, MCP, tests) can orphan a reference.
+     */
+    fun deleteSharedResource(resource: SharedResource, onResult: (List<ResourceUser>) -> Unit) {
         safeScope.launch {
-            evictPooledSessionsForHosts { srv, _ -> srv.authProfileId == profile.id }
-            repository.deleteProfile(profile)
+            val blockers = repository.usageOf(resource).filter { it.direct }
+            if (blockers.isNotEmpty()) {
+                withContext(Dispatchers.Main) { onResult(blockers) }
+                return@launch
+            }
+            // Evict pooled sessions still signed in with this key or profile (a host edited away
+            // from it keeps its pooled session) while it still exists to build their credentials.
+            when (resource) {
+                is SharedResource.Key -> evictPooledSessionsForHosts { srv, profilesById ->
+                    srv.authKeyAlias == resource.alias || srv.proxyKeyAlias == resource.alias ||
+                        profilesById[srv.authProfileId]?.keyAlias == resource.alias
+                }
+                is SharedResource.Profile -> evictPooledSessionsForHosts { srv, _ -> srv.authProfileId == resource.id }
+                is SharedResource.Tunnel -> Unit
+            }
+            val users = when (resource) {
+                is SharedResource.Key -> repository.getKeyByAlias(resource.alias)?.let { repository.deleteKey(it) }.orEmpty()
+                is SharedResource.Profile -> repository.getCredentialProfileById(resource.id)?.let { repository.deleteProfile(it) }.orEmpty()
+                is SharedResource.Tunnel -> repository.deleteTunnel(resource.id)
+            }
+            if (users.isEmpty() && resource is SharedResource.Tunnel) {
+                withContext(Dispatchers.IO) { TunnelManager.stop(resource.id) }
+                TailscaleNetwork.forget(resource.id)
+            }
+            withContext(Dispatchers.Main) { onResult(users) }
         }
     }
 

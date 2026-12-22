@@ -131,7 +131,7 @@ class ProxmoxServersRobolectricTest {
         assertTrue("stored encrypted", raw.all { it.tokenSecret.startsWith("enc:") })
         assertTrue(raw.none { SECRET in it.tokenSecret || SECRET2 in it.tokenSecret })
         assertEquals(SECRET2, repo.getAllProxmoxServers().single { it.name == "edge" }.tokenSecret)
-        assertEquals("a tunnel a server uses is not deleted", listOf("lab"), repo.deleteTunnel(home))
+        assertEquals("a tunnel a server uses is not deleted", listOf("lab"), repo.deleteTunnel(home).map { it.name })
 
         val uri = Uri.parse("content://backup-fixture/proxmox.json")
         val bytes = ByteArrayOutputStream()

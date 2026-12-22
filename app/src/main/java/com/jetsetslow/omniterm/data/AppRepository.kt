@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -227,7 +228,13 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun getKeyByAlias(alias: String): SshKeyEntity? = db.sshKeyDao().getByAlias(alias)?.let(::decryptKey)
     suspend fun insertKey(key: SshKeyEntity) =
         db.sshKeyDao().insertKey(encryptKey(key, if (key.id > 0) db.sshKeyDao().getById(key.id)?.privateKey else null))
-    suspend fun deleteKey(key: SshKeyEntity) = db.sshKeyDao().deleteKey(key)
+    /**
+     * Deletes [key] unless something still uses it ([ResourceUsage]), and returns those users:
+     * empty means it was deleted. Every caller, the UI, restore and tests, goes through this check.
+     */
+    suspend fun deleteKey(key: SshKeyEntity): List<ResourceUser> = deleteUnlessUsed(SharedResource.Key(key.alias)) {
+        db.sshKeyDao().deleteKey(key)
+    }
 
     // Credential Profile functions
     val profilesFlow: Flow<List<CredentialProfileEntity>> =
@@ -244,7 +251,9 @@ class AppRepository(private val db: AppDatabase) {
         val existingCipher = if (profile.id > 0) db.credentialProfileDao().getProfileById(profile.id)?.password else null
         db.credentialProfileDao().insertProfile(encryptProfile(profile, existingCipher))
     }
-    suspend fun deleteProfile(profile: CredentialProfileEntity) = db.credentialProfileDao().deleteProfile(profile)
+    /** Deletes [profile] unless a host or share still uses it, and returns those users: empty means deleted. */
+    suspend fun deleteProfile(profile: CredentialProfileEntity): List<ResourceUser> =
+        deleteUnlessUsed(SharedResource.Profile(profile.id)) { db.credentialProfileDao().deleteProfile(profile) }
     suspend fun getCredentialProfileById(id: Int): CredentialProfileEntity? = db.credentialProfileDao().getProfileById(id)?.let(::decryptProfile)
 
     // Alert Rule functions
@@ -323,13 +332,41 @@ class AppRepository(private val db: AppDatabase) {
         id, requireNotNull(SecretStore.encrypt(state)) { "The tunnel's state could not be encrypted on this phone." },
     )
     /**
-     * Deletes [id] unless a host or share still goes through it, and returns their names. One whose
-     * tunnel is selected never goes direct, so the user picks another tunnel or None for it first.
+     * Deletes [id] unless a host, share, SNMP device or Proxmox server still goes through it, and
+     * returns those users. One whose tunnel is selected never goes direct, so the user picks another
+     * tunnel or None for it first.
      */
-    suspend fun deleteTunnel(id: Int): List<String> = db.withTransaction {
-        val users = db.tunnelDao().hostsUsing(id)
-        if (users.isEmpty()) db.tunnelDao().delete(id)
-        users
+    suspend fun deleteTunnel(id: Int): List<ResourceUser> = deleteUnlessUsed(SharedResource.Tunnel(id)) { db.tunnelDao().delete(id) }
+
+    /**
+     * Who uses [resource] now ([ResourceUsage.usageOf]), read from the rows as stored: only
+     * plaintext reference columns are looked at, so no secret is decrypted for it.
+     */
+    suspend fun usageOf(resource: SharedResource): List<ResourceUser> = ResourceUsage.usageOf(resource, usageRows())
+
+    /** The rows [usageOf] reads, as a snapshot a screen can count many resources against. */
+    val usageRowsFlow: Flow<UsageRows> = combine(
+        db.serverDao().getAllServersFlow(),
+        db.credentialProfileDao().getAllProfilesFlow(),
+        db.networkShareDao().getAllNetworkSharesFlow(),
+        db.snmpDeviceDao().getAllSnmpDevicesFlow(),
+        db.proxmoxServerDao().getAllFlow(),
+    ) { servers, profiles, shares, snmp, proxmox -> UsageRows(servers, profiles, shares, snmp, proxmox).referencesOnly() }
+        .flowOn(Dispatchers.Default)
+
+    private suspend fun usageRows() = UsageRows(
+        servers = db.serverDao().getAllServers(),
+        profiles = db.credentialProfileDao().getAllProfiles(),
+        shares = db.networkShareDao().getAllNetworkShares(),
+        snmpDevices = db.snmpDeviceDao().getAllSnmpDevices(),
+        proxmoxServers = db.proxmoxServerDao().getAll(),
+    )
+
+    /** Runs [delete] in one transaction with the check, so nothing can start using [resource] in between. */
+    private suspend fun deleteUnlessUsed(resource: SharedResource, delete: suspend () -> Unit): List<ResourceUser> = db.withTransaction {
+        val blockers = ResourceUsage.blockers(resource, usageRows())
+        if (blockers.isEmpty()) delete()
+        blockers
     }
     private fun encryptTunnel(tunnel: TunnelEntity) = tunnel.copy(
         config = requireNotNull(SecretStore.encrypt(tunnel.config)) { "The tunnel could not be encrypted on this phone." },

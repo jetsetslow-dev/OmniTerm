@@ -368,7 +368,7 @@
     <string name="save_securely_to_credential_store">"Save securely to Credential Store"</string>
     <string name="a_new_credentials_profile_will_be">"A new credentials profile will be built for this connection automatically."</string>
     <string name="either_way_the_password_is_stored">"Either way the password is stored encrypted on this device so OmniTerm can reconnect; the Credential Store just makes it reusable across hosts."</string>
-    <string name="no_ssh_keys_saved_yet_go">"No SSH keys saved yet. Go to Tools → Auth &amp; keys to generate or import one."</string>
+    <string name="no_ssh_keys_saved_yet_go">"No SSH keys saved yet. Generate or import one here."</string>
     <string name="select_keypair_alias">"Select Keypair Alias:"</string>
     <string name="no_credentials_profiles_found_go_to">"No credentials profiles found. Go to Tools → Auth &amp; keys to create one or enter a raw password."</string>
     <string name="select_credentials_profile">"Select Credentials Profile:"</string>
@@ -1729,9 +1729,26 @@
     <string name="delete_from_wake_on_lan_targets">"Delete \"%1$s\" from Wake-on-LAN targets?"</string>
     <string name="wol_last_woken">"Last woken %1$s"</string>
     <string name="delete_profile">"Delete profile?"</string>
-    <string name="delete_credential_profile_hosts_using_it">"Delete credential profile \"%1$s\"? Hosts using it will lose these credentials."</string>
+    <string name="delete_credential_profile_unused">"Delete credential profile \"%1$s\"? Nothing uses it."</string>
     <string name="delete_key">"Delete key?"</string>
-    <string name="delete_ssh_key_from_omniterm_hosts">"Delete SSH key \"%1$s\" from OmniTerm? Hosts relying on it will no longer authenticate."</string>
+    <string name="delete_ssh_key_unused">"Delete SSH key \"%1$s\" from OmniTerm? Nothing uses it. A key that is not saved anywhere else is gone for good."</string>
+    <string name="in_use_cannot_delete">"Can\'t delete %1$s"</string>
+    <string name="in_use_used_by">"Used by:"</string>
+    <string name="in_use_change_first">"Change these to use something else, or nothing, then delete again. Tap one to edit it here."</string>
+    <string name="in_use_listing_hint">"Tap one to edit it here."</string>
+    <string name="in_use_nothing">"Nothing uses it."</string>
+    <string name="in_use_via">"through %1$s"</string>
+    <string name="in_use_kind_host">"Host"</string>
+    <string name="in_use_kind_profile">"Profile"</string>
+    <string name="in_use_kind_share">"Share"</string>
+    <string name="in_use_kind_snmp">"SNMP device"</string>
+    <string name="in_use_kind_proxmox">"Proxmox server"</string>
+    <string name="in_use_checking">"Checking what uses it…"</string>
+    <plurals name="used_by_hosts">
+        <item quantity="one">"Used by %1$d host"</item>
+        <item quantity="other">"Used by %1$d hosts"</item>
+    </plurals>
+    <string name="host_import_key">"Import key"</string>
     <string name="remove_trusted_key">"Remove trusted key?"</string>
     <string name="remove_the_trusted_ssh_host_key">"Remove the trusted SSH host key for %1$s? The next connection will prompt you to verify and pin the key again."</string>
     <string name="restore_selected_data">"Restore selected data?"</string>
@@ -2462,7 +2479,6 @@
     <string name="vpn_edit">"Edit"</string>
     <string name="vpn_stop">"Stop"</string>
     <string name="vpn_delete">"Delete"</string>
-    <string name="vpn_cancel">"Cancel"</string>
     <string name="vpn_save">"Save"</string>
     <string name="vpn_delete_title">"Delete %1$s?"</string>
     <string name="vpn_delete_body">"Its configuration, with its private key, is removed from this phone."</string>
@@ -2717,9 +2733,6 @@
     <string name="automation_module_package">"package"</string>
     <string name="quick_scripts_explanation">"Quick scripts run on the currently selected host and can be filtered by OS or platform."</string>
     <string name="fleet_commands_explanation">"Fleet commands are broadcast commands for multiple hosts or groups from the Fleet screen."</string>
-    <string name="no_saved_host_uses_it">" No saved host uses it."</string>
-    <string name="one_saved_host_uses_it">" 1 saved host uses it."</string>
-    <string name="saved_hosts_use_it_count">" %1$d saved hosts use it."</string>
     <string name="ssh_phase_connecting">"Connecting…"</string>
     <string name="ssh_phase_resolving">"Resolving target…"</string>
     <string name="ssh_phase_authenticating_bastion">"Authenticating bastion…"</string>

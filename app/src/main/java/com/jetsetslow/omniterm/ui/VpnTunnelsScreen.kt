@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.data.SharedResource
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
@@ -275,25 +276,15 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
         null -> {}
     }
     deleting?.let { tunnel ->
-        var problem by remember(tunnel.id) { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text(stringResource(R.string.vpn_delete_title, tunnel.name)) },
-            text = {
-                Text(
-                    problem ?: stringResource(if (tunnel.kind == TunnelKinds.TAILSCALE) R.string.vpn_ts_delete_body else R.string.vpn_delete_body),
-                    modifier = Modifier.testTag("vpn.delete.message"),
-                )
-            },
-            confirmButton = {
-                if (problem == null) {
-                    TextButton(
-                        onClick = { viewModel.deleteTunnel(tunnel.id) { err -> if (err == null) deleting = null else problem = err } },
-                        modifier = Modifier.testTag("vpn.delete.confirm"),
-                    ) { Text(stringResource(R.string.vpn_delete), color = MaterialTheme.colorScheme.error) }
-                }
-            },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.vpn_cancel)) } },
+        // Refused while a host, share, SNMP device or Proxmox server goes through it, listing them.
+        DeleteSharedResourceDialog(
+            viewModel = viewModel,
+            resource = SharedResource.Tunnel(tunnel.id),
+            name = tunnel.name,
+            title = stringResource(R.string.vpn_delete_title, tunnel.name),
+            body = stringResource(if (tunnel.kind == TunnelKinds.TAILSCALE) R.string.vpn_ts_delete_body else R.string.vpn_delete_body),
+            onDismiss = { deleting = null },
+            onDeleted = { deleting = null },
         )
     }
 }

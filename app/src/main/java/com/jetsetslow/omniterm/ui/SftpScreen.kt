@@ -196,12 +196,10 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
     val scannedHostsByIp = viewModel.hostScanResults.associateBy { it.ip }
     val credentialProfiles by viewModel.profiles.collectAsStateWithLifecycle()
     val credentialProfilesById = credentialProfiles.associateBy { it.id }
-    val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
     var showScanDialog by remember { mutableStateOf(false) }
     // The share editor's visibility derives from the ViewModel draft (shareDialogDraft):
     // a rotation recomposes this tab around the same draft — password and save error
     // included — instead of stranding it invisibly behind a plain remember flag.
-    val protocols = listOf("SMB", "FTP", "SFTP", "NFS", "WEBDAV", "CUSTOM")
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
 
@@ -307,34 +305,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
         }
     }
 
-    // Open exactly while a draft exists: a rotation (or a save finishing mid-rotation)
-    // recomposes around the same draft and its error instead of losing the dialog.
-    viewModel.shareDialogDraft?.let { shareDraft ->
-        NetworkShareDialog(
-            initial = shareDraft.takeIf { it.editingId > 0 }?.toEntity(viewModel::defaultNetworkSharePort),
-            protocols = protocols,
-            credentialProfiles = credentialProfiles,
-            tunnels = savedTunnels,
-            defaultPort = { viewModel.defaultNetworkSharePort(it) },
-            onDismiss = {
-                // Dismissing forgets the ViewModel draft (password included); a rotation is
-                // not a dismiss and keeps it.
-                viewModel.dismissShareDialogDraft()
-            },
-            onSave = {
-                viewModel.saveNetworkShare(it)
-            },
-            draft = shareDraft,
-            onDraftChange = viewModel::updateShareDialogDraft,
-            saving = viewModel.shareDialogSaving,
-            saveError = viewModel.shareDialogSaveError,
-            onSaveRequest = {
-                // The dialog stays open until the persist answers: success clears the draft
-                // (and with it this dialog); failure leaves both in place.
-                viewModel.saveShareDialogDraft { }
-            },
-        )
-    }
+    ShareEditorDialog(viewModel)
 
     if (showScanDialog) {
         NetworkShareScanDialog(
@@ -1465,6 +1436,47 @@ private fun CrossClipboardBar(
                 )
             }
         }
+    }
+}
+
+/** The share kinds the share editor offers. */
+internal val SHARE_PROTOCOLS = listOf("SMB", "FTP", "SFTP", "NFS", "WEBDAV", "CUSTOM")
+
+/**
+ * The share editor for the ViewModel's share draft ([AppViewModel.beginShareDialog]), wherever it
+ * was opened from: the Shares tab, or a "Used by" list naming the share.
+ */
+@Composable
+internal fun ShareEditorDialog(viewModel: AppViewModel) {
+    val credentialProfiles by viewModel.profiles.collectAsStateWithLifecycle()
+    val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
+    // Open exactly while a draft exists: a rotation (or a save finishing mid-rotation)
+    // recomposes around the same draft and its error instead of losing the dialog.
+    viewModel.shareDialogDraft?.let { shareDraft ->
+        NetworkShareDialog(
+            initial = shareDraft.takeIf { it.editingId > 0 }?.toEntity(viewModel::defaultNetworkSharePort),
+            protocols = SHARE_PROTOCOLS,
+            credentialProfiles = credentialProfiles,
+            tunnels = savedTunnels,
+            defaultPort = { viewModel.defaultNetworkSharePort(it) },
+            onDismiss = {
+                // Dismissing forgets the ViewModel draft (password included); a rotation is
+                // not a dismiss and keeps it.
+                viewModel.dismissShareDialogDraft()
+            },
+            onSave = {
+                viewModel.saveNetworkShare(it)
+            },
+            draft = shareDraft,
+            onDraftChange = viewModel::updateShareDialogDraft,
+            saving = viewModel.shareDialogSaving,
+            saveError = viewModel.shareDialogSaveError,
+            onSaveRequest = {
+                // The dialog stays open until the persist answers: success clears the draft
+                // (and with it this dialog); failure leaves both in place.
+                viewModel.saveShareDialogDraft { }
+            },
+        )
     }
 }
 

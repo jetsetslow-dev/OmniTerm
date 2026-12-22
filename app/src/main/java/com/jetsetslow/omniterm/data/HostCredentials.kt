@@ -139,20 +139,6 @@ object HostCredentials {
     }
 }
 
-/** Saved hosts that sign in with SSH key [keyAlias]: directly, through a credential profile that uses the key, or as a proxy/jump key. Deleting the key is allowed; the delete dialog warns with this count. */
-fun hostsUsingKeyCount(servers: List<ServerEntity>, profiles: List<CredentialProfileEntity>, keyAlias: String): Int {
-    val profileIds = profiles.filter { it.authType != "password" && it.keyAlias == keyAlias }.map { it.id }.toSet()
-    return servers.count { srv ->
-        (srv.authType == "key" && srv.authKeyAlias == keyAlias) ||
-            (srv.authType == "profile" && srv.authProfileId in profileIds) ||
-            srv.proxyKeyAlias == keyAlias
-    }
-}
-
-/** Saved hosts that sign in through credential profile [profileId]. Deleting the profile is allowed; the delete dialog warns with this count. */
-fun hostsUsingProfileCount(servers: List<ServerEntity>, profileId: Int): Int =
-    servers.count { it.authType == "profile" && it.authProfileId == profileId }
-
 /**
  * Why sign-in chosen as [authType] with [keyAlias]/[profileId] (and [proxyKeyAlias] for the
  * proxy/jump hop) cannot be saved against [keys]/[profiles], naming the credential that no
