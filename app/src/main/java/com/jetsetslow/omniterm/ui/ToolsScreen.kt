@@ -5793,6 +5793,8 @@ fun AboutToolView(viewModel: AppViewModel) {
  */
 @Composable
 private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
+    val confirm = rememberConfirm()
+    ConfirmHost(confirm)
     val context = LocalContext.current
     val resources = LocalResources.current
     val copyToClipboard = rememberClipboardCopy()
@@ -5959,11 +5961,17 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                 }
                 OutlinedButton(
                     onClick = {
-                        com.jetsetslow.omniterm.data.CrashLog.clear(context)
-                        entries = emptyList()
-                        expandedIndex = -1
-                        feedbackIsError = false
-                        feedback = "Crash history cleared."
+                        confirm.ask(
+                            confirm.str(R.string.clear_history_3),
+                            confirm.str(R.string.crash_history_clear_text),
+                            confirmLabel = confirm.str(R.string.clear),
+                        ) {
+                            com.jetsetslow.omniterm.data.CrashLog.clear(context)
+                            entries = emptyList()
+                            expandedIndex = -1
+                            feedbackIsError = false
+                            feedback = "Crash history cleared."
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
