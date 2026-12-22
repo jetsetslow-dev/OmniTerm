@@ -35,7 +35,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.Executors
 
 /**
- * A playbook run's confirm says which run it is: check mode ("no changes are made", "Run check"),
+ * A playbook run's confirm says which run it is: check mode (what it reports, "Run check"),
  * or a normal run, which must not claim to be a dry run.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -45,7 +45,7 @@ class AnsibleCheckModeConfirmRobolectricTest {
     @get:Rule val compose = createComposeRule()
 
     @Test
-    fun checkModeSaysItChangesNothingAndANormalRunDoesNot() = runBlocking<Unit> {
+    fun checkModeSaysItOnlyReportsAndANormalRunDoesNot() = runBlocking<Unit> {
         assumeFalse(
             "Robolectric native runtime is not available on Linux aarch64 hosts.",
             System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
@@ -85,14 +85,14 @@ class AnsibleCheckModeConfirmRobolectricTest {
 
             withContext(main) { model.beginAnsibleRunConfirm(playbook, checkMode = true) }
             compose.waitForIdle()
-            compose.onNodeWithText("Check mode: no changes are made.").assertExists()
+            compose.onNodeWithText("Ansible reports what it would change", substring = true).assertExists()
             compose.onNodeWithTag("automation.playbook.run.confirm").assertTextEquals("Run check")
 
             compose.onNodeWithText("Cancel").performClick()
             compose.waitForIdle()
             withContext(main) { model.beginAnsibleRunConfirm(playbook, checkMode = false) }
             compose.waitForIdle()
-            compose.onNodeWithText("Check mode: no changes are made.").assertDoesNotExist()
+            compose.onNodeWithText("Ansible reports what it would change", substring = true).assertDoesNotExist()
             compose.onNodeWithTag("automation.playbook.run.confirm").assertTextEquals("Run")
         } finally {
             clearViewModelsAndAwaitTerminalJobs(store, main)

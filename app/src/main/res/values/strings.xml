@@ -132,6 +132,9 @@
     <string name="volumes">"Volumes"</string>
     <string name="networks">"Networks"</string>
     <string name="could_not_query_containers">"Could not query containers"</string>
+    <string name="infra_images_failed">"Could not load images"</string>
+    <string name="infra_volumes_failed">"Could not load volumes"</string>
+    <string name="infra_networks_failed">"Could not load networks"</string>
     <string name="monitor_services_failed">"Could not load services"</string>
     <string name="monitor_logs_failed">"Could not load logs"</string>
     <string name="log_level_info">"Info"</string>
@@ -199,7 +202,7 @@
     <string name="automation_raw_incomplete">"This YAML uses features the visual form cannot show; Raw stays authoritative."</string>
     <string name="automation_run">"Run"</string>
     <string name="automation_check_mode">"Check mode (dry run)"</string>
-    <string name="automation_check_mode_no_changes">"Check mode: no changes are made."</string>
+    <string name="automation_check_mode_no_changes">"Check mode: Ansible reports what it would change. Only a task that turns check mode off still changes something."</string>
     <string name="automation_run_check">"Run check"</string>
     <string name="automation_plan">"Plan"</string>
     <string name="automation_apply">"Apply"</string>

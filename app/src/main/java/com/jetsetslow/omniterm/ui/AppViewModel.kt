@@ -3450,6 +3450,9 @@ class AppViewModel @JvmOverloads constructor(
     var dockerNetworks by mutableStateOf<List<SimDockerNetwork>>(emptyList()); private set
     var dockerLoading by mutableStateOf(false); private set
     var dockerError by mutableStateOf<String?>(null); private set
+    // Why Images, Volumes or Networks could not be listed, by its Containers tab (INFRA_TAB_IMAGES and
+    // so on), while the containers themselves could: only that tab shows it.
+    var dockerListErrors by mutableStateOf<Map<Int, String>>(emptyMap()); private set
     // Usable container runtimes on the selected host ("docker"/"podman"); refreshed by loadDocker.
     // When both are present the compose builder offers a runtime picker for new stacks.
     var availableContainerRuntimes by mutableStateOf<Set<String>>(emptySet()); private set
@@ -17474,6 +17477,7 @@ class AppViewModel @JvmOverloads constructor(
         dockerJob = safeScope.launch {
             dockerLoading = true
             dockerError = null
+            dockerListErrors = emptyMap()
             try {
                 if (!requireUnixShell(srv, "Container management") { if (srv.id == selectedServerId) showDockerError(it) }) return@launch
                 coroutineScope {
@@ -17501,8 +17505,7 @@ class AppViewModel @JvmOverloads constructor(
 
                         val imgOut = imagesAsync.await()
                         if (srv.id != selectedServerId) return@coroutineScope
-                        if (imgOut.startsWith("SSH Error")) { showDockerError(imgOut); return@coroutineScope }
-                        dockerImages = RemoteParsers.parseDockerImages(imgOut).map { img ->
+                        dockerImages = RemoteParsers.parseDockerImages(listedOrNone(INFRA_TAB_IMAGES, imgOut)).map { img ->
                             val inUse = parsedContainers.any { c ->
                                 c.runtime == img.runtime && (ImageUpdates.isRow(c.image, img) || c.image.contains(img.id.take(12)))
                             }
@@ -17511,18 +17514,16 @@ class AppViewModel @JvmOverloads constructor(
 
                         val volOut = volumesAsync.await()
                         if (srv.id != selectedServerId) return@coroutineScope
-                        if (volOut.startsWith("SSH Error")) { showDockerError(volOut); return@coroutineScope }
-                        dockerVolumes = RemoteParsers.parseDockerVolumes(volOut)
+                        dockerVolumes = RemoteParsers.parseDockerVolumes(listedOrNone(INFRA_TAB_VOLUMES, volOut))
 
                         val netOut = networksAsync.await()
                         if (srv.id != selectedServerId) return@coroutineScope
-                        if (netOut.startsWith("SSH Error")) { showDockerError(netOut); return@coroutineScope }
-                        dockerNetworks = RemoteParsers.parseDockerNetworks(netOut)
+                        dockerNetworks = RemoteParsers.parseDockerNetworks(listedOrNone(INFRA_TAB_NETWORKS, netOut))
 
                         val runtimesOut = runtimesAsync.await()
                         if (srv.id != selectedServerId) return@coroutineScope
-                        if (runtimesOut.startsWith("SSH Error")) { showDockerError(runtimesOut); return@coroutineScope }
-                        availableContainerRuntimes = RemoteParsers.parseRuntimeList(runtimesOut)
+                        // Only the Builder's runtime choice needs this, so a failure keeps what was known.
+                        if (!runtimesOut.startsWith("SSH Error")) availableContainerRuntimes = RemoteParsers.parseRuntimeList(runtimesOut)
                     }
                 }
             } catch (e: CancellationException) {
@@ -17533,6 +17534,13 @@ class AppViewModel @JvmOverloads constructor(
                 if (dockerJob == coroutineContext[Job]) dockerLoading = false
             }
         }
+    }
+
+    /** [output] to parse, or nothing when the command failed: that error is then shown on [tab] alone. */
+    private fun listedOrNone(tab: Int, output: String): String {
+        if (!output.startsWith("SSH Error")) return output
+        dockerListErrors = dockerListErrors + (tab to output)
+        return ""
     }
 
     /** Show [message] in place of every container list, so none is left over from another host. */
@@ -19407,6 +19415,7 @@ class AppViewModel @JvmOverloads constructor(
     private fun clearContainerHostData() {
         dockerJob?.cancel()
         dockerError = null
+        dockerListErrors = emptyMap()
         dockerContainers = emptyList()
         dockerImages = emptyList()
         dockerVolumes = emptyList()

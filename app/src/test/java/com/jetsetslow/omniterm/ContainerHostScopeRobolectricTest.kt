@@ -23,6 +23,7 @@ import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ComposeStackDraft
+import com.jetsetslow.omniterm.ui.INFRA_TAB_IMAGES
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +38,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -73,19 +75,22 @@ class ContainerHostScopeRobolectricTest {
         assertTrue("the lists are refetched, not kept", model.dockerVolumes.isEmpty())
     }
 
-    /**
-     * ST-IN-2: an SSH error from one of the container listings (here `docker images`) is shown
-     * as the runtime error, not as an empty Images tab that reads as "this host has none".
-     */
+    /** One list the host could not give is that list's error: it says so, and the others are kept. */
     @Test
-    fun aFailedImagesCommandIsShownAsAnErrorNotEmptyAsNoImages() = withHosts { model, transport, a, _ ->
+    fun aFailedImagesCommandIsAnErrorOnImagesAlone() = withHosts { model, transport, _, b ->
         transport.psOutput = "docker\tc0ffee000001\tweb-1\tnginx\tUp 1 minute\t—\tweb\tweb\t/srv/web\tdocker-compose.yml\t2026-12-12"
+        transport.volumes = "docker\tdata\tlocal\t/var/lib/docker/volumes/data\t1.2GB\t0"
         transport.imagesOutput = "SSH Error: connection lost before the command finished"
         withContext(main) { model.loadDocker() }
-        waitWhileOnMain(main, 10_000) { model.dockerLoading || (model.dockerContainers.isEmpty() && model.dockerError == null) }
-        assertEquals("SSH Error: connection lost before the command finished", withContext(main) { model.dockerError })
-        assertTrue(withContext(main) { model.dockerImages.isEmpty() })
-        assertEquals(a, withContext(main) { model.selectedServerId })
+        waitWhileOnMain(main, 10_000) { model.dockerLoading || model.dockerVolumes.isEmpty() }
+        withContext(main) {
+            assertEquals(mapOf(INFRA_TAB_IMAGES to transport.imagesOutput), model.dockerListErrors)
+            assertNull("the containers are shown", model.dockerError)
+            assertEquals(listOf("web-1"), model.dockerContainers.map { it.name })
+        }
+
+        withContext(main) { model.selectedServerId = b }
+        assertTrue("another host does not show it", withContext(main) { model.dockerListErrors.isEmpty() })
     }
 
     /** What an image check found does not outlive an update of the stack that uses the image. */

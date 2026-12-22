@@ -23,7 +23,9 @@ import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.ComposeStackDraft
 import com.jetsetslow.omniterm.ui.FullScreenEditorHost
+import com.jetsetslow.omniterm.ui.INFRA_TAB_STACKS
 import com.jetsetslow.omniterm.ui.InfraScreen
 import com.jetsetslow.omniterm.ui.LocalFullScreenEditorHost
 import com.jetsetslow.omniterm.ui.classifySshConnectionFailure
@@ -48,11 +50,12 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import org.junit.Assert.assertEquals
 
 /**
  * The Stacks screen's own state: the Scale dialog starts from the service's real running count,
- * a failed Edit-in-Builder read belongs to its host and can be dismissed, and an empty or missing
- * compose file opens the Builder instead of an error.
+ * a failed Edit-in-Builder read belongs to its host and can be dismissed, a compose file that cannot
+ * be read never opens an empty Builder, and a list that failed is an error on its own tab only.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -173,29 +176,55 @@ class InfraScreenStatesRobolectricTest {
         compose.onAllNodesWithText(error).assertCountEquals(0)
     }
 
+    /** The host answers the same for a missing file and one it may not read; an empty Builder would deploy over it. */
     @Test
-    fun anEmptyOrMissingComposeFileOpensTheBuilderInsteadOfAnError() = withScreen { model, transport, _, _ ->
+    fun aComposeFileThatCannotBeReadIsAnErrorAndLeavesTheDraftAlone() = withScreen { model, transport, a, _ ->
         transport.psOutput = runningContainer
         transport.composeReadOutput = "OMNITERM_NO_FILE"
         withContext(main) { model.loadDocker() }
         waitWhileOnMain(main, 10_000) { model.dockerLoading || model.dockerContainers.isEmpty() }
+        val draft = ComposeStackDraft(projectName = "unsaved")
+        withContext(main) { model.beginComposeDraft(draft, expectedServerId = a) }
         showScreen(model)
         awaitStackCard()
 
         compose.onNodeWithTag("infra.stack.docker.media.more").performClick()
         compose.onNodeWithTag("infra.stack.docker.media.edit").performClick()
-        compose.waitUntil(10_000) { compose.onAllNodesWithText("Deploy Stack").fetchSemanticsNodes().isNotEmpty() }
-        compose.onAllNodesWithText("Could not read compose file", substring = true).assertCountEquals(0)
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("Could not read compose file", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        withContext(main) {
+            assertEquals(INFRA_TAB_STACKS, model.activeInfraTab)
+            assertEquals("unsaved", model.composeDraft.projectName)
+        }
+    }
+
+    @Test
+    fun aListThatFailedSaysSoOnItsOwnTabAndTheStacksStay() = withScreen { model, transport, _, _ ->
+        transport.psOutput = runningContainer
+        transport.imagesOutput = "SSH Error: connection lost before the command finished"
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { model.dockerLoading || model.dockerContainers.isEmpty() }
+        showScreen(model)
+        awaitStackCard()
+        compose.onNodeWithText("Images").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Could not load images").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Retry").assertExists()
     }
 
     /** Answers the container probes, streams actions, and records every streamed command. */
     private class FakeTransport : SshTransport {
         @Volatile var psOutput = ""
         @Volatile var composeReadOutput = ""
+        @Volatile var imagesOutput = ""
         val streamed = CopyOnWriteArrayList<Pair<String, String>>()
 
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String =
-            if (command == RemoteCommands.DOCKER_PS) psOutput else ""
+            when (command) {
+                RemoteCommands.DOCKER_PS -> psOutput
+                RemoteCommands.DOCKER_IMAGES -> imagesOutput
+                else -> ""
+            }
 
         override suspend fun execStream(
             creds: SshCredentials,

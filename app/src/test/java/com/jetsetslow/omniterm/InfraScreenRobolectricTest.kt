@@ -6,8 +6,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -19,13 +17,10 @@ import com.jetsetslow.omniterm.data.SimDockerNetwork
 import com.jetsetslow.omniterm.data.SimDockerVolume
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ImageList
-import com.jetsetslow.omniterm.ui.InfraSectionPicker
 import com.jetsetslow.omniterm.ui.NetworkList
-import com.jetsetslow.omniterm.ui.OmniSection
 import com.jetsetslow.omniterm.ui.VolumeList
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import org.junit.After
-import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Rule
@@ -36,8 +31,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Infra's navigation and container list rows: the sections are one menu with the rest of them
- * inside, Prune is offered only when the list has something, counts are plurals, and Remove and
+ * Infra's container list rows: Prune is offered only when the list has something, counts are plurals, and Remove and
  * Prune still ask first (Remove stays enabled on an in-use row, which the runtime refuses itself).
  */
 @RunWith(RobolectricTestRunner::class)
@@ -60,33 +54,6 @@ class InfraScreenRobolectricTest {
 
     @After
     fun tearDown() = store.clear()
-
-    private val sections = listOf(
-        OmniSection("Ansible", "infra.section.ansible"),
-        OmniSection("Containers", "infra.section.containers"),
-        OmniSection("Kubernetes", "infra.section.kubernetes"),
-        OmniSection("Terraform", "infra.section.terraform"),
-    )
-
-    /** One section is on screen; all four are in its menu, and picking one closes it on the new label. */
-    @Test
-    fun theSectionsAreOneMenu() {
-        var selected by mutableStateOf(0)
-        var picked = -1
-        compose.setContent {
-            MyApplicationTheme { InfraSectionPicker(sections, selected, onSelect = { selected = it; picked = it }) }
-        }
-        compose.onNodeWithTag("infra.section.picker").assertTextEquals("Ansible")
-        sections.forEach { compose.onNodeWithTag(it.testTag).assertDoesNotExist() }
-        compose.onNodeWithTag("infra.section.picker").performClick()
-        compose.waitForIdle()
-        sections.forEach { compose.onNodeWithTag(it.testTag).assertExists() }
-        compose.onNodeWithTag("infra.section.terraform").performClick()
-        compose.waitForIdle()
-        assertEquals(3, picked)
-        compose.onNodeWithTag("infra.section.picker").assertTextEquals("Terraform")
-        compose.onAllNodesWithTag("infra.section.terraform").assertCountEquals(0)
-    }
 
     private fun image(tag: String, inUse: Boolean = false) =
         SimDockerImage(id = "sha256:$tag", repository = "nginx", tag = tag, size = "", created = "", inUse = inUse)
@@ -164,12 +131,11 @@ class InfraScreenRobolectricTest {
         compose.onNodeWithText("Remove Image?").assertDoesNotExist()
     }
 
-    /** Same rule for volumes: the badge stays, Remove is not blocked, and it asks first. */
+    /** A volume nothing uses asks before it is removed (one in use is refused with the reason). */
     @Test
-    fun removingAVolumeStillAsksWhileItIsInUse() {
-        val volume = SimDockerVolume(name = "data", driver = "local", mountpoint = "/var/lib/docker/volumes/data", inUse = true)
+    fun removingAnUnusedVolumeAsksFirst() {
+        val volume = SimDockerVolume(name = "data", driver = "local", mountpoint = "/var/lib/docker/volumes/data")
         compose.setContent { MyApplicationTheme { VolumeList(model, listOf(volume)) } }
-        compose.onNodeWithText("In Use").assertExists()
         compose.onNodeWithText("Remove").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Remove Volume?").assertExists()

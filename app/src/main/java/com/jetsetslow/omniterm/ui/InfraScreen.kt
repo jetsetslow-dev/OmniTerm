@@ -32,10 +32,13 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import com.jetsetslow.omniterm.R
 
-// Infra sub-tab indices, named because two of them are referenced from outside the tab row itself:
+// Infra sub-tab indices, named because they are referenced from outside the tab row itself:
 // opening a stack jumps to the builder, and Back out of the builder returns to the stack list.
 internal const val INFRA_TAB_STACKS = 0
 internal const val INFRA_TAB_BUILDER = 1
+internal const val INFRA_TAB_IMAGES = 2
+internal const val INFRA_TAB_VOLUMES = 3
+internal const val INFRA_TAB_NETWORKS = 4
 internal const val INFRA_TAB_COUNT = 5
 
 // Infrastructure is partitioned into four sections (owner, Dec 11-12): Ansible runs and
@@ -116,10 +119,11 @@ fun InfraScreen(viewModel: AppViewModel) {
                 INFRA_SECTION_KUBERNETES to OmniSection(stringResource(R.string.kubernetes), "infra.section.kubernetes"),
                 INFRA_SECTION_TERRAFORM to OmniSection(stringResource(R.string.infra_section_terraform), "infra.section.terraform"),
             )
-            InfraSectionPicker(
+            OmniSectionChips(
                 sections.map { it.second },
                 selected = sections.indexOfFirst { it.first == viewModel.infraSection },
                 onSelect = { viewModel.infraSection = sections[it].first },
+                modifier = Modifier.padding(horizontal = 12.dp),
             )
         }
         val pages = rememberSubtabPages(viewModel.activeInfraTab, INFRA_TAB_COUNT) { viewModel.activeInfraTab = it }
@@ -160,6 +164,20 @@ fun InfraScreen(viewModel: AppViewModel) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     viewModel.dockerError != null ->
                         ContainerRuntimeError(viewModel.dockerError!!, onRetry = { viewModel.loadDocker() })
+                    // One list the host could not give; the others are still right.
+                    viewModel.dockerListErrors[page] != null ->
+                        RemoteErrorPanel(
+                            title = stringResource(
+                                when (page) {
+                                    INFRA_TAB_IMAGES -> R.string.infra_images_failed
+                                    INFRA_TAB_VOLUMES -> R.string.infra_volumes_failed
+                                    else -> R.string.infra_networks_failed
+                                },
+                            ),
+                            error = viewModel.dockerListErrors.getValue(page),
+                            hint = null,
+                            onRetry = { viewModel.loadDocker() },
+                        )
                     else -> when (page) {
                         0 -> StacksView(viewModel, viewModel.dockerContainers)
                         2 -> ImageList(viewModel, viewModel.dockerImages)
@@ -173,25 +191,6 @@ fun InfraScreen(viewModel: AppViewModel) {
         }
         ImageUpdateListPopup(viewModel)
         if (viewModel.automationOutputVisible) AutomationRunDialog(viewModel) { viewModel.hideAutomationOutput() }
-    }
-}
-
-/** The Infra sections as one menu: the selected one names the button, every other one is inside. */
-@Composable
-internal fun InfraSectionPicker(sections: List<OmniSection>, selected: Int, onSelect: (Int) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box(Modifier.padding(horizontal = 12.dp)) {
-        OutlinedButton(onClick = { open = true }, modifier = Modifier.testTag("infra.section.picker")) {
-            Text((sections.getOrNull(selected) ?: sections.first()).label)
-            Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
-        }
-        ActionMenu(
-            expanded = open,
-            groups = listOf(MenuGroup(null, sections.mapIndexed { index, section ->
-                MenuAction(section.label, section.testTag) { onSelect(index) }
-            })),
-            onDismiss = { open = false },
-        )
     }
 }
 
@@ -369,7 +368,9 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                 editBuilderError = hostChangedMessage
                 return
             }
-            if (yaml != null) {
+            // Blank is also what a file this user cannot read gives: an empty Builder there would
+            // deploy over the real file, so it is an error.
+            if (yaml != null && yaml.isNotBlank()) {
                 val seeded = viewModel.beginComposeDraft(parseDockerComposeYaml(
                     yaml, project,
                     workingDir = workingDir,
@@ -751,7 +752,7 @@ internal fun serviceCallbacks(
  * ones. Both removals ask first.
  */
 @Composable
-internal fun PruneListHeader(
+private fun PruneListHeader(
     confirm: ConfirmController,
     selecting: Boolean,
     onToggleSelecting: () -> Unit,
