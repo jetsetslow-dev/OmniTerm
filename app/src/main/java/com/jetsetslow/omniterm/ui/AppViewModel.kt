@@ -3245,6 +3245,8 @@ class AppViewModel @JvmOverloads constructor(
     var shareEntries by mutableStateOf<List<SftpFile>>(emptyList()); private set
     var shareLoading by mutableStateOf(false); private set
     var shareError by mutableStateOf<String?>(null); private set
+    /** The last share listing attempt failed; the body then says so instead of "Empty folder". */
+    var shareListingFailed by mutableStateOf(false); private set
     /** Transient success/info banner for share browser actions. */
     var shareStatus by mutableStateOf<String?>(null)
     /** True while a share mutation (mkdir/rename/delete) runs, to gate those buttons. */
@@ -3413,6 +3415,7 @@ class AppViewModel @JvmOverloads constructor(
     private val transferBatchIdGen = java.util.concurrent.atomic.AtomicLong(0)
     val transferBatchTotal: Int get() = transferBatches.values.sumOf { it.first }
     val transferBatchDone: Int get() = transferBatches.values.sumOf { it.second }
+    val transferBatchCount: Int get() = transferBatches.size
     internal fun beginTransferBatch(total: Int): Long {
         val id = transferBatchIdGen.incrementAndGet()
         transferBatches[id] = total to 0
@@ -20601,6 +20604,7 @@ class AppViewModel @JvmOverloads constructor(
         shareJob = safeScope.launch {
             shareLoading = true
             if (clearError) shareError = null
+            val wasListingFailed = shareListingFailed
             try {
                 val client = browserClient(share)
                 val target = (path ?: sharePath.ifBlank { ShareClients.startPath(share, client) }).ifBlank { "/" }
@@ -20618,7 +20622,14 @@ class AppViewModel @JvmOverloads constructor(
                 LiveRoutes.record(LiveRoutes.share(share.id), LiveRoutes.BROWSER, shareClientRoute.tunnelId)
                 // Sorting a big listing is CPU work with per-entry allocations; it must not run on Main.
                 shareEntries = withContext(Dispatchers.IO) { sortEntriesBy(knownSwept, shareSortOption) }
+                // A folder change ends the old folder's search, as loadSftp does; a same-path
+                // refresh (mkdir/delete/paste reloads) keeps it.
+                if (target != sharePath) shareSearchClear()
                 sharePath = target
+                shareListingFailed = false
+                // A listing error is stale once a listing succeeds; an operation's own error
+                // (delete failed, …) is kept for the user to read.
+                if (wasListingFailed) shareError = null
                 // A directory change ends any active selection — the names no longer apply here.
                 shareSelected.clear()
                 // Janitor: staging files a dead process left here are swept in the background.
@@ -20628,6 +20639,7 @@ class AppViewModel @JvmOverloads constructor(
             } catch (e: Exception) {
                 if (browsingShare?.id == share.id) {
                     shareError = e.message ?: "Share error"
+                    shareListingFailed = true
                     LiveRoutes.drop(LiveRoutes.share(share.id), LiveRoutes.BROWSER)
                 }
             } finally {
@@ -20984,12 +20996,14 @@ class AppViewModel @JvmOverloads constructor(
     var shareSearchRecursive by mutableStateOf(false); private set
     var shareSearchRunning by mutableStateOf(false); private set
     var shareSearchResults by mutableStateOf<List<SftpSearchHit>?>(null); private set
+    var shareSearchError by mutableStateOf<String?>(null); private set
     var shareSearchTruncated by mutableStateOf(false); private set
     private var shareSearchJob: Job? = null
 
     fun shareSearchToggleRecursive() {
         shareSearchRecursive = !shareSearchRecursive
         shareSearchResults = null
+        shareSearchError = null
         shareSearchTruncated = false
         if (!shareSearchRecursive) {
             shareSearchJob?.cancel()
@@ -21001,6 +21015,7 @@ class AppViewModel @JvmOverloads constructor(
         shareSearchActive = false
         shareSearchQuery = ""
         shareSearchResults = null
+        shareSearchError = null
         shareSearchTruncated = false
         shareSearchRunning = false
         shareSearchJob?.cancel()
@@ -21017,6 +21032,7 @@ class AppViewModel @JvmOverloads constructor(
         if (query.isBlank()) return
         shareSearchJob?.cancel()
         shareSearchTruncated = false
+        shareSearchError = null
         val matcher: (String) -> Boolean =
             if (shareSearchWildcard) { val rx = globToRegexVm(query); { n -> rx.matches(n) } }
             else { { n -> n.contains(query, ignoreCase = true) } }
@@ -21037,8 +21053,9 @@ class AppViewModel @JvmOverloads constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (browsingShare?.id == share.id) shareError = e.message ?: "Search failed"
-                shareSearchResults = emptyList()
+                // Kept apart from the listing banner: results stay null so the results area can
+                // say the search failed (with Retry) instead of rendering "No matches".
+                if (browsingShare?.id == share.id) shareSearchError = e.message ?: "Search failed"
             } finally {
                 if (shareSearchJob == coroutineContext[Job]) shareSearchRunning = false
             }
@@ -21079,7 +21096,12 @@ class AppViewModel @JvmOverloads constructor(
             }
             val dir = queue.removeFirst()
             budget--
-            val listing = try { client.list(dir) } catch (e: CancellationException) { throw e } catch (_: Exception) { continue }
+            val listing = try { client.list(dir) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                // An unreadable subfolder leaves a partial walk, but an unreadable start folder
+                // means the search itself failed: the caller must not render it as "no matches".
+                if (dir == startPath) throw e
+                continue
+            }
             if (isStale()) return null
             for (f in listing) {
                 if (decodedEntryNameEscapesFolder(f.name)) continue
@@ -22556,7 +22578,7 @@ class AppViewModel @JvmOverloads constructor(
         loadSftp(sftpSessionPaths[srv.id]?.takeIf { it.isNotBlank() })
     }
 
-    fun loadSftp(path: String? = null, clearError: Boolean = true): Job {
+    fun loadSftp(path: String? = null, clearError: Boolean = true, goHome: Boolean = false): Job {
         sftpJob?.cancel()
         sftpJob = safeScope.launch {
             val targetServerId = selectedServerId
@@ -22567,7 +22589,7 @@ class AppViewModel @JvmOverloads constructor(
             // a refresh — they pass clearError=false so this reload doesn't wipe the message.
             if (clearError) sftpError = null
             try {
-                val target = path ?: sftpPath.ifBlank { client.home() }
+                val target = path ?: if (goHome) client.home() else sftpPath.ifBlank { client.home() }
                 val listing = client.list(target)
                 if (selectedServerId != targetServerId) return@launch  // host changed; discard.
                 // A commit that died between its renames leaves the file only as a hidden
@@ -22836,27 +22858,39 @@ class AppViewModel @JvmOverloads constructor(
     )
 
     val allBookmarks = mutableStateListOf<EndpointBookmark>()
+    var allBookmarksLoading by mutableStateOf(false); private set
+    var allBookmarksError by mutableStateOf<String?>(null); private set
 
     /** Bookmarked paths for the share being browsed (drives the star in the share browser). */
     val shareBookmarks = mutableStateListOf<String>()
 
     fun loadAllBookmarks() {
         val generation = ++allBookmarksGeneration
+        allBookmarksLoading = true
+        allBookmarksError = null
         safeScope.launch {
-            val result = mutableListOf<EndpointBookmark>()
-            for (srv in repository.getAllServers()) {
-                val raw = repository.getSetting("sftp_bookmarks_${srv.id}") ?: continue
-                decodeBookmarkPaths(raw)
-                    .forEach { result.add(EndpointBookmark(srv.id, null, srv.name, it)) }
+            try {
+                val result = mutableListOf<EndpointBookmark>()
+                for (srv in repository.getAllServers()) {
+                    val raw = repository.getSetting("sftp_bookmarks_${srv.id}") ?: continue
+                    decodeBookmarkPaths(raw)
+                        .forEach { result.add(EndpointBookmark(srv.id, null, srv.name, it)) }
+                }
+                for (share in repository.getAllNetworkShares()) {
+                    val raw = repository.getSetting("share_bookmarks_${share.id}") ?: continue
+                    decodeBookmarkPaths(raw)
+                        .forEach { result.add(EndpointBookmark(null, share.id, shareEndpointLabel(share), it)) }
+                }
+                if (allBookmarksGeneration != generation) return@launch
+                allBookmarks.clear()
+                allBookmarks.addAll(result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (allBookmarksGeneration == generation) allBookmarksError = e.message ?: "Could not load bookmarks"
+            } finally {
+                if (allBookmarksGeneration == generation) allBookmarksLoading = false
             }
-            for (share in repository.getAllNetworkShares()) {
-                val raw = repository.getSetting("share_bookmarks_${share.id}") ?: continue
-                decodeBookmarkPaths(raw)
-                    .forEach { result.add(EndpointBookmark(null, share.id, shareEndpointLabel(share), it)) }
-            }
-            if (allBookmarksGeneration != generation) return@launch
-            allBookmarks.clear()
-            allBookmarks.addAll(result)
         }
     }
 
@@ -22887,6 +22921,9 @@ class AppViewModel @JvmOverloads constructor(
                     repository.insertSetting(key, encodeBookmarkPaths(existing + normalized))
                 }
             }
+            // The star above is optimistic; the Bookmarks tab may have read before this write.
+            // Reload after it so the saved list catches up instead of staying stale.
+            loadAllBookmarks()
         }
         shareStatus = "Bookmarked $normalized"
     }
@@ -22989,8 +23026,9 @@ class AppViewModel @JvmOverloads constructor(
     fun sftpCd(name: String) = loadSftp(joinPath(sftpPath, name))
 
     fun sftpHome() {
-        sftpPath = ""
-        loadSftp(null)
+        // The path bar keeps naming the folder still listed until the home listing lands; a
+        // failed home read must not leave "~" over the old folder's entries.
+        loadSftp(null, goHome = true)
     }
 
     fun sftpUp() {
@@ -23937,10 +23975,11 @@ class AppViewModel @JvmOverloads constructor(
         if (running.isEmpty()) return null
         val done = running.sumOf { it.bytesTransferred.coerceAtLeast(0L) }
         // Only rows with a known size contribute to the total, so an unknown-size row doesn't
-        // drag the aggregate bar to 0%.
+        // drag the aggregate bar to 0%. Its bytes must not push the shown count past that total
+        // either ("12 MB of 4 MB"): the line is capped like the bar's fraction already is.
         val total = running.filter { it.totalBytes > 0 }.sumOf { it.totalBytes }
         val speed = running.sumOf { it.speedKbps.toDouble() }.toFloat()
-        return TransferAggregate(running.size, done, total, speed)
+        return TransferAggregate(running.size, if (total > 0) done.coerceAtMost(total) else done, total, speed)
     }
 
     private fun refreshSftpIfStillViewing(serverId: Int, remoteDir: String) {
