@@ -58,6 +58,7 @@ import com.jetsetslow.omniterm.data.tunnel.TunnelCannotCarry
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
 import com.jetsetslow.omniterm.data.tunnel.TunnelNetworks
 import com.jetsetslow.omniterm.data.tunnel.TunnelRules
+import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import com.jetsetslow.omniterm.mcp.McpApprovals
 import com.jetsetslow.omniterm.mcp.McpConfig
 import com.jetsetslow.omniterm.mcp.McpServerState
@@ -911,6 +912,21 @@ internal data class BulkHostEdit(
         return carried
     }
 }
+
+/**
+ * The Cloudflare Access tunnels a bulk edit cannot put all of [hosts] on. It picks no hostname, and one
+ * of the tunnel's [accessHostnames] is one server, so each host must already start at one of them by
+ * its own address (or its jump host's); any other would be left unable to connect.
+ */
+internal fun tunnelsNotForAll(
+    tunnels: List<TunnelEntity>, accessHostnames: Map<Int, List<String>>?, hosts: List<ServerEntity>,
+): List<TunnelEntity> = tunnels.filter { tunnel ->
+    TunnelRules.sshOnly(tunnel.kind) && hosts.any { it.copy(tunnelHost = "").accessDialled(accessHostnames?.get(tunnel.id).orEmpty()) == null }
+}
+
+/** The one of [accessHosts] this host is dialled at through that tunnel, or null when it would be refused. */
+internal fun ServerEntity.accessDialled(accessHosts: List<String>): String? =
+    TunnelRules.accessDialled(accessHosts, TunnelRules.firstHop(proxyType, proxyHost, host), host, tunnelHost)
 
 /** One host's outcome in a bulk connection test: [error] null means it authenticated. */
 data class BulkTestResult(val serverName: String, val error: String?)
@@ -11103,7 +11119,7 @@ class AppViewModel @JvmOverloads constructor(
         val clean = server.copy(name = server.name.trim(), host = server.host.trim(), tokenId = server.tokenId.trim(), tokenSecret = server.tokenSecret.trim(), tunnelHost = server.tunnelHost.trim())
         Proxmox.problem(clean)?.let { onResult(Result.failure(IllegalArgumentException(it))); return }
         val tunnel = clean.tunnelId?.let { id -> tunnels.value.firstOrNull { it.id == id } }
-        com.jetsetslow.omniterm.data.tunnel.TunnelRules.cannotCarry(tunnel?.kind, com.jetsetslow.omniterm.data.tunnel.TunnelUse.OTHER, tunnel?.name.orEmpty(), "Proxmox VE")?.let {
+        TunnelRules.cannotCarry(tunnel?.kind, TunnelUse.OTHER, tunnel?.name.orEmpty(), "Proxmox VE")?.let {
             onResult(Result.failure(IllegalArgumentException(it)))
             return
         }
@@ -27446,10 +27462,10 @@ class AppViewModel @JvmOverloads constructor(
     fun addHostThroughTunnel(tunnel: TunnelEntity) {
         val hostnames = accessHostnames.value?.get(tunnel.id).orEmpty()
         val used = servers.value.filter { it.tunnelId == tunnel.id }
-            .mapNotNull { TunnelRules.accessHostFor(hostnames, it.host, it.tunnelHost) }
+            .mapNotNull { it.accessDialled(hostnames) }
         val next = TunnelRules.nextAccessHost(hostnames, used)
         pendingNewServerPrefill = NewServerPrefill(
-            host = next, suggestedName = next, tunnelId = tunnel.id, tunnelHost = next.takeIf { hostnames.size > 1 }.orEmpty(),
+            host = next, suggestedName = next, tunnelId = tunnel.id, tunnelHost = next,
         )
         requestAddServerFromShortcut()
     }

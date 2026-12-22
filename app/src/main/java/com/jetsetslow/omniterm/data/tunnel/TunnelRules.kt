@@ -10,8 +10,9 @@ import java.util.Locale
  *
  * A Cloudflare Access tunnel is a service token and the Access hostnames the user set it up for,
  * each of which Cloudflare connects to one SSH service. The token goes to those hostnames and
- * nowhere else; a host or SFTP share only picks the tunnel, and one of its hostnames when there
- * are several. Nothing but SSH goes through it.
+ * nowhere else. Each is a different server, so a host or SFTP share reaches one only by naming it:
+ * the forms store the hostname picked, and one that names none is refused, never sent to whichever
+ * hostname there is. Nothing but SSH goes through it.
  */
 object TunnelRules {
     /** Whether a tunnel of [kind] carries only SSH sessions ([TunnelUse.SSH]): Cloudflare Access. */
@@ -43,36 +44,52 @@ object TunnelRules {
      */
     fun dialHost(kind: String, dialled: String, ownAddress: String, tunnelAddress: String, accessHosts: List<String>, tunnelName: String): String {
         if (!sshOnly(kind)) return renamed(dialled, ownAddress, tunnelAddress)
-        if (!dialled.equals(ownAddress.trim(), ignoreCase = true)) {
-            // The connection's first hop is a proxy or jump host: it may be an Access hostname itself.
-            return hostname(dialled).takeIf { it in accessHosts } ?: throw TunnelCannotCarry(
+        return accessDialled(accessHosts, dialled, ownAddress, tunnelAddress) ?: throw when {
+            viaHop(dialled, ownAddress) -> TunnelCannotCarry(
                 "\"$tunnelName\" is a Cloudflare Access tunnel: it reaches only its own Access hostnames, and the proxy or " +
                     "jump host \"$dialled\" is not one of them.",
             )
+            tunnelAddress.isBlank() -> IOException(
+                "No Access hostname of tunnel \"$tunnelName\" is chosen for \"${ownAddress.trim()}\", so nothing was sent. " +
+                    "Edit the host or share and choose one.",
+            )
+            else -> IOException(
+                "\"${tunnelAddress.trim()}\" is not one of the Access hostnames of tunnel \"$tunnelName\", so nothing was sent to it. " +
+                    "Edit this host and choose a listed one, or add it to the tunnel under Tools, VPN tunnels.",
+            )
         }
-        return accessHostFor(accessHosts, ownAddress, tunnelAddress) ?: throw IOException(
-            if (tunnelAddress.isBlank()) "Tunnel \"$tunnelName\" has several Access hostnames. Edit this host and choose which one it uses."
-            else "\"${tunnelAddress.trim()}\" is not one of the Access hostnames of tunnel \"$tunnelName\", so nothing was sent to it. " +
-                "Edit this host and choose a listed one, or add it to the tunnel under Tools, VPN tunnels.",
-        )
     }
 
+    /** The address a host's connection starts at: its proxy or jump host when it has one, else its [ownAddress]. */
+    fun firstHop(proxyType: String, proxyHost: String, ownAddress: String): String =
+        (if (proxyType == "none") ownAddress else proxyHost).trim()
+
+    /** Whether a connection that starts at [firstHop] goes to a proxy or jump host, not to [ownAddress] itself. */
+    fun viaHop(firstHop: String, ownAddress: String): Boolean = !firstHop.equals(ownAddress.trim(), ignoreCase = true)
+
     /**
-     * Which of an Access tunnel's [accessHosts] a host uses: the one it picked ([tunnelAddress]), else
-     * its [ownAddress] when that is one of them, else the only one there is. Null when it picked a
-     * name that is not listed, or picked none and there are several.
+     * The one of an Access tunnel's [accessHosts] a connection that starts at [firstHop] is dialled at,
+     * or null when it is refused. A proxy or jump host must be one itself; otherwise [accessHostFor].
      */
-    fun accessHostFor(accessHosts: List<String>, ownAddress: String, tunnelAddress: String): String? {
-        val asked = hostname(tunnelAddress.ifBlank { ownAddress })
-        return asked.takeIf { it in accessHosts } ?: accessHosts.singleOrNull().takeIf { tunnelAddress.isBlank() }
-    }
+    fun accessDialled(accessHosts: List<String>, firstHop: String, ownAddress: String, tunnelAddress: String): String? =
+        if (viaHop(firstHop, ownAddress)) hostname(firstHop).takeIf { it in accessHosts }
+        else accessHostFor(accessHosts, ownAddress, tunnelAddress)
+
+    /**
+     * Which of an Access tunnel's [accessHosts] a host names: the one it picked ([tunnelAddress]), or its
+     * [ownAddress] when it picked none and that is one of them. Null otherwise, even when the tunnel has
+     * a single hostname: that is one particular server, and this host (bulk edited, imported, cloned)
+     * may be another, whose login and commands would go to the wrong machine.
+     */
+    fun accessHostFor(accessHosts: List<String>, ownAddress: String, tunnelAddress: String): String? =
+        hostname(tunnelAddress.ifBlank { ownAddress }).takeIf { it in accessHosts }
 
     /**
      * What a host's or share's [tunnelAddress] becomes when its Access tunnel's hostnames go from
      * [before] to [after], so it keeps reaching the same Access application: null leaves it as it is.
-     * [renames] maps a hostname the user retyped to what it is now. A host that named none because
-     * there was one is given that one's name when there are several. Throws [AccessHostInUse] when the
-     * hostname it uses is gone.
+     * [renames] maps a hostname the user retyped to what it is now. A host that names none of them
+     * ([accessHostFor]) uses none, so it neither moves nor keeps one from being removed. Throws
+     * [AccessHostInUse] when the hostname it uses is gone.
      */
     fun rehomed(before: List<String>, after: List<String>, renames: Map<String, String>, ownAddress: String, tunnelAddress: String): String? {
         val used = accessHostFor(before, ownAddress, tunnelAddress) ?: return null

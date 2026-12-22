@@ -107,7 +107,7 @@ class E2eCloudflareAccessTunnelTest {
             rule.waitUntil(15_000) { shown("addHost.importSshConfig") }
             rule.onNodeWithText(context.getString(R.string.advanced)).performScrollTo().performClick()
             rule.onNodeWithTag("host.tunnel.${tunnel.id}").performScrollTo().performClick()
-            // Picking the tunnel is all there is to do: its hostname is shown, and there is no field to type it in.
+            // Picking the tunnel is all there is to do: its one hostname is picked with it and shown, with no field to type it in.
             rule.waitUntil(10_000) { shown("host.access.uses") }
             rule.onNodeWithTag("host.access.uses").performScrollTo().assert(hasText("Connects to $access through Cloudflare Access."))
             rule.onNodeWithTag("host.tunnelHost").assertDoesNotExist()
@@ -125,8 +125,8 @@ class E2eCloudflareAccessTunnelTest {
             rule.waitUntil(15_000) { shown("vpn.edit.${tunnel.id}") }
             val reached = addHost(access)
             command(reached, true)
-            // A host that names no hostname uses the tunnel's only one.
-            command(addHost(""), true)
+            // The tunnel's one hostname is one server: a host that names none (127.0.0.1) is not sent to it.
+            command(addHost(""), false)
             // The token goes to no hostname the tunnel does not list, not even one Cloudflare serves.
             command(addHost("reject.access.test"), false)
             rule.assertTunnelBadge(vm, reached, tunnel.id, label, shot = "access-badge-through-tunnel")
@@ -167,8 +167,8 @@ class E2eCloudflareAccessTunnelTest {
             rule.onNodeWithTag("vpn.save").performClick()
             rule.waitUntil(15_000) { vm.tunnels.value.single { it.id == tunnel.id }.directWifi == wifi }
             command(wrong, true)
-            // The host that named none stays on the hostname it used, and now has a choice.
-            rule.waitUntil(15_000) { vm.servers.value.any { it.id == hosts[1] && it.tunnelHost == access } }
+            // The new hostname moves no host: not the one that picked the first, nor the one that names none.
+            assertEquals(listOf(access, ""), vm.servers.value.filter { it.id in hosts.take(2) }.sortedBy { it.id }.map { it.tunnelHost })
             assertEquals(listOf(access, "reject.access.test"), vm.accessHostnames.value?.get(tunnel.id))
             // Direct on that Wi-Fi: no badge.
             rule.assertNoTunnelBadge(vm, wrong, label, shot = "access-home-wifi-no-badge")
