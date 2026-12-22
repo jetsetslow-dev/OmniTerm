@@ -140,7 +140,6 @@ private fun FleetScheduleCard(
 ) {
     val tag = "fleet.schedule.${schedule.id}"
     val toggleLabel = stringResource(R.string.fleet_schedule_toggle_cd, schedule.name)
-    var menuOpen by remember { mutableStateOf(false) }
     OmniCard(modifier = Modifier.fillMaxWidth().testTag(tag), ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -178,24 +177,22 @@ private fun FleetScheduleCard(
                 enabled = !runNowBusy && script != null,
                 modifier = Modifier.testTag("$tag.run"),
             ) { Text(stringResource(R.string.fleet_schedule_run_now)) }
-            Box {
-                MoreIconButton("$tag.more", stringResource(R.string.more_actions_for, schedule.name)) { menuOpen = true }
-                ActionMenu(
-                    menuOpen,
-                    listOf(
-                        MenuGroup(
-                            null,
-                            listOf(MenuAction(stringResource(R.string.edit), "$tag.edit", onClick = onEdit)),
-                        ),
-                        MenuGroup(
-                            R.string.action_group_remove,
-                            listOf(
-                                MenuAction(stringResource(R.string.delete), "$tag.delete", destructive = true, onClick = onDelete),
-                            ),
+            GroupedActionMenuButton(
+                groups = listOf(
+                    MenuGroup(
+                        null,
+                        listOf(MenuAction(stringResource(R.string.edit), "$tag.edit", onClick = onEdit)),
+                    ),
+                    MenuGroup(
+                        R.string.action_group_remove,
+                        listOf(
+                            MenuAction(stringResource(R.string.delete), "$tag.delete", destructive = true, onClick = onDelete),
                         ),
                     ),
-                ) { menuOpen = false }
-            }
+                ),
+                testTag = "$tag.more",
+                description = stringResource(R.string.more_actions_for, schedule.name),
+            )
         }
         if (runNowBusy) {
             Text(stringResource(R.string.fleet_schedule_running), fontSize = 12.sp, color = OmniTheme.status.info, modifier = Modifier.testTag("$tag.running"))
@@ -269,7 +266,8 @@ private fun FleetScheduleEditor(
     var timeText by draft.timeTextState
     var dayOfWeek by draft.dayOfWeekState
     var notify by draft.notifyState
-    var targetsExpanded by rememberSaveable { mutableStateOf(false) }
+    // Nothing picked yet: the hosts are the next thing to choose, so the picker is already open.
+    var targetsExpanded by rememberSaveable { mutableStateOf(targets.isEmpty) }
     // The script picker is VM-held (fleetScheduleScriptPickerOpen): rotation with it open
     // rebuilds this editor around it instead of dropping back to the form.
     val confirm = rememberVmConfirm(viewModel, "fleet.schedule.editor")
@@ -392,12 +390,6 @@ private fun FleetScheduleEditor(
                                 modifier = Modifier.testTag("fleet.schedule.targets.set.${set.id}"),
                             )
                         }
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(
-                            onClick = { targets = targets.copy(serverIds = emptySet(), groups = emptySet(), tags = emptyList()) },
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("fleet.schedule.targets.clear"),
-                        ) { Text(stringResource(R.string.clear), color = OmniTheme.status.error) }
                     }
                     Text(stringResource(R.string.fleet_schedule_hosts_help), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

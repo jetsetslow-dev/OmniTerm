@@ -106,7 +106,7 @@
     <string name="compose_remove_volume">"Remove volume"</string>
     <string name="compose_remove_network">"Remove network"</string>
     <string name="compose_section_has_errors">"This section has errors"</string>
-    <string name="compose_delete_service_message">"The service is removed from this stack. Its containers are removed on the next deploy."</string>
+    <string name="compose_delete_service_message">"The service is removed from this draft. If it is running, its containers are removed on the next deploy."</string>
     <string name="top_level_volumes">"Top-level volumes"</string>
     <string name="named_volumes_referenced_by_services_must">"Named volumes referenced by services must be declared here. Set external: true to use a pre-existing volume Docker manages outside this stack."</string>
     <string name="volume_name">"Volume name"</string>
@@ -757,10 +757,6 @@
     <string name="workgroup_domain">"Workgroup / domain"</string>
     <string name="sudo_mode_edits_copy_move_and">"Sudo mode: edits, copy/move, and delete run as root"</string>
     <string name="empty_directory">"Empty Directory"</string>
-    <string name="view_image_2">"View Image"</string>
-    <string name="open_with_device_app_2">"Open with Device App"</string>
-    <string name="download_to_device_2">"Download to Device"</string>
-    <string name="edit_text_file_configuration">"Edit Text File Configuration"</string>
     <string name="extract_here">"Extract here"</string>
     <string name="bookmark_directory">"Bookmark Directory"</string>
     <string name="rename_node">"Rename node"</string>
@@ -855,10 +851,8 @@
     <string name="searching_2">"Searching %1$s…"</string>
     <string name="no_matches_under_2">"No matches under %1$s"</string>
     <string name="type_a_and_hit_search_to_2">"Type a %1$s and hit Search to scan under %2$s"</string>
-    <string name="copy_path_2">"Copy %1$s path"</string>
     <string name="item_s_already_exist">"%1$s item(s) already exist"</string>
     <string name="this_host_has_no_checksum_tool">"This host has no checksum tool (sha256sum/shasum/md5sum/cksum), so items marked \"Not verified\" could NOT be compared by content. They may or may not differ — matching sizes and dates do not prove files are the same."</string>
-    <string name="apply_to_all">"Apply to all:"</string>
     <string name="quick_connect_don_t_save">"Quick connect (don't save)"</string>
     <string name="the_ssh_host_key_for_has">"The SSH host key for %1$s has changed since you last connected.\n\nThis may indicate a man-in-the-middle attack. Only proceed if you know the server's key was legitimately regenerated."</string>
     <string name="key_type">"Key type: %1$s"</string>
@@ -876,6 +870,7 @@
     <string name="usb_serial_menu">"USB serial…"</string>
     <string name="telnet_is_not_encrypted">"Telnet is not encrypted: anything typed, passwords included, can be read on the network. Use it for gear that has no SSH."</string>
     <string name="remove_saved_telnet">"Remove %1$s"</string>
+    <string name="telnet_delete_saved_text">"The saved connection is removed from this phone. The device itself is not changed."</string>
     <string name="save_this_connection">"Save this connection"</string>
     <string name="name_optional">"Name (optional)"</string>
     <string name="no_usb_serial_adapter">"No USB serial adapter is plugged in. Connect one with a USB OTG cable or adapter, then refresh."</string>
@@ -898,7 +893,6 @@
     <string name="no_saved_ssh_keys_add_one">"No saved SSH keys. Add one under Tools → Auth &amp; keys."</string>
     <string name="no_credential_profiles_saved">"No credential profiles saved."</string>
     <string name="user_2">"User: %1$s"</string>
-    <string name="proxy_jump_host">"Proxy / jump host"</string>
     <string name="proxy_jump_host_value">"Proxy / jump host: %1$s"</string>
     <string name="proxy_type_none">"None"</string>
     <string name="proxy_type_ssh_jump">"SSH jump"</string>
@@ -1222,7 +1216,6 @@
     <string name="metric">"Metric"</string>
     <string name="imperial">"Imperial"</string>
     <string name="below_the_threshold_unplugged_turn_off">"Below the threshold (unplugged): turn off keep-screen-on, pause auto-refresh, and park tmux terminals resumably. Resumes on charge, recovery, or pull-to-refresh."</string>
-    <string name="engage_below">"Engage below: %1$s%%"</string>
     <string name="max_file_size_to_colourise_in">"Max file size to colourise in the code editor (SFTP files, Compose YAML). Lower it if editing large files feels slow; \"Off\" disables highlighting."</string>
     <string name="retention_window_days">"Retention Window: %1$s days"</string>
     <string name="font_size_sp">"Font size: %1$ssp"</string>
@@ -1333,10 +1326,6 @@
     <string name="ping_stop_background">"OmniTerm went to the background"</string>
     <string name="ping_stop_network">"the phone's network changed"</string>
     <string name="ping_scan_until_stopped">"Echo requests from this device until you stop them"</string>
-    <plurals name="host_scan_ports_found">
-        <item quantity="one">"Includes the port the sweep found open"</item>
-        <item quantity="other">"Includes the %1$d ports the sweep found open"</item>
-    </plurals>
     <plurals name="ping_scan_requests">
         <item quantity="one">"%1$d echo request from this device"</item>
         <item quantity="other">"%1$d echo requests from this device"</item>
@@ -1448,13 +1437,11 @@
     <string name="actions_for">"Actions for %1$s"</string>
     <string name="add_network_share">"Add network share"</string>
     <string name="edit_network_share">"Edit network share"</string>
-    <string name="compress_to_archive">"Compress to archive"</string>
     <string name="go_to_path">"Go to path"</string>
     <string name="cancel_path_edit">"Cancel path edit"</string>
     <string name="edit_path">"Edit path"</string>
     <string name="go_to_home_folder">"Go to home folder"</string>
     <string name="go_up">"Go up"</string>
-    <string name="sort_files">"Sort files"</string>
     <string name="create_folder">"Create folder"</string>
     <string name="upload_files">"Upload files"</string>
     <string name="file_options">"File options"</string>
@@ -1484,7 +1471,6 @@
     <string name="broadcast_tmux_gone">"The tmux session ended before the command finished."</string>
     <string name="broadcast_tmux_missing">"tmux is not installed on %1$s."</string>
     <string name="broadcast_tmux_failed_to_start">"tmux could not start the command: %1$s"</string>
-    <string name="resume">"Resume"</string>
     <string name="term">"TERM"</string>
     <string name="focused">"FOCUSED"</string>
     <string name="current">"CURRENT"</string>
@@ -1509,8 +1495,6 @@
     <string name="send_clipboard_to_tmux_buffer">"Send clipboard to tmux buffer"</string>
     <string name="term_group_host_clipboard">"Host clipboard"</string>
     <string name="term_group_session">"Session"</string>
-    <string name="term_group_copy_range">"Copy range"</string>
-    <string name="term_group_danger">"Danger"</string>
     <string name="remote_clipboard_working">"Working with the host clipboard…"</string>
     <string name="clipboard_sent_to_tmux_buffer">"Clipboard sent to the tmux buffer"</string>
     <string name="tmux_buffer_pasted">"Tmux buffer pasted into the session"</string>
@@ -1581,7 +1565,6 @@
     <!-- Moved from confirmation dialogs and conditional icon descriptions. -->
     <string name="delete_2">"Delete %1$s?"</string>
     <string name="remove_this_host_connection_and_its">"Remove this host connection (and its saved credentials) from OmniTerm? This does not affect the remote machine, but cannot be undone here."</string>
-    <string name="hide_find">"Hide find"</string>
     <string name="find_replace">"Find / replace"</string>
     <string name="word_wrap_on">"Word wrap: on"</string>
     <string name="word_wrap_off">"Word wrap: off"</string>
@@ -1669,7 +1652,6 @@
     <string name="delete_3">"Delete \"%1$s\"?"</string>
     <string name="removes_this_saved_share_profile_files">"Removes this saved share profile. Files on the share are not touched."</string>
     <string name="browse_files">"Browse files"</string>
-    <string name="browsing_not_supported_for">"Browsing not supported for %1$s"</string>
     <string name="overwrite_existing_file_s">"Overwrite existing file(s)?"</string>
     <string name="overwrite">"Overwrite"</string>
     <string name="delete_item_s">"Delete %1$s item(s)?"</string>
@@ -1694,8 +1676,8 @@
     <string name="show_folder_sizes">"Show folder sizes"</string>
     <string name="close_second_pane">"Close second pane"</string>
     <string name="open_second_pane">"Open second pane"</string>
-    <string name="sudo_mode_on">"Sudo mode on"</string>
-    <string name="sudo_mode_off">"Sudo mode off"</string>
+    <string name="sudo_mode_turn_on">"Turn on sudo mode"</string>
+    <string name="sudo_mode_turn_off">"Turn off sudo mode"</string>
     <string name="remove_the_bookmark_for_2">"Remove the bookmark for \"%1$s\"?"</string>
     <string name="bookmark_this_directory">"Bookmark this directory"</string>
     <string name="extract_here_2">"Extract here?"</string>
@@ -1839,10 +1821,6 @@
     <string name="dns_lookup">"DNS lookup"</string>
     <string name="copy_ip_address">"Copy IP address"</string>
     <string name="host_scan_add_host_detail">"Opens the add-host form for %1$s"</string>
-    <string name="host_scan_trace_detail">"Trace the path to this host"</string>
-    <string name="host_scan_ports_common">"Scan the common port list"</string>
-    <string name="host_scan_resolve">"Resolve %1$s"</string>
-    <string name="host_scan_wol_detail">"MAC %1$s is known, so this host can be woken"</string>
     <string name="snmp_find_title">"Find SNMP devices"</string>
     <string name="term_no_sessions_on_host">"No sessions on %1$s yet. All hosts lists the others."</string>
     <string name="session_connected">"Connected"</string>
@@ -2064,7 +2042,6 @@
     <string name="saved_targets_name">"Name for the current targets"</string>
     <string name="saved_targets_help">"Saving under a name that is taken replaces that set. A set picks the same hosts, groups or tags each time, so a group or tag still finds hosts added to it later."</string>
     <string name="saved_targets_save">"Save"</string>
-    <string name="saved_targets_delete">"Delete %1$s"</string>
     <string name="saved_targets_delete_title">"Delete this saved set?"</string>
     <string name="saved_targets_delete_body">"Delete the saved set “%1$s”? Your current picks will not change."</string>
     <string name="saved_targets_no_hosts">"Its hosts are gone"</string>
@@ -2412,7 +2389,6 @@
     <string name="run_notify_off">"Off"</string>
     <string name="run_notify_failures">"Running and failures"</string>
     <string name="run_notify_always">"Always"</string>
-    <string name="run_notify_current">"%1$s (current)"</string>
     <string name="run_notify_help">"Running and failures shows a run while it runs, then goes away when every host succeeds, or stays naming the hosts that failed. Always also keeps a success. Tap one to open the run in Fleet → History."</string>
     <string name="mcp_refused_token">"A request without the right token was refused."</string>
     <string name="mcp_refused_origin">"A request from a web page or another address was refused."</string>
@@ -2870,7 +2846,6 @@
     <string name="action_group_remove">"Remove"</string>
     <string name="action_group_command">"Command"</string>
     <string name="action_group_targets">"Targets"</string>
-    <string name="action_group_clear">"Clear"</string>
     <string name="container_pause">"Pause"</string>
     <string name="container_unpause">"Unpause"</string>
     <string name="container_action_title">"%1$s %2$s?"</string>
@@ -2946,8 +2921,8 @@
     <string name="sftp_transfer_warnings">"SFTP transfer warnings"</string>
     <string name="sftp_transfer_warnings_summary">"Warn before large multi-file uploads or downloads."</string>
     <string name="crash_history">"Crash history"</string>
-    <string name="add_as">"Add as…"</string>
-    <string name="diagnose">"Diagnose…"</string>
+    <string name="add_as">"Add as"</string>
+    <string name="diagnose">"Diagnose"</string>
     <string name="alert_metric_group_endpoint">"Endpoint"</string>
     <string name="low_battery_saver_threshold">"Battery saver threshold"</string>
     <string name="settings_choice_off">"Off"</string>

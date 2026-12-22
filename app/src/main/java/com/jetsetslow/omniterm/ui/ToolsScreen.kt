@@ -1594,44 +1594,32 @@ internal fun AlertMetricPicker(
     deviceMetrics: List<String>,
     onSelect: (String) -> Unit,
 ) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.select_metric_key), modifier = Modifier.weight(1f))
-        var open by remember { mutableStateOf(false) }
-        Box {
-            OutlinedButton(onClick = { open = true }, modifier = Modifier.testTag("alertRule.metric")) {
-                Text(selected, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            ActionMenu(
-                open,
-                listOf(
-                    MenuGroup(R.string.host, hostMetrics.map { metricOption(it, onSelect) }),
-                    MenuGroup(R.string.alert_metric_group_endpoint, endpointMetrics.map { metricOption(it, onSelect) }),
-                    MenuGroup(R.string.alert_rule_device, deviceMetrics.map { metricOption(it, onSelect) }),
-                ),
-            ) { open = false }
-        }
-    }
+    ChoiceRow(
+        label = stringResource(R.string.select_metric_key),
+        current = selected,
+        groups = listOf(
+            MenuGroup(R.string.host, hostMetrics.map { metricOption(it, selected, onSelect) }),
+            MenuGroup(R.string.alert_metric_group_endpoint, endpointMetrics.map { metricOption(it, selected, onSelect) }),
+            MenuGroup(R.string.alert_rule_device, deviceMetrics.map { metricOption(it, selected, onSelect) }),
+        ),
+        testTag = "alertRule.metric",
+    )
 }
 
-private fun metricOption(metric: String, onSelect: (String) -> Unit) =
-    MenuAction(label = metric, testTag = "alertRule.metric.option.$metric") { onSelect(metric) }
+private fun metricOption(metric: String, current: String, onSelect: (String) -> Unit) =
+    MenuAction(label = metric, testTag = "alertRule.metric.option.$metric", selected = metric == current) { onSelect(metric) }
 
 /** How long a reading must hold before the rule alerts. */
 @Composable
 internal fun AlertWindowPicker(selected: String, onSelect: (String) -> Unit) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.trigger_window_label), modifier = Modifier.weight(1f))
-        var open by remember { mutableStateOf(false) }
-        Box {
-            TextButton(onClick = { open = true }, modifier = Modifier.testTag("alertRule.window")) { Text(selected) }
-            ActionMenu(
-                open,
-                listOf(MenuGroup(null, listOf("2m", "5m", "10m", "15m").map { opt ->
-                    MenuAction(opt) { onSelect(opt) }
-                })),
-            ) { open = false }
-        }
-    }
+    ChoiceRow(
+        label = stringResource(R.string.trigger_window_label),
+        current = selected,
+        groups = listOf(MenuGroup(null, listOf("2m", "5m", "10m", "15m").map { opt ->
+            MenuAction(opt, selected = opt == selected) { onSelect(opt) }
+        })),
+        testTag = "alertRule.window",
+    )
 }
 
 /**
@@ -2551,6 +2539,24 @@ private fun ScannedHostActionsSheet(
                         tag = "hostScan.add.ssh",
                     ) { act { adds.firstOrNull { it is ScanAdd.Host }?.let(onAdd) } }
                 }
+                if (host.snmp != null) {
+                    HostActionRow(
+                        icon = Icons.Filled.Router,
+                        label = stringResource(R.string.host_scan_add_snmp),
+                        detail = stringResource(if (host.snmp.v2c) R.string.host_scan_add_snmp_v2c else R.string.host_scan_add_snmp_v3),
+                        tint = OmniTheme.status.info,
+                        tag = "hostScan.add.snmp",
+                    ) { act { adds.firstOrNull { it is ScanAdd.Snmp }?.let(onAdd) } }
+                }
+                if (host.proxmoxPort != null) {
+                    HostActionRow(
+                        icon = Icons.Filled.Dns,
+                        label = stringResource(R.string.host_scan_add_proxmox),
+                        detail = stringResource(R.string.host_scan_add_proxmox_detail, host.proxmoxPort),
+                        tint = OmniTheme.status.info,
+                        tag = "hostScan.add.proxmox",
+                    ) { act { adds.firstOrNull { it is ScanAdd.Proxmox }?.let(onAdd) } }
+                }
                 if (networkTools) {
                     val pingDetail = when (val count = viewModel.toolPingCountOrNull() ?: DEFAULT_PING_COUNT) {
                         0 -> stringResource(R.string.ping_scan_until_stopped)
@@ -2569,14 +2575,6 @@ private fun ScannedHostActionsSheet(
                 }
 
                 val addAs = buildList {
-                    if (host.snmp != null) add(MenuAction(
-                        label = stringResource(R.string.host_scan_add_snmp),
-                        testTag = "hostScan.add.snmp",
-                    ) { act { adds.firstOrNull { it is ScanAdd.Snmp }?.let(onAdd) } })
-                    if (host.proxmoxPort != null) add(MenuAction(
-                        label = stringResource(R.string.host_scan_add_proxmox),
-                        testTag = "hostScan.add.proxmox",
-                    ) { act { adds.firstOrNull { it is ScanAdd.Proxmox }?.let(onAdd) } })
                     if (networkTools && host.mac.isNotBlank()) add(MenuAction(
                         label = stringResource(R.string.add_as_wake_on_lan_target),
                         testTag = "hostScan.add.wol",
@@ -4527,38 +4525,6 @@ private fun BackupHostSelectionList(
     }
 }
 
-/** One settings option group: its name and current value, with the choices in a menu. */
-@Composable
-private fun SettingsChoiceRow(
-    label: String,
-    current: String,
-    actions: List<MenuAction>,
-    modifier: Modifier = Modifier,
-    detail: String? = null,
-    valueTag: String? = null,
-) {
-    Row(
-        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(label)
-            if (detail != null) {
-                Text(detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        var open by remember { mutableStateOf(false) }
-        Box {
-            TextButton(
-                onClick = { open = true },
-                modifier = valueTag?.let { Modifier.testTag(it) } ?: Modifier,
-            ) { Text(current, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-            ActionMenu(open, listOf(MenuGroup(null, actions))) { open = false }
-        }
-    }
-}
-
 @Composable
 fun SettingsToolView(viewModel: AppViewModel) {
     var pinSetupInput by remember { mutableStateOf("") }
@@ -4862,7 +4828,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             }
 
                             Spacer(Modifier.height(8.dp))
-                            SettingsChoiceRow(
+                            ChoiceRow(
                                 label = stringResource(R.string.lock_when_returning_after),
                                 detail = stringResource(R.string.the_countdown_starts_once_omniterm_is),
                                 current = if (draftCustomLockSelected) {
@@ -4871,20 +4837,20 @@ fun SettingsToolView(viewModel: AppViewModel) {
                                     APP_LOCK_TIMEOUT_PRESETS.firstOrNull { it.second == draftAppLockTimeout }?.first
                                         ?: stringResource(R.string.custom)
                                 },
-                                valueTag = "settings.appLockTimeout",
-                                actions = APP_LOCK_TIMEOUT_PRESETS.map { (label, timeoutMs) ->
-                                    MenuAction(label) {
+                                testTag = "settings.appLockTimeout",
+                                groups = listOf(MenuGroup(null, APP_LOCK_TIMEOUT_PRESETS.map { (label, timeoutMs) ->
+                                    MenuAction(label, selected = !draftCustomLockSelected && timeoutMs == draftAppLockTimeout) {
                                         val updated = appLockTimeoutDraft.selectPreset(timeoutMs)
                                         draftAppLockTimeout = updated.timeoutMs
                                         draftCustomLockSelected = updated.customSelected
                                     }
-                                } + MenuAction(stringResource(R.string.custom)) {
+                                } + MenuAction(stringResource(R.string.custom), selected = draftCustomLockSelected) {
                                     val updated = appLockTimeoutDraft.selectCustom()
                                     draftAppLockTimeout = updated.timeoutMs
                                     draftCustomLockValue = updated.customValue
                                     draftCustomLockUnit = updated.customUnit
                                     draftCustomLockSelected = updated.customSelected
-                                },
+                                })),
                             )
                             if (draftCustomLockSelected) {
                                 Spacer(Modifier.height(6.dp))
@@ -4986,21 +4952,21 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             OmniTheme.status.ok,
                         )
 
-                        SettingsChoiceRow(
+                        ChoiceRow(
                             label = stringResource(R.string.measurement_system),
                             detail = stringResource(R.string.applies_to_temperatures_and_other_physical),
                             current = stringResource(
                                 if (draftMeasurementSystem == MeasurementSystem.Metric.settingValue) R.string.metric else R.string.imperial,
                             ),
-                            valueTag = "settings.measurementSystem",
-                            actions = listOf(
-                                MenuAction(stringResource(R.string.metric)) {
+                            testTag = "settings.measurementSystem",
+                            groups = listOf(MenuGroup(null, listOf(
+                                MenuAction(stringResource(R.string.metric), selected = draftMeasurementSystem == MeasurementSystem.Metric.settingValue) {
                                     draftMeasurementSystem = MeasurementSystem.Metric.settingValue
                                 },
-                                MenuAction(stringResource(R.string.imperial)) {
+                                MenuAction(stringResource(R.string.imperial), selected = draftMeasurementSystem == MeasurementSystem.Imperial.settingValue) {
                                     draftMeasurementSystem = MeasurementSystem.Imperial.settingValue
                                 },
-                            ),
+                            ))),
                         )
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -5031,13 +4997,13 @@ fun SettingsToolView(viewModel: AppViewModel) {
                         }
                         if (draftBatterySaver) {
                             Spacer(modifier = Modifier.height(6.dp))
-                            SettingsChoiceRow(
+                            ChoiceRow(
                                 label = stringResource(R.string.low_battery_saver_threshold),
                                 current = "$draftBatterySaverPct%",
-                                valueTag = "settings.batterySaverPct",
-                                actions = listOf(10, 15, 20, 30).map { pct ->
-                                    MenuAction("$pct%") { draftBatterySaverPct = pct }
-                                },
+                                testTag = "settings.batterySaverPct",
+                                groups = listOf(MenuGroup(null, listOf(10, 15, 20, 30).map { pct ->
+                                    MenuAction("$pct%", selected = pct == draftBatterySaverPct) { draftBatterySaverPct = pct }
+                                })),
                             )
                         }
 
@@ -5070,17 +5036,18 @@ fun SettingsToolView(viewModel: AppViewModel) {
                         Spacer(modifier = Modifier.height(10.dp))
 
                         // Applies at once, like the Hosts sort: it is a view choice, not a setting to save.
-                        SettingsChoiceRow(
+                        ChoiceRow(
                             label = stringResource(R.string.host_density_title),
                             detail = stringResource(R.string.host_density_detail),
                             current = stringResource(viewModel.hostDensity.label),
-                            valueTag = "settings.hostDensity",
-                            actions = HostListDensity.entries.map { density ->
+                            testTag = "settings.hostDensity",
+                            groups = listOf(MenuGroup(null, HostListDensity.entries.map { density ->
                                 MenuAction(
                                     label = stringResource(density.label),
                                     testTag = "settings.hostDensity.${density.settingValue}",
+                                        selected = density == viewModel.hostDensity,
                                 ) { viewModel.updateHostDensity(density) }
-                            },
+                            })),
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(
@@ -5140,14 +5107,16 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             100_000 to stringResource(R.string.settings_choice_kb, 100),
                             HIGHLIGHT_MAX_CHARS_CAP to stringResource(R.string.settings_choice_max),
                         )
-                        SettingsChoiceRow(
+                        ChoiceRow(
                             label = stringResource(R.string.editor_syntax_highlighting),
                             detail = stringResource(R.string.max_file_size_to_colourise_in),
-                            current = highlightOptions.first { it.first == draftHighlightLimit }.second,
-                            valueTag = "settings.highlightLimit",
-                            actions = highlightOptions.map { (value, label) ->
-                                MenuAction(label) { draftHighlightLimit = value }
-                            },
+                            // A limit saved by another version or restored from a backup may be none of these.
+                            current = highlightOptions.firstOrNull { it.first == draftHighlightLimit }?.second
+                                ?: stringResource(R.string.settings_choice_kb, draftHighlightLimit / 1_000),
+                            testTag = "settings.highlightLimit",
+                            groups = listOf(MenuGroup(null, highlightOptions.map { (value, label) ->
+                                MenuAction(label, selected = value == draftHighlightLimit) { draftHighlightLimit = value }
+                            })),
                         )
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -5171,14 +5140,14 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             "normal" to stringResource(R.string.text_size_default),
                             "large" to stringResource(R.string.text_size_large),
                         )
-                        SettingsChoiceRow(
+                        ChoiceRow(
                             label = stringResource(R.string.text_size),
                             detail = stringResource(R.string.scales_text_across_all_screens),
                             current = textScaleOptions.firstOrNull { it.first == draftTextScale }?.second ?: draftTextScale,
-                            valueTag = "settings.textScale",
-                            actions = textScaleOptions.map { (key, label) ->
-                                MenuAction(label) { draftTextScale = key }
-                            },
+                            testTag = "settings.textScale",
+                            groups = listOf(MenuGroup(null, textScaleOptions.map { (key, label) ->
+                                MenuAction(label, selected = key == draftTextScale) { draftTextScale = key }
+                            })),
                         )
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -5272,13 +5241,13 @@ fun SettingsToolView(viewModel: AppViewModel) {
                         )
                         Text(stringResource(R.string.font_size_sp, draftTerminalFontSize), fontSize = 12.sp)
                         IntSlider(draftTerminalFontSize, { draftTerminalFontSize = it }, 8..28, steps = 19)
-                        SettingsChoiceRow(
+                        ChoiceRow(
                             label = stringResource(R.string.theme),
                             current = TERMINAL_SCHEMES.firstOrNull { it.key == draftTerminalTheme }?.label ?: draftTerminalTheme,
-                            valueTag = "settings.terminalTheme",
-                            actions = TERMINAL_SCHEMES.map { scheme ->
-                                MenuAction(scheme.label) { draftTerminalTheme = scheme.key }
-                            },
+                            testTag = "settings.terminalTheme",
+                            groups = listOf(MenuGroup(null, TERMINAL_SCHEMES.map { scheme ->
+                                MenuAction(scheme.label, selected = scheme.key == draftTerminalTheme) { draftTerminalTheme = scheme.key }
+                            })),
                         )
                         Text(stringResource(R.string.scrollback_k_lines, draftTerminalScrollbackLimit / 1000), fontSize = 12.sp)
                         IntSlider(draftTerminalScrollbackLimit, { draftTerminalScrollbackLimit = it }, 1_000..50_000, steps = 48)

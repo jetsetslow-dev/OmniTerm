@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material3.*
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -2541,6 +2542,7 @@ private fun ComposeServiceEditorCard(
                     }
                     ActionMenuButton(
                         testTag = "compose-service-${svc.id}-more",
+                        description = stringResource(R.string.more_actions_for, label),
                         actions = listOf(
                             MenuAction(
                                 label = stringResource(R.string.delete_service_cd),
@@ -2739,12 +2741,16 @@ fun ListEditor(
     itemError: (String) -> Boolean = { false },
     onChange: (MutableList<String>) -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
     val names = items.map { it.trim() }.filter { it.isNotBlank() }
-    val hasError = items.any { it.isBlank() || itemError(it) } || names.size != names.distinct().size
+    // A row just added is blank until it is typed in, so while the list is open that is not an error.
+    val hasError = items.any { if (it.isBlank()) !expanded else itemError(it) } || names.size != names.distinct().size
     Column(modifier.fillMaxWidth().padding(top = 12.dp).testTag("compose-list-$title")) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { expanded = !expanded }.testTag("compose-list-$title-header"),
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .clickable(role = Role.Button) { expanded = !expanded }
+                .opensAndCloses(expanded) { expanded = !expanded }
+                .testTag("compose-list-$title-header"),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(

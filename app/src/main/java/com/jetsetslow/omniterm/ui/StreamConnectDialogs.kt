@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -14,6 +15,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -65,6 +67,7 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
     var name by rememberSaveable { mutableStateOf("") }
     var save by rememberSaveable { mutableStateOf(true) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    val confirm = rememberConfirm()
     val portIssue = portError(port)
     fun dismiss() {
         viewModel.telnetSheetOpen = false
@@ -95,7 +98,16 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
                                 val address = if (entry.port == TelnetSession.DEFAULT_PORT) entry.host else "${entry.host}:${entry.port}"
                                 Text(HostDisplay.sensitive(address), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            IconButton(onClick = { viewModel.deleteTelnetHost(entry) }) {
+                            IconButton(
+                                onClick = {
+                                    confirm.ask(
+                                        confirm.str(R.string.delete_2, entry.name),
+                                        confirm.str(R.string.telnet_delete_saved_text),
+                                        confirmLabel = confirm.str(R.string.delete),
+                                    ) { viewModel.deleteTelnetHost(entry) }
+                                },
+                                modifier = Modifier.testTag("telnet.saved.${entry.id}.delete"),
+                            ) {
                                 Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.remove_saved_telnet, entry.name))
                             }
                         }
@@ -148,6 +160,7 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
         },
         dismissButton = { TextButton(onClick = ::dismiss) { Text(stringResource(R.string.cancel)) } },
     )
+    ConfirmHost(confirm)
 }
 
 /**
@@ -164,6 +177,7 @@ fun SerialConnectDialog(viewModel: AppViewModel) {
     var dataBits by rememberSaveable { mutableStateOf(last.dataBits) }
     var parity by rememberSaveable { mutableStateOf(last.parity) }
     var stopBits by rememberSaveable { mutableStateOf(last.stopBits) }
+    var baudMenu by remember { mutableStateOf(false) }
     var lineSettingsOpen by rememberSaveable { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     val baudRate = baud.toIntOrNull()?.takeIf { it in 50..12_000_000 }
@@ -221,6 +235,19 @@ fun SerialConnectDialog(viewModel: AppViewModel) {
                     singleLine = true,
                     isError = baudRate == null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    trailingIcon = {
+                        Box {
+                            IconButton(onClick = { baudMenu = true }, modifier = Modifier.testTag("serial.baud.common")) {
+                                Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.common_baud_rates))
+                            }
+                            ActionMenu(
+                                baudMenu,
+                                listOf(MenuGroup(null, SerialSettings.BAUD_RATES.map { rate ->
+                                    MenuAction("$rate", "serial.baud.$rate", selected = rate == baudRate) { baud = "$rate" }
+                                })),
+                            ) { baudMenu = false }
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth().testTag("serial.baud"),
                 )
                 TextButton(

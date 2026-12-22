@@ -153,7 +153,7 @@ class E2eAutomationTest {
             composeRule.waitUntil(5_000) { TestNotifications.posted(RunNotifications.idFor(taskerRun)) == null }
 
             // On the token's card: keep the result however it ends.
-            composeRule.onNodeWithTag("automation.grant.${grant.id}.more").performScrollTo().performClick()
+            composeRule.onNodeWithTag("automation.grant.${grant.id}.notify").performScrollTo().performClick()
             composeRule.onNodeWithTag("automation.grant.${grant.id}.notify.${RunNotify.ALWAYS}").performClick()
             composeRule.waitUntil(5_000) { runBlocking { repository.automationGrantById(grant.id) }?.notify == RunNotify.ALWAYS }
 

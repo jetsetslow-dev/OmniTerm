@@ -976,7 +976,6 @@ private fun TaskEditorRow(
     bringIntoViewRequester: BringIntoViewRequester? = null,
 ) {
     var pickingModule by remember { mutableStateOf(false) }
-    var taskMenu by remember { mutableStateOf(false) }
     val nameRequiredText = stringResource(R.string.automation_name_required)
     val duplicateNameText = stringResource(R.string.automation_duplicate_task_name)
     val commandRequiredText = stringResource(R.string.automation_task_command_required)
@@ -1082,38 +1081,29 @@ private fun TaskEditorRow(
                     }
                 }
             }
-            Box {
-                MoreIconButton("$testTagPrefix.more", stringResource(R.string.more_actions_for, stringResource(R.string.automation_task_n, index + 1))) { taskMenu = true }
-                val moveActions = buildList {
-                    onMoveUp?.let {
-                        add(MenuAction(label = stringResource(R.string.automation_move_task_up, index + 1), testTag = "$testTagPrefix.moveUp", onClick = it))
-                    }
-                    onMoveDown?.let {
-                        add(MenuAction(label = stringResource(R.string.automation_move_task_down, index + 1), testTag = "$testTagPrefix.moveDown", onClick = it))
-                    }
+            val moveActions = buildList {
+                onMoveUp?.let {
+                    add(MenuAction(stringResource(R.string.automation_move_task_up, index + 1), "$testTagPrefix.moveUp", onClick = it))
                 }
-                ActionMenu(
-                    expanded = taskMenu,
-                    groups = listOfNotNull(
-                        moveActions.takeIf { it.isNotEmpty() }?.let { MenuGroup(null, it) },
-                        MenuGroup(R.string.action_group_remove, listOf(
-                            MenuAction(
-                                label = stringResource(R.string.automation_delete_task, index + 1),
-                                testTag = "$testTagPrefix.delete",
-                                destructive = true,
-                                onClick = {
-                                    confirm.ask(
-                                        confirm.str(R.string.automation_delete_task_title, index + 1),
-                                        confirm.str(R.string.automation_delete_task_text),
-                                        confirmLabel = confirm.str(R.string.delete),
-                                    ) { onRemove() }
-                                },
-                            ),
-                        )),
-                    ),
-                    onDismiss = { taskMenu = false },
-                )
+                onMoveDown?.let {
+                    add(MenuAction(stringResource(R.string.automation_move_task_down, index + 1), "$testTagPrefix.moveDown", onClick = it))
+                }
             }
+            ActionMenuButton(
+                moveActions + MenuAction(
+                    label = stringResource(R.string.automation_delete_task, index + 1),
+                    testTag = "$testTagPrefix.delete",
+                    destructive = true,
+                ) {
+                    confirm.ask(
+                        confirm.str(R.string.automation_delete_task_title, index + 1),
+                        confirm.str(R.string.automation_delete_task_text),
+                        confirmLabel = confirm.str(R.string.delete),
+                    ) { onRemove() }
+                },
+                testTag = "$testTagPrefix.more",
+                description = stringResource(R.string.more_actions_for, stringResource(R.string.automation_task_n, index + 1)),
+            )
         }
         if (expanded) {
             OutlinedTextField(

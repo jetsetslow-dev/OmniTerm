@@ -44,8 +44,8 @@ internal fun RunNotifyPicker(current: String, onPick: (String) -> Unit, tag: Str
 }
 
 @Composable
-private fun runNotifyLabel(choice: String): String = stringResource(
-    when (choice) {
+internal fun runNotifyLabel(choice: String): String = stringResource(
+    when (RunNotify.of(choice)) {
         RunNotify.OFF -> R.string.run_notify_off
         RunNotify.ALWAYS -> R.string.run_notify_always
         else -> R.string.run_notify_failures

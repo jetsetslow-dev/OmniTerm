@@ -3,7 +3,10 @@ package com.jetsetslow.omniterm
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
-import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.test.espresso.Espresso
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -80,7 +83,7 @@ class ButtonAuditRobolectricTest {
     // ── BT-47: the Proxmox guest dialog ──
 
     @Test
-    fun aRunningGuestKeepsShutDownVisibleAndPutsRebootAndStopLastInItsMenu() = withModel { model, repository, main ->
+    fun aRunningGuestKeepsShutDownAndRebootVisibleAndPutsStopInItsMenu() = withModel { model, repository, main ->
         val serverId = runBlocking {
             withContext(Dispatchers.IO) {
                 repository.insertProxmoxServer(
@@ -113,11 +116,10 @@ class ButtonAuditRobolectricTest {
         compose.onNodeWithTag("proxmox.guest.$serverId.100").performScrollTo().performClick()
         compose.onNodeWithTag("proxmox.power.shutdown").assertExists()
         compose.onNodeWithTag("proxmox.power.start").assertDoesNotExist()
-        compose.onNodeWithTag("proxmox.power.reboot").assertDoesNotExist()
+        compose.onNodeWithTag("proxmox.power.reboot").assertExists()
         compose.onNodeWithTag("proxmox.power.stop").assertDoesNotExist()
 
         compose.onNodeWithTag("proxmox.power.more").performClick()
-        compose.onNodeWithTag("proxmox.power.reboot").assertExists()
         compose.onNodeWithTag("proxmox.power.stop").assertExists()
         compose.onNodeWithTag("proxmox.power.stop").performClick()
         compose.onNodeWithText("Stop VM 100 (web)?").assertExists()
@@ -153,7 +155,7 @@ class ButtonAuditRobolectricTest {
     // ── BT-48: an automation token's card ──
 
     @Test
-    fun aGrantKeepsUsesVisibleAndGroupsEditNotifyAndRevokeInItsMenu() = withModel { model, repository, main ->
+    fun aGrantShowsItsUsesAndNotificationsAndKeepsEditAndRevokeInItsMenu() = withModel { model, repository, main ->
         val hostId = seedHost(repository)
         val grantId = runBlocking {
             withContext(Dispatchers.IO) {
@@ -181,9 +183,12 @@ class ButtonAuditRobolectricTest {
 
         compose.onNodeWithTag("automation.grant.$grantId.more").performClick()
         compose.onNodeWithTag("automation.grant.$grantId.edit").assertExists()
-        RunNotify.ALL.forEach { choice -> compose.onNodeWithTag("automation.grant.$grantId.notify.$choice").assertExists() }
-        compose.onNode(hasTestTag("automation.grant.$grantId.notify.${RunNotify.FAILURES}") and hasText("Running and failures (current)")).assertExists()
         compose.onNodeWithTag("automation.grant.$grantId.revoke").assertExists()
+        Espresso.pressBack()
+
+        compose.onNodeWithTag("automation.grant.$grantId.notify").assert(hasText("Running and failures")).performClick()
+        compose.onNodeWithTag("automation.grant.$grantId.notify.${RunNotify.FAILURES}").assertIsSelected()
+        compose.onNodeWithTag("automation.grant.$grantId.notify.${RunNotify.OFF}").assertIsNotSelected()
 
         compose.onNodeWithTag("automation.grant.$grantId.notify.${RunNotify.ALWAYS}").performClick()
         runBlocking {

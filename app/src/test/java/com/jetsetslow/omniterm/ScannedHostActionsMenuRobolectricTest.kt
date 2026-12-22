@@ -110,17 +110,20 @@ class ScannedHostActionsMenuRobolectricTest {
                 composeRule.onAllNodes(hasTestTag("hostScan.add.ssh")).fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithTag("hostScan.add.ssh").assertIsDisplayed()
+            // What the scan found this host to be is offered as directly as adding it over SSH.
+            composeRule.onNodeWithTag("hostScan.add.snmp").assertIsDisplayed()
+            composeRule.onNodeWithTag("hostScan.add.proxmox").assertIsDisplayed()
             composeRule.onNodeWithTag("hostScan.tool.ping").assertIsDisplayed()
             // Nothing moved into the menu is shown before it is opened.
-            for (tag in listOf("hostScan.add.snmp", "hostScan.add.proxmox", "hostScan.tool.traceroute", "hostScan.tool.portScan", "hostScan.tool.dns")) {
+            for (tag in listOf("hostScan.tool.traceroute", "hostScan.tool.portScan", "hostScan.tool.dns")) {
                 check(composeRule.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isEmpty()) { "$tag is outside the menu" }
             }
 
             composeRule.onNodeWithTag("hostScan.more").performClick()
             composeRule.waitUntil(5_000) {
-                composeRule.onAllNodes(hasTestTag("hostScan.add.snmp")).fetchSemanticsNodes().isNotEmpty()
+                composeRule.onAllNodes(hasTestTag("hostScan.tool.traceroute")).fetchSemanticsNodes().isNotEmpty()
             }
-            for (tag in listOf("hostScan.add.snmp", "hostScan.add.proxmox", "hostScan.tool.traceroute", "hostScan.tool.portScan", "hostScan.tool.dns")) {
+            for (tag in listOf("hostScan.tool.traceroute", "hostScan.tool.portScan", "hostScan.tool.dns")) {
                 composeRule.onNodeWithTag(tag).assertIsDisplayed()
             }
         } finally {

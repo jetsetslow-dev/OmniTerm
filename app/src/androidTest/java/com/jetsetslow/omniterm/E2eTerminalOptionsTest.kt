@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.ui.AppViewModel
@@ -114,14 +115,12 @@ class E2eTerminalOptionsTest {
                         if (expected == android.content.res.Configuration.ORIENTATION_PORTRAIT) "portrait" else "landscape"
                     try {
                         // No performScrollTo: clipping an action inside the scroll body is the bug.
-                        for (label in listOf("Paste from clipboard", "Visible screen", "Cancel")) {
+                        for (label in listOf("Paste from clipboard", "Visible screen", "Full buffer", "Cancel")) {
                             composeRule.onNodeWithText(label).assertIsDisplayed().assertIsEnabled()
                         }
                         composeRule.onNodeWithTag("terminal.copyOptions.more").performClick()
                         composeRule.waitForIdle()
-                        for (label in listOf("Full buffer", "Clear scrollback")) {
-                            composeRule.onNodeWithText(label).assertIsDisplayed().assertIsEnabled()
-                        }
+                        composeRule.onNodeWithTag("terminal.clipboard.clearScrollback").performScrollTo().assertIsDisplayed().assertIsEnabled()
                         androidx.test.espresso.Espresso.pressBack()
                         composeRule.waitForIdle()
                         // A section heading must stay with the controls it names, not scroll away from them.

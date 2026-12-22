@@ -155,8 +155,6 @@ class E2eTerminalNavigationMatrixTest {
                 composeRule.onAllNodesWithContentDescription("Open terminal options").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithContentDescription("Open terminal options").performClick()
-            composeRule.onNodeWithTag("terminal.copyOptions.more").performClick()
-            composeRule.waitForIdle()
             clickText("Full buffer")
             composeRule.onNodeWithText("Show visible screen").assertIsDisplayed()
             val fullLines = copyTextLines("terminal_copy_text")

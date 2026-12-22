@@ -42,6 +42,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -99,17 +100,19 @@ private fun CompactSftpIconButton(
     )
 }
 
-/** The ⋮ holding this screen's grouped secondary actions ([ActionMenuButton] holds one group only). */
+/** One action in a file's dialog: its icon and words, a whole row to tap. */
 @Composable
-private fun GroupedMoreButton(
-    groups: List<MenuGroup>,
+private fun FileActionButton(
+    @StringRes label: Int,
+    icon: ImageVector,
     testTag: String,
-    description: String = stringResource(R.string.more_actions),
+    enabled: Boolean = true,
+    onClick: () -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        MoreIconButton(testTag, description) { open = true }
-        ActionMenu(open, groups) { open = false }
+    TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.testTag(testTag)) {
+        Icon(icon, null)
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(stringResource(label))
     }
 }
 
@@ -123,7 +126,7 @@ private fun sortMenuGroup(fields: SortFields<FileSortField>) = MenuGroup(
             false -> " \u2193"
             null -> ""
         }
-        MenuAction(fields.label(field) + arrow, fields.tagOf(field)) {
+        MenuAction(fields.label(field) + arrow, fields.tagOf(field), selected = fields.arrowUp(field) != null) {
             fields.onChoose(fields.choice.pick(field))
         }
     },
@@ -585,7 +588,7 @@ internal fun NetworkShareCard(
                             )
                         }
                     }
-                    GroupedMoreButton(
+                    GroupedActionMenuButton(
                         groups = listOf(
                             MenuGroup(
                                 null,
@@ -810,7 +813,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                         }
                     },
                 ) { Icon(Icons.Filled.Download, contentDescription = stringResource(R.string.download_selected_files)) }
-                GroupedMoreButton(
+                GroupedActionMenuButton(
                     groups = listOf(
                         MenuGroup(
                             R.string.action_group_clipboard,
@@ -880,7 +883,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                 onClick = { uploadLauncher.launchOrTell(arrayOf("*/*"), context) },
                 enabled = !viewModel.shareTransferRunning,
             ) { Icon(Icons.Filled.UploadFile, contentDescription = stringResource(R.string.upload_files_from_device)) }
-            GroupedMoreButton(
+            GroupedActionMenuButton(
                 groups = listOf(
                     sortMenuGroup(fileSortFields(viewModel.shareSortOption, "share.sort") { viewModel.chooseShareSortOption(it) }),
                     MenuGroup(
@@ -1897,9 +1900,6 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         .map { it.name }
     val selectedRemoteFiles = filesList.filter { it.name in viewModel.sftpSelected && !it.isDirectory }
     val selectedRemoteBytes = selectedRemoteFiles.sumOf { it.size.coerceAtLeast(0L) }
-    val sftpTransferRunning = viewModel.sftpTransfers.any {
-        it.serverId == srv.id && it.status == SftpTransferStatus.InProgress
-    }
     val largeBatchFileThreshold = viewModel.sftpLargeBatchFileThreshold
     val largeBatchBytesThreshold = viewModel.sftpLargeBatchBytesThreshold
 
@@ -2038,7 +2038,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                         ) {
                             Icon(Icons.Filled.Download, contentDescription = stringResource(R.string.download_selected_files))
                         }
-                        GroupedMoreButton(
+                        GroupedActionMenuButton(
                             groups = listOf(
                                 MenuGroup(
                                     R.string.action_group_archive,
@@ -2188,12 +2188,11 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                             Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reload))
                         }
                         CompactSftpIconButton(
-                            enabled = !sftpTransferRunning,
                             onClick = { uploadLauncher.launchOrTell(arrayOf("*/*"), context) },
                         ) {
                             Icon(Icons.Filled.Upload, contentDescription = stringResource(R.string.upload_files))
                         }
-                        GroupedMoreButton(
+                        GroupedActionMenuButton(
                             groups = listOf(
                                 MenuGroup(
                                     R.string.action_group_view,
@@ -2233,6 +2232,11 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                             "sftp.toolbar.newFile",
                                             enabled = viewModel.sftpFileCreation == null,
                                         ) { showNewFileDialog = true },
+                                    ),
+                                ),
+                                MenuGroup(
+                                    R.string.action_group_selection,
+                                    listOf(
                                         MenuAction(
                                             stringResource(R.string.select_all_2),
                                             "sftp.toolbar.selectAll",
@@ -2245,7 +2249,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                     buildList {
                                         add(
                                             MenuAction(
-                                                stringResource(if (viewModel.sftpSudo) R.string.sudo_mode_on else R.string.sudo_mode_off),
+                                                stringResource(if (viewModel.sftpSudo) R.string.sudo_mode_turn_off else R.string.sudo_mode_turn_on),
                                                 "sftp.toolbar.sudo",
                                             ) {
                                                 when {
@@ -2774,72 +2778,57 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                         modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        val isArchive = !file.isDirectory && viewModel.isArchiveFile(file.name)
+                        val isImage = !file.isDirectory && viewModel.isImageFile(file.name)
+                        val editFile = {
+                            selectedFileForOption = null
+                            viewModel.openSftpFileForEdit(file)
+                        }
+                        if (isImage) {
+                            FileActionButton(R.string.view_image, Icons.Filled.Image, "sftp.file.viewImage") {
+                                selectedFileForOption = null
+                                viewModel.openSftpImagePreview(file)
+                            }
+                        }
                         if (!file.isDirectory) {
-                            if (viewModel.isImageFile(file.name)) {
-                                TextButton(
-                                    onClick = {
-                                        selectedFileForOption = null
-                                        viewModel.openSftpImagePreview(file)
-                                    },
-                                    modifier = Modifier.testTag("sftp.file.viewImage"),
-                                ) {
-                                    Icon(Icons.Filled.Image, null)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(stringResource(R.string.view_image))
-                                }
-                            }
-                            TextButton(
+                            FileActionButton(
+                                R.string.open_with_device_app,
+                                Icons.AutoMirrored.Filled.OpenInNew,
+                                "sftp.file.openWith",
                                 enabled = !viewModel.openWithBusy,
-                                onClick = {
-                                    selectedFileForOption = null
-                                    viewModel.openSftpFileWithDevice(file, openWithContext)
-                                },
-                                modifier = Modifier.testTag("sftp.file.openWith"),
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.OpenInNew, null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.open_with_device_app))
+                                selectedFileForOption = null
+                                viewModel.openSftpFileWithDevice(file, openWithContext)
                             }
-                            TextButton(
-                                enabled = !sftpTransferRunning,
-                                onClick = {
-                                    pendingDownloadName = file.name
-                                    selectedFileForOption = null
-                                    downloadLauncher.launchOrTell(file.name, context, R.string.no_app_saves_files)
-                                },
-                                modifier = Modifier.testTag("sftp.file.download"),
-                            ) {
-                                Icon(Icons.Filled.Download, null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.download_to_device))
+                            FileActionButton(R.string.download_to_device, Icons.Filled.Download, "sftp.file.download") {
+                                pendingDownloadName = file.name
+                                selectedFileForOption = null
+                                downloadLauncher.launchOrTell(file.name, context, R.string.no_app_saves_files)
                             }
-                            if (!viewModel.isImageFile(file.name)) {
-                                TextButton(
-                                    onClick = {
-                                        selectedFileForOption = null
-                                        renameInput = file.name
-                                        renameTargetName = file.name
-                                    },
-                                    modifier = Modifier.testTag("sftp.file.rename"),
-                                ) {
-                                    Icon(Icons.Filled.DriveFileRenameOutline, null)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(stringResource(R.string.rename_node))
-                                }
+                            // Editing a config file is what a file is opened for most; a picture or an
+                            // archive has its own first action, so there it moves to the menu.
+                            if (!isImage && !isArchive) {
+                                FileActionButton(R.string.edit_text_file, Icons.Filled.EditNote, "sftp.file.edit", onClick = editFile)
                             }
-                        } else {
-                            TextButton(
-                                onClick = {
-                                    selectedFileForOption = null
-                                    renameInput = file.name
-                                    renameTargetName = file.name
-                                },
-                                modifier = Modifier.testTag("sftp.file.rename"),
-                            ) {
-                                Icon(Icons.Filled.DriveFileRenameOutline, null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.rename_node))
+                        }
+                        if (isArchive) {
+                            FileActionButton(R.string.extract_here, Icons.Filled.Unarchive, "sftp.file.extract") {
+                                selectedFileForOption = null
+                                // Extraction unpacks into a same-named subfolder of this folder (not into this
+                                // folder itself), replacing only same-named files inside that subfolder; the
+                                // ViewModel additionally lists the archive first and refuses unsafe entries
+                                // before extracting anything.
+                                confirm.ask(
+                                    confirm.str(R.string.extract_here_2),
+                                    confirm.str(R.string.unpacks_into_this_folder_existing_files, file.name),
+                                    confirmLabel = confirm.str(R.string.extract),
+                                ) { viewModel.sftpExtractArchive(file) }
                             }
+                        }
+                        FileActionButton(R.string.rename_node, Icons.Filled.DriveFileRenameOutline, "sftp.file.rename") {
+                            selectedFileForOption = null
+                            renameInput = file.name
+                            renameTargetName = file.name
                         }
                         Box {
                             var moreOpen by remember { mutableStateOf(false) }
@@ -2858,16 +2847,8 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                         null,
                                         buildList {
                                             if (!file.isDirectory) {
-                                                add(MenuAction(stringResource(R.string.edit_text_file), "sftp.file.edit") {
-                                                    selectedFileForOption = null
-                                                    viewModel.openSftpFileForEdit(file)
-                                                })
-                                                if (viewModel.isImageFile(file.name)) {
-                                                    add(MenuAction(stringResource(R.string.rename_node), "sftp.file.renameMore") {
-                                                        selectedFileForOption = null
-                                                        renameInput = file.name
-                                                        renameTargetName = file.name
-                                                    })
+                                                if (isImage || isArchive) {
+                                                    add(MenuAction(stringResource(R.string.edit_text_file), "sftp.file.edit", onClick = editFile))
                                                 }
                                             } else {
                                                 add(MenuAction(stringResource(R.string.bookmark_directory), "sftp.file.bookmark") {
@@ -2915,21 +2896,6 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                                     ) { viewModel.sftpArchiveSelection("tar.gz", only = file) }
                                                 }
                                             })
-                                            if (!file.isDirectory && viewModel.isArchiveFile(file.name)) {
-                                                add(MenuAction(stringResource(R.string.extract_here), "sftp.file.extract") {
-                                                    selectedFileForOption = null
-                                                    // Extraction unpacks into a same-named subfolder of this
-                                                    // folder (not into this folder itself), replacing only
-                                                    // same-named files inside that subfolder; the ViewModel
-                                                    // additionally lists the archive first and refuses unsafe
-                                                    // entries before extracting anything.
-                                                    confirm.ask(
-                                                        confirm.str(R.string.extract_here_2),
-                                                        confirm.str(R.string.unpacks_into_this_folder_existing_files, file.name),
-                                                        confirmLabel = confirm.str(R.string.extract),
-                                                    ) { viewModel.sftpExtractArchive(file) }
-                                                })
-                                            }
                                         },
                                     ),
                                     MenuGroup(

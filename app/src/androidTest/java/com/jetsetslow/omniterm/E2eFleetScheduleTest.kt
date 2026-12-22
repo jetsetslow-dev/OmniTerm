@@ -72,8 +72,6 @@ class E2eFleetScheduleTest {
             composeRule.onNodeWithTag("scriptPicker.search").assertExists()
             composeRule.onNodeWithText(SCRIPT, substring = true).performClick()
             composeRule.onNodeWithTag("fleet.schedule.targets").assertExists()
-            // The picker opens from the targets summary row.
-            composeRule.onNodeWithTag("fleet.schedule.targets").performScrollTo().performClick()
             // Pick the host here, in the editor's own target picker — the schedule must not
             // need Broadcast's picks seeded first (owner, 2026-12-12).
             composeRule.onNodeWithText("Choose hosts…").performScrollTo().performClick()

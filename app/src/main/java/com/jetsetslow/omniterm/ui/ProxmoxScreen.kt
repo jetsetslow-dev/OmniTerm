@@ -2,7 +2,6 @@ package com.jetsetslow.omniterm.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -237,8 +236,6 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
     var newName by remember { mutableStateOf("") }
     var newDescription by remember { mutableStateOf("") }
     var reload by remember { mutableStateOf(0) }
-    var powerMenu by remember { mutableStateOf(false) }
-    var snapshotMenu by remember { mutableStateOf<String?>(null) }
     val doneText = stringResource(R.string.proxmox_done)
     SafeLaunchedEffect(guest.key, reload) {
         viewModel.proxmoxSnapshots(server, guest) { r ->
@@ -273,42 +270,24 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
                                     run(confirm.str(R.string.proxmox_shutting_down, guest.label)) { power(guest, Proxmox.Power.SHUTDOWN) }
                                 }
                             }, small = true, enabled = enabled, modifier = Modifier.testTag("proxmox.power.shutdown"))
-                            Box {
-                                MoreIconButton("proxmox.power.more", stringResource(R.string.more_actions_for, guest.label)) { powerMenu = true }
-                                ActionMenu(
-                                    expanded = powerMenu,
-                                    groups = listOf(
-                                        MenuGroup(null, listOf(
-                                            MenuAction(
-                                                label = stringResource(R.string.proxmox_reboot),
-                                                testTag = "proxmox.power.reboot",
-                                                enabled = enabled,
-                                                onClick = {
-                                                    confirm.ask(confirm.str(R.string.proxmox_reboot_title, guest.label), confirm.str(R.string.proxmox_reboot_text),
-                                                        confirmLabel = confirm.str(R.string.proxmox_reboot), destructive = false) {
-                                                        run(confirm.str(R.string.proxmox_rebooting, guest.label)) { power(guest, Proxmox.Power.REBOOT) }
-                                                    }
-                                                },
-                                            ),
-                                        )),
-                                        MenuGroup(R.string.action_group_remove, listOf(
-                                            MenuAction(
-                                                label = stringResource(R.string.proxmox_stop),
-                                                testTag = "proxmox.power.stop",
-                                                enabled = enabled,
-                                                destructive = true,
-                                                onClick = {
-                                                    confirm.ask(confirm.str(R.string.proxmox_stop_title, guest.label), confirm.str(R.string.proxmox_stop_text),
-                                                        confirmLabel = confirm.str(R.string.proxmox_stop)) {
-                                                        run(confirm.str(R.string.proxmox_stopping, guest.label)) { power(guest, Proxmox.Power.STOP) }
-                                                    }
-                                                },
-                                            ),
-                                        )),
-                                    ),
-                                    onDismiss = { powerMenu = false },
-                                )
-                            }
+                            OmniActionButton(stringResource(R.string.proxmox_reboot), {
+                                confirm.ask(confirm.str(R.string.proxmox_reboot_title, guest.label), confirm.str(R.string.proxmox_reboot_text),
+                                    confirmLabel = confirm.str(R.string.proxmox_reboot), destructive = false) {
+                                    run(confirm.str(R.string.proxmox_rebooting, guest.label)) { power(guest, Proxmox.Power.REBOOT) }
+                                }
+                            }, small = true, enabled = enabled, modifier = Modifier.testTag("proxmox.power.reboot"))
+                            ActionMenuButton(
+                                listOf(
+                                    MenuAction(stringResource(R.string.proxmox_stop), "proxmox.power.stop", enabled = enabled, destructive = true) {
+                                        confirm.ask(confirm.str(R.string.proxmox_stop_title, guest.label), confirm.str(R.string.proxmox_stop_text),
+                                            confirmLabel = confirm.str(R.string.proxmox_stop)) {
+                                            run(confirm.str(R.string.proxmox_stopping, guest.label)) { power(guest, Proxmox.Power.STOP) }
+                                        }
+                                    },
+                                ),
+                                testTag = "proxmox.power.more",
+                                description = stringResource(R.string.more_actions_for, guest.label),
+                            )
                         }
                     }
                 }
@@ -329,42 +308,25 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
                                 Text(s.name, fontSize = 12.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.SemiBold)
                                 Text(listOf(at, s.description).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Box {
-                                MoreIconButton("proxmox.snap.more.${s.name}", stringResource(R.string.more_actions_for, s.name)) { snapshotMenu = s.name }
-                                ActionMenu(
-                                    expanded = snapshotMenu == s.name,
-                                    groups = listOf(
-                                        MenuGroup(null, listOf(
-                                            MenuAction(
-                                                label = stringResource(R.string.proxmox_rollback),
-                                                testTag = "proxmox.snap.rollback.${s.name}",
-                                                enabled = busy == null,
-                                                onClick = {
-                                                    confirm.ask(confirm.str(R.string.proxmox_rollback_title, guest.label, s.name), confirm.str(R.string.proxmox_rollback_text),
-                                                        confirmLabel = confirm.str(R.string.proxmox_rollback)) {
-                                                        run(confirm.str(R.string.proxmox_rolling_back, guest.label, s.name)) { rollback(guest, s.name) }
-                                                    }
-                                                },
-                                            ),
-                                        )),
-                                        MenuGroup(R.string.action_group_remove, listOf(
-                                            MenuAction(
-                                                label = stringResource(R.string.delete),
-                                                testTag = "proxmox.snap.delete.${s.name}",
-                                                enabled = busy == null,
-                                                destructive = true,
-                                                onClick = {
-                                                    confirm.ask(confirm.str(R.string.proxmox_delete_snapshot_title, guest.label, s.name), confirm.str(R.string.proxmox_delete_snapshot_text),
-                                                        confirmLabel = confirm.str(R.string.delete)) {
-                                                        run(confirm.str(R.string.proxmox_deleting_snapshot, guest.label, s.name)) { deleteSnapshot(guest, s.name) }
-                                                    }
-                                                },
-                                            ),
-                                        )),
-                                    ),
-                                    onDismiss = { snapshotMenu = null },
-                                )
-                            }
+                            ActionMenuButton(
+                                listOf(
+                                    // Rolling back loses everything since the snapshot, so it is marked like Delete.
+                                    MenuAction(stringResource(R.string.proxmox_rollback), "proxmox.snap.rollback.${s.name}", enabled = busy == null, destructive = true) {
+                                        confirm.ask(confirm.str(R.string.proxmox_rollback_title, guest.label, s.name), confirm.str(R.string.proxmox_rollback_text),
+                                            confirmLabel = confirm.str(R.string.proxmox_rollback)) {
+                                            run(confirm.str(R.string.proxmox_rolling_back, guest.label, s.name)) { rollback(guest, s.name) }
+                                        }
+                                    },
+                                    MenuAction(stringResource(R.string.delete), "proxmox.snap.delete.${s.name}", enabled = busy == null, destructive = true) {
+                                        confirm.ask(confirm.str(R.string.proxmox_delete_snapshot_title, guest.label, s.name), confirm.str(R.string.proxmox_delete_snapshot_text),
+                                            confirmLabel = confirm.str(R.string.delete)) {
+                                            run(confirm.str(R.string.proxmox_deleting_snapshot, guest.label, s.name)) { deleteSnapshot(guest, s.name) }
+                                        }
+                                    },
+                                ),
+                                testTag = "proxmox.snap.more.${s.name}",
+                                description = stringResource(R.string.more_actions_for, s.name),
+                            )
                         }
                     }
                 }

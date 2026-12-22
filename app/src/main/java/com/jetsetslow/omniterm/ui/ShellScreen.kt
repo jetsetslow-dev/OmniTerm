@@ -282,6 +282,7 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                                         ),
                                     ),
                                     testTag = "term.savedSession.actions.${s.serverId}.${s.tmuxName}",
+                                    description = stringResource(R.string.more_actions_for, displayTmuxSessionName(s.tmuxName)),
                                 )
                             }
                         }
@@ -1730,14 +1731,15 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                 }
                 OutlinedButton(
                     onClick = { proxyExpanded = !proxyExpanded },
-                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("quickConnect.proxy.toggle"),
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("quickConnect.proxy.toggle")
+                        .opensAndCloses(proxyExpanded) { proxyExpanded = !proxyExpanded },
                 ) {
                     Text(
                         stringResource(R.string.proxy_jump_host_value, stringResource(proxyTypeLabelRes)),
                         modifier = Modifier.weight(1f),
                         fontSize = 12.sp,
                     )
-                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                    Icon(if (proxyExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null)
                 }
                 if (proxyExpanded) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -3689,35 +3691,67 @@ private fun PaneTerminalContent(
                             ) {
                                 Text(stringResource(R.string.visible_screen))
                             }
-                            CopyCaptureBusyIndicator()
+                            OutlinedButton(
+                                onClick = {
+                                    captureFullBufferText(fromOptions = true, kindBefore = currentSession.copyDialogKind)
+                                },
+                                enabled = !currentSession.copyCaptureBusy,
+                                modifier = Modifier.weight(1f).testTag("terminal.clipboard.fullBuffer"),
+                            ) {
+                                CopyCaptureBusyIndicator()
+                                Text(stringResource(R.string.full_buffer))
+                            }
                         }
                         @Composable
                         fun RowScope.ClosingActions() {
-                            var menuOpen by remember { mutableStateOf(false) }
                             val busy = currentSession.remoteClipboardBusy
                             val persistent = currentSession.persistent
-                            Box {
-                                MoreIconButton("terminal.copyOptions.more", stringResource(R.string.more_actions)) { menuOpen = true }
-                                ActionMenu(
-                                    menuOpen,
-                                    listOf(
-                                        MenuGroup(R.string.term_group_host_clipboard, buildList {
+                            GroupedActionMenuButton(
+                                listOf(
+                                    MenuGroup(R.string.term_group_host_clipboard, buildList {
+                                        add(
+                                            MenuAction(
+                                                label = when {
+                                                    currentSession.inputLocked -> stringResource(R.string.paste_unavailable_in_read_only_mode)
+                                                    persistent -> stringResource(R.string.paste_tmux_buffer)
+                                                    else -> stringResource(R.string.paste_host_clipboard)
+                                                },
+                                                testTag = "terminal.clipboard.pasteHost",
+                                                enabled = !busy && !currentSession.inputLocked && currentSession.pasteFeedback?.busy != true,
+                                                onClick = {
+                                                    viewModel.pasteRemoteClipboardIntoSession(currentSession) {
+                                                        currentSession.copyOptionsOpen = false
+                                                        if (persistent) {
+                                                            android.widget.Toast.makeText(
+                                                                linkContext,
+                                                                linkResources.getString(R.string.tmux_buffer_pasted),
+                                                                android.widget.Toast.LENGTH_SHORT,
+                                                            ).show()
+                                                        }
+                                                    }
+                                                },
+                                            ),
+                                        )
+                                        if (persistent) {
                                             add(
                                                 MenuAction(
-                                                    label = when {
-                                                        currentSession.inputLocked -> stringResource(R.string.paste_unavailable_in_read_only_mode)
-                                                        persistent -> stringResource(R.string.paste_tmux_buffer)
-                                                        else -> stringResource(R.string.paste_host_clipboard)
-                                                    },
-                                                    testTag = "terminal.clipboard.pasteHost",
-                                                    enabled = !busy && !currentSession.inputLocked && currentSession.pasteFeedback?.busy != true,
+                                                    label = stringResource(R.string.send_clipboard_to_tmux_buffer),
+                                                    testTag = "terminal.clipboard.sendToTmux",
+                                                    enabled = !busy,
                                                     onClick = {
-                                                        viewModel.pasteRemoteClipboardIntoSession(currentSession) {
-                                                            currentSession.copyOptionsOpen = false
-                                                            if (persistent) {
+                                                        val text = phoneClipboardText()
+                                                        if (text.isNullOrEmpty()) {
+                                                            android.widget.Toast.makeText(
+                                                                linkContext,
+                                                                linkResources.getString(R.string.clipboard_has_no_text_to_paste),
+                                                                android.widget.Toast.LENGTH_SHORT,
+                                                            ).show()
+                                                        } else {
+                                                            viewModel.sendPhoneClipboardToTmuxBuffer(currentSession, text) {
+                                                                currentSession.copyOptionsOpen = false
                                                                 android.widget.Toast.makeText(
                                                                     linkContext,
-                                                                    linkResources.getString(R.string.tmux_buffer_pasted),
+                                                                    linkResources.getString(R.string.clipboard_sent_to_tmux_buffer),
                                                                     android.widget.Toast.LENGTH_SHORT,
                                                                 ).show()
                                                             }
@@ -3725,75 +3759,39 @@ private fun PaneTerminalContent(
                                                     },
                                                 ),
                                             )
-                                            if (persistent) {
-                                                add(
-                                                    MenuAction(
-                                                        label = stringResource(R.string.send_clipboard_to_tmux_buffer),
-                                                        testTag = "terminal.clipboard.sendToTmux",
-                                                        enabled = !busy,
-                                                        onClick = {
-                                                            val text = phoneClipboardText()
-                                                            if (text.isNullOrEmpty()) {
-                                                                android.widget.Toast.makeText(
-                                                                    linkContext,
-                                                                    linkResources.getString(R.string.clipboard_has_no_text_to_paste),
-                                                                    android.widget.Toast.LENGTH_SHORT,
-                                                                ).show()
-                                                            } else {
-                                                                viewModel.sendPhoneClipboardToTmuxBuffer(currentSession, text) {
-                                                                    currentSession.copyOptionsOpen = false
-                                                                    android.widget.Toast.makeText(
-                                                                        linkContext,
-                                                                        linkResources.getString(R.string.clipboard_sent_to_tmux_buffer),
-                                                                        android.widget.Toast.LENGTH_SHORT,
-                                                                    ).show()
-                                                                }
-                                                            }
-                                                        },
-                                                    ),
-                                                )
-                                            }
-                                        }),
-                                        MenuGroup(R.string.term_group_session, listOf(
-                                            MenuAction(
-                                                label = stringResource(R.string.type_to_terminals),
-                                                testTag = "terminal.typing.options",
-                                                onClick = {
-                                                    currentSession.copyOptionsOpen = false
-                                                    viewModel.showTerminalTypingPicker = true
-                                                },
-                                            ),
-                                        )),
-                                        MenuGroup(R.string.term_group_copy_range, listOf(
-                                            MenuAction(
-                                                label = stringResource(R.string.full_buffer),
-                                                testTag = "terminal.clipboard.fullBuffer",
-                                                enabled = !currentSession.copyCaptureBusy,
-                                                onClick = {
-                                                    captureFullBufferText(fromOptions = true, kindBefore = currentSession.copyDialogKind)
-                                                },
-                                            ),
-                                        )),
-                                        MenuGroup(R.string.term_group_danger, listOf(
-                                            MenuAction(
-                                                label = stringResource(R.string.clear_scrollback),
-                                                testTag = "terminal.clipboard.clearScrollback",
-                                                destructive = true,
-                                                onClick = {
-                                                    currentSession.copyOptionsOpen = false
-                                                    confirm.ask(
-                                                        confirm.str(R.string.clear_scrollback_2),
-                                                        confirm.str(R.string.clear_the_current_terminal_scrollback_buffer),
-                                                        confirmLabel = confirm.str(R.string.clear),
-                                                    ) {
-                                                        viewModel.clearTerminalScrollbackFor(currentSession)
-                                                    }
-                                                },
-                                            ),
-                                        )),
-                                    ),
-                                ) { menuOpen = false }
-                            }
+                                        }
+                                    }),
+                                    MenuGroup(R.string.term_group_session, listOf(
+                                        MenuAction(
+                                            label = stringResource(R.string.type_to_terminals),
+                                            testTag = "terminal.typing.options",
+                                            onClick = {
+                                                currentSession.copyOptionsOpen = false
+                                                viewModel.showTerminalTypingPicker = true
+                                            },
+                                        ),
+                                    )),
+                                    MenuGroup(R.string.action_group_remove, listOf(
+                                        MenuAction(
+                                            label = stringResource(R.string.clear_scrollback),
+                                            testTag = "terminal.clipboard.clearScrollback",
+                                            destructive = true,
+                                            onClick = {
+                                                currentSession.copyOptionsOpen = false
+                                                confirm.ask(
+                                                    confirm.str(R.string.clear_scrollback_2),
+                                                    confirm.str(R.string.clear_the_current_terminal_scrollback_buffer),
+                                                    confirmLabel = confirm.str(R.string.clear),
+                                                ) {
+                                                    viewModel.clearTerminalScrollbackFor(currentSession)
+                                                }
+                                            },
+                                        ),
+                                    )),
+                                ),
+                                testTag = "terminal.copyOptions.more",
+                                description = stringResource(R.string.more_actions),
+                            )
                             TextButton(
                                 onClick = { currentSession.copyOptionsOpen = false },
                             ) {

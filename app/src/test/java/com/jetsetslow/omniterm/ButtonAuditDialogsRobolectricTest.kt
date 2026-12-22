@@ -1,19 +1,24 @@
 package com.jetsetslow.omniterm
 
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.TelnetHostEntity
 import com.jetsetslow.omniterm.data.serial.SerialSettings
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.AttachTmuxDialog
 import com.jetsetslow.omniterm.ui.HostTmuxListing
 import com.jetsetslow.omniterm.ui.SerialConnectDialog
+import com.jetsetslow.omniterm.ui.TelnetConnectDialog
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Rule
@@ -53,7 +58,9 @@ class ButtonAuditDialogsRobolectricTest {
         compose.setContent { MyApplicationTheme { SerialConnectDialog(model) } }
 
         compose.onNodeWithTag("serial.baud").assertExists()
-        compose.onNodeWithContentDescription("Common baud rates").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Common baud rates").performClick()
+        compose.onNodeWithTag("serial.baud.9600").performClick()
+        compose.onNodeWithTag("serial.baud").assertTextContains("9600")
         compose.onNodeWithText("Data bits").assertDoesNotExist()
 
         compose.onNodeWithTag("serial.line").performClick()
@@ -71,6 +78,20 @@ class ButtonAuditDialogsRobolectricTest {
         compose.onNodeWithTag("serial.line.done").performClick()
 
         compose.onNodeWithText("7-E-2").assertExists()
+    }
+
+    @Test
+    fun deletingASavedTelnetConnectionAsksFirst() {
+        val entry = TelnetHostEntity(id = 7, name = "Switch", host = "switch.invalid", port = 23)
+        val model = mockk<AppViewModel>(relaxed = true) {
+            every { telnetHosts } returns MutableStateFlow(listOf(entry))
+        }
+        compose.setContent { MyApplicationTheme { TelnetConnectDialog(model) } }
+
+        compose.onNodeWithTag("telnet.saved.7.delete").performClick()
+        verify(exactly = 0) { model.deleteTelnetHost(any()) }
+        compose.onNodeWithTag("confirm.ok").performClick()
+        verify(exactly = 1) { model.deleteTelnetHost(entry) }
     }
 
     @Test

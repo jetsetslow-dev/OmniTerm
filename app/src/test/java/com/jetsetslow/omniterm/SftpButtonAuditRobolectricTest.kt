@@ -210,7 +210,7 @@ class SftpButtonAuditRobolectricTest {
     }
 
     @Test
-    fun theFileOptionsDialogKeepsThreeActionsAndGroupsDeleteBehindItsConfirmation() = withSftpModel(
+    fun theFileOptionsDialogKeepsFrequentActionsAndGroupsDeleteBehindItsConfirmation() = withSftpModel(
         seed = { model ->
             setModelState(model, "sftpPath", "/home/fixture")
             setModelState(model, "sftpEntries", fixtureFiles())
@@ -230,12 +230,11 @@ class SftpButtonAuditRobolectricTest {
         compose.onNodeWithTag("sftp.file.openWith").assertExists()
         compose.onNodeWithTag("sftp.file.download").assertIsEnabled()
         compose.onNodeWithTag("sftp.file.rename").assertExists()
-        assertEquals(0, compose.onAllNodesWithText("Edit text file").fetchSemanticsNodes().size)
+        compose.onNodeWithTag("sftp.file.edit").assertExists()
         assertEquals(0, compose.onAllNodesWithText("Delete node").fetchSemanticsNodes().size)
 
         compose.onNodeWithTag("sftp.file.more").performClick()
         compose.waitForIdle()
-        compose.onNodeWithTag("sftp.file.edit").assertExists()
         compose.onNodeWithTag("sftp.file.copy").assertExists()
         compose.onNodeWithTag("sftp.file.cut").assertExists()
         compose.onNodeWithTag("sftp.file.copyPath").assertExists()

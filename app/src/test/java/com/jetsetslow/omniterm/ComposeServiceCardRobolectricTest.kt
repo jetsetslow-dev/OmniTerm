@@ -125,6 +125,20 @@ class ComposeServiceCardRobolectricTest {
     }
 
     @Test
+    fun aRowJustAddedIsNoErrorUntilTheSectionIsClosedWithItBlank() {
+        showService(ports = mutableListOf("8080:80"))
+        val header = composeTestRule.onNodeWithTag("compose-list-Ports (host:container)-header")
+
+        header.performScrollTo().performClick()
+        composeTestRule.onNodeWithContentDescription("Add Ports (host:container)").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("compose-list-Ports (host:container)-item-1").assertExists()
+        composeTestRule.onNodeWithContentDescription("This section has errors").assertDoesNotExist()
+
+        header.performScrollTo().performClick()
+        composeTestRule.onNodeWithContentDescription("This section has errors").assertExists()
+    }
+
+    @Test
     fun deletingAServiceIsInTheOverflowAndAsksFirst() {
         val svc = ComposeServiceDraft(serviceName = "web", image = "nginx", isExpanded = true)
         show(ComposeStackDraft(services = mutableListOf(svc)))

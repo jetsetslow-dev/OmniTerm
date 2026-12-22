@@ -92,7 +92,7 @@ class FleetActionMenusRobolectricTest {
 
         val menu = listOf(
             "fleet.broadcast.presets", "fleet.broadcast.save_command", "broadcast.targets.saved",
-            "fleet.broadcast.push", "fleet.broadcast.targets.clear", "fleet.broadcast.clear_outputs",
+            "fleet.broadcast.push", "fleet.broadcast.clear_outputs",
         )
         menu.forEach { assertNotShown(it) }
         compose.onNodeWithTag("fleet.broadcast.more").performClick()
@@ -100,16 +100,16 @@ class FleetActionMenusRobolectricTest {
     }
 
     @Test
-    fun clearingTargetsFromTheMenuEmptiesThePicksAndClearingOutputsStillAsks() = withModel { model, main ->
+    fun clearBesideThePicksEmptiesThemAndClearingOutputsStillAsks() = withModel { model, main ->
         val host = addHost()
         onMain(main) {
             model.broadcastTargetMode = FleetTargetMode.Servers
             model.broadcastTargetServerIds.add(host.id)
         }
         show { FleetBroadcastView(model, listOf(host), allHosts = listOf(host)) }
-        compose.onNodeWithTag("fleet.broadcast.more").performClick()
-        compose.onNodeWithTag("fleet.broadcast.targets.clear").performClick()
+        compose.onNodeWithTag("fleet.targets.clear").performClick()
         compose.waitForIdle()
+        assertNotShown("fleet.targets.clear")
         assertTrue(runOnMain(main) { model.broadcastTargets.isEmpty })
 
         runBlocking { withContext(main) { model.runFleetBroadcast("uptime", listOf(host.id)) } }
@@ -213,13 +213,24 @@ class FleetActionMenusRobolectricTest {
     }
 
     @Test
-    fun theScheduleEditorSummarisesItsTargetsAndOpensThePickerFromThere() = withModel { model, main ->
+    fun aNewScheduleOpensWithItsTargetPickerShown() = withModel { model, main ->
         val host = addHost()
         onMain(main) {
             model.openFleetScheduleEditor(
                 FleetScheduleEntity(name = "", scriptId = 0, mode = FleetTargetMode.Servers.name),
             )
         }
+        show { FleetSchedulesView(model, allHosts = listOf(host)) }
+        awaitTag("fleet.schedule.targets")
+        compose.onNodeWithTag("broadcast.targets.servers").assertExists()
+    }
+
+    @Test
+    fun theScheduleEditorSummarisesItsTargetsAndOpensThePickerFromThere() = withModel { model, main ->
+        val host = addHost()
+        val id = addSchedule(addScript().id, listOf(host.id))
+        val saved = runBlocking { repository.fleetSchedules().single { it.id == id } }
+        onMain(main) { model.openFleetScheduleEditor(saved) }
         show { FleetSchedulesView(model, allHosts = listOf(host)) }
         awaitTag("fleet.schedule.targets")
         assertNotShown("broadcast.targets.servers")
@@ -286,11 +297,11 @@ class FleetActionMenusRobolectricTest {
         repository.getAllScripts().single { it.name == "menu fixture" }
     }
 
-    private fun addSchedule(scriptId: Int): Int = runBlocking {
+    private fun addSchedule(scriptId: Int, hosts: List<Int> = listOf(1)): Int = runBlocking {
         repository.saveFleetSchedule(
             FleetScheduleEntity(
                 name = "Nightly", scriptId = scriptId, mode = FleetTargetMode.Servers.name,
-                serverIds = "[1]", repeat = FleetScheduleTiming.EVERY, everyMinutes = 60, notify = RunNotify.ALWAYS,
+                serverIds = hosts.joinToString(",", "[", "]"), repeat = FleetScheduleTiming.EVERY, everyMinutes = 60, notify = RunNotify.ALWAYS,
             ),
         )
     }

@@ -3,9 +3,14 @@ package com.jetsetslow.omniterm.ui
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -13,15 +18,22 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -29,12 +41,16 @@ import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 
-/** One action in a card's or row's menu. [destructive] prints it in the error colour. */
+/**
+ * One action in a card's or row's menu. [destructive] prints it in the error colour. [selected] marks an
+ * entry that is one of several choices: the one in use has a tick and says so to a screen reader.
+ */
 internal data class MenuAction(
     val label: String,
     val testTag: String? = null,
     val enabled: Boolean = true,
     val destructive: Boolean = false,
+    val selected: Boolean? = null,
     val onClick: () -> Unit,
 )
 
@@ -43,11 +59,17 @@ internal data class MenuGroup(@param:StringRes val titleRes: Int?, val actions: 
 
 /** The ⋮ menu holding a card's secondary actions, so the row keeps its name and primary action only. */
 @Composable
-internal fun ActionMenuButton(actions: List<MenuAction>, testTag: String) {
+internal fun ActionMenuButton(actions: List<MenuAction>, testTag: String, description: String = stringResource(R.string.actions)) {
+    GroupedActionMenuButton(listOf(MenuGroup(null, actions)), testTag, description)
+}
+
+/** [ActionMenuButton] for actions of more than one kind. */
+@Composable
+internal fun GroupedActionMenuButton(groups: List<MenuGroup>, testTag: String, description: String = stringResource(R.string.actions)) {
     var open by remember { mutableStateOf(false) }
     Box {
-        MoreIconButton(testTag) { open = true }
-        ActionMenu(open, listOf(MenuGroup(null, actions))) { open = false }
+        MoreIconButton(testTag, description) { open = true }
+        ActionMenu(open, groups) { open = false }
     }
 }
 
@@ -90,9 +112,59 @@ internal fun ActionMenu(
                         action.onClick()
                     },
                     enabled = action.enabled,
-                    modifier = action.testTag?.let { Modifier.testTag(it) } ?: Modifier,
+                    trailingIcon = if (action.selected == true) {
+                        { Icon(Icons.Filled.Check, contentDescription = null) }
+                    } else {
+                        null
+                    },
+                    modifier = (action.testTag?.let { Modifier.testTag(it) } ?: Modifier)
+                        .then(action.selected?.let { chosen -> Modifier.semantics { selected = chosen } } ?: Modifier),
                 )
             }
+        }
+    }
+}
+
+/** Tells a screen reader that a row opens and closes what is under it, and which it is now. */
+internal fun Modifier.opensAndCloses(open: Boolean, onToggle: () -> Unit): Modifier = semantics {
+    if (open) collapse { onToggle(); true } else expand { onToggle(); true }
+}
+
+/**
+ * One setting with a few choices: its name (and what it does), and the choice in use on a button that
+ * lists the others. The button takes at most half the row, so a long choice cannot squeeze the name out.
+ */
+@Composable
+internal fun ChoiceRow(
+    label: String,
+    current: String,
+    groups: List<MenuGroup>,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    detail: String? = null,
+) {
+    Row(modifier = modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(label)
+            if (detail != null) {
+                Text(detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        var open by remember { mutableStateOf(false) }
+        Box(
+            Modifier.layout { measurable, constraints ->
+                val button = measurable.measure(constraints.copy(minWidth = 0, maxWidth = constraints.maxWidth / 2))
+                layout(button.width, button.height) { button.placeRelative(0, 0) }
+            },
+        ) {
+            TextButton(
+                onClick = { open = true },
+                modifier = Modifier.heightIn(min = 48.dp).testTag(testTag).semantics { contentDescription = "$label: $current" },
+            ) {
+                Text(current, modifier = Modifier.weight(1f, fill = false))
+                Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+            }
+            ActionMenu(open, groups) { open = false }
         }
     }
 }
