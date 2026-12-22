@@ -73,6 +73,21 @@ class ContainerHostScopeRobolectricTest {
         assertTrue("the lists are refetched, not kept", model.dockerVolumes.isEmpty())
     }
 
+    /**
+     * ST-IN-2: an SSH error from one of the container listings (here `docker images`) is shown
+     * as the runtime error, not as an empty Images tab that reads as "this host has none".
+     */
+    @Test
+    fun aFailedImagesCommandIsShownAsAnErrorNotEmptyAsNoImages() = withHosts { model, transport, a, _ ->
+        transport.psOutput = "docker\tc0ffee000001\tweb-1\tnginx\tUp 1 minute\t—\tweb\tweb\t/srv/web\tdocker-compose.yml\t2026-12-12"
+        transport.imagesOutput = "SSH Error: connection lost before the command finished"
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { model.dockerLoading || (model.dockerContainers.isEmpty() && model.dockerError == null) }
+        assertEquals("SSH Error: connection lost before the command finished", withContext(main) { model.dockerError })
+        assertTrue(withContext(main) { model.dockerImages.isEmpty() })
+        assertEquals(a, withContext(main) { model.selectedServerId })
+    }
+
     /** What an image check found does not outlive an update of the stack that uses the image. */
     @Test
     fun anUpdateClearsTheMarkOfItsOwnImagesOnly() = withHosts { model, transport, a, _ ->
@@ -1317,6 +1332,8 @@ class ContainerHostScopeRobolectricTest {
         @Volatile var planFilePresent = false
         /** What `DOCKER_PS` answers, for the deploy read-back. */
         @Volatile var psOutput = ""
+        /** What `DOCKER_IMAGES` answers; an SSH error when the listing cannot be read. */
+        @Volatile var imagesOutput = ""
         /** What the deploy script answers (its command carries the success sentinel's name). */
         @Volatile var deployOutput = ""
         /** What a compose-file read (`cat …`) answers, and the gate that can hold it open. */
@@ -1350,6 +1367,7 @@ class ContainerHostScopeRobolectricTest {
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
             execs.add(command)
             if (command == RemoteCommands.DOCKER_VOLUMES) return volumes
+            if (command == RemoteCommands.DOCKER_IMAGES) return imagesOutput
             if (command == RemoteCommands.DOCKER_PS) {
                 psStarted.complete(Unit)
                 psGate?.await()

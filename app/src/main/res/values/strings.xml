@@ -199,6 +199,8 @@
     <string name="automation_raw_incomplete">"This YAML uses features the visual form cannot show; Raw stays authoritative."</string>
     <string name="automation_run">"Run"</string>
     <string name="automation_check_mode">"Check mode (dry run)"</string>
+    <string name="automation_check_mode_no_changes">"Check mode: no changes are made."</string>
+    <string name="automation_run_check">"Run check"</string>
     <string name="automation_plan">"Plan"</string>
     <string name="automation_apply">"Apply"</string>
     <string name="automation_creds_warning">"Run copies sign-in credentials for %1$d target host(s) to %2$s in a temporary folder (0600) and deletes it afterwards."</string>
@@ -832,7 +834,10 @@
     <string name="driver_2">"Driver: %1$s"</string>
     <string name="subnet">"Subnet: %1$s"</string>
     <string name="gw">"GW: %1$s"</string>
-    <string name="container">"%1$s container%2$s"</string>
+    <plurals name="container_count">
+        <item quantity="one">%1$d container</item>
+        <item quantity="other">%1$d containers</item>
+    </plurals>
     <string name="reboot_2">"Reboot %1$s?"</string>
     <string name="reboot_runs_on">"This runs `%1$s` on %2$s. The host will drop offline until it comes back up."</string>
     <string name="shut_down_host_title">"Shut down %1$s?"</string>

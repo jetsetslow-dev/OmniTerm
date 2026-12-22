@@ -17501,6 +17501,7 @@ class AppViewModel @JvmOverloads constructor(
 
                         val imgOut = imagesAsync.await()
                         if (srv.id != selectedServerId) return@coroutineScope
+                        if (imgOut.startsWith("SSH Error")) { showDockerError(imgOut); return@coroutineScope }
                         dockerImages = RemoteParsers.parseDockerImages(imgOut).map { img ->
                             val inUse = parsedContainers.any { c ->
                                 c.runtime == img.runtime && (ImageUpdates.isRow(c.image, img) || c.image.contains(img.id.take(12)))
@@ -17510,14 +17511,17 @@ class AppViewModel @JvmOverloads constructor(
 
                         val volOut = volumesAsync.await()
                         if (srv.id != selectedServerId) return@coroutineScope
+                        if (volOut.startsWith("SSH Error")) { showDockerError(volOut); return@coroutineScope }
                         dockerVolumes = RemoteParsers.parseDockerVolumes(volOut)
 
                         val netOut = networksAsync.await()
                         if (srv.id != selectedServerId) return@coroutineScope
+                        if (netOut.startsWith("SSH Error")) { showDockerError(netOut); return@coroutineScope }
                         dockerNetworks = RemoteParsers.parseDockerNetworks(netOut)
 
                         val runtimesOut = runtimesAsync.await()
                         if (srv.id != selectedServerId) return@coroutineScope
+                        if (runtimesOut.startsWith("SSH Error")) { showDockerError(runtimesOut); return@coroutineScope }
                         availableContainerRuntimes = RemoteParsers.parseRuntimeList(runtimesOut)
                     }
                 }

@@ -428,14 +428,23 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
             onDismissRequest = { viewModel.cancelAnsibleRunConfirm() },
             title = { Text(playbook.name) },
             text = {
-                Text(
-                    stringResource(
-                        R.string.automation_creds_warning,
-                        targetCount,
-                        control?.name ?: "?",
-                    ),
-                    fontSize = 13.sp,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (pending.checkMode) {
+                        Text(
+                            stringResource(R.string.automation_check_mode_no_changes),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Text(
+                        stringResource(
+                            R.string.automation_creds_warning,
+                            targetCount,
+                            control?.name ?: "?",
+                        ),
+                        fontSize = 13.sp,
+                    )
+                }
             },
             confirmButton = {
                 TextButton(
@@ -446,7 +455,7 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                     },
                     enabled = targetCount > 0,
                     modifier = Modifier.testTag("automation.playbook.run.confirm"),
-                ) { Text(stringResource(R.string.automation_run)) }
+                ) { Text(stringResource(if (pending.checkMode) R.string.automation_run_check else R.string.automation_run)) }
             },
             dismissButton = {
                 TextButton(onClick = { viewModel.cancelAnsibleRunConfirm() }) { Text(stringResource(R.string.cancel)) }
