@@ -1210,7 +1210,10 @@ internal fun TerminalOpenPicker(
                 )
             }
         }
-        if (showHostPicker) NewSessionHostPicker(viewModel) { showHostPicker = false }
+        if (showHostPicker) NewSessionHostPicker(viewModel) {
+            viewModel.cancelTmuxNameCheck()
+            showHostPicker = false
+        }
     }
 }
 

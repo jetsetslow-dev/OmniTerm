@@ -1,0 +1,203 @@
+package com.jetsetslow.omniterm
+
+import android.app.Application
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.RemoteCommands
+import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.ssh.InteractiveAuth
+import com.jetsetslow.omniterm.data.ssh.SshCredentials
+import com.jetsetslow.omniterm.data.ssh.SshTransport
+import com.jetsetslow.omniterm.data.ssh.TerminalSession
+import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.ShellScreen
+import com.jetsetslow.omniterm.ui.TerminalSessionManager
+import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+
+/**
+ * The terminal screen's states: what it shows while a connect runs, after one failed, and for a
+ * session whose tmux session is gone.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35])
+@OptIn(ExperimentalCoroutinesApi::class)
+class TerminalStatesRobolectricTest {
+
+    @get:Rule val compose = createComposeRule()
+
+    private lateinit var main: kotlinx.coroutines.ExecutorCoroutineDispatcher
+
+    /**
+     * ST-TE-1: Cancel only hid the picker. A name check still running then completed and started
+     * the connection, and its busy state disabled every host when the picker was reopened.
+     */
+    @Test
+    fun dismissingTheNewSessionPickerDropsItsPendingNameCheck() = withShell { model, transport, host ->
+        show(model)
+        openNewSessionPicker()
+        compose.onNodeWithTag("term.newSession.nameField").performTextInput("checkme")
+        transport.presenceGate = CompletableDeferred()
+        compose.onNodeWithTag("term.newSession.host.$host").performClick()
+        val checkStarted = withTimeoutOrNull(10_000) { transport.presenceAsked.await() } != null
+        assertTrue(
+            "the typed-name check must reach the host; execs=${transport.execCommands} " +
+                "connecting=${withContext(main) { model.isTerminalConnecting }}",
+            checkStarted,
+        )
+
+        compose.onNodeWithText("Cancel").performClick()
+        val busyAfterCancel = withContext(main) { model.tmuxNameCheckBusy }
+
+        transport.presenceGate?.complete(Unit)
+        waitWhileOnMain(main, 10_000) { model.tmuxNameCheckBusy || model.isTerminalConnecting }
+        compose.waitForIdle()
+
+        assertTrue(
+            "a dismissed picker must not connect; opened ${transport.openedHosts}",
+            transport.openedHosts.isEmpty(),
+        )
+        assertFalse("the dismissed check must not stay busy", busyAfterCancel)
+    }
+
+    private fun openNewSessionPicker() {
+        compose.onNodeWithContentDescription("Open or switch terminal session").performClick()
+        compose.onNodeWithText("New session…").performClick()
+    }
+
+    private fun show(model: AppViewModel) {
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) { ShellScreen(model) }
+            }
+        }
+        compose.waitForIdle()
+    }
+
+    private fun withShell(
+        block: suspend (AppViewModel, TerminalStatesTransport, Int) -> Unit,
+    ) = runBlocking {
+        main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        try {
+            TerminalSessionManager.clearAll()
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val repo = AppRepository(db)
+            val host = repo.insertServer(
+                ServerEntity(name = "States A", host = "states-a.invalid", username = "fixture", persistentSession = true),
+            ).toInt()
+            val transport = TerminalStatesTransport()
+            val model = withContext(main) { AppViewModel(application, transport) }
+            store.put("states", model)
+            waitWhileOnMain(main, 10_000) {
+                val server = model.servers.value.firstOrNull { it.id == host }
+                server == null || server.status != "online"
+            }
+            withContext(main) {
+                model.saveTmuxControlMode(false)
+                model.selectedServerId = host
+            }
+            block(model, transport, host)
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+                withContext(Dispatchers.IO) { db.clearAllTables() }
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    /**
+     * A Linux host with tmux. Its tmux presence check waits on [presenceGate] when one is set, so a
+     * test can act while a name check is still running.
+     */
+    private class TerminalStatesTransport : SshTransport {
+        @Volatile var presenceGate: CompletableDeferred<Unit>? = null
+        val presenceAsked = CompletableDeferred<Unit>()
+        val openedHosts = CopyOnWriteArrayList<String>()
+        val execCommands = CopyOnWriteArrayList<String>()
+
+        override suspend fun signIn(creds: SshCredentials, interactiveAuth: InteractiveAuth): String? = null
+
+        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
+            execCommands += command
+            return when {
+                command == RemoteCommands.OS_PROBE -> "Linux\n/bin/sh"
+                command == RemoteCommands.TMUX_CHECK -> "yes"
+                "tmux list-sessions" in command && "echo yes || echo no" in command -> {
+                    presenceAsked.complete(Unit)
+                    presenceGate?.await()
+                    "no"
+                }
+                // A typed name that is free is created by side exec before the shell opens.
+                "new-session" in command -> RemoteCommands.TMUX_SESSION_CREATED_MARKER
+                else -> ""
+            }
+        }
+
+        override suspend fun execStream(
+            creds: SshCredentials,
+            command: String,
+            stdin: String?,
+            onChunk: suspend (String) -> Unit,
+        ): String = exec(creds, command, stdin)
+
+        override suspend fun testConnection(creds: SshCredentials): String? = null
+
+        override suspend fun openShell(
+            creds: SshCredentials,
+            cols: Int,
+            rows: Int,
+            onPhaseChange: ((String) -> Unit)?,
+        ): TerminalSession {
+            openedHosts += creds.host
+            return QuietShell()
+        }
+    }
+
+    private class QuietShell : TerminalSession {
+        override val output = MutableSharedFlow<ByteArray>()
+        override val closed = MutableStateFlow(false)
+        override val exitStatus = MutableStateFlow<Int?>(null)
+        override val remoteExited = MutableStateFlow(false)
+        override suspend fun write(bytes: ByteArray) = Unit
+        override suspend fun resize(cols: Int, rows: Int) = Unit
+        override fun close() { closed.value = true }
+    }
+}

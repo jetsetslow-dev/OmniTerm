@@ -14221,6 +14221,18 @@ class AppViewModel @JvmOverloads constructor(
     var tmuxNameCheckBusy by mutableStateOf(false)
         private set
 
+    /** Which typed-name check is current: a cancelled one's late answer must not act. */
+    private var tmuxNameCheckGeneration = 0L
+
+    /**
+     * Drops a running typed-name check: its answer is ignored, so a dismissed picker cannot
+     * start a connection, and the busy state clears at once for a reopened picker.
+     */
+    fun cancelTmuxNameCheck() {
+        tmuxNameCheckGeneration++
+        tmuxNameCheckBusy = false
+    }
+
     /** A host-side tmux rename is running; the rename dialog shows it as busy. */
     var tmuxRenameBusy by mutableStateOf(false)
         private set
@@ -14252,6 +14264,7 @@ class AppViewModel @JvmOverloads constructor(
         }
         if (tmuxNameCheckBusy) return
         tmuxNameCheckBusy = true
+        val generation = ++tmuxNameCheckGeneration
         safeScope.launch {
             val result = try {
                 val presence = withContext(Dispatchers.IO) {
@@ -14263,11 +14276,12 @@ class AppViewModel @JvmOverloads constructor(
                     null -> TmuxNameAvailability.Unreachable(null)
                 }
             } catch (e: CancellationException) {
-                tmuxNameCheckBusy = false
+                if (generation == tmuxNameCheckGeneration) tmuxNameCheckBusy = false
                 throw e
             } catch (e: Exception) {
                 TmuxNameAvailability.Unreachable(e.message ?: e.javaClass.simpleName)
             }
+            if (generation != tmuxNameCheckGeneration) return@launch
             tmuxNameCheckBusy = false
             onResult(result)
         }
