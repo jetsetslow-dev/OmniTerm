@@ -761,7 +761,10 @@ data class TunnelEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val directWifi: String = "",
     val nodeState: String = "",
-)
+) {
+    /** Never [config] or [nodeState]: they hold private keys and tokens, and this may end up in a log. */
+    override fun toString(): String = "TunnelEntity(id=$id, name=$name, kind=$kind)"
+}
 
 object TunnelKinds {
     const val WIREGUARD = "wireguard"

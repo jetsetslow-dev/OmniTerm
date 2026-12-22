@@ -257,7 +257,7 @@ class ShareTunnelSocketsTest {
         assertThat(ShareRoute.use("WebDAV")).isEqualTo(TunnelUse.OTHER)
         for ((protocol, shown) in listOf("SMB" to "an SMB", "FTP" to "an FTP", "WEBDAV" to "a WebDAV")) {
             assertWithMessage(protocol).that(ShareRoute.cannotCarry(protocol, TunnelKinds.CLOUDFLARE_ACCESS, "Edge"))
-                .isEqualTo("\"Edge\" is a Cloudflare Access tunnel: it carries SSH only, so it can reach an SFTP share but not $shown one. Pick another tunnel, or None.")
+                .isEqualTo("\"Edge\" is a Cloudflare Access tunnel: it carries SSH only, so $shown share cannot go through it. Pick another tunnel, or None (direct).")
             assertWithMessage(protocol).that(ShareRoute.cannotCarry(protocol, TunnelKinds.WIREGUARD, "Home")).isNull()
         }
         assertThat(ShareRoute.cannotCarry("SFTP", TunnelKinds.CLOUDFLARE_ACCESS, "Edge")).isNull()

@@ -23,9 +23,16 @@ internal object TunnelProbe {
         return false
     }
 
-    fun access(config: String, host: String, engine: TunnelEngine = GoTunnelEngine) {
+    /**
+     * Opens one connection through Access to each of [config]'s hostnames, and gives each with why
+     * it failed, or null when it connected.
+     */
+    fun access(config: String, engine: TunnelEngine = GoTunnelEngine): List<Pair<String, String?>> {
         engine.check(TunnelKinds.CLOUDFLARE_ACCESS, config)?.let { throw IOException(it) }
-        tcp(TunnelKinds.CLOUDFLARE_ACCESS, config, host, 22, engine)
+        return CloudflareAccessSettings.parse(config)?.hostnames.orEmpty().map { host ->
+            host to runCatching { tcp(TunnelKinds.CLOUDFLARE_ACCESS, config, host, 22, engine) }
+                .exceptionOrNull()?.let { it.message ?: "Connection failed." }
+        }
     }
 
     private fun tcp(kind: String, config: String, host: String, port: Int, engine: TunnelEngine) {

@@ -152,17 +152,43 @@ class TunnelRoutingTest {
     @Test
     fun aNebulaHostNeverUsesItsDirectAddress() = assertTunnelOnly(TunnelKinds.NEBULA)
 
-    @Test fun anAccessHostNeverUsesItsDirectAddress() = assertTunnelOnly(TunnelKinds.CLOUDFLARE_ACCESS)
+    @Test fun anAccessHostNeverUsesItsDirectAddress() = assertTunnelOnly(TunnelKinds.CLOUDFLARE_ACCESS, tunnelHost = "ssh.example.com")
     @Test fun anAccessCarrierUsesTheSharedIdleLifecycle() = assertLifecycle(TunnelKinds.CLOUDFLARE_ACCESS)
 
-    private fun assertTunnelOnly(kind: String) {
-        tunnels[1] = tunnels.getValue(1).copy(kind = kind)
+    /**
+     * One Access tunnel (one service token), several hosts: each is dialled at the hostname of the
+     * tunnel it picked, and a jump host or host address that is not one of them gets no connection.
+     */
+    @Test
+    fun anAccessHostIsDialledAtAHostnameOfItsTunnelOnly() {
+        accessTunnel("ssh.example.com", "nas.example.com")
+        val nas = SshCredentials("nas.lan", 2222, "u", tunnelId = 1, tunnelHost = " nas.example.com ")
+        socketFactoryFor(nas).createSocket("NAS.lan", 2222).close()
+        // A jump host at an Access hostname, which worked before a tunnel could have several.
+        socketFactoryFor(nas).createSocket("ssh.example.com", 22).close()
+        assertThat(engine.dials.map { it.substringBefore('/') }).containsExactly("nas.example.com:2222", "ssh.example.com:22").inOrder()
+
+        fun refused(creds: SshCredentials, host: String) = assertThrows(JSchException::class.java) { socketFactoryFor(creds).createSocket(host, 22) }.message
+        assertThat(refused(nas, "bastion.example")).contains("\"bastion.example\" is not one of them")
+        assertThat(refused(nas.copy(tunnelHost = "evil.example.org"), "nas.lan")).contains("\"evil.example.org\" is not one of the Access hostnames")
+        assertThat(refused(nas.copy(tunnelHost = ""), "nas.lan")).contains("choose which one it uses")
+        assertWithMessage("nothing was dialled for them").that(engine.dials).hasSize(2)
+        assertWithMessage("and the refused ones do not hold the tunnel open").that(TunnelManager.statuses.value.getValue(1).connections).isEqualTo(0)
+    }
+
+    private fun accessTunnel(vararg hostnames: String) {
+        val config = CloudflareAccessSettings(hostnames.toList(), "fixture-id", "fixture-secret").toConfig()
+        tunnels[1] = tunnels.getValue(1).copy(name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = config)
+    }
+
+    private fun assertTunnelOnly(kind: String, tunnelHost: String = "") {
+        if (kind == TunnelKinds.CLOUDFLARE_ACCESS) accessTunnel(tunnelHost) else tunnels[1] = tunnels.getValue(1).copy(kind = kind)
         Echo().use { direct ->
             val creds = SshCredentials("127.0.0.1", direct.port, "u", tunnelId = 1)
             val socket = socketFactoryFor(creds).createSocket(creds.host, creds.port)
             assertThat(roundTrip(socket)).isEqualTo("ping")
             socket.close()
-            assertThat(engine.dials).containsExactly("127.0.0.1:${direct.port}/${TunnelSocket.DEFAULT_TIMEOUT_MS}")
+            assertThat(engine.dials).containsExactly("${tunnelHost.ifEmpty { "127.0.0.1" }}:${direct.port}/${TunnelSocket.DEFAULT_TIMEOUT_MS}")
             assertWithMessage("nothing reached the direct address").that(direct.acceptedSoFar()).isEqualTo(0)
         }
     }
@@ -446,7 +472,7 @@ class TunnelRoutingTest {
 
     @Test
     fun anAccessTunnelCarriesOnlyTheHostsSshSession() {
-        tunnels[1] = tunnels.getValue(1).copy(name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS)
+        accessTunnel("ssh.example.com")
         fun rule(metric: String, target: String) =
             AlertRuleEntity(serverId = 1, metricName = metric, thresholdValue = 1f, severity = "WARNING", target = target)
         val viaTunnel = { TunnelSocketFactory.javaSocket(1, TunnelUse.OTHER) }
@@ -461,7 +487,8 @@ class TunnelRoutingTest {
             val result = EndpointChecks.run(check, "nas.lan", tunnel = viaTunnel, tunnelHost = "ssh.example.com")
             assertWithMessage(check.metricName).that(result.value).isNull()
             assertThat(result.summary).isEqualTo(
-                "Not checked: Tunnel \"Edge\" is Cloudflare Access: it reaches only the SSH service its hostname publishes, so this cannot go through it.",
+                "Not checked: \"Edge\" is a Cloudflare Access tunnel: it carries SSH only, so this connection cannot go through it. " +
+                    "Pick another tunnel, or None (direct).",
             )
         }
         // Nor does a web client, such as Proxmox VE's, get a connection.
@@ -494,13 +521,13 @@ class TunnelRoutingTest {
             // plain TCP, which Cloudflare Access refuses; and the share list's check, which says per
             // protocol (an SFTP share's is SSH). SFTP itself is the SSH session's, below.
             "data/shares/ShareTunnelSockets.kt: TunnelHttpSocketFactory(tunnelId, rename, route.connectTimeoutMs, route.owner)",
-            "data/shares/ShareTunnelSockets.kt: javaSocket(tunnelId, use, route.owner) }",
+            "data/shares/ShareTunnelSockets.kt: javaSocket(tunnelId, use, route.owner, route.address(own)) }",
             // The SSH session, SFTP, jump hosts and proxies, through JSch.
-            "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(it, rename(host, tunnelHost), owner = owner) }",
+            "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(it, TunnelAddress(host, tunnelHost), owner = owner) }",
             "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(",
-            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId, TunnelUse.SSH, owner)",
-            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId: Int, use: TunnelUse, owner: TunnelOwner = TunnelOwner.HOST): Socket =",
-            "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, host, port, timeout, use, owner) }",
+            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId, TunnelUse.SSH, owner, address)",
+            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId: Int, use: TunnelUse, owner: TunnelOwner = TunnelOwner.HOST, address: TunnelAddress? = null): Socket =",
+            "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, host, port, timeout, use, owner, address ?: TunnelAddress(host, \"\")) }",
             "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, rename(host), port, timeout, TunnelUse.OTHER, owner) }",
             "data/tunnel/TunnelSocketFactory.kt: TunnelHttpSocketFactory(",
             // A Nebula configuration's Test, through the tunnel already running it.

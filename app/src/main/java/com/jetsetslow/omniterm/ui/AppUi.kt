@@ -3959,8 +3959,8 @@ fun AddServerSheet(
     var showImportJumpKey by remember { mutableStateOf(false) }
     var showCreateProfileForHost by remember { mutableStateOf(false) }
     var generatedForHost by remember { mutableStateOf<GeneratedKey?>(null) }
-    var tunnelId by rememberSaveable { mutableStateOf(src?.tunnelId) }
-    var tunnelHost by rememberSaveable { mutableStateOf(src?.tunnelHost ?: "") }
+    var tunnelId by rememberSaveable { mutableStateOf(src?.tunnelId ?: prefillAddress?.tunnelId) }
+    var tunnelHost by rememberSaveable { mutableStateOf(src?.tunnelHost ?: prefillAddress?.tunnelHost ?: "") }
 
     var errorText by remember { mutableStateOf<String?>(null) }
     var savingServer by remember { mutableStateOf(false) }
@@ -3982,6 +3982,7 @@ fun AddServerSheet(
     val savedProfiles by viewModel.profiles.collectAsStateWithLifecycle()
     // Collected here, outside the dialog: the dialog's window has a lifecycle of its own.
     val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
+    val accessHostnames by viewModel.accessHostnames.collectAsStateWithLifecycle()
 
     // Resolve what each secret should be on save: typed text wins, otherwise the stored value is
     // kept unless the user asked to forget it. Also used by Test Connection so a blank field
@@ -4340,6 +4341,7 @@ fun AddServerSheet(
                             isError = portError(port) != null,
                             supportingText = portError(port)?.let { { Text(it.resolve()) } },
                         )
+                        AccessPortNote(savedTunnels, tunnelId)
 
                         // Group label: pick an existing one (prevents typo-forked labels) or type a new one.
                         var groupMenuOpen by remember { mutableStateOf(false) }
@@ -4590,6 +4592,9 @@ fun AddServerSheet(
                             onSelect = { tunnelId = it },
                             tunnelHost = tunnelHost,
                             onTunnelHostChange = { tunnelHost = it },
+                            accessHostnames = accessHostnames,
+                            ownAddress = host,
+                            onOwnAddress = { host = it },
                         )
 
                         Spacer(Modifier.height(12.dp))

@@ -230,6 +230,33 @@ the k3s config copy fixes, and the NetBird assessment marked dropped.
 - Hosted CI on the pull request head.
 - `WORK_PROGRESS.md` leaves the merge tree before merge.
 
+# Cloudflare Access on one page (app lane, 2026-12-22)
+
+Maintainer report: the Access setup "has multiple places to edit". The hostname was entered in the
+tunnel and typed again on every host and SFTP share.
+
+## What changed
+
+- The tunnel holds everything: the service token and the Access hostnames it is for. A host or SFTP
+  share picks the tunnel; with one hostname there is nothing else to do, with several it picks one.
+- The token goes only to the saved hostnames. `data/tunnel/TunnelRules.kt` decides it in the app and
+  the Go `omnitunnel` library checks it again before any network use.
+- Editing the hostnames keeps each host and share on the application it uses; one still in use
+  cannot be removed. Failures name the hostname and the part that is wrong.
+- No Room migration: hostnames after the first are stored in the tunnel's encrypted settings, and a
+  tunnel with one hostname is stored exactly as before.
+
+## Validation (reproducible)
+
+- `cd tunnel && go test ./omnitunnel ./internal/accessfake -count=1`
+- `./gradlew :app:testOpenSourceDebugUnitTest --tests '*Tunnel*' --tests '*Access*' --tests '*Share*' --tests '*Proxmox*' --tests '*Backup*'`
+- Device: `scripts/build-tunnel.sh --access-fixture`, then
+  `./scripts/test-hosts.sh suite E2eCloudflareAccessTunnelTest omniterm_e2e_access=yes access_config access_ca user pass`
+
+## Open
+
+- A real Cloudflare connection is untested (fixture only).
+
 # Dependabot checksums without chore pull requests (process lane, 2026-12-14)
 
 Branch `process-dependabot-keeper` from main `308dfcac` (Lane: dependency/tooling process). Maintainer

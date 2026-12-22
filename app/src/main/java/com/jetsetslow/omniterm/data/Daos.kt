@@ -810,7 +810,22 @@ interface TunnelDao {
 
     @Query("DELETE FROM tunnels WHERE id = :id")
     suspend fun delete(id: Int)
+
+    @Query("SELECT id, name, host AS address, tunnelHost FROM servers WHERE tunnelId = :id ORDER BY name COLLATE NOCASE")
+    suspend fun serversThrough(id: Int): List<TunnelUserRow>
+
+    @Query("SELECT id, name, address, tunnelHost FROM network_shares WHERE tunnelId = :id ORDER BY name COLLATE NOCASE")
+    suspend fun sharesThrough(id: Int): List<TunnelUserRow>
+
+    @Query("UPDATE servers SET tunnelHost = :tunnelHost WHERE id = :id")
+    suspend fun setServerTunnelHost(id: Int, tunnelHost: String)
+
+    @Query("UPDATE network_shares SET tunnelHost = :tunnelHost WHERE id = :id")
+    suspend fun setShareTunnelHost(id: Int, tunnelHost: String)
 }
+
+/** A host or network share that goes through a tunnel: its own [address] and the one through the tunnel. */
+data class TunnelUserRow(val id: Int, val name: String, val address: String, val tunnelHost: String)
 
 @Dao
 interface FleetScheduleDao {

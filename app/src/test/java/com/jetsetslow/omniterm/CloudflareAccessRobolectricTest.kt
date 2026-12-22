@@ -5,6 +5,9 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.NetworkShareEntity
+import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
 import com.jetsetslow.omniterm.data.tunnel.TunnelEngine
@@ -35,11 +38,26 @@ import org.robolectric.annotation.Config
 class CloudflareAccessRobolectricTest {
     @get:Rule val keys = TestAndroidKeyStore()
 
-    @Test fun jsonKeepsBothTokenFieldsAndNormalizesTheHostname() {
-        val settings = CloudflareAccessSettings(" SSH.Example.com ", "fixture-id", "fixture-secret")
-        assertEquals(settings.copy(hostname = "ssh.example.com"), CloudflareAccessSettings.parse(settings.toConfig()))
+    @Test fun jsonKeepsBothTokenFieldsAndNormalizesTheHostnames() {
+        val settings = CloudflareAccessSettings(listOf(" SSH.Example.com ", "", "nas.example.com", "ssh.example.com"), "fixture-id", "fixture-secret")
+        val saved = CloudflareAccessSettings.parse(settings.toConfig())!!
+        assertEquals(settings.copy(hostnames = listOf("ssh.example.com", "nas.example.com")), saved)
         assertNull(CloudflareAccessSettings.parse("invalid"))
         assertNull(CloudflareAccessSettings.parse("{}"))
+        assertFalse("no token in a log or crash report", "fixture-secret" in "$saved" || "fixture-id" in "$saved")
+        val stored = TunnelEntity(id = 1, name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = saved.toConfig(), nodeState = "fixture-node")
+        assertFalse("fixture-" in "$stored")
+    }
+
+    /** Settings saved before a tunnel could have several hostnames read, and save again, unchanged. */
+    @Test fun oneHostnameIsStoredAsBefore() {
+        val before = """{"hostname":"ssh.example.com","clientId":"fixture-id","clientSecret":"fixture-secret"}"""
+        assertEquals(before, CloudflareAccessSettings.parse(before)!!.toConfig())
+    }
+
+    @Test fun aTokenPastedWithItsHeaderNamesIsKeptWithoutThem() {
+        val pasted = CloudflareAccessSettings("ssh.example.com", "CF-Access-Client-Id: fixture-id", " cf-access-client-secret:fixture-secret\n")
+        assertEquals(CloudflareAccessSettings("ssh.example.com", "fixture-id", "fixture-secret"), CloudflareAccessSettings.parse(pasted.toConfig()))
     }
 
     @Test fun saveEditAndTestKeepSecretsEncryptedAndOffTheEditor() = runBlocking {
@@ -64,11 +82,12 @@ class CloudflareAccessRobolectricTest {
             withContext(Dispatchers.IO) { db.clearAllTables() }
             val vm = withContext(main) { AppViewModel(app) }.also { store.put("access", it) }
             val original = CloudflareAccessSettings("ssh.example.com", "fixture-id", "fixture-secret")
-            suspend fun save(id: Int?, settings: CloudflareAccessSettings) {
+            suspend fun saving(id: Int?, settings: CloudflareAccessSettings, renames: Map<String, String> = emptyMap(), name: String = "Access"): String? {
                 val result = CompletableDeferred<String?>()
-                withContext(main) { vm.saveAccessTunnel(id, "Access", settings, listOf("Home")) { result.complete(it) } }
-                assertNull(withTimeout(10_000) { result.await() })
+                withContext(main) { vm.saveAccessTunnel(id, name, settings, renames, listOf("Home")) { result.complete(it) } }
+                return withTimeout(10_000) { result.await() }
             }
+            suspend fun save(id: Int?, settings: CloudflareAccessSettings, renames: Map<String, String> = emptyMap()) = assertNull(saving(id, settings, renames))
             save(null, original)
             val tunnel = repo.getAllTunnels().single()
             assertEquals(TunnelKinds.CLOUDFLARE_ACCESS, tunnel.kind)
@@ -78,10 +97,31 @@ class CloudflareAccessRobolectricTest {
             withContext(main) { vm.loadAccessSettings(tunnel.id) { loaded.complete(it) } }
             val editor = withTimeout(10_000) { loaded.await() }!!
             assertEquals(original.forEditor(), editor)
-            assertEquals(original, CloudflareAccessSettings.parse(vm.accessConfig(tunnel.id, editor)))
+            assertEquals(original, vm.accessSettings(tunnel.id, editor))
             save(tunnel.id, editor.copy(clientId = "new-id"))
             assertEquals(original.copy(clientId = "new-id"), CloudflareAccessSettings.parse(repo.getTunnel(tunnel.id)!!.config))
             assertEquals(2, checks)
+
+            // A host and a share that name no hostname use the only one, and stay on it when a second is
+            // added; both follow when it is retyped; it cannot be removed under them.
+            val host = repo.insertServer(ServerEntity(name = "nas", host = "nas.lan", username = "u", authType = "password", tunnelId = tunnel.id)).toInt()
+            repo.insertNetworkShare(NetworkShareEntity(name = "files", protocol = "SFTP", address = "files.lan", port = 22, sharePath = "/srv", tunnelId = tunnel.id))
+            suspend fun assertThrough(expected: String) {
+                assertEquals(expected, repo.getServerById(host)!!.tunnelHost)
+                assertEquals(expected, repo.getAllNetworkShares().single().tunnelHost)
+            }
+            val two = editor.copy(hostnames = listOf("ssh.example.com", "pi.example.com"))
+            save(tunnel.id, two)
+            assertThrough("ssh.example.com")
+            save(tunnel.id, two.copy(hostnames = listOf("box.example.com", "pi.example.com")), mapOf("ssh.example.com" to "box.example.com"))
+            assertThrough("box.example.com")
+            val refused = saving(tunnel.id, editor.copy(hostnames = listOf("pi.example.com")))!!
+            assertTrue(refused, refused.startsWith("box.example.com is still used by nas, files."))
+            assertThrough("box.example.com")
+            assertEquals(listOf("box.example.com", "pi.example.com"), CloudflareAccessSettings.parse(repo.getTunnel(tunnel.id)!!.config)!!.hostnames)
+            // Without a name, a new tunnel is called after its hostname.
+            assertNull(saving(null, original.copy(hostnames = listOf("other.example.com")), name = ""))
+            assertTrue(repo.getAllTunnels().any { it.name == "other.example.com" })
         } finally {
             clearViewModelsAndAwaitTerminalJobs(store, main)
             withContext(Dispatchers.IO) { db.clearAllTables() }
