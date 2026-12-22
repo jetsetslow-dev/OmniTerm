@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -10,6 +11,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
@@ -99,6 +102,26 @@ class SshConfigImportDialogRobolectricTest {
         composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodesWithText("Import (1)").fetchSemanticsNodes().isNotEmpty() }
         composeTestRule.onAllNodesWithText("Already saved").assertCountEquals(0)
         composeTestRule.onNodeWithTag("sshConfigImport.host.keyed").assertIsOn()
+    }
+
+    /** The typed user makes the file's only host a saved one: the field stays, so it can be changed. */
+    @Test
+    fun theUserFieldStaysWhenTheTypedUserMatchesASavedHost() = withDialog(
+        seed = { repository ->
+            repository.insertServer(
+                ServerEntity(name = "Root host", host = "nouser.invalid", username = "root", authType = "password"),
+            )
+        },
+        host = sshHost(alias = "nouser", hostName = "nouser.invalid", user = ""),
+    ) {
+        composeTestRule.onNodeWithTag("sshConfigImport.defaultUser").performTextInput("root")
+        composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodesWithText("Already saved").fetchSemanticsNodes().isNotEmpty() }
+        composeTestRule.onNodeWithText("Import (0)").assertIsNotEnabled()
+
+        composeTestRule.onNodeWithTag("sshConfigImport.defaultUser").performTextReplacement("deploy")
+
+        composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodesWithText("Import (1)").fetchSemanticsNodes().isNotEmpty() }
+        composeTestRule.onNodeWithText("Import (1)").assertIsEnabled()
     }
 
     private fun sshHost(

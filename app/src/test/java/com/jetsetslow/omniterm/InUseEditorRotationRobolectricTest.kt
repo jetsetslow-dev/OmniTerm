@@ -67,6 +67,20 @@ class InUseEditorRotationRobolectricTest {
         val key = runBlocking { repository.getAllKeys().single() }
         val hostId = runBlocking { repository.getAllServers().single().id }
         composeTestRule.onNodeWithTag("authKeys.delete.${key.id}").performClick()
+        assertAHostEditSurvivesRotation(hostId, restoration)
+    }
+
+    /** The same from the key's "Used by 1 host" line, which opens the list without a delete. */
+    @Test
+    fun aHostEditorOpenedFromAUsedByListKeepsItsEditsAcrossRotation() = withAuthScreen { _, repository, restoration ->
+        val key = runBlocking { repository.getAllKeys().single() }
+        val hostId = runBlocking { repository.getAllServers().single().id }
+        awaitTag("authKeys.usedBy.${key.id}")
+        composeTestRule.onNodeWithTag("authKeys.usedBy.${key.id}", useUnmergedTree = true).performClick()
+        assertAHostEditSurvivesRotation(hostId, restoration)
+    }
+
+    private fun assertAHostEditSurvivesRotation(hostId: Int, restoration: StateRestorationTester) {
         awaitTag("usage.dialog")
         composeTestRule.onNodeWithTag("usage.user.host.$hostId").performClick()
         awaitEditor()
@@ -94,7 +108,7 @@ class InUseEditorRotationRobolectricTest {
 
     private fun awaitTag(tag: String) {
         composeTestRule.waitUntil(10_000) {
-            composeTestRule.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
+            composeTestRule.onAllNodes(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
     }
 

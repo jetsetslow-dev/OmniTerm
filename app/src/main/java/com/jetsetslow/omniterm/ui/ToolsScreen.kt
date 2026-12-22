@@ -3313,7 +3313,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
     val usageRows by viewModel.usageRows.collectAsStateWithLifecycle()
     var deletingProfileId by rememberSaveable { mutableStateOf<Int?>(null) }
     var deletingKeyAlias by rememberSaveable { mutableStateOf<String?>(null) }
-    var keyUsage by remember { mutableStateOf<SshKeyEntity?>(null) }
+    var usageKeyAlias by rememberSaveable { mutableStateOf<String?>(null) }
     var showCreateKey by remember { mutableStateOf(false) }
     var showCreateProfile by remember { mutableStateOf(false) }
     var showImportKeyDialog by remember { mutableStateOf(false) }
@@ -3409,7 +3409,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                                         pluralStringResource(R.plurals.used_by_hosts, hosts, hosts),
                                         fontSize = 11.sp,
                                         color = OmniTheme.status.info,
-                                        modifier = Modifier.clickable { keyUsage = key }.testTag("authKeys.usedBy.${key.id}"),
+                                        modifier = Modifier.clickable { usageKeyAlias = key.alias }.testTag("authKeys.usedBy.${key.id}"),
                                     )
                                 }
                                 certificateSummary(key.certificate)?.let { (summary, problem) ->
@@ -3541,8 +3541,8 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
             onDeleted = { deletingKeyAlias = null },
         )
     }
-    keyUsage?.let { key ->
-        ResourceUsageDialog(viewModel, SharedResource.Key(key.alias), key.alias) { keyUsage = null }
+    usageKeyAlias?.let { alias -> keysList.firstOrNull { it.alias == alias } }?.let { key ->
+        ResourceUsageDialog(viewModel, SharedResource.Key(key.alias), key.alias) { usageKeyAlias = null }
     }
 
     // Edit an existing credential profile (name / username / password).

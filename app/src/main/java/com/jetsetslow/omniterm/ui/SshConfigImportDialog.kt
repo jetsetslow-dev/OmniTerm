@@ -59,7 +59,9 @@ fun SshConfigImportDialog(viewModel: AppViewModel, file: SshConfigFile, onDismis
     var importing by remember(file) { mutableStateOf(false) }
     var result by remember(file) { mutableStateOf<String?>(null) }
     val importable = chosen.filterNot(::alreadySaved)
-    val needsUser = importable.any { it.user.isBlank() }
+    // Asked of the ticked hosts, not the importable ones: a typed user that makes the last such host
+    // an already saved one must not take away the field it was typed in.
+    val needsUser = chosen.any { it.user.isBlank() }
 
     AlertDialog(
         onDismissRequest = { if (!importing) onDismiss() },
