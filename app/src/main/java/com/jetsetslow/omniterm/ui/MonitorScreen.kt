@@ -1317,6 +1317,13 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                             ActionMenuButton(
                                 testTag = "monitor.service.${svc.name}.menu",
                                 actions = listOfNotNull(
+                                    // journalctl is the only source with a unit filter; Windows has none.
+                                    if (RemoteCommands.hasUnixShell(viewModel.knownOs(srv))) MenuAction(
+                                        label = stringResource(R.string.logs),
+                                        testTag = "monitor.service.${svc.name}.logs",
+                                        enabled = !busy,
+                                        onClick = { viewModel.openServiceLogs(svc.name) },
+                                    ) else null,
                                     if (svc.status == "running") MenuAction(
                                         label = stringResource(R.string.restart),
                                         testTag = "monitor.service.${svc.name}.restart",
@@ -1365,7 +1372,7 @@ fun LogsTab(viewModel: AppViewModel) {
         resumed = true
         onPauseOrDispose { resumed = false }
     }
-    SafeLaunchedEffect(viewModel.selectedServerId, viewModel.logFilterType, viewModel.isLogsLive, resumed) {
+    SafeLaunchedEffect(viewModel.selectedServerId, viewModel.logFilterType, viewModel.logUnitFilter, viewModel.isLogsLive, resumed) {
         if (!resumed) return@SafeLaunchedEffect
         while (true) {
             viewModel.loadLogs(viewModel.logFilterType)
@@ -1409,6 +1416,15 @@ fun LogsTab(viewModel: AppViewModel) {
                 )
             }
         }
+        viewModel.logUnitFilter?.let { unit ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.logs_for_unit, unit), fontSize = 12.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { viewModel.clearLogUnitFilter() }) { Text(stringResource(R.string.clear)) }
+            }
+        }
 
         val logsError = viewModel.logsError
         if (logsError != null && loadedLogs.isEmpty()) {
@@ -1424,7 +1440,7 @@ fun LogsTab(viewModel: AppViewModel) {
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    stringResource(R.string.no_readable_log_source),
+                    stringResource(if (viewModel.logUnitFilter != null) R.string.no_journalctl_for_unit_logs else R.string.no_readable_log_source),
                     color = OmniBlackPane.muted,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(24.dp),

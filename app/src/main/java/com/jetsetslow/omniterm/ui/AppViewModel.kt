@@ -2898,6 +2898,8 @@ class AppViewModel @JvmOverloads constructor(
     var expandedProcessPid by mutableStateOf<Int?>(null)
     var logFilterType by mutableStateOf("ALL")
     var isLogsLive by mutableStateOf(true)
+    /** When set, Logs shows only this systemd unit's entries (opened from the unit's service row). */
+    var logUnitFilter by mutableStateOf<String?>(null); private set
 
     // FLEET SCREEN MODE
     var fleetTabIndex by mutableStateOf(0) // 0: Dashboard, 1: Broadcast, 2: Schedules
@@ -18824,23 +18826,25 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // ── LOGS (real `journalctl` over SSH) ──
-    /** The level [logsJob] was started for, so a live refresh of the same view does not cancel it. */
-    private var logsJobLevel: String? = null
+    /** The level and unit [logsJob] was started for, so a live refresh of the same view does not cancel it. */
+    private var logsJobKey: String? = null
 
     fun loadLogs(level: String) {
         val srv = selectedServer ?: return
+        val unit = logUnitFilter
+        val key = level + "\u0000" + unit.orEmpty()
         // The live loop asks again every 5 s; on a slow host each read was cancelled by the next
-        // before it finished, so the pane never updated. The same level waits for the read in
-        // flight; a filter change (another level) still replaces it.
-        if (logsJob?.isActive == true && logsJobLevel == level) return
+        // before it finished, so the pane never updated. The same view waits for the read in
+        // flight; a filter change (another level or unit) still replaces it.
+        if (logsJob?.isActive == true && logsJobKey == key) return
         logsJob?.cancel()
-        logsJobLevel = level
+        logsJobKey = key
         logsJob = safeScope.launch {
             logsLoading = true
             try {
                 // journalctl only exists on systemd hosts; pass the probed OS so BSD/macOS/Windows
                 // and non-systemd Linux get their own log source instead of silent empty output.
-                val raw = executeSshCommand(srv, RemoteCommands.journal(os = hostOs(srv)))
+                val raw = executeSshCommand(srv, RemoteCommands.journal(os = hostOs(srv), unit = unit))
                 if (srv.id != selectedServerId) return@launch
                 if (raw.startsWith("SSH Error")) {
                     logs = emptyList()
@@ -18863,6 +18867,25 @@ class AppViewModel @JvmOverloads constructor(
                 if (logsJob == coroutineContext[Job]) logsLoading = false
             }
         }
+    }
+
+    /** Opens Logs for one service's unit; the whole-host entries on screen are dropped at once. */
+    fun openServiceLogs(serviceName: String) {
+        logsJob?.cancel()
+        logUnitFilter = serviceName
+        logs = emptyList()
+        logsError = null
+        logsUnsupported = false
+        activeMonitorTab = MonitorTab.Logs.ordinal
+    }
+
+    /** Back to the whole host's logs; the unit's entries are dropped at once. */
+    fun clearLogUnitFilter() {
+        logsJob?.cancel()
+        logUnitFilter = null
+        logs = emptyList()
+        logsError = null
+        logsUnsupported = false
     }
 
     // ── HOST METRICS (real, for Monitor → Overview) ──
@@ -19081,6 +19104,7 @@ class AppViewModel @JvmOverloads constructor(
         servicesUnsupported = false
         logs = emptyList()
         logsUnsupported = false
+        logUnitFilter = null
         cronText = ""
         cronReadable = false
         cronStatus = ""

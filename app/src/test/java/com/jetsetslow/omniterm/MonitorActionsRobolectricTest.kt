@@ -25,6 +25,7 @@ import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.CronMonitorTab
 import com.jetsetslow.omniterm.ui.LogsTab
+import com.jetsetslow.omniterm.ui.MonitorTab
 import com.jetsetslow.omniterm.ui.ProcessesTab
 import com.jetsetslow.omniterm.ui.ServicesTab
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
@@ -40,6 +41,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Rule
@@ -183,6 +186,28 @@ class MonitorActionsRobolectricTest {
 
         gate.complete(Unit)
         runBlocking { waitWhileOnMain(main, 5_000) { model.actionStreamRunning } }
+    }
+
+    @Test
+    fun aServiceOpensTheLogsTabForItsUnit() {
+        transport.execHook = { command -> if (command == RemoteCommands.SERVICES) SERVICE_TABLE else null }
+        setContent {
+            if (model.activeMonitorTab == MonitorTab.Logs.ordinal) LogsTab(model) else ServicesTab(model, server)
+        }
+        runBlocking { waitWhileOnMain(main, 10_000) { model.services.isEmpty() } }
+
+        composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.menu", useUnmergedTree = true).performClick()
+        composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.logs", useUnmergedTree = true).performClick()
+        composeTestRule.onNodeWithText("Logs for monitor-web.service").assertExists()
+
+        // The Logs tab asks journalctl for that unit only, with no whole-host fallback.
+        runBlocking {
+            waitWhileOnMain(main, 10_000) { transport.commands.none { it.contains("journalctl -u") } }
+        }
+        val command = transport.commands.first { it.contains("journalctl -u") }
+        assertTrue(command, command.contains("monitor-web.service"))
+        assertFalse(command, command.contains("logread"))
+        assertTrue(command, command.contains("---NOJOURNAL---"))
     }
 
     @Test
