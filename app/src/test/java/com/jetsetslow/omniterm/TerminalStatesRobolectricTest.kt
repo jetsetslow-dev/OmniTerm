@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import android.content.Intent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.hasAnyAncestor
@@ -49,7 +50,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowToast
@@ -234,6 +237,54 @@ class TerminalStatesRobolectricTest {
         )
     }
 
+    /**
+     * ST-TE-6: a keep-alive foreground service Android refused was only logged: the sessions
+     * stayed, the service that protects them did not run, and nothing said so. The terminal now
+     * says once that the session may stop in the background, and can dismiss it.
+     */
+    @Test
+    fun aRefusedKeepAliveServiceIsSaidOnceOnTheTerminal() = withShell { model, _, hosts ->
+        withContext(main) {
+            ShellSession(hosts.first(), "States A", IdleShell(), TerminalEmulator()).apply {
+                isConnected = true
+                TerminalSessionManager.addSession(this)
+                model.currentSessionId = id
+            }
+        }
+        show(model)
+        compose.waitForIdle()
+        assertTrue(
+            "nothing is said before a failure",
+            compose.onAllNodesWithText(KEEP_ALIVE_REFUSED).fetchSemanticsNodes().isEmpty(),
+        )
+
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val service = Robolectric.buildService(SessionService::class.java).create().get()
+        shadowOf(service).setThrowInStartForeground(
+            android.app.ForegroundServiceStartNotAllowedException("fixture refusal"),
+        )
+        service.onStartCommand(
+            Intent(application, SessionService::class.java)
+                .setAction(SessionService.ACTION_UPDATE_SESSIONS)
+                .putStringArrayListExtra(SessionService.EXTRA_SESSIONS, arrayListOf("fixture-id\nStates A")),
+            0,
+            1,
+        )
+
+        compose.waitForIdle()
+        assertEquals(
+            "the refusal is said once",
+            1,
+            compose.onAllNodesWithText(KEEP_ALIVE_REFUSED).fetchSemanticsNodes().size,
+        )
+        compose.onNodeWithText("Dismiss").performClick()
+        compose.waitForIdle()
+        assertTrue(
+            "dismissed",
+            compose.onAllNodesWithText(KEEP_ALIVE_REFUSED).fetchSemanticsNodes().isEmpty(),
+        )
+    }
+
     private fun openNewSessionPicker() {
         compose.onNodeWithContentDescription("Open or switch terminal session").performClick()
         compose.onNodeWithText("New session…").performClick()
@@ -356,5 +407,10 @@ class TerminalStatesRobolectricTest {
         override suspend fun write(bytes: ByteArray) = Unit
         override suspend fun resize(cols: Int, rows: Int) = Unit
         override fun close() { closed.value = true }
+    }
+
+    private companion object {
+        const val KEEP_ALIVE_REFUSED =
+            "Background protection could not start: the session may stop in the background."
     }
 }

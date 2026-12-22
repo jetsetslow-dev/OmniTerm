@@ -183,6 +183,8 @@ class SessionService : Service() {
         startMainForeground()
         true
     } catch (t: Throwable) {
+        // The sessions stay open, but nothing protects them in the background: say so once.
+        TerminalSessionManager.noteKeepAliveServiceFailure()
         android.util.Log.w("SessionService", "Unable to start foreground session service", t)
         false
     }

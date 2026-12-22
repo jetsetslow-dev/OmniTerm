@@ -137,6 +137,22 @@ object TerminalSessionManager {
     var activeKeepaliveSessionsCount by mutableStateOf(0)
 
     /**
+     * Android refused the keep-alive foreground service: the sessions stay open, but nothing
+     * protects them from being stopped in the background. The terminal screen says so once,
+     * until it is dismissed or a later start succeeds.
+     */
+    var keepAliveServiceFailed by mutableStateOf(false)
+        private set
+
+    fun noteKeepAliveServiceFailure() {
+        keepAliveServiceFailed = true
+    }
+
+    fun dismissKeepAliveServiceFailure() {
+        keepAliveServiceFailed = false
+    }
+
+    /**
      * Only counts: a drop that is about to reconnect passes through zero here, and stopping the
      * service then would leave the reconnect to restart it from the background, which Android
      * refuses. A path that settles a session's state calls [refreshKeepAlive] instead.
@@ -153,7 +169,9 @@ object TerminalSessionManager {
         if (sessionData.isEmpty()) return
         try {
             SessionService.update(context, sessionData)
+            keepAliveServiceFailed = false
         } catch (e: Exception) {
+            keepAliveServiceFailed = true
             android.util.Log.w("TerminalSessions", "Unable to start keep-alive session service", e)
         }
     }
