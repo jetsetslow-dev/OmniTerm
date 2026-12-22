@@ -125,9 +125,11 @@ class E2eHostScanDiscoveryTest {
 
             // Proxmox VE: its dialog, filled in, over the scan; left without saving.
             tap("hostScan.host.$HOST")
-            composeRule.waitUntil(10_000) { has("hostScan.add.proxmox") }
+            composeRule.waitUntil(10_000) { has("hostScan.more") }
             assertFalse("no network tools over SNMP devices", has("hostScan.tool.ping"))
             composeRule.saveScreen("hostscan-actions")
+            tap("hostScan.more")
+            composeRule.waitUntil(10_000) { has("hostScan.add.proxmox") }
             tap("hostScan.add.proxmox")
             composeRule.waitUntil(15_000) { has("proxmox.field.host") }
             composeRule.onNodeWithTag("proxmox.field.host").assert(hasText(HOST))
@@ -145,6 +147,8 @@ class E2eHostScanDiscoveryTest {
             // double tap, which selects a word instead of opening the actions.
             composeRule.mainClock.advanceTimeBy(1_000)
             tap("hostScan.host.$HOST")
+            composeRule.waitUntil(10_000) { has("hostScan.more") }
+            tap("hostScan.more")
             composeRule.waitUntil(10_000) { has("hostScan.add.snmp") }
             tap("hostScan.add.snmp")
             composeRule.waitUntil(15_000) { has("snmp.field.host") }

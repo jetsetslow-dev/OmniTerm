@@ -2509,24 +2509,6 @@ private fun ScannedHostActionsSheet(
                         tag = "hostScan.add.ssh",
                     ) { act { adds.firstOrNull { it is ScanAdd.Host }?.let(onAdd) } }
                 }
-                if (host.snmp != null) {
-                    HostActionRow(
-                        icon = Icons.Filled.Router,
-                        label = stringResource(R.string.host_scan_add_snmp),
-                        detail = stringResource(if (host.snmp.v2c) R.string.host_scan_add_snmp_v2c else R.string.host_scan_add_snmp_v3),
-                        tint = OmniTheme.status.info,
-                        tag = "hostScan.add.snmp",
-                    ) { act { adds.firstOrNull { it is ScanAdd.Snmp }?.let(onAdd) } }
-                }
-                if (host.proxmoxPort != null) {
-                    HostActionRow(
-                        icon = Icons.Filled.Dns,
-                        label = stringResource(R.string.host_scan_add_proxmox),
-                        detail = stringResource(R.string.host_scan_add_proxmox_detail, host.proxmoxPort),
-                        tint = OmniTheme.status.info,
-                        tag = "hostScan.add.proxmox",
-                    ) { act { adds.firstOrNull { it is ScanAdd.Proxmox }?.let(onAdd) } }
-                }
                 if (networkTools) {
                     val pingDetail = when (val count = viewModel.toolPingCountOrNull() ?: DEFAULT_PING_COUNT) {
                         0 -> stringResource(R.string.ping_scan_until_stopped)
@@ -2535,35 +2517,60 @@ private fun ScannedHostActionsSheet(
                     HostActionRow(Icons.Filled.NetworkPing, stringResource(R.string.ping), pingDetail, tag = "hostScan.tool.ping") {
                         act { viewModel.pingTargetFromScan(host.ip) }
                     }
-                    HostActionRow(Icons.Filled.Route, stringResource(R.string.traceroute), stringResource(R.string.host_scan_trace_detail)) {
-                        act { viewModel.tracerouteTargetFromScan(host.ip) }
-                    }
-                    HostActionRow(
-                        icon = Icons.Filled.NetworkCheck,
-                        label = stringResource(R.string.port_scan),
-                        detail = if (host.openPorts.isEmpty()) {
-                            stringResource(R.string.host_scan_ports_common)
-                        } else {
-                            pluralStringResource(R.plurals.host_scan_ports_found, host.openPorts.size, host.openPorts.size)
-                        },
-                    ) { act { viewModel.portScanTargetFromScan(host.ip, host.openPorts) } }
-                    HostActionRow(Icons.Filled.Dns, stringResource(R.string.dns_lookup), stringResource(R.string.host_scan_resolve, host.displayName)) {
-                        act { viewModel.dnsLookupTargetFromScan(host.displayName) }
-                    }
-
-                    if (host.mac.isNotBlank()) {
-                        HostActionRow(
-                            icon = Icons.Filled.PowerSettingsNew,
-                            label = stringResource(R.string.add_as_wake_on_lan_target),
-                            detail = stringResource(R.string.host_scan_wol_detail, host.mac),
-                        ) { act { viewModel.addWolTargetFromScan(host) } }
-                    }
                 }
 
                 HostActionRow(Icons.Filled.ContentCopy, stringResource(R.string.copy_ip_address), host.ip) {
                     act {
                         val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                         clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("IP address", host.ip))
+                    }
+                }
+
+                val addAs = buildList {
+                    if (host.snmp != null) add(MenuAction(
+                        label = stringResource(R.string.host_scan_add_snmp),
+                        testTag = "hostScan.add.snmp",
+                    ) { act { adds.firstOrNull { it is ScanAdd.Snmp }?.let(onAdd) } })
+                    if (host.proxmoxPort != null) add(MenuAction(
+                        label = stringResource(R.string.host_scan_add_proxmox),
+                        testTag = "hostScan.add.proxmox",
+                    ) { act { adds.firstOrNull { it is ScanAdd.Proxmox }?.let(onAdd) } })
+                    if (networkTools && host.mac.isNotBlank()) add(MenuAction(
+                        label = stringResource(R.string.add_as_wake_on_lan_target),
+                        testTag = "hostScan.add.wol",
+                    ) { act { viewModel.addWolTargetFromScan(host) } })
+                }
+                val diagnose = buildList {
+                    if (networkTools) {
+                        add(MenuAction(
+                            label = stringResource(R.string.traceroute),
+                            testTag = "hostScan.tool.traceroute",
+                        ) { act { viewModel.tracerouteTargetFromScan(host.ip) } })
+                        add(MenuAction(
+                            label = stringResource(R.string.port_scan),
+                            testTag = "hostScan.tool.portScan",
+                        ) { act { viewModel.portScanTargetFromScan(host.ip, host.openPorts) } })
+                        add(MenuAction(
+                            label = stringResource(R.string.dns_lookup),
+                            testTag = "hostScan.tool.dns",
+                        ) { act { viewModel.dnsLookupTargetFromScan(host.displayName) } })
+                    }
+                }
+                if (addAs.isNotEmpty() || diagnose.isNotEmpty()) {
+                    var moreOpen by remember { mutableStateOf(false) }
+                    Box {
+                        HostActionRow(
+                            icon = Icons.Filled.MoreHoriz,
+                            label = stringResource(R.string.more_actions),
+                            tag = "hostScan.more",
+                        ) { moreOpen = true }
+                        ActionMenu(
+                            moreOpen,
+                            listOf(
+                                MenuGroup(R.string.add_as, addAs),
+                                MenuGroup(R.string.diagnose, diagnose),
+                            ),
+                        ) { moreOpen = false }
                     }
                 }
             }
@@ -2576,7 +2583,7 @@ private fun ScannedHostActionsSheet(
 private fun HostActionRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
-    detail: String,
+    detail: String? = null,
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     tag: String? = null,
     onClick: () -> Unit,
@@ -2593,7 +2600,9 @@ private fun HostActionRow(
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(label, fontSize = 14.sp)
-            Text(detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (detail != null) {
+                Text(detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }

@@ -2929,4 +2929,6 @@
     <string name="sftp_transfer_warnings">"SFTP transfer warnings"</string>
     <string name="sftp_transfer_warnings_summary">"Warn before large multi-file uploads or downloads."</string>
     <string name="crash_history">"Crash history"</string>
+    <string name="add_as">"Add as…"</string>
+    <string name="diagnose">"Diagnose…"</string>
 </resources>
