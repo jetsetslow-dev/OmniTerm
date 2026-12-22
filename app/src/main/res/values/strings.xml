@@ -2196,7 +2196,9 @@
     </plurals>
     <string name="mcp_token_scope_saved">"saved scripts only"</string>
     <string name="mcp_token_scope_any">"any command allowed"</string>
-    <string name="fleet_schedule_no_targets">"No hosts picked yet — pick them below."</string>
+    <string name="fleet_schedule_no_targets">"No hosts picked yet."</string>
+    <string name="fleet_schedule_targets_change">"Change"</string>
+    <string name="fleet_schedule_targets_hide">"Hide"</string>
     <string name="fleet_schedule_use_broadcast">"Broadcast's picks"</string>
     <string name="fleet_schedule_hosts_help">"Groups and tags take the hosts that match when the schedule runs. A host that is offline then fails, and says so."</string>
     <string name="fleet_schedule_repeat">"Repeat"</string>
