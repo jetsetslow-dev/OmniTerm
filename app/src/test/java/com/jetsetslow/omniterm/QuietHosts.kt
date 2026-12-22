@@ -18,6 +18,8 @@ internal class QuietHosts : SshTransport {
     @Volatile var execFailure: ((String) -> Throwable?)? = null
     /** Optional per-command wait before answering (tests holding a read open); null = no wait. */
     @Volatile var execGate: ((String) -> CompletableDeferred<Unit>?)? = null
+    /** Optional wait before a stream answers (tests holding a stream open); null = no wait. */
+    @Volatile var streamGate: CompletableDeferred<Unit>? = null
 
     override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
         commands.add(command)
@@ -32,7 +34,10 @@ internal class QuietHosts : SshTransport {
         command: String,
         stdin: String?,
         onChunk: suspend (String) -> Unit,
-    ): String = ""
+    ): String {
+        streamGate?.await()
+        return ""
+    }
 
     override suspend fun testConnection(creds: SshCredentials): String? = null
 

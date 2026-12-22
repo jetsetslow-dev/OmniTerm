@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasText
@@ -155,6 +156,35 @@ class MonitorActionsRobolectricTest {
         composeTestRule.onNodeWithTag("monitor.service.monitor-queue.service.disable", useUnmergedTree = true).performClick()
         composeTestRule.onNodeWithText("Disable monitor-queue.service?").assertExists()
         composeTestRule.onNodeWithTag("confirm.cancel").performClick()
+    }
+
+    @Test
+    fun aServiceCommandInFlightDisablesItsActions() {
+        transport.execHook = { command -> if (command == RemoteCommands.SERVICES) SERVICE_TABLE else null }
+        val gate = CompletableDeferred<Unit>()
+        transport.streamGate = gate
+        setContent { ServicesTab(model, server) }
+        composeTestRule.waitUntil(10_000) {
+            composeTestRule.onAllNodesWithText("monitor-web.service").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.stop", useUnmergedTree = true).performClick()
+        composeTestRule.onNodeWithText("Stop monitor-web.service?").assertExists()
+        composeTestRule.onNodeWithTag("confirm.ok").performClick()
+        // The sudo check is confirmed by the dialog the app hosts elsewhere; this content has none.
+        runBlocking {
+            waitWhileOnMain(main, 5_000) { model.pendingSudoAction == null }
+            withContext(main) { model.confirmPendingSudoAction() }
+            waitWhileOnMain(main, 5_000) { !model.actionStreamRunning }
+        }
+
+        // While the command streams, the row offers nothing that would cancel and restart it.
+        composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.stop", useUnmergedTree = true).assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.menu", useUnmergedTree = true).performClick()
+        composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.restart", useUnmergedTree = true).assertIsNotEnabled()
+
+        gate.complete(Unit)
+        runBlocking { waitWhileOnMain(main, 5_000) { model.actionStreamRunning } }
     }
 
     @Test

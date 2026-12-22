@@ -1217,6 +1217,9 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
     SafeLaunchedEffect(srv.id) { viewModel.loadServices() }
     val simServices = viewModel.services
     val serviceOutputFeedback = viewModel.serviceActionFeedback
+    // One stream at a time: a second tap superseded (cancelled and restarted) the command that
+    // was still running, so the row's controls wait for it instead.
+    val busy = viewModel.actionStreamRunning
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
 
@@ -1314,6 +1317,7 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                                     },
                                     containerColor = OmniTheme.status.error,
                                     small = true,
+                                    enabled = !busy,
                                     modifier = Modifier.testTag("monitor.service.${svc.name}.stop"),
                                 )
                             } else {
@@ -1322,6 +1326,7 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                                     onClick = { viewModel.runServiceCommand(svc.name, "start") },
                                     containerColor = OmniTheme.status.ok,
                                     small = true,
+                                    enabled = !busy,
                                     modifier = Modifier.testTag("monitor.service.${svc.name}.start"),
                                 )
                             }
@@ -1331,6 +1336,7 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                                     if (svc.status == "running") MenuAction(
                                         label = stringResource(R.string.restart),
                                         testTag = "monitor.service.${svc.name}.restart",
+                                        enabled = !busy,
                                         onClick = {
                                             confirm.ask(
                                                 confirm.str(R.string.restart_3, svc.name),
@@ -1343,6 +1349,7 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                                         label = stringResource(R.string.disable),
                                         testTag = "monitor.service.${svc.name}.disable",
                                         destructive = true,
+                                        enabled = !busy,
                                         onClick = {
                                             confirm.ask(confirm.str(R.string.disable_2, svc.name), confirm.str(R.string.stop_from_starting_at_boot, svc.name), confirmLabel = confirm.str(R.string.disable)) {
                                                 viewModel.runServiceCommand(svc.name, "disable")
@@ -1351,6 +1358,7 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                                     ) else MenuAction(
                                         label = stringResource(R.string.enable),
                                         testTag = "monitor.service.${svc.name}.enable",
+                                        enabled = !busy,
                                         onClick = { viewModel.runServiceCommand(svc.name, "enable") },
                                     ),
                                 ),
