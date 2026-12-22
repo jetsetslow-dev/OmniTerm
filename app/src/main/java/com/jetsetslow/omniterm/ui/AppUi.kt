@@ -638,6 +638,18 @@ fun ConfirmController.askHistoryLimitShrink(
 }
 
 /**
+ * Host names as a dialog lists them, with the string resource for them: up to three are named,
+ * then "and N more". A composable reads it with stringResource, a click handler with
+ * [ConfirmController.str].
+ */
+internal fun listedHostNames(names: List<String>): Pair<Int, List<Any>> = when {
+    names.size <= 1 -> R.string.listed_names_one to listOf(names.firstOrNull().orEmpty())
+    names.size == 2 -> R.string.listed_names_two to listOf(names[0], names[1])
+    names.size == 3 -> R.string.listed_names_three to listOf(names[0], names[1], names[2])
+    else -> R.string.listed_names_and_more to listOf(names.take(3).joinToString(", "), names.size - 3)
+}
+
+/**
  * The host delete dialog's text: [lead], then what else OmniTerm deletes with the hosts. Counted
  * rows are listed only when there are some.
  */
@@ -658,7 +670,16 @@ internal fun hostDeleteMessage(confirm: ConfirmController, lead: String, counts:
         line(counts.trustedHostKeys, R.string.one_trusted_host_key, R.string.n_trusted_host_keys),
         confirm.str(R.string.monitoring_and_alert_history_and_launcher_shortcuts),
     )
-    val jumpNote = line(counts.jumpDependents, R.string.one_jump_dependent_kept_manual, R.string.n_jump_dependents_kept_manual)
+    val (namesId, namesArgs) = listedHostNames(counts.jumpDependentNames)
+    val jumpNote = when (counts.jumpDependentNames.size) {
+        0 -> null
+        1 -> confirm.str(R.string.one_jump_dependent_kept_manual, *namesArgs.toTypedArray())
+        else -> confirm.str(
+            R.string.n_jump_dependents_kept_manual,
+            counts.jumpDependentNames.size,
+            confirm.str(namesId, *namesArgs.toTypedArray()),
+        )
+    }
     return lead + "\n\n" + confirm.str(R.string.also_deleted_from_omniterm) + "\n" +
         lines.joinToString("\n") { "• $it" } + jumpNote?.let { "\n\n$it" }.orEmpty()
 }
