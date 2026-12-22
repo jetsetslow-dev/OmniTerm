@@ -28,6 +28,7 @@ import com.jetsetslow.omniterm.ui.ProcessesTab
 import com.jetsetslow.omniterm.ui.ServicesTab
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -35,6 +36,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeFalse
@@ -263,6 +265,30 @@ class MonitorActionsRobolectricTest {
         // The idle process still shows its real 0%; BusyBox's missing CPU reading is a dash.
         assertEquals("0%", textBeforeCpuLabel("idle"))
         assertEquals("—", textBeforeCpuLabel("busybox-ps"))
+    }
+
+    @Test
+    fun aLiveRefreshDoesNotCancelTheSlowLogRead() {
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        transport.execGate = { command ->
+            if (command.contains("journalctl")) {
+                started.complete(Unit)
+                gate
+            } else null
+        }
+        transport.execHook = { command ->
+            if (command.contains("journalctl")) "Jan 1 00:00:00 host sshd[1]: a slow line" else null
+        }
+        runBlocking {
+            withContext(main) { model.loadLogs("ALL") }
+            withTimeout(5_000) { started.await() }
+            // The live loop asks again before the first read has answered; it must not cancel it.
+            withContext(main) { model.loadLogs("ALL") }
+            gate.complete(Unit)
+            waitWhileOnMain(main, 5_000) { model.logs.isEmpty() }
+        }
+        assertEquals(1, transport.commands.count { it.contains("journalctl") })
     }
 
     @Test

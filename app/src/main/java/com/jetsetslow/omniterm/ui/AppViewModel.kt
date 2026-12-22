@@ -18825,9 +18825,17 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // ── LOGS (real `journalctl` over SSH) ──
+    /** The level [logsJob] was started for, so a live refresh of the same view does not cancel it. */
+    private var logsJobLevel: String? = null
+
     fun loadLogs(level: String) {
         val srv = selectedServer ?: return
+        // The live loop asks again every 5 s; on a slow host each read was cancelled by the next
+        // before it finished, so the pane never updated. The same level waits for the read in
+        // flight; a filter change (another level) still replaces it.
+        if (logsJob?.isActive == true && logsJobLevel == level) return
         logsJob?.cancel()
+        logsJobLevel = level
         logsJob = safeScope.launch {
             logsLoading = true
             try {
