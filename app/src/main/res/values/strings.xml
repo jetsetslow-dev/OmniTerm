@@ -594,6 +594,18 @@
     <string name="backup_export_auth_title">"Authenticate to export a backup"</string>
     <string name="backup_export_auth_question">"Exporting a backup writes your hosts, keys and passwords to a file. Authenticate to continue?"</string>
     <string name="backup_export_no_screen_lock">"This phone has no screen lock, so OmniTerm cannot check it is you. Anyone holding the phone could export a backup with your keys and passwords."</string>
+    <string name="crash_history_clear_text">"Deletes every crash report saved on this phone. Reports you have already saved or shared are not touched."</string>
+    <string name="forget_stack_failed">"Could not forget this stack, so it stays in the list: %1$s"</string>
+    <string name="share_delete_bookmarks">"Folder bookmarks deleted with it: %1$d"</string>
+    <string name="script_delete_tokens">"Automation tokens revoked with it: %1$d"</string>
+    <string name="script_delete_checks">"Script check rules deleted with it, and their open alerts: %1$d"</string>
+    <string name="script_delete_schedules">"Fleet schedules switched off: %1$d"</string>
+    <string name="automation_tf_destroying">"The destroy is running, and closing this does not stop it. When it succeeds, this config is deleted. If it fails, the config is kept and the reason is shown here."</string>
+    <string name="volume_in_use">"Volume in use"</string>
+    <string name="volume_used_by">"%1$s is used by: %2$s"</string>
+    <string name="volume_in_use_hint">"Nothing was removed. A volume can only be removed after the containers that use it."</string>
+    <string name="volume_users_unknown">"Nothing was removed. The list showed this volume as in use, but OmniTerm found no container that uses it. The list is being refreshed. If it then shows the volume as unused, try again."</string>
+    <string name="backup_export_start_again">"Android closed this screen while you chose where to save, so your backup choices are gone. No backup was written; an empty file may be left where you chose to save. Start the backup again."</string>
     <string name="backup_export_needs_app_lock">"Authenticate with App Lock before exporting a backup."</string>
     <string name="backup_restore_replaces_pin">"This backup would replace your App Lock PIN. Authenticate with App Lock, then restore again."</string>
     <string name="continue_label">"Continue"</string>
@@ -2123,7 +2135,7 @@
     <string name="saved_targets_help">"Saving under a name that is taken replaces that set. A set picks the same hosts, groups or tags each time, so a group or tag still finds hosts added to it later."</string>
     <string name="saved_targets_save">"Save"</string>
     <string name="saved_targets_delete_title">"Delete this saved set?"</string>
-    <string name="saved_targets_delete_body">"Delete the saved set “%1$s”? Your current picks will not change."</string>
+    <string name="saved_targets_delete_body">"Delete the saved set “%1$s”? The hosts in it and your current picks will not change."</string>
     <string name="saved_targets_no_hosts">"Its hosts are gone"</string>
     <string name="saved_targets_groups">"Groups: %1$s"</string>
     <string name="saved_targets_tags_any">"Hosts with any of: %1$s"</string>

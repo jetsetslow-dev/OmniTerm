@@ -218,6 +218,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
     // a rotation recomposes this tab around the same draft — password and save error
     // included — instead of stranding it invisibly behind a plain remember flag.
     val confirm = rememberConfirm()
+    val deleteScope = rememberSafeCoroutineScope("ShareDelete")
     ConfirmHost(confirm)
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -310,11 +311,17 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
                             viewModel.beginShareDialog(share)
                         },
                         onDelete = {
-                            confirm.ask(
-                                confirm.str(R.string.delete_3, share.name),
-                                confirm.str(R.string.removes_this_saved_share_profile_files),
-                                confirmLabel = confirm.str(R.string.delete),
-                            ) { viewModel.deleteNetworkShare(share) }
+                            deleteScope.launch {
+                                val bookmarks = viewModel.shareBookmarkCount(share.id)
+                                confirm.ask(
+                                    confirm.str(R.string.delete_3, share.name),
+                                    buildString {
+                                        append(confirm.str(R.string.removes_this_saved_share_profile_files))
+                                        if (bookmarks > 0) append("\n").append(confirm.str(R.string.share_delete_bookmarks, bookmarks))
+                                    },
+                                    confirmLabel = confirm.str(R.string.delete),
+                                ) { viewModel.deleteNetworkShare(share) }
+                            }
                         },
                     )
                 }
@@ -1638,7 +1645,7 @@ internal fun NetworkShareDialog(
     val fieldErrorShown = addressMissing || portInvalid || smbShareMissing || usernameMissing
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = { Text(if (initial == null) stringResource(R.string.add_network_share) else stringResource(R.string.edit_network_share)) },
         text = {
             Column(
@@ -1850,7 +1857,7 @@ internal fun NetworkShareDialog(
                 )
             }) { Text(if (saving) "Saving…" else stringResource(R.string.save)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text(stringResource(R.string.cancel)) } },
     )
 }
 

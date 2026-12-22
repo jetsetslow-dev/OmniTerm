@@ -5973,6 +5973,37 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /** What an export was asked to write, while the system file picker is open for it. */
+    class PendingBackupExport(val passphrase: String, val selection: BackupSelection, val authenticated: Boolean)
+
+    /**
+     * The export waiting on the file picker. In memory only, never in saved state or on disk: it
+     * survives a rotation, and when Android drops the screen or the process it is gone, so the
+     * picker's answer then writes nothing instead of guessing.
+     */
+    private var pendingBackupExport: PendingBackupExport? = null
+
+    fun stageBackupExport(request: PendingBackupExport) {
+        pendingBackupExport = request
+    }
+
+    fun clearPendingBackupExport() {
+        pendingBackupExport = null
+    }
+
+    /** The picker answered with [uri]: writes the staged export once, or says to start again. */
+    fun exportStagedBackup(uri: android.net.Uri, context: android.content.Context) {
+        val request = pendingBackupExport
+        pendingBackupExport = null
+        if (request == null) {
+            reportBackupFeedback(getApplication<Application>().getString(R.string.backup_export_start_again), false)
+            return
+        }
+        exportBackup(uri, request.passphrase, context, request.selection, request.authenticated) { ok, message ->
+            reportBackupFeedback(message, ok)
+        }
+    }
+
     fun reportBackupFeedback(message: String, success: Boolean? = null) {
         backupFeedback = message
         backupFeedbackSuccess = success
@@ -9836,6 +9867,7 @@ class AppViewModel @JvmOverloads constructor(
         // A deleted host, or one now pointing at another machine, keeps nothing picked.
         imageSelection.clear(serverId)
         if (imagesInUse?.server?.id == serverId) imagesInUse = null
+        if (volumesInUse?.server?.id == serverId) volumesInUse = null
         volumeSelection.clear(serverId)
         expandedStacks.clear(serverId)
         // A re-added host may reuse this row id: its stacks' resolved profiles must not carry over.
@@ -10481,6 +10513,16 @@ class AppViewModel @JvmOverloads constructor(
     fun cancelPresetOffConfirm() {
         pendingPresetOffConfirm = null
     }
+
+    /** What goes with a deleted script: tokens revoked, check rules deleted, enabled schedules switched off. */
+    data class ScriptDeleteImpact(val tokens: Int, val checkRules: Int, val schedules: Int)
+
+    suspend fun scriptDeleteImpact(scriptId: Int) = ScriptDeleteImpact(
+        tokens = repository.getAutomationGrants().count { it.scriptId == scriptId },
+        checkRules = repository.getAllRules()
+            .count { it.metricName == HostChecks.SCRIPT_CHECK && ScriptChecks.scriptId(it) == scriptId },
+        schedules = repository.fleetSchedules().count { it.scriptId == scriptId && it.enabled },
+    )
 
     private suspend fun presetOffCounts(presets: List<QuickScriptEntity>): Pair<Int, Int> {
         val keys = presets.mapNotNull { it.presetKey }.toSet()
@@ -16794,6 +16836,12 @@ class AppViewModel @JvmOverloads constructor(
         pendingTerraformDelete = config
     }
 
+    /**
+     * The config whose "Destroy first" is running. Closing the delete dialog does not stop that,
+     * and the dialog says so; a destroy that fails after it was closed opens it again with the reason.
+     */
+    var destroyingTerraformId by mutableStateOf<Int?>(null); private set
+
     fun cancelTerraformDelete() {
         pendingTerraformDelete = null
         terraformDeleteError = null
@@ -16807,6 +16855,12 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun confirmTerraformDeleteChoice(destroyFirst: Boolean) {
         val config = pendingTerraformDelete ?: return
+        // Only this config waits for its destroy: another can still be deleted meanwhile, and
+        // destroying another is refused by the one-run lock, which says so.
+        if (destroyingTerraformId == config.id) return
+        val marksDestroy = destroyFirst && destroyingTerraformId == null
+        if (marksDestroy) destroyingTerraformId = config.id
+        terraformDeleteError = null
         safeScope.launch {
             try {
                 deleteTerraformConfig(config, destroyFirst = destroyFirst)
@@ -16816,10 +16870,13 @@ class AppViewModel @JvmOverloads constructor(
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                if (pendingTerraformDelete?.id == config.id) {
+                if (pendingTerraformDelete == null || pendingTerraformDelete?.id == config.id) {
+                    pendingTerraformDelete = config
                     terraformDeleteError = e.message
                         ?: getApplication<Application>().getString(R.string.automation_delete_failed)
                 }
+            } finally {
+                if (marksDestroy) destroyingTerraformId = null
             }
         }
     }
@@ -17508,11 +17565,6 @@ class AppViewModel @JvmOverloads constructor(
         runStreamingAction("container $action", RemoteCommands.dockerAction(containerId, action, runtime)) { loadDocker() }
     }
 
-    fun dockerVolumeAction(volumeName: String, action: String, runtime: String = "", expectedServerId: Int? = null) {
-        if (containerHostChanged("volume $action", expectedServerId)) return
-        runStreamingAction("volume $action", RemoteCommands.dockerVolumeAction(volumeName, action, runtime)) { loadDocker() }
-    }
-
     /**
      * Images rows whose removal Docker or Podman refused because containers use them: the host, the
      * rows and those containers. Containers → Images on that host names them and asks again before
@@ -17562,11 +17614,57 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** [removeDockerImages] for volumes, where a shared name (`data`, `db`) is the common case. */
-    fun removeDockerVolumes(volumes: List<SimDockerVolume>, server: ServerEntity? = selectedServer) {
-        if (volumes.isEmpty() || server == null) return
+    /**
+     * Volumes that were not removed because containers use them, each with those containers; null
+     * when the list called a volume in use but the host names no container for it. Nothing is
+     * offered but Close: a volume in use cannot be removed until its containers are.
+     */
+    data class VolumesInUse(val server: ServerEntity, val users: List<Pair<String, List<String>>>?)
+
+    var volumesInUse by mutableStateOf<VolumesInUse?>(null); private set
+
+    fun clearVolumesInUse() {
+        volumesInUse = null
+    }
+
+    private var volumeUsersAsked = false
+
+    /**
+     * Removes [volumes] on [server], unless a container uses one of them: then nothing is removed
+     * and [volumesInUse] names the containers. Asked on the host at that moment, as the list may
+     * be old or, where the runtime reports no use counts, not know. When the host cannot say, the
+     * removal still runs: it is not forced, so the runtime itself refuses a volume in use. With
+     * [knownInUse] the list already said so: only the names are fetched and nothing is removed.
+     */
+    fun removeDockerVolumes(volumes: List<SimDockerVolume>, server: ServerEntity? = selectedServer, knownInUse: Boolean = false) {
+        // A second tap while the host is asked would start a second removal, which cancels the first.
+        if (volumes.isEmpty() || server == null || volumeUsersAsked) return
+        volumeUsersAsked = true
+        safeScope.launch {
+            val used = try {
+                RemoteParsers.parseImageUsers(executeSshCommand(server, RemoteCommands.dockerVolumeUsers(volumes)))
+                    .mapNotNull { (index, names) -> volumes.getOrNull(index)?.let { it.name to names } }
+                    .filter { (_, names) -> names.isNotEmpty() }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                emptyList()
+            } finally {
+                volumeUsersAsked = false
+            }
+            when {
+                used.isNotEmpty() -> volumesInUse = VolumesInUse(server, used)
+                knownInUse -> {
+                    volumesInUse = VolumesInUse(server, null)
+                    if (selectedServer?.id == server.id) loadDocker()
+                }
+                else -> removeUnusedDockerVolumes(volumes, server)
+            }
+        }
+    }
+
+    private fun removeUnusedDockerVolumes(volumes: List<SimDockerVolume>, server: ServerEntity) {
         volumeSelection.clear(server.id)
-        val command = volumes.joinToString("; ") { RemoteCommands.dockerVolumeAction(it.name, "remove", it.runtime) }
+        val command = volumes.joinToString("; ") { RemoteCommands.dockerVolumeRemove(it.name, it.runtime) }
         runStreamingAction("volume remove", command, server = server) { loadDocker() }
     }
 
@@ -18660,7 +18758,18 @@ class AppViewModel @JvmOverloads constructor(
     /** Drop a downed stack from the registry (the containers are already gone — this is list-only). */
     fun forgetDownedStack(stack: StackRegistryEntity) {
         safeScope.launch {
-            runCatching { repository.deleteStack(stack.serverId, stack.runtime, stack.project) }
+            try {
+                repository.deleteStack(stack.serverId, stack.runtime, stack.project)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                val app = getApplication<Application>()
+                showActionMessage(
+                    app.getString(R.string.forget_2, stack.project),
+                    app.getString(R.string.forget_stack_failed, e.message ?: e.javaClass.simpleName),
+                    cancelRunningStream = false,
+                )
+                return@launch
+            }
             downedStacks = downedStacks.filter { it.id != stack.id }
         }
     }
@@ -20085,8 +20194,12 @@ class AppViewModel @JvmOverloads constructor(
         shareDialogDraft = draft
     }
 
-    /** Forget the editor draft (Cancel/dismiss, or after it saved): its password goes with it. */
+    /**
+     * Forget the editor draft (Cancel/dismiss): its password goes with it. Not while it is being
+     * saved: a failed save must find the draft and the open dialog to report in.
+     */
     fun dismissShareDialogDraft() {
+        if (shareDialogSaving) return
         shareDialogDraft = null
         shareDialogSaveError = null
     }
@@ -23121,6 +23234,10 @@ class AppViewModel @JvmOverloads constructor(
             allBookmarks.addAll(result)
         }
     }
+
+    /** How many folder bookmarks go with share [shareId]; read now, as [allBookmarks] fills only on the Bookmarks tab. */
+    suspend fun shareBookmarkCount(shareId: Int): Int =
+        decodeBookmarkPaths(repository.getSetting("share_bookmarks_$shareId")).size
 
     private fun loadShareBookmarks(shareId: Int) {
         shareBookmarksShareId = shareId
@@ -27082,12 +27199,23 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Makes the server's token and hands it to [onCreated], the only time it is shown: only its hash is kept. */
-    fun makeMcpToken(onCreated: (String) -> Unit) {
+    /** The server's new token until Done, in memory only: see [automationShownOnceToken]. */
+    var mcpShownOnceToken by mutableStateOf<String?>(null)
+        private set
+
+    fun clearMcpShownOnceToken() {
+        mcpShownOnceToken = null
+    }
+
+    /** Makes the server's token and puts it in [mcpShownOnceToken] for its one showing: only its hash is kept. */
+    fun makeMcpToken(onCreated: () -> Unit = {}) {
         val token = Automation.newToken()
         safeScope.launch {
             persistSettingNow(McpSettings.TOKEN_HASH, Automation.hash(token))
-            withContext(Dispatchers.Main) { onCreated(token) }
+            withContext(Dispatchers.Main) {
+                mcpShownOnceToken = token
+                onCreated()
+            }
         }
     }
 

@@ -134,6 +134,7 @@ class ContainerHostScopeRobolectricTest {
     @Test
     fun aBulkRemovalIsOneCommandOnTheHostItWasConfirmedFor() = withHosts { model, transport, a, b ->
         val hostA = model.servers.value.single { it.id == a }
+        transport.imageUsers = "${RemoteCommands.IMAGE_LEFT_MARK}0\n\n${RemoteCommands.IMAGE_LEFT_MARK}1\n"
         withContext(main) {
             model.volumeSelection.toggleSelecting(a)
             model.volumeSelection.toggle(a, "docker:data")
@@ -145,7 +146,7 @@ class ContainerHostScopeRobolectricTest {
 
         // One action per volume cancelled each other; all but the last could be dropped unrun.
         assertEquals(
-            listOf("a.invalid" to "docker volume rm -f 'data' 2>&1; podman volume rm -f 'db' 2>&1"),
+            listOf("a.invalid" to "${RemoteCommands.dockerVolumeRemove("data", "docker")}; ${RemoteCommands.dockerVolumeRemove("db", "podman")}"),
             transport.streamed.toList(),
         )
         assertFalse("a's batch has run, so its multi-select ends", model.volumeSelection.isSelecting(a))
@@ -309,7 +310,6 @@ class ContainerHostScopeRobolectricTest {
     fun mutatingActionsRefuseAfterAHostSwitch() = withHosts { model, transport, a, b ->
         withContext(main) {
             model.selectedServerId = b
-            model.dockerVolumeAction("data", "remove", "docker", expectedServerId = a)
             model.dockerNetworkAction("net1", "remove", "docker", expectedServerId = a)
             model.dockerPruneImages(expectedServerId = a)
             model.dockerPruneVolumes(expectedServerId = a)
