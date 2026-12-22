@@ -9427,10 +9427,8 @@ class AppViewModel @JvmOverloads constructor(
     fun importSshConfigHosts(hosts: List<SshConfigHost>, defaultUser: String, onResult: (String) -> Unit) {
         safeScope.launch {
             val keyAliases = repository.getAllKeys().map { it.alias }
-            fun keyFor(identityFile: String?): String? {
-                val file = identityFile?.substringAfterLast('/')?.removeSuffix(".pub") ?: return null
-                return keyAliases.firstOrNull { it.equals(file, ignoreCase = true) }
-            }
+            fun keyFor(identityFile: String?) = sshConfigKeyAlias(identityFile, keyAliases)
+            val profiles = repository.getAllProfiles()
             val added = mutableListOf<Int>()
             val notAdded = mutableListOf<String>()
             for (host in hosts) {
@@ -9484,7 +9482,7 @@ class AppViewModel @JvmOverloads constructor(
                     notAdded += "${host.alias}: ${problem.message.resolve(getApplication())}"
                     continue
                 }
-                val existing = repository.findMatchingServer(draft)
+                val existing = matchingSshConfigHost(repository.getAllServers(), profiles, host, defaultUser, keyAlias)
                 if (existing != null) {
                     notAdded += "${host.alias}: already saved as \"${existing.name}\"."
                     continue

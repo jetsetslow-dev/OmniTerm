@@ -45,6 +45,39 @@ fun serverIdentity(server: ServerEntity, profiles: List<CredentialProfileEntity>
     )
 }
 
+/**
+ * The identity an ssh_config entry is imported as: its address and port, its user (or
+ * [defaultUser]), the sign-in [keyAlias] picks (a key when a saved one matches its IdentityFile,
+ * else a password), on the direct route. The import and the dialog listing the file's hosts both
+ * use it, so a row marked already saved is exactly one the import leaves alone.
+ */
+fun sshConfigImportIdentity(host: SshConfigHost, defaultUser: String, keyAlias: String?): ServerIdentity =
+    ServerIdentity(
+        host.hostName.trim().lowercase(Locale.ROOT),
+        host.port,
+        host.user.ifBlank { defaultUser.trim() },
+        if (keyAlias != null) "key" else "password",
+        DIRECT_ROUTE,
+    )
+
+/** The saved host whose identity is [host]'s import identity, if any. */
+fun matchingSshConfigHost(
+    servers: List<ServerEntity>,
+    profiles: List<CredentialProfileEntity>,
+    host: SshConfigHost,
+    defaultUser: String,
+    keyAlias: String?,
+): ServerEntity? {
+    val identity = sshConfigImportIdentity(host, defaultUser, keyAlias)
+    return servers.firstOrNull { serverIdentity(it, profiles) == identity }
+}
+
+/** The saved key an ssh_config IdentityFile names (`~/.ssh/id_ed25519` → `id_ed25519`), ignoring case. */
+fun sshConfigKeyAlias(identityFile: String?, keyAliases: List<String>): String? {
+    val file = identityFile?.substringAfterLast('/')?.removeSuffix(".pub") ?: return null
+    return keyAliases.firstOrNull { it.equals(file, ignoreCase = true) }
+}
+
 /** Why a host was not saved: [existingName] already has the same login over the same route. */
 fun duplicateServerMessage(existingName: String?): String =
     "The same host, port, SSH user, authentication method and VPN tunnel already exist as \"$existingName\". " +

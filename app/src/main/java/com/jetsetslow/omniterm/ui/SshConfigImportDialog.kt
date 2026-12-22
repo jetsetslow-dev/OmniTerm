@@ -35,6 +35,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.SshConfigFile
 import com.jetsetslow.omniterm.data.SshConfigHost
+import com.jetsetslow.omniterm.data.matchingSshConfigHost
+import com.jetsetslow.omniterm.data.sshConfigKeyAlias
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 
 /**
@@ -45,15 +47,19 @@ import com.jetsetslow.omniterm.ui.theme.OmniTheme
 @Composable
 fun SshConfigImportDialog(viewModel: AppViewModel, file: SshConfigFile, onDismiss: () -> Unit) {
     val saved by viewModel.servers.collectAsStateWithLifecycle()
-    fun alreadySaved(host: SshConfigHost) = saved.any {
-        it.host.equals(host.hostName, ignoreCase = true) && it.port == host.port &&
-            (host.user.isBlank() || it.username == host.user)
-    }
-    val chosen = remember(file) { mutableStateListOf<SshConfigHost>().apply { addAll(file.hosts.filterNot(::alreadySaved)) } }
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
+    val savedKeys by viewModel.keys.collectAsStateWithLifecycle()
     var defaultUser by remember(file) { mutableStateOf("") }
+    val keyAliases = savedKeys.map { it.alias }
+    fun alreadySaved(host: SshConfigHost) =
+        matchingSshConfigHost(saved, profiles, host, defaultUser, sshConfigKeyAlias(host.identityFile, keyAliases)) != null
+    // Every host starts chosen; already-saved ones are shown unticked and filtered out below, so a
+    // late saved list cannot leave a now-importable row out of the count.
+    val chosen = remember(file) { mutableStateListOf<SshConfigHost>().apply { addAll(file.hosts) } }
     var importing by remember(file) { mutableStateOf(false) }
     var result by remember(file) { mutableStateOf<String?>(null) }
-    val needsUser = chosen.any { it.user.isBlank() }
+    val importable = chosen.filterNot(::alreadySaved)
+    val needsUser = importable.any { it.user.isBlank() }
 
     AlertDialog(
         onDismissRequest = { if (!importing) onDismiss() },
@@ -70,7 +76,7 @@ fun SshConfigImportDialog(viewModel: AppViewModel, file: SshConfigFile, onDismis
                         file.hosts.forEach { host ->
                             SshConfigHostRow(
                                 host = host,
-                                checked = host in chosen,
+                                checked = host in chosen && !alreadySaved(host),
                                 alreadySaved = alreadySaved(host),
                                 onCheckedChange = { on -> if (on) chosen += host else chosen -= host },
                             )
@@ -100,16 +106,16 @@ fun SshConfigImportDialog(viewModel: AppViewModel, file: SshConfigFile, onDismis
                 TextButton(onClick = onDismiss) { Text(stringResource(R.string.done)) }
             } else {
                 TextButton(
-                    enabled = !importing && chosen.isNotEmpty() && (!needsUser || defaultUser.isNotBlank()),
+                    enabled = !importing && importable.isNotEmpty() && (!needsUser || defaultUser.isNotBlank()),
                     onClick = {
                         importing = true
                         // In file order, whatever order they were ticked in.
-                        viewModel.importSshConfigHosts(file.hosts.filter { it in chosen }, defaultUser) { summary ->
+                        viewModel.importSshConfigHosts(file.hosts.filter { it in importable }, defaultUser) { summary ->
                             importing = false
                             result = summary
                         }
                     },
-                ) { Text(stringResource(R.string.import_n_hosts, chosen.size)) }
+                ) { Text(stringResource(R.string.import_n_hosts, importable.size)) }
             }
         },
         dismissButton = {
@@ -125,7 +131,7 @@ private fun SshConfigHostRow(host: SshConfigHost, checked: Boolean, alreadySaved
     Row(
         Modifier
             .fillMaxWidth()
-            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onCheckedChange)
+            .toggleable(value = checked, enabled = !alreadySaved, role = Role.Checkbox, onValueChange = onCheckedChange)
             .testTag("sshConfigImport.host.${host.alias}"),
         verticalAlignment = Alignment.Top,
     ) {
