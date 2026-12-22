@@ -1464,25 +1464,16 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                 }
             }
             Spacer(Modifier.height(18.dp))
-            Box(
-                Modifier
-                    .clickable {
-                        if (viewModel.terminalConnectError != null) viewModel.retryTerminalConnectError()
-                        else viewModel.connectTerminal()
-                    }
-                    .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(8.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 22.dp, vertical = 12.dp),
-            ) {
-                Text(
-                    stringResource(
-                        if (viewModel.terminalConnectError == null) R.string.connect else R.string.retry,
-                    ),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp,
-                )
-            }
+            OmniActionButton(
+                label = stringResource(
+                    if (viewModel.terminalConnectError == null) R.string.connect else R.string.retry,
+                ),
+                onClick = {
+                    if (viewModel.terminalConnectError != null) viewModel.retryTerminalConnectError()
+                    else viewModel.connectTerminal()
+                },
+                modifier = Modifier.testTag("terminal.connectCard.connect"),
+            )
             if (viewModel.isQuickConnectAvailable) {
                 Spacer(Modifier.height(10.dp))
                 TextButton(onClick = { viewModel.quickConnectSheetOpen = true }) {

@@ -2,6 +2,8 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
@@ -124,6 +126,12 @@ class TermHostViewRobolectricTest {
         show(model, main, b)
         composeTestRule.onNodeWithText(FAILURE).assertExists()
         assertEquals("one Retry", 1, nodes("Retry").size)
+        composeTestRule.onNodeWithTag("terminal.connectCard.connect").assertExists()
+        assertEquals(
+            "Retry is a button",
+            Role.Button,
+            composeTestRule.onNodeWithTag("terminal.connectCard.connect").fetchSemanticsNode().config[SemanticsProperties.Role],
+        )
         composeTestRule.onNodeWithText("Dismiss").performClick()
         composeTestRule.waitForIdle()
         assertTrue("dismissed", nodes(FAILURE).isEmpty() && nodes("Retry").isEmpty())
