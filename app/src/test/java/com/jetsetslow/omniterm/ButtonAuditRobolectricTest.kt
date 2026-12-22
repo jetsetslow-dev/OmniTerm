@@ -159,9 +159,8 @@ class ButtonAuditRobolectricTest {
         val hostId = seedHost(repository)
         val grantId = runBlocking {
             withContext(Dispatchers.IO) {
-                val scriptId = repository.insertScript(
-                    QuickScriptEntity(emoji = "", name = "Uptime", command = "uptime", color = "cyan"),
-                ).toInt()
+                repository.insertScript(QuickScriptEntity(emoji = "", name = "Uptime", command = "uptime", color = "cyan"))
+                val scriptId = repository.getAllScripts().single { it.name == "Uptime" }.id
                 repository.insertAutomationGrant(
                     AutomationGrantEntity(scriptId = scriptId, serverIds = hostId.toString(), tokenHash = "fixture-hash", label = "Fixture token", createdAt = 1),
                 )
