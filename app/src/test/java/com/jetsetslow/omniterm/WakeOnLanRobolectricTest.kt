@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.WolTargetEntity
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
@@ -201,6 +202,168 @@ class WakeOnLanRobolectricTest {
         assertEquals("a1b2c3d4e5f6", savedRow.secureOnPassword)
     }
 
+    @Test
+    fun hostSetupPrefillsEditorAndReturnsTheSavedTargetForAWakeOffer() = withModel { model, repository ->
+        val offered = kotlinx.coroutines.CompletableDeferred<WolTargetEntity>()
+        withContext(main) {
+            model.beginWolSetupForHost(
+                ServerEntity(id = 4, name = "desk", host = "192.168.1.20", username = "admin", status = "offline"),
+            )
+            val draft = model.wolDialogDraft!!
+            assertEquals(4, draft.hostId)
+            assertEquals("desk", draft.name)
+            assertEquals("192.168.1.20", draft.ipAddress)
+            assertEquals("192.168.1.255", draft.broadcastIp)
+            assertEquals("9", draft.portText)
+            model.updateWolDialogDraft(draft.copy(mac = mac))
+            model.saveWolDialogDraft(onNewTarget = { offered.complete(it) }) { }
+        }
+        val target = withTimeout(10_000) { offered.await() }
+        assertTrue(target.id > 0)
+        assertEquals(target.id, repository.getAllWolTargets().single().id)
+    }
+
+    @Test
+    fun anOnlineHostsMacIsReadOverSshAndPrefilled() {
+        val transport = MacLookupTransport()
+        withModel(transport = transport) { model, _ ->
+            withContext(main) {
+                model.beginWolSetupForHost(
+                    ServerEntity(id = 4, name = "desk", host = "192.168.1.20", username = "admin", status = "online"),
+                )
+            }
+            val filled = clearsOnMainWithin(main, 10_000) { model.wolDialogDraft?.mac.orEmpty().isEmpty() }
+            assertTrue("the MAC read over SSH fills the editor (draft=${model.wolDialogDraft})", filled)
+            assertEquals("00:11:22:33:44:55", model.wolDialogDraft?.mac)
+        }
+        assertTrue(transport.commands.contains("ip -o addr show"))
+        assertTrue(transport.commands.contains("ip -o link"))
+    }
+
+    @Test
+    fun severalMacsArePrefilledForPicking() = withModel(
+        transport = MacLookupTransport(listOf(
+            "uname" to "Linux\n/bin/bash\n",
+            "ip -o addr show" to (
+                "2: eth0    inet 192.168.1.20/24 brd 192.168.1.255 scope global eth0\\       valid_lft forever preferred_lft forever\n" +
+                    "4: br0    inet 192.168.1.20/24 brd 192.168.1.255 scope global br0\\       valid_lft forever preferred_lft forever\n"
+                ),
+            "ip -o link" to (
+                "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP\\    link/ether 00:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n" +
+                    "4: br0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP\\    link/ether 02:42:ac:11:00:02 brd ff:ff:ff:ff:ff:ff\n"
+                ),
+        )),
+    ) { model, _ ->
+        withContext(main) {
+            model.beginWolSetupForHost(
+                ServerEntity(id = 4, name = "desk", host = "192.168.1.20", username = "admin", status = "online"),
+            )
+        }
+        val kept = clearsOnMainWithin(main, 10_000) { model.wolDialogDraft?.macCandidates.orEmpty().size < 2 }
+        assertTrue("both MACs are kept for the picker", kept)
+        val draft = model.wolDialogDraft
+        assertEquals(listOf("00:11:22:33:44:55", "02:42:ac:11:00:02"), draft?.macCandidates)
+        // Never picked silently: the field waits for the user's choice.
+        assertEquals("", draft?.mac)
+        assertEquals(
+            ApplicationProvider.getApplicationContext<Application>().getString(R.string.wol_host_mac_several),
+            draft?.macNote,
+        )
+    }
+
+    @Test
+    fun theEditorOpensAtOnceSayingTheMacIsBeingRead() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val transport = object : SshTransport by MacLookupTransport() {
+            override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
+                gate.await()
+                return ""
+            }
+        }
+        withModel(transport = transport) { model, _ ->
+            withContext(main) {
+                model.beginWolSetupForHost(
+                    ServerEntity(id = 4, name = "desk", host = "192.168.1.20", username = "admin", status = "online"),
+                )
+                assertEquals(
+                    ApplicationProvider.getApplicationContext<Application>().getString(R.string.wol_host_mac_reading),
+                    model.wolDialogDraft?.macNote,
+                )
+                // The user types while the host is still being asked: that is never overwritten.
+                model.updateWolDialogDraft(model.wolDialogDraft!!.copy(mac = "aa:bb:cc:dd:ee:01"))
+            }
+            gate.complete(Unit)
+            val cleared = clearsOnMainWithin(main, 10_000) { model.wolDialogDraft?.macNote.orEmpty().isNotEmpty() }
+            assertTrue("the reading note goes once the lookup ends", cleared)
+            assertEquals("aa:bb:cc:dd:ee:01", model.wolDialogDraft?.mac)
+        }
+    }
+
+    @Test
+    fun aHostNameThatIsNotAnIpAddressIsNeverPutInARemoteCommand() {
+        val transport = MacLookupTransport()
+        withModel(transport = transport) { model, _ ->
+            withContext(main) {
+                model.beginWolSetupForHost(
+                    ServerEntity(id = 4, name = "x", host = "x'; calc #.invalid", username = "admin", status = "online"),
+                )
+            }
+            val said = clearsOnMainWithin(main, 10_000) { model.wolDialogDraft?.macNote.orEmpty().let { it.isEmpty() || it.startsWith("Reading") } }
+            assertTrue("the lookup ends with a reason", said)
+        }
+        assertTrue("nothing is run for a name that is not an IP literal", transport.commands.isEmpty())
+    }
+
+    @Test
+    fun aFailedLookupStillOpensTheEditorAndSaysSo() = withModel(
+        transport = MacLookupTransport(listOf("uname" to "Linux\n/bin/bash\n")),
+    ) { model, _ ->
+        withContext(main) {
+            model.beginWolSetupForHost(
+                ServerEntity(id = 4, name = "desk", host = "192.168.1.20", username = "admin", status = "online"),
+            )
+        }
+        val said = clearsOnMainWithin(main, 10_000) { model.wolDialogDraft?.macNote.orEmpty().isEmpty() }
+        assertTrue("the editor opens with the reason", said)
+        assertEquals("", model.wolDialogDraft?.mac)
+        assertEquals(
+            ApplicationProvider.getApplicationContext<Application>().getString(R.string.wol_host_mac_not_found),
+            model.wolDialogDraft?.macNote,
+        )
+    }
+
+    @Test
+    fun aTunneledHostIsNotAskedOverSshAndSaysSo() {
+        val transport = MacLookupTransport()
+        withModel(transport = transport) { model, _ ->
+            withContext(main) {
+                model.beginWolSetupForHost(
+                    ServerEntity(id = 4, name = "desk", host = "192.168.1.20", username = "admin", status = "online", tunnelId = 7),
+                )
+                assertEquals(
+                    ApplicationProvider.getApplicationContext<Application>().getString(R.string.wol_host_mac_tunnel),
+                    model.wolDialogDraft?.macNote,
+                )
+            }
+        }
+        assertTrue("a tunneled host is not asked for its MAC", transport.commands.isEmpty())
+    }
+
+    @Test
+    fun anOfflineHostsEditorOpensWithoutAskingTheHost() {
+        val transport = MacLookupTransport()
+        withModel(transport = transport) { model, _ ->
+            withContext(main) {
+                model.beginWolSetupForHost(
+                    ServerEntity(id = 4, name = "desk", host = "192.168.1.20", username = "admin", status = "offline"),
+                )
+                assertNotNull(model.wolDialogDraft)
+                assertEquals("", model.wolDialogDraft?.mac)
+            }
+        }
+        assertTrue("an offline host is not asked for its MAC", transport.commands.isEmpty())
+    }
+
     private lateinit var main: ExecutorCoroutineDispatcher
 
     private fun target(
@@ -241,7 +404,10 @@ class WakeOnLanRobolectricTest {
         }
     }
 
-    private fun withModel(body: suspend (AppViewModel, AppRepository) -> Unit) = runBlocking {
+    private fun withModel(
+        transport: SshTransport = QuietTransport(),
+        body: suspend (AppViewModel, AppRepository) -> Unit,
+    ) = runBlocking {
         main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
@@ -250,7 +416,7 @@ class WakeOnLanRobolectricTest {
             val db = AppDatabase.getDatabase(application)
             withContext(Dispatchers.IO) { db.clearAllTables() }
             val repository = AppRepository(db)
-            val model = withContext(main) { AppViewModel(application, QuietTransport()) }
+            val model = withContext(main) { AppViewModel(application, transport) }
             store.put("test", model)
             body(model, repository)
         } finally {
@@ -267,6 +433,41 @@ class WakeOnLanRobolectricTest {
     private class QuietTransport : SshTransport {
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String =
             "Linux\n/bin/bash\n"
+
+        override suspend fun execStream(
+            creds: SshCredentials,
+            command: String,
+            stdin: String?,
+            onChunk: suspend (String) -> Unit,
+        ): String = exec(creds, command, stdin)
+
+        override suspend fun testConnection(creds: SshCredentials): String? = null
+
+        override suspend fun openShell(
+            creds: SshCredentials,
+            cols: Int,
+            rows: Int,
+            onPhaseChange: ((String) -> Unit)?,
+        ): TerminalSession = error("No shell is opened in these tests")
+    }
+
+    /**
+     * A host that answers the OS probe and the read-only MAC lookup commands as a real one
+     * prints them. [answers] are matched by command prefix, in order.
+     */
+    private class MacLookupTransport(
+        private val answers: List<Pair<String, String>> = listOf(
+            "uname" to "Linux\n/bin/bash\n",
+            "ip -o addr show" to "2: eth0    inet 192.168.1.20/24 brd 192.168.1.255 scope global eth0\\       valid_lft forever preferred_lft forever\n",
+            "ip -o link" to "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP\\    link/ether 00:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n",
+        ),
+    ) : SshTransport {
+        val commands = CopyOnWriteArrayList<String>()
+
+        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
+            commands += command
+            return answers.firstOrNull { command.startsWith(it.first) }?.second ?: ""
+        }
 
         override suspend fun execStream(
             creds: SshCredentials,

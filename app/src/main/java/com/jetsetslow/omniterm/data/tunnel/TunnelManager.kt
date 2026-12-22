@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -80,6 +81,9 @@ object TunnelManager {
     @Volatile private var source: (suspend (Int) -> TunnelEntity?) = { null }
     @Volatile private var nodes: NodeStates = NodeStates.NONE
     private var watcher: Job? = null
+
+    /** Tunnels that are up, as a signal so [watcher] sleeps while there are none. */
+    private val runningCount = MutableStateFlow(0)
 
     private class Running(
         val tunnel: RunningTunnel,
@@ -179,6 +183,8 @@ object TunnelManager {
         if (watcher?.isActive == true) return
         watcher = scope.launch {
             while (isActive) {
+                // Nothing is up: no timer at all until a tunnel starts.
+                runningCount.first { tunnelWatcherHasWork(it) }
                 delay(STATUS_EVERY_MS)
                 stopIdle() // ends with refresh()
             }
@@ -431,6 +437,7 @@ object TunnelManager {
 
     internal fun refresh() {
         _statuses.value = running.mapValues { (_, run) -> status(run) }
+        runningCount.value = running.size
     }
 
     private fun status(run: Running): TunnelStatus {
@@ -470,3 +477,6 @@ object TunnelManager {
     const val IDLE_STOP_MS = 5 * 60_000L
     private const val STATUS_EVERY_MS = 5_000L
 }
+
+/** Whether the status/idle watcher has anything to watch: only while a tunnel is up. */
+internal fun tunnelWatcherHasWork(runningTunnels: Int): Boolean = runningTunnels > 0

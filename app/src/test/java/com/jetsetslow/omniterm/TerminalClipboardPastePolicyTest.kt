@@ -4,7 +4,9 @@ import com.google.common.truth.Truth.assertThat
 import com.jetsetslow.omniterm.ui.TerminalClipboardPasteAction
 import com.jetsetslow.omniterm.ui.TerminalPasteConfirmReason
 import com.jetsetslow.omniterm.ui.terminalClipboardPasteAction
+import com.jetsetslow.omniterm.ui.terminalImeCommitNeedsConfirmation
 import com.jetsetslow.omniterm.ui.terminalPasteConfirmReason
+import com.jetsetslow.omniterm.ui.terminalPasteNeedsConfirmation
 import com.jetsetslow.omniterm.ui.terminalPastePreviewText
 import org.junit.Test
 
@@ -46,6 +48,49 @@ class TerminalClipboardPastePolicyTest {
             assertThat(terminalClipboardPasteAction(enter, readOnly = false))
                 .isEqualTo(TerminalClipboardPasteAction.SEND)
         }
+    }
+
+    /**
+     * A keyboard committing a suggestion plus Enter in one edit ("/context\n") is typing, not a
+     * paste: its only newline is the trailing Enter, so it never asks.
+     */
+    @Test
+    fun imeCommitWithOnlyATrailingEnterDoesNotAsk() {
+        for (commit in listOf("/context\n", "ls\n", "ls\r", "ls\r\n", "\n")) {
+            assertThat(terminalImeCommitNeedsConfirmation(commit)).isFalse()
+        }
+    }
+
+    @Test
+    fun imeCommitWithAnInteriorNewlineStillAsks() {
+        for (commit in listOf("a\nb", "a\nb\n", "\nls")) {
+            assertThat(terminalImeCommitNeedsConfirmation(commit)).isTrue()
+        }
+    }
+
+    /** The control-character rule covers keyboard commits too, with or without the trailing Enter. */
+    @Test
+    fun imeCommitWithAControlCharacterStillAsks() {
+        for (commit in listOf("ls\u000f", "ls\u000f\n", "x\u001B[201~\n", "ls\u007fx", "ls\u0085x\n")) {
+            assertThat(terminalImeCommitNeedsConfirmation(commit)).isTrue()
+        }
+        assertThat(terminalImeCommitNeedsConfirmation("ls\t-la\n")).isFalse()
+    }
+
+    @Test
+    fun imeCommitLengthLimitIsUnchanged() {
+        assertThat(terminalImeCommitNeedsConfirmation("x".repeat(101))).isTrue()
+        assertThat(terminalImeCommitNeedsConfirmation("x".repeat(100))).isFalse()
+        assertThat(terminalImeCommitNeedsConfirmation("x".repeat(99) + "\n")).isFalse()
+        assertThat(terminalImeCommitNeedsConfirmation("x".repeat(100) + "\n")).isTrue()
+    }
+
+    /** The clipboard action keeps the stricter shared rule: a trailing Enter there still asks. */
+    @Test
+    fun sharedPasteRuleStillAsksForATrailingEnter() {
+        assertThat(terminalPasteNeedsConfirmation("ls\n")).isTrue()
+        assertThat(terminalClipboardPasteAction("ls\n", readOnly = false))
+            .isEqualTo(TerminalClipboardPasteAction.CONFIRM)
     }
 
     /**

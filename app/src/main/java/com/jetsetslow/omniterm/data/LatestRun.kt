@@ -1,6 +1,9 @@
 package com.jetsetslow.omniterm.data
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
@@ -19,6 +22,10 @@ class LatestRun(
     private val lock = Any()
     private var running = false
     private var next: (suspend () -> Unit)? = null
+    private val _busy = MutableStateFlow(false)
+
+    /** True from a request until its run, and any request queued behind it, has ended. */
+    val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
     fun request(block: suspend () -> Unit) {
         synchronized(lock) {
@@ -27,16 +34,19 @@ class LatestRun(
                 return
             }
             running = true
+            _busy.value = true
         }
         scope.launch(context) {
             var current: (suspend () -> Unit)? = block
             while (current != null) {
                 current()
-                current = synchronized(lock) { next.also { next = null; if (it == null) running = false } }
+                current = synchronized(lock) {
+                    next.also { next = null; if (it == null) { running = false; _busy.value = false } }
+                }
             }
         }.invokeOnCompletion { cause ->
             // Cancelled or failed, possibly before it started: the next request starts afresh.
-            if (cause != null) synchronized(lock) { running = false; next = null }
+            if (cause != null) synchronized(lock) { running = false; next = null; _busy.value = false }
         }
     }
 }

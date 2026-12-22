@@ -54,6 +54,7 @@ func CheckCloudflareAccess(text string) string {
 }
 
 type cloudflareAccess struct {
+	tunnelRef
 	config *accessConfig
 	client *http.Client
 	payloadCounters
@@ -92,7 +93,8 @@ func (a *cloudflareAccess) dial(ctx context.Context, host string, _ int, _ time.
 	}
 	// Dial's deadline must not cancel a successfully opened stream when DialFd returns.
 	stream := &accessStream{Conn: websocket.NetConn(context.Background(), ws, websocket.MessageBinary), done: make(chan struct{})}
-	go accessKeepAlive(ws, accessPingEvery, stream.done)
+	every := accessPingEvery
+	goRecovered(func() { accessKeepAlive(ws, every, stream.done) }, a.tunnel.fail)
 	return a.payloadCounters.wrap(stream), nil
 }
 

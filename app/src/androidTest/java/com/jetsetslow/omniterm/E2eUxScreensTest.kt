@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import android.app.UiAutomation
+import android.content.res.Configuration
 import android.os.SystemClock
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsOff
@@ -119,9 +120,10 @@ class E2eUxScreensTest {
             }
 
             // The popups in landscape.
-            InstrumentationRegistry.getInstrumentation().uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_90)
-            composeRule.waitForIdle()
+            val ui = InstrumentationRegistry.getInstrumentation().uiAutomation
+            turnScreen(Configuration.ORIENTATION_LANDSCAPE) { ui.setRotation(UiAutomation.ROTATION_FREEZE_90) }
             popups(vm, host.id, ruleId, "land")
+            turnScreen(Configuration.ORIENTATION_PORTRAIT) { ui.setRotation(UiAutomation.ROTATION_FREEZE_0) }
         } finally {
             InstrumentationRegistry.getInstrumentation().uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_0)
             composeRule.runOnUiThread {

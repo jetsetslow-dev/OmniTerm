@@ -19,6 +19,7 @@ import com.jetsetslow.omniterm.data.MetricHistoryEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.MeasurementSystem
 import com.jetsetslow.omniterm.ui.OperationGeneration
+import com.jetsetslow.omniterm.ui.formatAge
 import com.jetsetslow.omniterm.ui.formatTemperature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +33,13 @@ import kotlinx.coroutines.withTimeout
 
 /** Bound on every widget data load, so a slow database can never wedge the launcher's binder call. */
 private const val WIDGET_LOAD_TIMEOUT_MS = 8_000L
+
+/** Text and dot colour for a row whose sample is stale (or missing), so it never reads as live. */
+private val WIDGET_STALE_GREY = 0xFF9CA3AF.toInt()
+
+/** The live colours of the health and metrics lines, as in omniterm_widget_row.xml. */
+private val WIDGET_HEALTH_COLOR = 0xFF22D3EE.toInt()
+private val WIDGET_METRICS_COLOR = 0xFFD1D5DB.toInt()
 
 /**
  * Run a widget render and classify its outcome: returns the failure to report, or null on success.
@@ -62,6 +70,56 @@ internal data class WidgetServerRow(
     val server: ServerEntity,
     val metric: MetricHistoryEntity?,
 )
+
+/**
+ * How old a widget sample may be and still count as live: two 30-minute widget update periods.
+ * Past it, at least one scheduled refresh saw nothing newer, so the row is stale, not live.
+ */
+internal const val WIDGET_STALE_AFTER_MS = 2 * 30 * 60 * 1000L
+
+/**
+ * One launcher-visible row. With hide-sensitive-info on, the host name, health and metric values
+ * are dropped here so they never reach RemoteViews; only the click id, status and sample time
+ * remain.
+ */
+internal data class WidgetRowModel(
+    val serverId: Int,
+    val serverStatus: String,
+    val name: String?,
+    val healthScore: Int?,
+    val metric: MetricHistoryEntity?,
+    val sampledAt: Long?,
+    val masked: Boolean,
+)
+
+internal fun widgetRowModel(
+    server: ServerEntity,
+    metric: MetricHistoryEntity?,
+    hideSensitiveInfo: Boolean,
+): WidgetRowModel = WidgetRowModel(
+    serverId = server.id,
+    serverStatus = server.status,
+    name = if (hideSensitiveInfo) null else server.name,
+    healthScore = if (hideSensitiveInfo) null else server.healthScore,
+    metric = if (hideSensitiveInfo) null else metric,
+    sampledAt = metric?.timestamp,
+    masked = hideSensitiveInfo,
+)
+
+/** What a row may claim; only [ONLINE] gets the green status dot. */
+internal enum class WidgetRowLook { ONLINE, CONNECTING, OFFLINE, STALE, NO_DATA }
+
+internal fun widgetRowLook(
+    serverStatus: String,
+    sampledAtMs: Long?,
+    nowMs: Long,
+): WidgetRowLook = when {
+    sampledAtMs == null -> WidgetRowLook.NO_DATA
+    nowMs - sampledAtMs > WIDGET_STALE_AFTER_MS -> WidgetRowLook.STALE
+    serverStatus == "online" -> WidgetRowLook.ONLINE
+    serverStatus == "connecting" -> WidgetRowLook.CONNECTING
+    else -> WidgetRowLook.OFFLINE
+}
 
 /**
  * Renders widgets directly through [AppWidgetManager].
@@ -157,12 +215,13 @@ object OmniTermWidgetUpdater {
             allRows.filter { it.server.id in selectedIds }
         }
 
+        val now = System.currentTimeMillis()
         return RemoteViews(context.packageName, R.layout.omniterm_widget).apply {
             setTextViewText(
                 R.id.widget_title,
                 context.getString(
                     R.string.widget_fleet_summary,
-                    rows.count { it.server.status == "online" },
+                    rows.count { widgetRowLook(it.server.status, it.metric?.timestamp, now) == WidgetRowLook.ONLINE },
                     rows.size,
                 ),
             )
@@ -262,6 +321,101 @@ object OmniTermWidgetUpdater {
         Uri.parse("omniterm://widget/$appWidgetId/$destination")
 }
 
+/**
+ * Builds one launcher row. The launcher recycles row views and applies each RemoteViews on top of
+ * the previous one, so every property a branch changes is set on every branch: a row that was
+ * stale or masked and is live or unmasked now must not keep the grey colour or the hidden views.
+ */
+internal fun bindWidgetRow(
+    context: Context,
+    appWidgetId: Int,
+    row: WidgetRowModel,
+    position: Int,
+    now: Long,
+    measurementSystem: MeasurementSystem,
+): RemoteViews {
+    val look = widgetRowLook(row.serverStatus, row.sampledAt, now)
+    val stale = look == WidgetRowLook.STALE || look == WidgetRowLook.NO_DATA
+    return RemoteViews(context.packageName, R.layout.omniterm_widget_row).apply {
+        setImageViewResource(
+            R.id.widget_status,
+            when (look) {
+                WidgetRowLook.ONLINE -> R.drawable.widget_status_online
+                WidgetRowLook.CONNECTING -> R.drawable.widget_status_connecting
+                else -> R.drawable.widget_status_offline
+            },
+        )
+        // A transparent filter (0) clears a grey one left on a recycled view.
+        setInt(R.id.widget_status, "setColorFilter", if (stale) WIDGET_STALE_GREY else 0)
+        setTextViewText(
+            R.id.widget_server_name,
+            when {
+                row.name == null -> context.getString(R.string.widget_host_numbered, position + 1)
+                row.name.isBlank() -> context.getString(R.string.widget_unnamed_host)
+                else -> row.name
+            },
+        )
+        val detailVisibility = if (row.masked) View.GONE else View.VISIBLE
+        setViewVisibility(R.id.widget_server_health, detailVisibility)
+        setViewVisibility(R.id.widget_server_metrics, detailVisibility)
+        if (!row.masked) {
+            setTextViewText(
+                R.id.widget_server_health,
+                when (look) {
+                    WidgetRowLook.ONLINE -> row.healthScore
+                        ?.takeIf { it >= 0 }
+                        ?.let { context.getString(R.string.widget_health, it) }
+                        ?: "Health unavailable"
+                    WidgetRowLook.CONNECTING -> context.getString(R.string.widget_connecting)
+                    WidgetRowLook.STALE -> context.getString(R.string.widget_stale)
+                    WidgetRowLook.NO_DATA -> context.getString(R.string.widget_no_data)
+                    WidgetRowLook.OFFLINE -> context.getString(R.string.widget_offline)
+                },
+            )
+            setTextViewText(
+                R.id.widget_server_metrics,
+                widgetMetricsText(context, row.metric, measurementSystem),
+            )
+        }
+        setTextColor(R.id.widget_server_health, if (stale) WIDGET_STALE_GREY else WIDGET_HEALTH_COLOR)
+        setTextColor(R.id.widget_server_metrics, if (stale) WIDGET_STALE_GREY else WIDGET_METRICS_COLOR)
+        val age = row.sampledAt?.let { formatAge(it, now) }
+        setTextViewText(
+            R.id.widget_server_age,
+            when {
+                row.sampledAt == null -> context.getString(R.string.widget_no_data)
+                age == null -> context.getString(R.string.widget_data_just_now)
+                stale -> context.getString(R.string.widget_data_age_stale, age)
+                else -> context.getString(R.string.widget_data_age, age)
+            },
+        )
+        setOnClickFillInIntent(
+            R.id.widget_server_row,
+            Intent()
+                .setData(Uri.parse("omniterm://widget/$appWidgetId/server/${row.serverId}"))
+                .putExtra("shortcut_server_id", row.serverId),
+        )
+    }
+}
+
+private fun widgetMetricsText(
+    context: Context,
+    metric: MetricHistoryEntity?,
+    measurementSystem: MeasurementSystem,
+): String {
+    if (metric == null) return "CPU — · RAM — · TEMP — · DISK —"
+    val temperature = metric.cpuTemperatureC?.let {
+        formatTemperature(it, measurementSystem)
+    } ?: "—"
+    return context.getString(
+        R.string.widget_metrics,
+        UsageShare.clamp(metric.cpuUsage).toInt(),
+        UsageShare.clamp(metric.ramUsage).toInt(),
+        temperature,
+        UsageShare.clamp(metric.diskUsage).toInt(),
+    )
+}
+
 /** Supplies scrollable host rows to the launcher-owned widget collection. */
 class OmniTermWidgetService : RemoteViewsService() {
     override fun onGetViewFactory(intent: Intent): RemoteViewsFactory =
@@ -282,7 +436,7 @@ private class OmniTermWidgetRowFactory(
     // binder thread. Without a memory barrier the launcher can pair a fresh getCount() with a stale
     // row, rendering one host's metrics under another's name.
     @Volatile
-    private var rows: List<WidgetServerRow> = emptyList()
+    private var rows: List<WidgetRowModel> = emptyList()
 
     @Volatile
     private var measurementSystem = MeasurementSystem.Metric
@@ -319,9 +473,12 @@ private class OmniTermWidgetRowFactory(
                 val metrics = db.metricHistoryDao()
                     .getLatestMetricsForAllServers()
                     .associateBy { it.serverId }
+                val hideSensitiveInfo = db.appSettingDao()
+                    .getSetting("hide_sensitive_info")?.value
+                    ?.toBooleanStrictOrNull() ?: false
                 val loaded = db.serverDao().getAllServers()
                     .filter { selectedIds.isNullOrEmpty() || it.id in selectedIds }
-                    .map { WidgetServerRow(it, metrics[it.id]) }
+                    .map { widgetRowModel(it, metrics[it.id], hideSensitiveInfo) }
                 val system = MeasurementSystem.fromSetting(
                     db.appSettingDao().getSetting("measurement_system")?.value
                 )
@@ -345,60 +502,15 @@ private class OmniTermWidgetRowFactory(
 
     override fun getViewAt(position: Int): RemoteViews? {
         val row = rows.getOrNull(position) ?: return null
-        val server = row.server
-        return RemoteViews(context.packageName, R.layout.omniterm_widget_row).apply {
-            setImageViewResource(
-                R.id.widget_status,
-                when (server.status) {
-                    "online" -> R.drawable.widget_status_online
-                    "connecting" -> R.drawable.widget_status_connecting
-                    else -> R.drawable.widget_status_offline
-                },
-            )
-            setTextViewText(
-                R.id.widget_server_name,
-                server.name.takeIf { it.isNotBlank() }
-                    ?: context.getString(R.string.widget_unnamed_host),
-            )
-            setTextViewText(
-                R.id.widget_server_health,
-                when {
-                    server.status == "online" && server.healthScore < 0 -> "Health unavailable"
-                    server.status == "online" ->
-                        context.getString(R.string.widget_health, server.healthScore)
-                    server.status == "connecting" ->
-                        context.getString(R.string.widget_connecting)
-                    else -> context.getString(R.string.widget_offline)
-                },
-            )
-            setTextViewText(R.id.widget_server_metrics, formatMetrics(row.metric))
-            setOnClickFillInIntent(
-                R.id.widget_server_row,
-                Intent()
-                    .setData(Uri.parse("omniterm://widget/$appWidgetId/server/${server.id}"))
-                    .putExtra("shortcut_server_id", server.id),
-            )
-        }
-    }
-
-    private fun formatMetrics(metric: MetricHistoryEntity?): String {
-        if (metric == null) return "CPU — · RAM — · TEMP — · DISK —"
-        val temperature = metric.cpuTemperatureC?.let {
-            formatTemperature(it, measurementSystem)
-        } ?: "—"
-        return context.getString(
-            R.string.widget_metrics,
-            UsageShare.clamp(metric.cpuUsage).toInt(),
-            UsageShare.clamp(metric.ramUsage).toInt(),
-            temperature,
-            UsageShare.clamp(metric.diskUsage).toInt(),
+        return bindWidgetRow(
+            context, appWidgetId, row, position, System.currentTimeMillis(), measurementSystem,
         )
     }
 
     override fun getLoadingView(): RemoteViews? = null
     override fun getViewTypeCount(): Int = 1
     override fun getItemId(position: Int): Long =
-        rows.getOrNull(position)?.server?.id?.toLong() ?: position.toLong()
+        rows.getOrNull(position)?.serverId?.toLong() ?: position.toLong()
     override fun hasStableIds(): Boolean = true
 }
 
