@@ -131,7 +131,7 @@ class E2eDataSafetyTest {
             open(vm, Screen.SFTP)
             find(hasText("ds share"))
             save("ds-shares")
-            composeRule.onAllNodes(hasContentDescription(string(R.string.delete_share)))[0].performScrollTo().performClick()
+            fromMenu("share.more.$share", "share.delete.$share")
             await("the share question") { shows(inDialog("Folder bookmarks deleted with it: 2")) }
             yes("ds-share-delete")
             await("share deleted") { runBlocking { repository.getAllNetworkShares().none { it.id == share } } }
@@ -147,8 +147,8 @@ class E2eDataSafetyTest {
             open(vm, Screen.Infra)
             composeRule.runOnUiThread { vm.loadDocker() }
             await("downed stack listed", 60_000) { !vm.dockerLoading && vm.downedStacks.any { it.project == "ds-gone" } }
-            find(hasText(string(R.string.forget)) and hasClickAction())
-            composeRule.onAllNodes(hasText(string(R.string.forget)) and hasClickAction())[0].performClick()
+            find(hasTestTag("infra.stack.docker.ds-gone.more"))
+            fromMenu("infra.stack.docker.ds-gone.more", "infra.stack.docker.ds-gone.forget")
             await("the forget question") { shows(hasTestTag("confirm.ok")) }
             yes("ds-forget-stack")
             await("stack forgotten") { vm.downedStacks.none { it.project == "ds-gone" } }
@@ -177,9 +177,9 @@ class E2eDataSafetyTest {
         try {
             composeRule.runOnUiThread { vm.fleetTabIndex = 1 }
             open(vm, Screen.Fleet)
-            composeRule.onNode(hasTestTag("broadcast.targets.saved")).performScrollTo().performClick()
-            await("saved targets") { shows(hasTestTag("saved_targets.$set.delete")) }
-            composeRule.onNode(hasTestTag("saved_targets.$set.delete")).performClick()
+            fromMenu("fleet.broadcast.more", "broadcast.targets.saved")
+            await("saved targets") { shows(hasTestTag("saved_targets.$set.more")) }
+            fromMenu("saved_targets.$set.more", "saved_targets.$set.delete")
             // A delete without a question would have finished by now.
             SystemClock.sleep(1_000)
             assertEquals("nothing is deleted by the first tap", 1, left())
@@ -251,6 +251,13 @@ class E2eDataSafetyTest {
     private suspend fun find(matcher: SemanticsMatcher) = await("${matcher.description} in the list", 20_000) {
         composeRule.waitForIdle()
         shows(matcher) || runCatching { composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(matcher) }.isSuccess
+    }
+
+    /** Opens the More menu [more] and taps its entry [entry]. */
+    private suspend fun fromMenu(more: String, entry: String) {
+        composeRule.onNode(hasTestTag(more)).performClick()
+        await("$entry in the menu") { shows(hasTestTag(entry)) }
+        composeRule.onNode(hasTestTag(entry)).performClick()
     }
 
     private suspend fun tapRemove(vm: AppViewModel, volume: String) {

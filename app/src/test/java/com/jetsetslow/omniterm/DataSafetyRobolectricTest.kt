@@ -152,8 +152,9 @@ class DataSafetyRobolectricTest {
         val model = app.openScreen().model
         model.navigateTo(Screen.SFTP)
         model.activeSftpTab = 2
-        waitFor(hasContentDescription(text(R.string.delete_share)))
-        compose.onNode(hasContentDescription(text(R.string.delete_share))).performClick()
+        waitForTag("share.more.$id")
+        compose.onNodeWithTag("share.more.$id").performClick()
+        compose.onNodeWithTag("share.delete.$id").performClick()
         waitForTag("confirm.ok")
 
         compose.onAllNodesWithText("Folder bookmarks deleted with it: 2", substring = true).assertCountEquals(1)
