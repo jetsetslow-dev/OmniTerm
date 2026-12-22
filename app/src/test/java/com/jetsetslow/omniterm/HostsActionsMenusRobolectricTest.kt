@@ -183,12 +183,12 @@ class HostsActionsMenusRobolectricTest {
     /** BT-6: Unlock stays the one primary offer; Restore and Remove ads move to a line below it. */
     @Test
     fun freePlanBannerKeepsUnlockPrimaryAndTheOtherOffersSecondary() {
-        val state = MutableStateFlow(
-            LicenseState(enabled = true, loading = false, unlocked = false, adsRemoved = false, productPrice = "€4.99", adRemovalPrice = "€1.99"),
+        val license = LicenseState(
+            enabled = true, loading = false, unlocked = false, adsRemoved = false, productPrice = "€4.99", adRemovalPrice = "€1.99",
         )
         compose.setContent {
             MyApplicationTheme {
-                Box(Modifier.width(1000.dp)) { FreePlanBanner(state.value, FakeLicenseController(state)) }
+                Box(Modifier.width(1000.dp)) { FreePlanBanner(license, FakeLicenseController(MutableStateFlow(license))) }
             }
         }
         compose.waitForIdle()
