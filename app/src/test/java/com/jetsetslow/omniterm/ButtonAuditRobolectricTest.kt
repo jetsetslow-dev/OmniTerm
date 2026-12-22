@@ -62,7 +62,9 @@ import java.util.concurrent.Executors
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35], qualifiers = "w411dp-h891dp")
+// No width/height qualifier: with one, a text field inside a dialog never idles in Robolectric
+// (robolectric/robolectric#8460); the guest dialog and the playbook editor both have one.
+@Config(sdk = [35])
 @OptIn(ExperimentalCoroutinesApi::class)
 class ButtonAuditRobolectricTest {
 
@@ -119,7 +121,7 @@ class ButtonAuditRobolectricTest {
         compose.onNodeWithTag("proxmox.power.reboot").assertExists()
         compose.onNodeWithTag("proxmox.power.stop").assertDoesNotExist()
 
-        compose.onNodeWithTag("proxmox.power.more").performClick()
+        compose.onNodeWithTag("proxmox.power.more").performScrollTo().performClick()
         compose.onNodeWithTag("proxmox.power.stop").assertExists()
         compose.onNodeWithTag("proxmox.power.stop").performClick()
         compose.onNodeWithText("Stop VM 100 (web)?").assertExists()
@@ -155,6 +157,7 @@ class ButtonAuditRobolectricTest {
     // ── BT-48: an automation token's card ──
 
     @Test
+    @Config(qualifiers = "w411dp-h891dp")
     fun aGrantShowsItsUsesAndNotificationsAndKeepsEditAndRevokeInItsMenu() = withModel { model, repository, main ->
         val hostId = seedHost(repository)
         val grantId = runBlocking {

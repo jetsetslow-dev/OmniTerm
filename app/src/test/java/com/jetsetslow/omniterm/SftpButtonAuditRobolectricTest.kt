@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -172,7 +174,7 @@ class SftpButtonAuditRobolectricTest {
         compose.onNodeWithTag("sftp.toolbar.newFile").assertExists()
         compose.onNodeWithTag("sftp.toolbar.selectAll").assertExists()
         compose.onNodeWithTag("sftp.toolbar.bookmark").assertExists()
-        compose.onNodeWithText("Sudo mode off").assertExists()
+        compose.onNodeWithTag("sftp.toolbar.sudo").assert(hasText("Turn on sudo mode"))
     }
 
     @Test
