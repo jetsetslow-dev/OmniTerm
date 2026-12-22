@@ -6,6 +6,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -190,6 +192,46 @@ class TerminalStatesRobolectricTest {
         transport.shellGate?.complete(Unit)
         assertNull("the connect keeps the pane; the assignment must not fill it", assigned)
         assertTrue("the refusal is explained: $toast", toast?.contains("already in progress") == true)
+    }
+
+    /**
+     * ST-TE-4: Retry and Reconnect were offered for a session whose tmux session is confirmed
+     * gone, but reconnecting returns at once in that state: the button did nothing.
+     */
+    @Test
+    fun aTmuxSessionConfirmedGoneOffersNoRetryOrReconnect() = withShell { model, _, hosts ->
+        val missingError = "tmux confirmed that this session no longer exists."
+        withContext(main) {
+            ShellSession(hosts.first(), "States A", IdleShell(), TerminalEmulator()).apply {
+                isConnected = false
+                tmuxSessionMissing = true
+                disconnectError = missingError
+                TerminalSessionManager.addSession(this)
+                model.currentSessionId = id
+            }
+        }
+        show(model)
+        compose.waitForIdle()
+        assertEquals(
+            "the banner shows the reason",
+            1,
+            compose.onAllNodesWithText(missingError).fetchSemanticsNodes().size,
+        )
+        assertTrue(
+            "no Retry in the banner",
+            compose.onAllNodesWithText("Retry").fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue(
+            "no quick Reconnect",
+            compose.onAllNodesWithContentDescription("Reconnect current session").fetchSemanticsNodes().isEmpty(),
+        )
+
+        withContext(main) { model.currentSessionId = null }
+        compose.waitForIdle()
+        assertTrue(
+            "no Reconnect on the session row",
+            compose.onAllNodesWithContentDescription("Reconnect").fetchSemanticsNodes().isEmpty(),
+        )
     }
 
     private fun openNewSessionPicker() {

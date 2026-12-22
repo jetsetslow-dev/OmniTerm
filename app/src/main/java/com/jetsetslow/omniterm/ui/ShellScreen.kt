@@ -229,8 +229,10 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                                     }
                                 )
                             }
-                            // Manual reconnect for a dropped session whose auto-retry gave up.
-                            if (!s.isConnected && !s.reconnecting && s.endedExitStatus == null) {
+                            // Manual reconnect for a dropped session whose auto-retry gave up. Not
+                            // for one whose tmux session is confirmed gone: there is nothing to
+                            // reattach, and the reconnect would return without a word.
+                            if (!s.isConnected && !s.reconnecting && s.endedExitStatus == null && !s.tmuxSessionMissing) {
                                 IconButton(onClick = { viewModel.retrySession(s.id) }) {
                                     Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reconnect), tint = OmniTheme.status.info)
                                 }
@@ -744,8 +746,8 @@ fun ShellScreen(viewModel: AppViewModel) {
                             }
                             // A dropped session that isn't already retrying gets a manual reconnect
                             // here, so a stuck/exhausted auto-reconnect can be re-kicked without
-                            // leaving the terminal view.
-                            if (actionSession != null && !connected && !reconnecting && actionSession.endedExitStatus == null) {
+                            // leaving the terminal view. Not when its tmux session is gone.
+                            if (actionSession != null && !connected && !reconnecting && actionSession.endedExitStatus == null && !actionSession.tmuxSessionMissing) {
                                 CompactIconButton(
                                     onClick = { viewModel.retrySession(actionSession.id) },
                                     modifier = Modifier.testTag("term.quick.reconnect"),
@@ -3257,7 +3259,7 @@ private fun PaneTerminalContent(
                         ) {
                             Text(stringResource(R.string.dismiss), color = OmniTheme.status.info, fontSize = 11.sp)
                         }
-                    } else if (!reconnecting && !currentSession.isConnected) {
+                    } else if (!reconnecting && !currentSession.isConnected && !currentSession.tmuxSessionMissing) {
                         TextButton(onClick = { viewModel.retrySession(currentSession.id) }) {
                             Text(stringResource(R.string.retry), color = OmniTheme.status.info, fontSize = 11.sp)
                         }
