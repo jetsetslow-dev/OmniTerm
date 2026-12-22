@@ -36,6 +36,7 @@ import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
+import com.jetsetslow.omniterm.data.RunNotify
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
@@ -52,7 +53,7 @@ fun AutomationToolView(viewModel: AppViewModel) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     var revoking by remember { mutableStateOf<AutomationGrantEntity?>(null) }
 
-    ToolScaffold(viewModel, "Automation", onAdd = { viewModel.openAutomationNewToken() }) {
+    ToolScaffold(viewModel, stringResource(R.string.tools_automation), onAdd = { viewModel.openAutomationNewToken() }) {
         // One lazy list (the grants are the long part): the switch, notice, header, each grant
         // and the how-to card are its items.
         OverflowLazyColumn(
@@ -227,15 +228,26 @@ private fun GrantCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = onEdit, modifier = Modifier.testTag("automation.grant.${grant.id}.edit")) {
-                Text(stringResource(R.string.automation_edit_token))
-            }
-            TextButton(onClick = onRevoke, modifier = Modifier.testTag("automation.grant.${grant.id}.revoke")) {
-                Text(stringResource(R.string.automation_revoke), color = MaterialTheme.colorScheme.error)
-            }
+            ActionMenuButton(
+                listOf(
+                    MenuAction(stringResource(R.string.automation_edit_token), "automation.grant.${grant.id}.edit", onClick = onEdit),
+                    MenuAction(stringResource(R.string.automation_revoke), "automation.grant.${grant.id}.revoke", destructive = true, onClick = onRevoke),
+                ),
+                testTag = "automation.grant.${grant.id}.more",
+                description = stringResource(R.string.more_actions_for, grant.label),
+            )
         }
         Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            RunNotifyPicker(grant.notify, { viewModel.saveAutomationNotify(grant.id, it) }, tag = "automation.grant.${grant.id}.notify")
+            ChoiceRow(
+                label = stringResource(R.string.run_notify_title),
+                current = runNotifyLabel(grant.notify),
+                groups = listOf(MenuGroup(null, RunNotify.ALL.map { choice ->
+                    MenuAction(runNotifyLabel(choice), "automation.grant.${grant.id}.notify.$choice", selected = choice == RunNotify.of(grant.notify)) {
+                        viewModel.saveAutomationNotify(grant.id, choice)
+                    }
+                })),
+                testTag = "automation.grant.${grant.id}.notify",
+            )
             TextButton(
                 onClick = { showUses = !showUses },
                 modifier = Modifier.testTag("automation.grant.${grant.id}.uses"),

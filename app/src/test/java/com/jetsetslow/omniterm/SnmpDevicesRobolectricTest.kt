@@ -97,7 +97,7 @@ class SnmpDevicesRobolectricTest {
         assertTrue("stored encrypted", secrets.all { it.startsWith("enc:") })
         assertTrue(raw.none { d -> COMMUNITY in d.community || AUTH in d.authPassword || PRIV in d.privPassword })
         assertEquals(AUTH, repo.getAllSnmpDevices().single { it.name == "ups" }.authPassword)
-        assertEquals("a tunnel a device uses is not deleted", listOf("core switch"), repo.deleteTunnel(home))
+        assertEquals("a tunnel a device uses is not deleted", listOf("core switch"), repo.deleteTunnel(home).map { it.name })
 
         val uri = Uri.parse("content://backup-fixture/snmp.json")
         val bytes = ByteArrayOutputStream()

@@ -8,7 +8,7 @@ data class SessionNotificationPayload(
 fun encodeSessionNotificationPayload(sessions: List<ShellSession>): ArrayList<String> =
     ArrayList(
         sessions
-            .filter { it.isConnected }
+            .filter { it.keepAliveEligible }
             .map { "${it.id}\n${it.serverName}" }
     )
 

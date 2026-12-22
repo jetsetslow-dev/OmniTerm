@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import com.jetsetslow.omniterm.data.UsageShare
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,7 +10,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
@@ -18,6 +18,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
+import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AlertSubjects
 import com.jetsetslow.omniterm.data.Proxmox
@@ -49,7 +51,7 @@ import java.util.Date
 @Composable
 fun ProxmoxToolView(viewModel: AppViewModel) {
     val servers by viewModel.proxmoxServers.collectAsStateWithLifecycle()
-    var editing by remember { mutableStateOf<ProxmoxServerEntity?>(null) }
+    val editorDraft = viewModel.proxmoxServerDrafts.current
     var guest by remember { mutableStateOf<Pair<ProxmoxServerEntity, Proxmox.Guest>?>(null) }
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
@@ -61,7 +63,7 @@ fun ProxmoxToolView(viewModel: AppViewModel) {
                     Text(stringResource(R.string.proxmox_intro), fontSize = 13.sp)
                     OmniActionButton(
                         stringResource(R.string.proxmox_add),
-                        { editing = ProxmoxServerEntity(name = "", host = "") },
+                        { viewModel.openProxmoxServerEditor(ProxmoxServerEntity(name = "", host = "")) },
                         small = true,
                         modifier = Modifier.testTag("proxmox.add"),
                     )
@@ -71,7 +73,7 @@ fun ProxmoxToolView(viewModel: AppViewModel) {
             servers.forEach { server ->
                 ProxmoxServerCard(
                     viewModel, server,
-                    onEdit = { editing = server },
+                    onEdit = { viewModel.openProxmoxServerEditor(server) },
                     onDelete = {
                         confirm.ask(
                             confirm.str(R.string.proxmox_delete_title, server.name),
@@ -84,7 +86,7 @@ fun ProxmoxToolView(viewModel: AppViewModel) {
             }
         }
     }
-    editing?.let { ProxmoxServerDialog(viewModel, it) { editing = null } }
+    editorDraft?.let { draft -> ProxmoxServerDialog(viewModel, draft) { viewModel.closeProxmoxServerEditor(draft) } }
     guest?.let { (server, g) ->
         // The guest as last read, so its state follows a power action.
         val current = viewModel.proxmoxViews[server.id]?.overview?.guests?.firstOrNull { it.key == g.key } ?: g
@@ -119,15 +121,15 @@ private fun ProxmoxServerCard(
                     Text("${server.host}:${server.port} · ${server.tokenId}", fontSize = 11.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 OmniActionButton(stringResource(R.string.proxmox_refresh), { viewModel.refreshProxmox(server) }, small = true, enabled = view?.loading != true, loading = view?.loading == true, modifier = Modifier.testTag("proxmox.refresh.${server.id}"))
-                AutomationCardOverflowMenu(
+                ActionMenuButton(
                     testTag = "proxmox.actions.${server.id}",
                     actions = listOf(
-                        AutomationCardAction(
+                        MenuAction(
                             label = stringResource(R.string.edit),
                             testTag = "proxmox.edit.${server.id}",
                             onClick = onEdit,
                         ),
-                        AutomationCardAction(
+                        MenuAction(
                             label = stringResource(R.string.delete),
                             testTag = "proxmox.delete.${server.id}",
                             onClick = onDelete,
@@ -169,7 +171,7 @@ private fun ProxmoxOverviewView(id: Int, overview: Proxmox.Overview, onGuest: (P
     for (n in overview.nodes) {
         val parts = listOfNotNull(
             stringResource(if (n.online) R.string.proxmox_online else R.string.proxmox_offline),
-            n.cpu?.let { stringResource(R.string.proxmox_cpu, (it * 100).toInt()) },
+            n.cpu?.let { stringResource(R.string.proxmox_cpu, UsageShare.fraction(it).toInt()) },
             if (n.memUsed != null && n.memTotal != null) stringResource(R.string.proxmox_mem, formatBytes(n.memUsed), formatBytes(n.memTotal)) else null,
             n.uptime?.takeIf { it > 0 }?.let { stringResource(R.string.proxmox_up, formatUptime(it)) },
         )
@@ -219,7 +221,7 @@ private fun guestLine(g: Proxmox.Guest): String {
     val parts = listOfNotNull(
         g.label,
         if (g.template) stringResource(R.string.proxmox_template) else g.status,
-        g.cpu?.takeIf { g.running }?.let { stringResource(R.string.proxmox_cpu, (it * 100).toInt()) },
+        g.cpu?.takeIf { g.running }?.let { stringResource(R.string.proxmox_cpu, UsageShare.fraction(it).toInt()) },
         if (g.running && g.memUsed != null && g.memTotal != null) stringResource(R.string.proxmox_mem, formatBytes(g.memUsed), formatBytes(g.memTotal)) else null,
         g.uptime?.takeIf { g.running && it > 0 }?.let { stringResource(R.string.proxmox_up, formatUptime(it)) },
         g.node,
@@ -276,12 +278,18 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
                                     run(confirm.str(R.string.proxmox_rebooting, guest.label)) { power(guest, Proxmox.Power.REBOOT) }
                                 }
                             }, small = true, enabled = enabled, modifier = Modifier.testTag("proxmox.power.reboot"))
-                            OmniActionButton(stringResource(R.string.proxmox_stop), {
-                                confirm.ask(confirm.str(R.string.proxmox_stop_title, guest.label), confirm.str(R.string.proxmox_stop_text),
-                                    confirmLabel = confirm.str(R.string.proxmox_stop)) {
-                                    run(confirm.str(R.string.proxmox_stopping, guest.label)) { power(guest, Proxmox.Power.STOP) }
-                                }
-                            }, small = true, containerColor = OmniTheme.status.error, enabled = enabled, modifier = Modifier.testTag("proxmox.power.stop"))
+                            ActionMenuButton(
+                                listOf(
+                                    MenuAction(stringResource(R.string.proxmox_stop), "proxmox.power.stop", enabled = enabled, destructive = true) {
+                                        confirm.ask(confirm.str(R.string.proxmox_stop_title, guest.label), confirm.str(R.string.proxmox_stop_text),
+                                            confirmLabel = confirm.str(R.string.proxmox_stop)) {
+                                            run(confirm.str(R.string.proxmox_stopping, guest.label)) { power(guest, Proxmox.Power.STOP) }
+                                        }
+                                    },
+                                ),
+                                testTag = "proxmox.power.more",
+                                description = stringResource(R.string.more_actions_for, guest.label),
+                            )
                         }
                     }
                 }
@@ -297,22 +305,30 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
                 list?.forEach { s ->
                     val at = s.time?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it * 1000)) }.orEmpty()
                     Column(Modifier.fillMaxWidth().testTag("proxmox.snap.${s.name}")) {
-                        Text(s.name, fontSize = 12.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.SemiBold)
-                        Text(listOf(at, s.description).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row {
-                            OmniActionButton(stringResource(R.string.proxmox_rollback), {
-                                confirm.ask(confirm.str(R.string.proxmox_rollback_title, guest.label, s.name), confirm.str(R.string.proxmox_rollback_text),
-                                    confirmLabel = confirm.str(R.string.proxmox_rollback)) {
-                                    run(confirm.str(R.string.proxmox_rolling_back, guest.label, s.name)) { rollback(guest, s.name) }
-                                }
-                            }, small = true, containerColor = OmniTheme.status.warn, enabled = busy == null, modifier = Modifier.testTag("proxmox.snap.rollback.${s.name}"))
-                            Spacer(Modifier.width(6.dp))
-                            OmniActionButton(stringResource(R.string.delete), {
-                                confirm.ask(confirm.str(R.string.proxmox_delete_snapshot_title, guest.label, s.name), confirm.str(R.string.proxmox_delete_snapshot_text),
-                                    confirmLabel = confirm.str(R.string.delete)) {
-                                    run(confirm.str(R.string.proxmox_deleting_snapshot, guest.label, s.name)) { deleteSnapshot(guest, s.name) }
-                                }
-                            }, small = true, containerColor = OmniTheme.status.error, enabled = busy == null, modifier = Modifier.testTag("proxmox.snap.delete.${s.name}"))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(s.name, fontSize = 12.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.SemiBold)
+                                Text(listOf(at, s.description).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            ActionMenuButton(
+                                listOf(
+                                    // Rolling back loses everything since the snapshot, so it is marked like Delete.
+                                    MenuAction(stringResource(R.string.proxmox_rollback), "proxmox.snap.rollback.${s.name}", enabled = busy == null, destructive = true) {
+                                        confirm.ask(confirm.str(R.string.proxmox_rollback_title, guest.label, s.name), confirm.str(R.string.proxmox_rollback_text),
+                                            confirmLabel = confirm.str(R.string.proxmox_rollback)) {
+                                            run(confirm.str(R.string.proxmox_rolling_back, guest.label, s.name)) { rollback(guest, s.name) }
+                                        }
+                                    },
+                                    MenuAction(stringResource(R.string.delete), "proxmox.snap.delete.${s.name}", enabled = busy == null, destructive = true) {
+                                        confirm.ask(confirm.str(R.string.proxmox_delete_snapshot_title, guest.label, s.name), confirm.str(R.string.proxmox_delete_snapshot_text),
+                                            confirmLabel = confirm.str(R.string.delete)) {
+                                            run(confirm.str(R.string.proxmox_deleting_snapshot, guest.label, s.name)) { deleteSnapshot(guest, s.name) }
+                                        }
+                                    },
+                                ),
+                                testTag = "proxmox.snap.more.${s.name}",
+                                description = stringResource(R.string.more_actions_for, s.name),
+                            )
                         }
                     }
                 }
@@ -335,14 +351,27 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
     )
 }
 
+/** The Proxmox server editor's work, held by the ViewModel across rotation (see [KeyedEditorDraftSlot]). */
+@Stable
+class ProxmoxServerDraft(val start: ProxmoxServerEntity) {
+    val key: String = "proxmox:${start.id}"
+    val serverState = mutableStateOf(start)
+    val portTextState = mutableStateOf(start.port.toString())
+    val errorState = mutableStateOf<String?>(null)
+    val savingState = mutableStateOf(false)
+
+    fun hasChanges(): Boolean = serverState.value != start || portTextState.value != start.port.toString()
+}
+
 /** Adds or edits a server. The token's secret is shown hidden and saved encrypted. */
 @Composable
-internal fun ProxmoxServerDialog(viewModel: AppViewModel, start: ProxmoxServerEntity, onDone: () -> Unit) {
+internal fun ProxmoxServerDialog(viewModel: AppViewModel, draft: ProxmoxServerDraft, onDone: () -> Unit) {
     val savedServers by viewModel.servers.collectAsStateWithLifecycle()
-    var s by remember { mutableStateOf(start) }
-    var portText by remember { mutableStateOf(start.port.toString()) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
+    val start = draft.start
+    var s by draft.serverState
+    var portText by draft.portTextState
+    var error by draft.errorState
+    var saving by draft.savingState
     fun save() {
         // A new address or port is another server: its certificate is trusted afresh.
         val port = portText.toIntOrNull() ?: 0
@@ -355,7 +384,7 @@ internal fun ProxmoxServerDialog(viewModel: AppViewModel, start: ProxmoxServerEn
         }
     }
     DeviceFormDialog(
-        stringResource(if (start.id == 0) R.string.proxmox_add_title else R.string.proxmox_edit_title), "proxmox", error, saving, ::save, onDone,
+        stringResource(if (start.id == 0) R.string.proxmox_add_title else R.string.proxmox_edit_title), "proxmox", error, saving, draft::hasChanges, ::save, onDone,
     ) {
         NameAddressPortFields(
             s.name, { s = s.copy(name = it) }, s.host, { s = s.copy(host = it) }, portText, { portText = it },
@@ -364,7 +393,7 @@ internal fun ProxmoxServerDialog(viewModel: AppViewModel, start: ProxmoxServerEn
         )
         OutlinedTextField(s.tokenId, { s = s.copy(tokenId = it.trim()) }, label = { Text(stringResource(R.string.proxmox_token_id)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("proxmox.field.tokenId"))
         OmniPasswordField(s.tokenSecret, { s = s.copy(tokenSecret = it.trim()) }, stringResource(R.string.proxmox_token_secret), Modifier.fillMaxWidth().testTag("proxmox.field.tokenSecret"))
-        TunnelChoice(viewModel, s.tunnelId, { s = s.copy(tunnelId = it) }, stringResource(R.string.proxmox_tunnel_note), "proxmox", excludeSshOnly = true)
+        TunnelChoice(viewModel, s.tunnelId, { s = s.copy(tunnelId = it) }, stringResource(R.string.proxmox_tunnel_note), "proxmox", use = TunnelUse.OTHER)
         if (s.tunnelId != null) {
             OutlinedTextField(s.tunnelHost, { s = s.copy(tunnelHost = it.trim()) }, label = { Text(stringResource(R.string.proxmox_tunnel_host)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("proxmox.field.tunnelHost"))
         }

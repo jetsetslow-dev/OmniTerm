@@ -21,7 +21,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -55,6 +54,7 @@ import com.jetsetslow.omniterm.data.serial.SerialSettings
 import com.jetsetslow.omniterm.data.serial.SerialStopBits
 import com.jetsetslow.omniterm.data.serial.UsbSerialAdapter
 import com.jetsetslow.omniterm.data.telnet.TelnetSession
+import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 
@@ -66,13 +66,13 @@ import com.jetsetslow.omniterm.ui.theme.OmniFonts
 @Composable
 fun TelnetConnectDialog(viewModel: AppViewModel) {
     val saved by viewModel.telnetHosts.collectAsStateWithLifecycle()
-    val confirm = rememberConfirm()
     var editingId by rememberSaveable { mutableStateOf<Int?>(null) }
     var host by rememberSaveable { mutableStateOf("") }
     var port by rememberSaveable { mutableStateOf(TelnetSession.DEFAULT_PORT.toString()) }
     var name by rememberSaveable { mutableStateOf("") }
     var save by rememberSaveable { mutableStateOf(true) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    val confirm = rememberConfirm()
     val portIssue = portError(port)
     fun dismiss() {
         viewModel.telnetSheetOpen = false
@@ -109,12 +109,12 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
                             IconButton(
                                 onClick = {
                                     confirm.ask(
-                                        confirm.str(R.string.telnet_remove_title),
-                                        confirm.str(R.string.telnet_remove_message, entry.name),
-                                        confirmLabel = confirm.str(R.string.remove),
+                                        confirm.str(R.string.delete_2, entry.name),
+                                        confirm.str(R.string.telnet_delete_saved_text),
+                                        confirmLabel = confirm.str(R.string.delete),
                                     ) { viewModel.deleteTelnetHost(entry) }
                                 },
-                                modifier = Modifier.testTag("telnet.remove.${entry.id}"),
+                                modifier = Modifier.testTag("telnet.saved.${entry.id}.delete"),
                             ) {
                                 Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.remove_saved_telnet, entry.name))
                             }
@@ -136,7 +136,7 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
                     label = { Text(stringResource(R.string.port)) },
                     singleLine = true,
                     isError = portIssue != null,
-                    supportingText = portIssue?.let { { Text(it) } },
+                    supportingText = portIssue?.let { { Text(it.resolve()) } },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth().testTag("telnet.port"),
                 )
@@ -168,11 +168,11 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
         },
         dismissButton = { TextButton(onClick = ::dismiss) { Text(stringResource(R.string.cancel)) } },
     )
+    ConfirmHost(confirm)
     // After the sheet, so they open over it.
     saved.firstOrNull { it.id == editingId }?.let { entry ->
         TelnetHostEditDialog(viewModel, entry) { editingId = null }
     }
-    ConfirmHost(confirm)
 }
 
 /** Edits a saved Telnet connection: its name, address, port and the VPN tunnel it goes through. */
@@ -197,7 +197,7 @@ internal fun TelnetHostEditDialog(viewModel: AppViewModel, start: TelnetHostEnti
             name, { name = it; error = null }, host, { host = it; error = null }, port, { port = it; error = null },
             stringResource(R.string.hostname_or_ip), stringResource(R.string.port), "telnet.edit",
         )
-        TunnelChoice(viewModel, tunnelId, { tunnelId = it }, stringResource(R.string.tunnel_only_note), "telnet.edit", excludeSshOnly = true)
+        TunnelChoice(viewModel, tunnelId, { tunnelId = it }, stringResource(R.string.tunnel_only_note), "telnet.edit", use = TunnelUse.OTHER)
     }
 }
 
@@ -216,6 +216,7 @@ fun SerialConnectDialog(viewModel: AppViewModel) {
     var parity by rememberSaveable { mutableStateOf(last.parity) }
     var stopBits by rememberSaveable { mutableStateOf(last.stopBits) }
     var baudMenu by remember { mutableStateOf(false) }
+    var lineSettingsOpen by rememberSaveable { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     val baudRate = baud.toIntOrNull()?.takeIf { it in 50..12_000_000 }
     val adapter = adapters.find { it.device.deviceName == chosen }
@@ -265,44 +266,34 @@ fun SerialConnectDialog(viewModel: AppViewModel) {
                     }
                 }
                 HorizontalDivider()
-                Box {
-                    OutlinedTextField(
-                        value = baud,
-                        onValueChange = { baud = it.filter(Char::isDigit).take(8) },
-                        label = { Text(stringResource(R.string.baud_rate)) },
-                        singleLine = true,
-                        isError = baudRate == null,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        trailingIcon = {
-                            IconButton(onClick = { baudMenu = true }) {
+                OutlinedTextField(
+                    value = baud,
+                    onValueChange = { baud = it.filter(Char::isDigit).take(8) },
+                    label = { Text(stringResource(R.string.baud_rate)) },
+                    singleLine = true,
+                    isError = baudRate == null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    trailingIcon = {
+                        Box {
+                            IconButton(onClick = { baudMenu = true }, modifier = Modifier.testTag("serial.baud.common")) {
                                 Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.common_baud_rates))
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("serial.baud"),
-                    )
-                    OverflowDropdownMenu(expanded = baudMenu, onDismissRequest = { baudMenu = false }) {
-                        SerialSettings.BAUD_RATES.forEach { rate ->
-                            DropdownMenuItem(text = { Text(rate.toString()) }, onClick = { baud = rate.toString(); baudMenu = false })
+                            ActionMenu(
+                                baudMenu,
+                                listOf(MenuGroup(null, SerialSettings.BAUD_RATES.map { rate ->
+                                    MenuAction("$rate", "serial.baud.$rate", selected = rate == baudRate) { baud = "$rate" }
+                                })),
+                            ) { baudMenu = false }
                         }
-                    }
-                }
-                Text(stringResource(R.string.data_bits), fontSize = 12.sp)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    (5..8).forEach { bits ->
-                        FilterChip(selected = dataBits == bits, onClick = { dataBits = bits }, label = { Text("$bits") })
-                    }
-                }
-                Text(stringResource(R.string.parity), fontSize = 12.sp)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SerialParity.entries.forEach { option ->
-                        FilterChip(selected = parity == option, onClick = { parity = option }, label = { Text(option.name) })
-                    }
-                }
-                Text(stringResource(R.string.stop_bits), fontSize = 12.sp)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SerialStopBits.entries.forEach { option ->
-                        FilterChip(selected = stopBits == option, onClick = { stopBits = option }, label = { Text(option.label) })
-                    }
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("serial.baud"),
+                )
+                TextButton(
+                    onClick = { lineSettingsOpen = true },
+                    modifier = Modifier.fillMaxWidth().testTag("serial.line"),
+                ) {
+                    Text(stringResource(R.string.line_settings), Modifier.weight(1f))
+                    Text("$dataBits-${parity.name.first()}-${stopBits.label}", fontFamily = OmniFonts.mono)
                 }
                 errorText?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
             }
@@ -319,4 +310,37 @@ fun SerialConnectDialog(viewModel: AppViewModel) {
         },
         dismissButton = { TextButton(onClick = ::dismiss) { Text(stringResource(R.string.cancel)) } },
     )
+    if (lineSettingsOpen) {
+        AlertDialog(
+            onDismissRequest = { lineSettingsOpen = false },
+            title = { Text(stringResource(R.string.line_settings)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.data_bits), fontSize = 12.sp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        (5..8).forEach { bits ->
+                            FilterChip(selected = dataBits == bits, onClick = { dataBits = bits }, label = { Text("$bits") })
+                        }
+                    }
+                    Text(stringResource(R.string.parity), fontSize = 12.sp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SerialParity.entries.forEach { option ->
+                            FilterChip(selected = parity == option, onClick = { parity = option }, label = { Text(option.name) })
+                        }
+                    }
+                    Text(stringResource(R.string.stop_bits), fontSize = 12.sp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SerialStopBits.entries.forEach { option ->
+                            FilterChip(selected = stopBits == option, onClick = { stopBits = option }, label = { Text(option.label) })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { lineSettingsOpen = false }, modifier = Modifier.testTag("serial.line.done")) {
+                    Text(stringResource(R.string.done))
+                }
+            },
+        )
+    }
 }

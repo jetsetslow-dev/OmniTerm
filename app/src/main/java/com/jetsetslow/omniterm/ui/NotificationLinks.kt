@@ -16,6 +16,15 @@ internal object NotificationLinks {
         return ruleId to serverId
     }
 
+    /** An Image Updates alert: the images with an update on [serverId]. */
+    fun imageUpdates(serverId: Int) = "omniterm://notification/image-updates/$serverId"
+
+    /** The host of an [imageUpdates] link, from its path segments; null for any other link. */
+    fun parseImageUpdates(pathSegments: List<String>): Int? {
+        if (pathSegments.size != 2 || pathSegments[0] != "image-updates") return null
+        return pathSegments[1].toIntOrNull()?.takeIf { it > 0 }
+    }
+
     /** The alerts, for a runbook an alert could not run, which so is not in the history. */
     fun alerts() = "omniterm://notification/$ALERTS"
     const val ALERTS = "alerts"

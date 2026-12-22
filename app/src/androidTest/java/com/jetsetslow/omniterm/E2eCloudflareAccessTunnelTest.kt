@@ -39,6 +39,7 @@ class E2eCloudflareAccessTunnelTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val settings = CloudflareAccessSettings.parse(E2eArgs.privateFile("access_config"))!!
+        val access = settings.hostnames.single()
         val ca = E2eArgs.privateFile("access_ca")
         val user = E2eArgs.require("user")
         val pass = E2eArgs.require("pass")
@@ -88,9 +89,9 @@ class E2eCloudflareAccessTunnelTest {
             rule.onNodeWithTag("vpn.access.id").performScrollTo().assert(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Password)).performTextInput(settings.clientId)
             rule.onNodeWithTag("vpn.access.secret").performScrollTo().assert(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Password)).performTextInput(settings.clientSecret)
             rule.onNodeWithTag("vpn.access.secret").performTextReplacement("wrong-fixture-value")
-            testEditor(settings.hostname, "rejected the service token")
+            testEditor(access, "rejected the service token for $access")
             rule.onNodeWithTag("vpn.access.secret").performTextReplacement(settings.clientSecret)
-            testEditor(settings.hostname, "Connected through Cloudflare Access")
+            testEditor(access, "Connected to $access through Cloudflare Access")
             rule.onNodeWithTag("vpn.save").performClick()
             rule.waitUntil(15_000) { vm.tunnels.value.any { it.name == label } }
             val tunnel = vm.tunnels.value.single { it.name == label }.also { tunnelId = it.id }
@@ -106,23 +107,37 @@ class E2eCloudflareAccessTunnelTest {
             rule.waitUntil(15_000) { shown("addHost.importSshConfig") }
             rule.onNodeWithText(context.getString(R.string.advanced)).performScrollTo().performClick()
             rule.onNodeWithTag("host.tunnel.${tunnel.id}").performScrollTo().performClick()
-            rule.onNodeWithTag("host.tunnelHost").performScrollTo().performTextInput(settings.hostname)
-            rule.onNodeWithTag("host.tunnelHost").assert(hasText("Cloudflare selects the SSH destination", substring = true))
+            // Picking the tunnel is all there is to do: its one hostname is picked with it and shown, with no field to type it in.
+            rule.waitUntil(10_000) { shown("host.access.uses") }
+            rule.onNodeWithTag("host.access.uses").performScrollTo().assert(hasText("Connects to $access through Cloudflare Access."))
+            rule.onNodeWithTag("host.tunnelHost").assertDoesNotExist()
             // Cancel is on every tab and discards the draft without asking.
             rule.onNodeWithText(context.getString(R.string.cancel)).performClick()
             rule.runOnUiThread { vm.navigateTo(Screen.VpnTunnels) }
+            rule.waitUntil(15_000) { shown("vpn.addHost.${tunnel.id}") }
+            // The tunnel card opens Add host with this tunnel picked and the address filled from it.
+            rule.onNodeWithTag("vpn.addHost.${tunnel.id}").performScrollTo().performClick()
+            rule.waitUntil(15_000) { shown("addHost.importSshConfig") }
+            rule.onNodeWithText(context.getString(R.string.advanced)).performScrollTo().performClick()
+            rule.onNodeWithTag("host.access.uses").performScrollTo().assert(hasText(access, substring = true))
+            rule.onNodeWithText(context.getString(R.string.cancel)).performClick()
+            rule.runOnUiThread { vm.navigateTo(Screen.VpnTunnels) }
             rule.waitUntil(15_000) { shown("vpn.edit.${tunnel.id}") }
-            val reached = addHost(settings.hostname)
+            val reached = addHost(access)
             command(reached, true)
+            // The tunnel's one hostname is one server: a host that names none (127.0.0.1) is not sent to it.
+            command(addHost(""), false)
+            // The token goes to no hostname the tunnel does not list, not even one Cloudflare serves.
+            command(addHost("reject.access.test"), false)
             rule.assertTunnelBadge(vm, reached, tunnel.id, label, shot = "access-badge-through-tunnel")
             // Access reaches only the SSH service its hostname publishes: anything else, such as a
             // port check or a web client, is refused rather than sent into that SSH service.
-            val other = runCatching { TunnelManager.dial(tunnel.id, settings.hostname, 443, 10_000, TunnelUse.OTHER) }
+            val other = runCatching { TunnelManager.dial(tunnel.id, access, 443, 10_000, TunnelUse.OTHER) }
             assertTrue("$other", other.exceptionOrNull() is TunnelCannotCarry)
             // An idle connection stays open. The fake, as Cloudflare does, closes a WebSocket that
             // carries nothing for 100 s, and the tunnel pings every 54 s. sshd sends its key
             // exchange only after the client's version line, so that reply is new data after the wait.
-            TunnelManager.dial(tunnel.id, settings.hostname, 22, 10_000, TunnelUse.SSH).use { open ->
+            TunnelManager.dial(tunnel.id, access, 22, 10_000, TunnelUse.SSH).use { open ->
                 open.setReadTimeout(10_000)
                 fun line() = buildString {
                     while (true) { val b = open.input.read(); if (b < 0 || b == '\n'.code) break; append(b.toChar()) }
@@ -134,21 +149,27 @@ class E2eCloudflareAccessTunnelTest {
                 assertTrue("the connection idle for 110 s still answers", open.input.read(ByteArray(64)) > 0)
             }
             val wrong = addHost("wrong.access.test")
-            command(wrong, false) // direct host answers 2201, but mismatch must fail closed
+            command(wrong, false) // the direct host answers 2201, but an unknown Access name fails closed
             rule.onNodeWithTag("vpn.edit.${tunnel.id}").performScrollTo().performClick()
             rule.waitUntil(10_000) { shown("vpn.access.hostname") }
             rule.onNodeWithTag("vpn.access.id").assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.EditableText, androidx.compose.ui.text.AnnotatedString("")))
             rule.onNodeWithTag("vpn.access.secret").assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.EditableText, androidx.compose.ui.text.AnnotatedString("")))
             testEditor("reject.access.test", "rejected the service token")
-            testEditor("login.access.test", "interactive login")
-            testEditor("ordinary.access.test", "did not accept an Access TCP")
-            testEditor(settings.hostname, "Connected through Cloudflare Access")
+            testEditor("login.access.test", "browser sign-in")
+            testEditor("ordinary.access.test", "not as an SSH service")
+            // A second application on the same token: one test names the one Cloudflare refuses.
+            rule.onNodeWithTag("vpn.access.hostname.add").performScrollTo().performClick()
+            rule.onNodeWithTag("vpn.access.hostname.1").performScrollTo().performTextReplacement("reject.access.test")
+            testEditor(access, "Connected to $access through Cloudflare Access.\nCloudflare rejected the service token for reject.access.test.")
             val wifi = rule.currentWifiName()
             rule.onNodeWithTag("vpn.wifi.current").performScrollTo().performClick()
             rule.waitUntil(10_000) { shown("vpn.wifi.item.$wifi") }
             rule.onNodeWithTag("vpn.save").performClick()
             rule.waitUntil(15_000) { vm.tunnels.value.single { it.id == tunnel.id }.directWifi == wifi }
             command(wrong, true)
+            // The new hostname moves no host: not the one that picked the first, nor the one that names none.
+            assertEquals(listOf(access, ""), vm.servers.value.filter { it.id in hosts.take(2) }.sortedBy { it.id }.map { it.tunnelHost })
+            assertEquals(listOf(access, "reject.access.test"), vm.accessHostnames.value?.get(tunnel.id))
             // Direct on that Wi-Fi: no badge.
             rule.assertNoTunnelBadge(vm, wrong, label, shot = "access-home-wifi-no-badge")
             action { callback -> vm.saveTunnel(tunnel.id, label, null, emptyList(), TunnelKinds.CLOUDFLARE_ACCESS, callback) }

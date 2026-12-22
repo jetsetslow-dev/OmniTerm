@@ -74,7 +74,12 @@ class E2eContainerActionWithoutComposeTest {
             val actions = (if (runtime == "docker") listOf("pause", "unpause") else emptyList()) +
                 listOf("stop", "start", "restart", "remove")
             for (action in actions) {
-                composeRule.onNodeWithTag("infra.container.$runtime.$target.$action").performScrollTo().performClick()
+                // The one action a container's state calls for is on its row; the rest are in its menu.
+                val button = composeRule.onNodeWithTag("infra.container.$runtime.$target.$action")
+                if (action !in setOf("unpause", "start")) {
+                    composeRule.onNodeWithTag("infra.container.$runtime.$target.more").performScrollTo().performClick()
+                }
+                button.performScrollTo().performClick()
                 composeRule.onNodeWithText("${action.replaceFirstChar { it.uppercase() }} ${model.dockerContainers.first { it.id == target && it.runtime == runtime }.name}?")
                     .assertExists()
                 composeRule.onNode(hasText(action.replaceFirstChar { it.uppercase() }) and hasAnyAncestor(hasTestTag("infra.container.confirm"))).performClick()

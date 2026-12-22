@@ -136,12 +136,12 @@ class KubeTelnetEditRobolectricTest {
         val id = repo.insertTelnetHost(TelnetHostEntity(name = "switch", host = "switch.lan", port = 23)).toInt()
         show(model) { TelnetConnectDialog(model) }
 
-        node("telnet.remove.$id").performClick()
+        node("telnet.saved.$id.delete").performClick()
         node("confirm.cancel").performClick()
         compose.waitUntil(10_000) { count("confirm.cancel") == 0 }
         assertEquals("cancelled, it stays", listOf(id), repo.getAllTelnetHosts().map { it.id })
 
-        compose.onNodeWithTag("telnet.remove.$id").performClick()
+        compose.onNodeWithTag("telnet.saved.$id.delete").performClick()
         node("confirm.ok").performClick()
         compose.waitUntil(10_000) { runBlocking { repo.getAllTelnetHosts().isEmpty() } }
 

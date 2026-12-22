@@ -6,7 +6,6 @@ import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -113,7 +112,8 @@ class E2eBackupRestoreSettingsTest {
             backupFile.delete()
             val done = CompletableDeferred<Pair<Boolean, String>>()
             composeRule.runOnUiThread {
-                vm.exportBackup(Uri.fromFile(backupFile), PASSPHRASE, context, BackupSelection()) { ok, message -> done.complete(ok to message) }
+                // Stands in for the authenticated UI: while App Lock is on an export asks first.
+                vm.exportBackup(Uri.fromFile(backupFile), PASSPHRASE, context, BackupSelection(), sensitiveActionAuthenticated = true) { ok, message -> done.complete(ok to message) }
             }
             val (ok, message) = withTimeout(60_000) { done.await() }
             assertTrue(message, ok)
@@ -244,9 +244,10 @@ class E2eBackupRestoreSettingsTest {
         composeRule.runOnUiThread { vm.closeShareBrowser(); vm.activeSftpTab = 2; vm.navigateTo(Screen.SFTP) }
         composeRule.waitUntil(15_000) { shows("shares.list") }
         composeRule.onNodeWithTag("shares.list", useUnmergedTree = true).performScrollToKey(share.id)
-        val editShare = hasContentDescription("Edit share") and hasAnyAncestor(hasTestTag("share.card.${share.id}"))
-        composeRule.waitUntil(15_000) { composeRule.showsNode(editShare) }
-        composeRule.onNode(editShare).performClick()
+        composeRule.waitUntil(15_000) { shows("share.more.${share.id}") }
+        composeRule.onNodeWithTag("share.more.${share.id}").performClick()
+        composeRule.waitUntil(15_000) { shows("share.edit.${share.id}") }
+        composeRule.onNodeWithTag("share.edit.${share.id}").performClick()
         composeRule.waitUntil(10_000) { shows("share.tunnel.${tunnel.id}") }
         composeRule.onNodeWithTag("share.tunnel.${tunnel.id}").performScrollTo().assertIsSelected()
         composeRule.onNodeWithTag("share.tunnelHost").performScrollTo().assert(hasText(TUNNEL_HOST))

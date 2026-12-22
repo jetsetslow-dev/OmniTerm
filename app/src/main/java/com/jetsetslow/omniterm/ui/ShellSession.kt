@@ -292,6 +292,9 @@ class ShellSession(
             publishRoute()
         }
 
+    /** The one keep-alive rule: connected or reconnecting sessions keep the service alive. */
+    val keepAliveEligible: Boolean get() = isConnected || reconnecting
+
     private val routeState = mutableStateOf<Int?>(null)
 
     /**

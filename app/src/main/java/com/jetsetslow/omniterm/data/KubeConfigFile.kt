@@ -147,7 +147,7 @@ object KubeConfigFile {
         val caPem = pem(cluster, "certificate-authority-data", "certificate-authority")
         val clientCertPem = pem(user, "client-certificate-data", "client-certificate")
         val clientKeyPem = pem(user, "client-key-data", "client-key")
-        val token = text(user, "token")
+        val token = text(user, "token")?.trim()
         when {
             cluster == null -> Unit
             !isValidServerAddress(server) ->

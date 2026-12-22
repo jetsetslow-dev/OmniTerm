@@ -9,6 +9,9 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.ExternalLaunchRequest
+import com.jetsetslow.omniterm.ui.INFRA_SECTION_CONTAINERS
+import com.jetsetslow.omniterm.ui.INFRA_SECTION_KUBERNETES
 import com.jetsetslow.omniterm.ui.Screen
 import com.jetsetslow.omniterm.ui.ShellSession
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
@@ -289,6 +292,95 @@ class TerminalNavigationRobolectricTest {
         assertEquals(listOf(Screen.Servers), viewModel.screenHistory)
     }
 
+    /**
+     * Android closing OmniTerm in the background reopened it on Hosts (owner report Dec 21). The
+     * saved tab and subtab come back, once, and only while nothing else has been opened yet.
+     */
+    @Test
+    fun aRestartReopensTheSavedTabOnlyWhileStillOnHosts() {
+        val saved = viewModel.navSnapshot()
+        viewModel.restoreNav("Servers:0|Monitor:2/0,2,0,0,0,0,0,0/7")
+        assertEquals("already on Term: a shortcut or notification opened it", Screen.Shell, viewModel.currentScreen)
+
+        assertTrue(viewModel.navigateBack())
+        assertEquals(Screen.Servers, viewModel.currentScreen)
+        val fresh = AppViewModel(ApplicationProvider.getApplicationContext())
+        viewModelStore.put("restored", fresh)
+        fresh.restoreNav("Servers:0|Monitor:2/0,2,0,0,0,0,0,0/7")
+        assertEquals(Screen.Monitor, fresh.currentScreen)
+        assertEquals(listOf(Screen.Servers, Screen.Monitor), fresh.screenHistory)
+        assertEquals(2, fresh.activeMonitorTab)
+        assertEquals("the host it showed", 7, fresh.selectedServerId)
+        fresh.navigateTo(Screen.Servers)
+        fresh.restoreNav(saved)
+        assertEquals("a rotation does not restore again", Screen.Servers, fresh.currentScreen)
+    }
+
+    /**
+     * Owner decision Dec 21: "Back from any screen should go back to its prev screen if any."
+     * Hosts, Monitor, Files: Back returns to Monitor, then Hosts, then there is nothing left.
+     */
+    @Test
+    fun backReturnsToThePreviousTabNotToHosts() {
+        startOnHosts()
+        viewModel.navigateTo(Screen.Monitor)
+        viewModel.navigateTo(Screen.SFTP)
+        assertTrue(viewModel.navigateBack())
+        assertEquals(Screen.Monitor, viewModel.currentScreen)
+        assertTrue(viewModel.navigateBack())
+        assertEquals(Screen.Servers, viewModel.currentScreen)
+        assertFalse("nothing left: the exit prompt", viewModel.navigateBack())
+        assertEquals(listOf(Screen.Servers), viewModel.screenHistory)
+    }
+
+    /** A sub-tab change is a step: Back returns to the sub-page, and a tab left on a sub-page comes back on it. */
+    @Test
+    fun backReturnsToThePreviousSubPage() {
+        startOnHosts()
+        viewModel.navigateTo(Screen.Monitor)
+        viewModel.activeMonitorTab = 2
+        viewModel.navigateTo(Screen.SFTP)
+        viewModel.activeSftpTab = 3
+
+        assertTrue(viewModel.navigateBack())
+        assertEquals(Screen.SFTP, viewModel.currentScreen)
+        assertEquals(0, viewModel.activeSftpTab)
+        assertTrue(viewModel.navigateBack())
+        assertEquals(Screen.Monitor, viewModel.currentScreen)
+        assertEquals("Monitor was left on its third page", 2, viewModel.activeMonitorTab)
+        assertTrue(viewModel.navigateBack())
+        assertEquals(Screen.Monitor, viewModel.currentScreen)
+        assertEquals(0, viewModel.activeMonitorTab)
+        assertTrue(viewModel.navigateBack())
+        assertEquals(Screen.Servers, viewModel.currentScreen)
+        assertFalse(viewModel.navigateBack())
+    }
+
+    /** A screen opened from a tab returns to that tab; Back does not push what it opens. */
+    @Test
+    fun aPushedScreenReturnsToItsTabAndBackAddsNothing() {
+        startOnHosts()
+        viewModel.navigateTo(Screen.Tools)
+        viewModel.navigateTo(Screen.Settings)
+        assertTrue(viewModel.navigateBack())
+        assertEquals(Screen.Tools, viewModel.currentScreen)
+        viewModel.noteLocation()
+        assertEquals(listOf(Screen.Servers, Screen.Tools), viewModel.screenHistory)
+    }
+
+    /** A redirect inside a screen (Files with no online host) is not a step. */
+    @Test
+    fun aRedirectedSubPageLeavesNoStepBehind() {
+        startOnHosts()
+        viewModel.navigateTo(Screen.SFTP)
+        viewModel.activeSftpTab = 1
+        viewModel.noteLocation()
+        viewModel.redirectSubtab(Screen.SFTP, 0)
+        assertEquals(listOf(Screen.Servers, Screen.SFTP), viewModel.screenHistory)
+        assertTrue(viewModel.navigateBack())
+        assertEquals(Screen.Servers, viewModel.currentScreen)
+    }
+
     /** Back then Disconnect still leaves Term: there is nothing left to return to. */
     @Test
     fun backThenDisconnectGoesBack() {
@@ -315,6 +407,108 @@ class TerminalNavigationRobolectricTest {
         assertEquals(Screen.Shell, viewModel.currentScreen)
         assertFalse(viewModel.showDisconnectTerminalDialog)
         assertNull(viewModel.pendingNavigationScreen)
+    }
+
+    /** A notification or shortcut is one step: Back returns to where the user was. */
+    @Test
+    fun anEntryFromOutsideAddsOneStep() {
+        awaitSecuritySettings()
+        viewModel.navigateTo(Screen.Monitor)
+        val session = addSession("session")
+        viewModel.handleExternalLaunch(ExternalLaunchRequest.ResumeSession(session.id))
+        assertEquals(Screen.Shell, viewModel.currentScreen)
+        assertEquals(listOf(Screen.Servers, Screen.Shell, Screen.Monitor, Screen.Shell), viewModel.screenHistory)
+        session.isConnected = false
+        TerminalSessionManager.clearAll()
+        viewModel.currentSessionId = null
+        assertTrue(viewModel.navigateBack())
+        assertEquals(Screen.Monitor, viewModel.currentScreen)
+
+        viewModel.handleExternalLaunch(ExternalLaunchRequest.OpenTransfers)
+        assertEquals(Screen.SFTP, viewModel.currentScreen)
+        assertEquals(3, viewModel.activeSftpTab)
+        assertTrue(viewModel.navigateBack())
+        assertEquals(Screen.Monitor, viewModel.currentScreen)
+
+        // The Alerts popup opens over the screen and is not a place.
+        val before = viewModel.screenHistory
+        viewModel.handleExternalLaunch(ExternalLaunchRequest.OpenAlerts)
+        assertTrue(viewModel.showAlertsPopup)
+        assertEquals(before, viewModel.screenHistory)
+        viewModel.closeAlertsPopup()
+    }
+
+    /** Containers' sections are pages: Back returns to the section left, not out of Containers. */
+    @Test
+    fun aContainersSectionIsAStep() {
+        viewModel.navigateTo(Screen.Infra)
+        viewModel.activeInfraTab = 1
+        viewModel.noteLocation()
+        assertEquals("Containers opens on its own section", INFRA_SECTION_CONTAINERS, viewModel.infraSection)
+        viewModel.infraSection = INFRA_SECTION_KUBERNETES
+        viewModel.noteLocation()
+        assertTrue(viewModel.navigateBack())
+        assertEquals(Screen.Infra, viewModel.currentScreen)
+        assertEquals(INFRA_SECTION_CONTAINERS, viewModel.infraSection)
+        assertEquals(1, viewModel.activeInfraTab)
+    }
+
+    /** A tool's back arrow closes the tool; Back never opens it again. */
+    @Test
+    fun aToolsBackArrowClosesTheTool() {
+        viewModel.navigateTo(Screen.Tools)
+        viewModel.navigateTo(Screen.Alerts)
+        viewModel.activeAlertsTab = 1
+        viewModel.noteLocation()
+        viewModel.closeTool()
+        assertEquals(Screen.Tools, viewModel.currentScreen)
+        assertEquals(listOf(Screen.Servers, Screen.Shell, Screen.Tools), viewModel.screenHistory)
+
+        viewModel.navigateTo(Screen.Settings)
+        viewModel.settingsDirty = true
+        viewModel.closeTool()
+        assertEquals("unsaved settings ask first", Screen.Settings, viewModel.currentScreen)
+        assertTrue(viewModel.showSettingsDiscardDialog)
+        viewModel.discardSettingsAndLeave()
+        assertEquals(Screen.Tools, viewModel.currentScreen)
+        assertEquals(listOf(Screen.Servers, Screen.Shell, Screen.Tools), viewModel.screenHistory)
+    }
+
+    /** Back with unsaved settings asks; Cancel stays, Discard finishes the same step back. */
+    @Test
+    fun backFromUnsavedSettingsAsksThenGoesBack() {
+        viewModel.navigateTo(Screen.Monitor)
+        viewModel.navigateTo(Screen.Settings)
+        viewModel.settingsDirty = true
+        assertTrue(viewModel.navigateBack())
+        assertTrue(viewModel.showSettingsDiscardDialog)
+        viewModel.cancelSettingsDiscard()
+        assertEquals(Screen.Settings, viewModel.currentScreen)
+        assertTrue(viewModel.navigateBack())
+        viewModel.discardSettingsAndLeave()
+        assertEquals(Screen.Monitor, viewModel.currentScreen)
+        assertEquals(listOf(Screen.Servers, Screen.Shell, Screen.Monitor), viewModel.screenHistory)
+    }
+
+    /** A session dropping, reconnecting or ending never moves the user or adds a step. */
+    @Test
+    fun aSessionsStatusNeverMovesTheUser() {
+        val session = addSession("session")
+        viewModel.navigateTo(Screen.Monitor)
+        viewModel.activeMonitorTab = 2
+        viewModel.noteLocation()
+        val before = viewModel.shownLocation() to viewModel.screenHistory
+        for (change in listOf<() -> Unit>(
+            { session.isConnected = false; session.reconnecting = true },
+            { session.isConnected = true; session.reconnecting = false },
+            { session.isConnected = false },
+            { TerminalSessionManager.clearAll() },
+        )) {
+            change()
+            shadowOf(Looper.getMainLooper()).idle()
+            viewModel.noteLocation()
+            assertEquals(before, viewModel.shownLocation() to viewModel.screenHistory)
+        }
     }
 
     @Test
@@ -388,6 +582,21 @@ class TerminalNavigationRobolectricTest {
         viewModel.multiSshSessionId1 = first.id
         viewModel.multiSshSessionId2 = second.id
         viewModel.multiSshFocusedPane = 1
+    }
+
+    /** Every test begins on Term (see the setup); this one is about a user who begins on Hosts. */
+    private fun startOnHosts() {
+        assertTrue(viewModel.navigateBack())
+        assertEquals(listOf(Screen.Servers), viewModel.screenHistory)
+    }
+
+    private fun awaitSecuritySettings() {
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10)
+        while (!viewModel.securitySettingsLoaded && System.nanoTime() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        assertTrue(viewModel.securitySettingsLoaded)
     }
 
     private fun addSession(

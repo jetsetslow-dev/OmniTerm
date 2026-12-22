@@ -41,11 +41,9 @@ import com.jetsetslow.omniterm.ui.theme.OmniBlackPane
 
 @Composable
 fun MonitorScreen(viewModel: AppViewModel) {
-    // The explicit selection wins only while it is still online. The selector bar directly below is
-    // built with onlineOnly = true, so matching on id alone left the body rendering a host the bar
-    // no longer listed: the header and the content disagreed about which machine was on screen, the
-    // tabs kept issuing SSH commands at a host that was down, and there was no way to switch away
-    // except via the Hosts tab.
+    // Opens on online hosts only, and stays on the host it shows when that one goes offline. The
+    // bar below offers that same host too, marked offline, so the header and the body always name
+    // one machine and the user can switch away.
     val srv = screenHost(viewModel, onlineOnly = true)
     if (srv == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -55,13 +53,15 @@ fun MonitorScreen(viewModel: AppViewModel) {
     }
 
     var showScoreDialog by remember { mutableStateOf(false) }
-    var showRebootDialog by remember { mutableStateOf(false) }
+    var powerRequest by remember { mutableStateOf<HostPowerRequest?>(null) }
+    val wolTargets by viewModel.wolTargets.collectAsStateWithLifecycle()
 
     val typing = typingInLandscape()
     Column(modifier = Modifier.fillMaxSize()) {
         if (!typing) ServerSelectorBar(
             viewModel = viewModel,
             onlineOnly = true,
+            alsoOffer = { it.id == srv.id },
             leadingContent = {
                 // Sized to the score, not to a 48 dp floor: the bar's width goes to the host's name.
                 // Compose still gives this clickable a 48 dp touch target without the layout space.
@@ -77,25 +77,30 @@ fun MonitorScreen(viewModel: AppViewModel) {
                 UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true, intervalMs = viewModel.telemetryIntervalMs)
             },
             trailingContent = {
-                // Compact, so the bar's width goes to the host's name; still a 48 dp touch.
-                CompactIconButton(onClick = { showRebootDialog = true }, enabled = srv.status == "online") {
-                    Icon(Icons.Filled.RestartAlt, contentDescription = stringResource(R.string.reboot_host), tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
-                }
+                HostPowerButtons(
+                    srv = srv,
+                    onReboot = { powerRequest = HostPowerRequest(srv, shutDown = false) },
+                    onShutDown = { powerRequest = HostPowerRequest(srv, shutDown = true) },
+                )
             }
         )
 
-        if (showRebootDialog) {
-            AlertDialog(
-                onDismissRequest = { showRebootDialog = false },
-                title = { Text(stringResource(R.string.reboot_2, srv.name)) },
-                text = { Text(stringResource(R.string.reboot_runs_on, RemoteCommands.rebootLabel(viewModel.knownOs(srv)), HostDisplay.host(srv))) },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showRebootDialog = false
-                        viewModel.rebootSelectedServer()
-                    }) { Text(stringResource(R.string.reboot), color = OmniTheme.status.error) }
+        powerRequest?.let { request ->
+            val host = request.server
+            HostPowerDialog(
+                srv = host,
+                shutDown = request.shutDown,
+                command = if (request.shutDown) RemoteCommands.powerOffLabel(viewModel.knownOs(host))
+                else RemoteCommands.rebootLabel(viewModel.knownOs(host)),
+                canWake = wolTargetFor(host, wolTargets) != null,
+                onConfirm = {
+                    // A second tap before the dialog is gone finds its request already used.
+                    if (powerRequest === request) {
+                        powerRequest = null
+                        if (request.shutDown) viewModel.shutDownSelectedServer(host) else viewModel.rebootSelectedServer(host)
+                    }
                 },
-                dismissButton = { TextButton(onClick = { showRebootDialog = false }) { Text(stringResource(R.string.cancel)) } },
+                onDismiss = { powerRequest = null },
             )
         }
 
@@ -104,14 +109,14 @@ fun MonitorScreen(viewModel: AppViewModel) {
         if (!typing) SubtabRow(
             pages,
             scrollable = true,
-            edgePadding = 12.dp,
+            edgePadding = 0.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             MonitorTab.entries.forEachIndexed { idx, tab ->
                 Tab(
                     selected = viewModel.activeMonitorTab == idx,
                     onClick = { viewModel.activeMonitorTab = idx }
-                ) { Text(tab.label, fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp), fontWeight = FontWeight.SemiBold) }
+                ) { Text(tab.label, fontSize = OmniTextSize.Dense, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), maxLines = 1, fontWeight = FontWeight.SemiBold) }
             }
         }
 
@@ -135,6 +140,64 @@ fun MonitorScreen(viewModel: AppViewModel) {
             HealthBreakdownDialog(viewModel, srv) { showScoreDialog = false }
         }
     }
+}
+
+/**
+ * Which host a power dialog is for, captured when its button was tapped, and which action it asks
+ * about: the host named in the dialog must be the one acted on even if the selection changes.
+ */
+private data class HostPowerRequest(val server: ServerEntity, val shutDown: Boolean)
+
+/** The host bar's power actions, Reboot then Shut down, for an online host only. */
+@Composable
+internal fun HostPowerButtons(srv: ServerEntity, onReboot: () -> Unit, onShutDown: () -> Unit) {
+    // Compact, so the bar's width goes to the host's name; still a 48 dp touch. Amber for the one
+    // that comes back by itself, red for the one that does not: they sit side by side.
+    CompactIconButton(onClick = onReboot, enabled = srv.status == "online") {
+        Icon(Icons.Filled.RestartAlt, contentDescription = stringResource(R.string.reboot_host), tint = OmniTheme.status.warn, modifier = Modifier.size(18.dp))
+    }
+    // The bar spaces its icons 8 dp apart; 4 dp more keeps the two 48 dp touch targets from overlapping.
+    CompactIconButton(onClick = onShutDown, enabled = srv.status == "online", modifier = Modifier.padding(start = 4.dp)) {
+        Icon(Icons.Filled.PowerSettingsNew, contentDescription = stringResource(R.string.shut_down_host), tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
+    }
+}
+
+/** Asks before rebooting or shutting down [srv]; the command it names runs only on confirm. */
+@Composable
+private fun HostPowerDialog(
+    srv: ServerEntity,
+    shutDown: Boolean,
+    command: String,
+    canWake: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                if (shutDown) Icons.Filled.PowerSettingsNew else Icons.Filled.RestartAlt,
+                contentDescription = null,
+                tint = if (shutDown) OmniTheme.status.error else OmniTheme.status.warn,
+            )
+        },
+        title = { Text(stringResource(if (shutDown) R.string.shut_down_host_title else R.string.reboot_2, srv.name)) },
+        text = {
+            Text(
+                when {
+                    !shutDown -> stringResource(R.string.reboot_runs_on, command, HostDisplay.host(srv))
+                    canWake -> stringResource(R.string.shut_down_host_runs_on_wake, command, HostDisplay.host(srv))
+                    else -> stringResource(R.string.shut_down_host_runs_on, command, HostDisplay.host(srv))
+                },
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(stringResource(if (shutDown) R.string.shut_down else R.string.reboot), color = OmniTheme.status.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
 }
 
 @Composable
@@ -344,8 +407,7 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
 @Composable
 fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
     SafeLaunchedEffect(srv.id) { viewModel.loadCron() }
-    var editorTarget by remember { mutableStateOf<CronLine?>(null) }
-    var createNew by remember { mutableStateOf(false) }
+    val editorDraft = viewModel.cronEditorDrafts.current
     val cronLines = remember(viewModel.cronText) { parseCronLines(viewModel.cronText) }
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
@@ -375,7 +437,7 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.reload), fontSize = 12.sp)
                         }
-                        Button(onClick = { createNew = true }, enabled = !viewModel.cronLoading && viewModel.cronReadable) {
+                        Button(onClick = { viewModel.openCronEditor(null) }, enabled = !viewModel.cronLoading && viewModel.cronReadable) {
                             Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.add), fontSize = 12.sp)
@@ -409,7 +471,7 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                                 cronLines.forEach { line ->
                                     CronLineCard(
                                         line = line,
-                                        onEdit = { if (line.editable) editorTarget = line },
+                                        onEdit = { if (line.editable) viewModel.openCronEditor(line) },
                                         onDelete = {
                                             confirm.ask(
                                                 confirm.str(R.string.delete_cron_entry_2),
@@ -430,34 +492,26 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
         }
     }
 
-    if (createNew) {
+    editorDraft?.let { draft ->
         CronScheduleDialog(
-            title = stringResource(R.string.add_cron_schedule),
-            initial = null,
-            onDismiss = { createNew = false },
+            title = stringResource(if (draft.initial == null) R.string.add_cron_schedule else R.string.edit_cron_schedule),
+            draft = draft,
+            onDismiss = { viewModel.closeCronEditor(draft) },
             onSave = { line ->
-                val next = (cronLines.map { it.raw } + line).joinToString("\n")
+                val target = draft.initial
+                val next = if (target == null) {
+                    (cronLines.map { it.raw } + line).joinToString("\n")
+                } else {
+                    cronLines.map { if (it.index == target.index) line else it.raw }.joinToString("\n")
+                }
                 viewModel.saveCron(next)
-                createNew = false
-            },
-        )
-    }
-
-    editorTarget?.let { target ->
-        CronScheduleDialog(
-            title = stringResource(R.string.edit_cron_schedule),
-            initial = target,
-            onDismiss = { editorTarget = null },
-            onSave = { line ->
-                val next = cronLines.map { if (it.index == target.index) line else it.raw }.joinToString("\n")
-                viewModel.saveCron(next)
-                editorTarget = null
+                viewModel.closeCronEditor(draft)
             },
         )
     }
 }
 
-private data class CronLine(
+internal data class CronLine(
     val index: Int,
     val raw: String,
     val expression: String,
@@ -486,7 +540,7 @@ private fun CronLineCard(line: CronLine, onEdit: () -> Unit, onDelete: () -> Uni
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                if (line.editable) cronSummary(line.expression) else "Raw crontab line",
+                if (line.editable) cronSummary(line.expression).resolve() else stringResource(R.string.cron_raw_line),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -514,33 +568,51 @@ private fun CronLineCard(line: CronLine, onEdit: () -> Unit, onDelete: () -> Uni
     }
 }
 
+/** The cron editor's work, held by the ViewModel across rotation (see [KeyedEditorDraftSlot]). */
+@Stable
+internal class CronScheduleDraft(val initial: CronLine?) {
+    val key: String = "cron:${initial?.index ?: "new"}"
+    private val seedName = initial?.command?.substringAfter("# OmniTerm:", "")?.trim()?.takeIf { it.isNotBlank() } ?: ""
+    private val seedCommand = initial?.command?.substringBefore("# OmniTerm:")?.trim() ?: ""
+    private val seedMinute = initial?.expression?.cronPart(0) ?: "0"
+    private val seedHour = initial?.expression?.cronPart(1) ?: "2"
+    private val seedDay = initial?.expression?.cronPart(2) ?: "*"
+    private val seedMonth = initial?.expression?.cronPart(3) ?: "*"
+    private val seedWeekday = initial?.expression?.cronPart(4) ?: "*"
+    val nameState = mutableStateOf(seedName)
+    val commandState = mutableStateOf(seedCommand)
+    val presetState = mutableStateOf(cronPresetFor(initial?.expression))
+    val minuteState = mutableStateOf(seedMinute)
+    val hourState = mutableStateOf(seedHour)
+    val dayState = mutableStateOf(seedDay)
+    val monthState = mutableStateOf(seedMonth)
+    val weekdayState = mutableStateOf(seedWeekday)
+
+    /** Whether the draft differs from the entry it opened from. */
+    fun isDirty(): Boolean = nameState.value != seedName || commandState.value != seedCommand ||
+        minuteState.value != seedMinute || hourState.value != seedHour || dayState.value != seedDay ||
+        monthState.value != seedMonth || weekdayState.value != seedWeekday
+}
+
 @Composable
 private fun CronScheduleDialog(
     title: String,
-    initial: CronLine?,
+    draft: CronScheduleDraft,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
 ) {
-    val seedName = initial?.command?.substringAfter("# OmniTerm:", "")?.trim()?.takeIf { it.isNotBlank() } ?: ""
-    val seedCommand = initial?.command?.substringBefore("# OmniTerm:")?.trim() ?: ""
-    val seedMinute = initial?.expression?.cronPart(0) ?: "0"
-    val seedHour = initial?.expression?.cronPart(1) ?: "2"
-    val seedDay = initial?.expression?.cronPart(2) ?: "*"
-    val seedMonth = initial?.expression?.cronPart(3) ?: "*"
-    val seedWeekday = initial?.expression?.cronPart(4) ?: "*"
-    var name by remember(initial?.raw) { mutableStateOf(seedName) }
-    var command by remember(initial?.raw) { mutableStateOf(seedCommand) }
-    var preset by remember(initial?.raw) { mutableStateOf(cronPresetFor(initial?.expression)) }
-    var minute by remember(initial?.raw) { mutableStateOf(seedMinute) }
-    var hour by remember(initial?.raw) { mutableStateOf(seedHour) }
-    var day by remember(initial?.raw) { mutableStateOf(seedDay) }
-    var month by remember(initial?.raw) { mutableStateOf(seedMonth) }
-    var weekday by remember(initial?.raw) { mutableStateOf(seedWeekday) }
+    var name by draft.nameState
+    var command by draft.commandState
+    var preset by draft.presetState
+    var minute by draft.minuteState
+    var hour by draft.hourState
+    var day by draft.dayState
+    var month by draft.monthState
+    var weekday by draft.weekdayState
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
     val discardSubject = stringResource(R.string.discard_subject_cron_entry)
-    val dirty = name != seedName || command != seedCommand || minute != seedMinute ||
-        hour != seedHour || day != seedDay || month != seedMonth || weekday != seedWeekday
+    val dirty = draft.isDirty()
     fun attemptDismiss() {
         if (dirty) {
             confirm.askDiscardUnsavedEdits(discardSubject) { onDismiss() }
@@ -576,7 +648,7 @@ private fun CronScheduleDialog(
             ) {
                 Text(stringResource(R.string.schedule), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    listOf("hourly" to "Hourly", "daily" to "Daily", "weekly" to "Weekly", "monthly" to "Monthly", "custom" to "Custom").forEach { (key, label) ->
+                    listOf("hourly" to stringResource(R.string.cron_preset_hourly), "daily" to stringResource(R.string.cron_preset_daily), "weekly" to stringResource(R.string.cron_preset_weekly), "monthly" to stringResource(R.string.cron_preset_monthly), "custom" to stringResource(R.string.cron_preset_custom)).forEach { (key, label) ->
                         FilterChip(
                             selected = preset == key,
                             onClick = { applyPreset(key) },
@@ -584,12 +656,12 @@ private fun CronScheduleDialog(
                         )
                     }
                 }
-                CronPartField("Minute", minute, { minute = it; preset = "custom" }, "0-59, *, */5")
-                CronPartField("Hour", hour, { hour = it; preset = "custom" }, "0-23, *, */2")
-                CronPartField("Day", day, { day = it; preset = "custom" }, "1-31 or *")
-                CronPartField("Month", month, { month = it; preset = "custom" }, "1-12 or *")
-                CronPartField("Weekday", weekday, { weekday = it; preset = "custom" }, "0-7, Sunday=0/7")
-                Text(stringResource(R.string.preview_2, cronSummary(expression)), fontSize = 12.sp, color = OmniTheme.status.warn)
+                CronPartField(stringResource(R.string.cron_field_minute), minute, { minute = it; preset = "custom" }, "0-59, *, */5")
+                CronPartField(stringResource(R.string.cron_field_hour), hour, { hour = it; preset = "custom" }, "0-23, *, */2")
+                CronPartField(stringResource(R.string.cron_field_day), day, { day = it; preset = "custom" }, "1-31 or *")
+                CronPartField(stringResource(R.string.cron_field_month), month, { month = it; preset = "custom" }, "1-12 or *")
+                CronPartField(stringResource(R.string.cron_field_weekday), weekday, { weekday = it; preset = "custom" }, "0-7, Sunday=0/7")
+                Text(stringResource(R.string.preview_2, cronSummary(expression).resolve()), fontSize = 12.sp, color = OmniTheme.status.warn)
                 Text(expression, fontSize = 12.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(
                     value = name,
@@ -665,12 +737,12 @@ private fun isCronPartValid(part: String, min: Int, max: Int): Boolean {
  * Still deliberately conservative: anything whose shape is not read confidently says so, because a
  * confident wrong sentence about when someone's job runs is worse than admitting it is unusual.
  */
-internal fun cronSummary(expression: String): String {
+internal fun cronSummary(expression: String): UiText {
     val trimmed = expression.trim()
     CRON_SHORTHANDS[trimmed]?.let { return it }
 
     val parts = trimmed.split(Regex("\\s+"))
-    if (parts.size != 5) return "Custom schedule"
+    if (parts.size != 5) return UiText.Res(R.string.cron_custom_schedule)
     val (minute, hour, day, month, weekday) = parts.let {
         Quintuple(it[0], it[1], it[2], it[3], it[4])
     }
@@ -679,23 +751,29 @@ internal fun cronSummary(expression: String): String {
     val everyDay = everyDate && weekday == "*"
     val minuteValue = minute.toIntOrNull()
     val time = cronTimeOfDay(minute, hour)
+    val minuteStep = if (minute.startsWith("*/")) minute.removePrefix("*/").toIntOrNull() else null
+    val hourStep = if (hour.startsWith("*/")) hour.removePrefix("*/").toIntOrNull() else null
 
     return when {
-        minute.startsWith("*/") && hour == "*" && everyDay ->
-            "Every ${minute.removePrefix("*/")} minutes"
-        minute == "*" && hour == "*" && everyDay -> "Every minute"
-        hour.startsWith("*/") && everyDay && minuteValue != null ->
-            "Every ${hour.removePrefix("*/")} hours, at ${minute.padStart(2, '0')} past"
+        minuteStep != null && hour == "*" && everyDay ->
+            UiText.Plural(R.plurals.cron_every_minutes, minuteStep)
+        minute == "*" && hour == "*" && everyDay -> UiText.Plural(R.plurals.cron_every_minutes, 1)
+        hourStep != null && everyDay && minuteValue != null ->
+            UiText.Res(
+                R.string.cron_every_hours_at_past,
+                listOf(UiText.Plural(R.plurals.cron_every_hours, hourStep), UiText.Raw(minute.padStart(2, '0'))),
+            )
         // On the hour is "every hour"; any other offset has to be said, or two different schedules
         // read identically.
         hour == "*" && everyDay && minuteValue != null ->
-            if (minute == "0") "Every hour" else "Every hour at ${minute.padStart(2, '0')} past"
-        time == null -> "Custom schedule"
-        everyDay -> "Every day at $time"
-        everyDate -> "${cronWeekdayName(weekday)} at $time"
+            if (minute == "0") UiText.Plural(R.plurals.cron_every_hours, 1)
+            else UiText.Res(R.string.cron_every_hour_at_past, listOf(UiText.Raw(minute.padStart(2, '0'))))
+        time == null -> UiText.Res(R.string.cron_custom_schedule)
+        everyDay -> UiText.Res(R.string.cron_every_day_at, listOf(UiText.Raw(time)))
+        everyDate -> UiText.Res(R.string.cron_at, listOf(cronWeekdayName(weekday), UiText.Raw(time)))
         month == "*" && weekday == "*" && day.toIntOrNull() != null ->
-            "Monthly on day $day at $time"
-        else -> "Custom schedule"
+            UiText.Res(R.string.cron_monthly_on_day_at, listOf(day.toInt(), UiText.Raw(time)))
+        else -> UiText.Res(R.string.cron_custom_schedule)
     }
 }
 
@@ -717,25 +795,27 @@ private fun cronTimeOfDay(minute: String, hour: String): String? {
 }
 
 private val CRON_SHORTHANDS = mapOf(
-    "@reboot" to "At every boot",
-    "@yearly" to "Once a year, 1 January at 00:00",
-    "@annually" to "Once a year, 1 January at 00:00",
-    "@monthly" to "Monthly on day 1 at 00:00",
-    "@weekly" to "Every Sunday at 00:00",
-    "@daily" to "Every day at 00:00",
-    "@midnight" to "Every day at 00:00",
-    "@hourly" to "Every hour",
+    "@reboot" to UiText.Res(R.string.cron_at_every_boot),
+    "@yearly" to UiText.Res(R.string.cron_once_a_year),
+    "@annually" to UiText.Res(R.string.cron_once_a_year),
+    "@monthly" to UiText.Res(R.string.cron_monthly_on_day_at, listOf(1, UiText.Raw("00:00"))),
+    "@weekly" to UiText.Res(R.string.cron_at, listOf(UiText.Res(R.string.cron_every_sunday), UiText.Raw("00:00"))),
+    "@daily" to UiText.Res(R.string.cron_every_day_at, listOf(UiText.Raw("00:00"))),
+    "@midnight" to UiText.Res(R.string.cron_every_day_at, listOf(UiText.Raw("00:00"))),
+    "@hourly" to UiText.Plural(R.plurals.cron_every_hours, 1),
 )
 
 private val CRON_WEEKDAY_NAMES = mapOf(
-    "0" to "Every Sunday", "7" to "Every Sunday",
-    "1" to "Every Monday", "2" to "Every Tuesday", "3" to "Every Wednesday",
-    "4" to "Every Thursday", "5" to "Every Friday", "6" to "Every Saturday",
-    "1-5" to "Every weekday", "6,0" to "Every weekend day", "0,6" to "Every weekend day",
+    "0" to UiText.Res(R.string.cron_every_sunday), "7" to UiText.Res(R.string.cron_every_sunday),
+    "1" to UiText.Res(R.string.cron_every_monday), "2" to UiText.Res(R.string.cron_every_tuesday),
+    "3" to UiText.Res(R.string.cron_every_wednesday), "4" to UiText.Res(R.string.cron_every_thursday),
+    "5" to UiText.Res(R.string.cron_every_friday), "6" to UiText.Res(R.string.cron_every_saturday),
+    "1-5" to UiText.Res(R.string.cron_every_weekday), "6,0" to UiText.Res(R.string.cron_every_weekend_day),
+    "0,6" to UiText.Res(R.string.cron_every_weekend_day),
 )
 
-private fun cronWeekdayName(weekday: String): String =
-    CRON_WEEKDAY_NAMES[weekday.trim()] ?: "On a schedule"
+private fun cronWeekdayName(weekday: String): UiText =
+    CRON_WEEKDAY_NAMES[weekday.trim()] ?: UiText.Res(R.string.cron_on_a_schedule)
 
 @Composable
 fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
@@ -782,7 +862,7 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
                             )
                         }
                     }
-                    Text(if (metricsAvailable) "${m.cpuPercent.roundToInt()}%" else "—", fontSize = 28.sp, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurface)
+                    Text(if (metricsAvailable) "${UsageShare.clamp(m.cpuPercent).roundToInt()}%" else "—", fontSize = 28.sp, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurface)
                 }
                 Spacer(modifier = Modifier.height(12.dp))
                 MetricLineChart(
@@ -802,7 +882,8 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.padding(vertical = 2.dp),
                         ) {
-                            pair.forEachIndexed { colIndex, v ->
+                            pair.forEachIndexed { colIndex, reading ->
+                                val v = UsageShare.clamp(reading)
                                 MetricBar(
                                     value = "${v.roundToInt()}%",
                                     label = "c${rowIndex * 2 + colIndex}",
@@ -1041,6 +1122,12 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
 
         OverflowLazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f),
+            // A refresh re-sorts by use: pulled at the top, the list showed wherever the old top
+            // process had moved to and hid the new busiest ones above it.
+            state = rememberTopAnchoredLazyListState(
+                order = Triple(srv.id, viewModel.shownProcessSort, viewModel.processSortDirection),
+                keys = simProcesses.map { it.pid },
+            ),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             uniqueItems(simProcesses, key = { it.pid }) { proc ->
@@ -1071,8 +1158,25 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
                             }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ProcessStat("${proc.cpu}%", stringResource(R.string.cpu_2), busy = proc.cpu > 20f)
-                                ProcessStat("${proc.mem}%", stringResource(R.string.mem_2), busy = proc.mem > 20f)
+                                // A share of the whole machine, 0-100, like the host CPU card; the cores' worth
+                                // is the second line ("12% · 0.5 core"). Without a core count the raw
+                                // per-core figure says so ("350% of one core") rather than pass for a share.
+                                val cores = if (proc.cpuNormalised && !proc.cpu.isNaN()) UsageShare.formatTenths(proc.cpuCores) else null
+                                ProcessStat(
+                                    when {
+                                        proc.cpu.isNaN() -> "—"
+                                        proc.cpuNormalised -> "${UsageShare.formatTenths(proc.cpu)}%"
+                                        else -> stringResource(R.string.process_cpu_of_one_core, proc.cpu.roundToInt())
+                                    },
+                                    if (cores != null && cores != "0") {
+                                        stringResource(R.string.cpu_2) + " · " + stringResource(
+                                            if (proc.cpuCores > 1f) R.string.process_cpu_cores_many else R.string.process_cpu_cores,
+                                            cores,
+                                        )
+                                    } else stringResource(R.string.cpu_2),
+                                    busy = proc.cpu > 20f,
+                                )
+                                ProcessStat("${UsageShare.formatTenths(UsageShare.clamp(proc.mem))}%", stringResource(R.string.mem_2), busy = proc.mem > 20f)
                                 if (viewModel.processDiskReported) {
                                     ProcessStat(
                                         proc.disk?.let { "${RemoteParsers.humanBytes(it.totalBytesPerSecond)}/s" } ?: "—",

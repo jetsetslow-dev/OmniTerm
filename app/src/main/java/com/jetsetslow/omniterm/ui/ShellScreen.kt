@@ -39,6 +39,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -49,7 +51,6 @@ import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material3.*
@@ -273,12 +274,18 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                                     SessionAgeLine(s.createdAt, s.backgroundedAt, ageNowMs, fontSize = 12.sp, color = chrome.mutedText)
                                     Text(stringResource(R.string.tap_to_reattach_tmux_session), fontSize = 12.sp, color = OmniTheme.status.warn)
                                 }
-                                IconButton(onClick = { viewModel.resumePersistentSession(s.serverId, s.tmuxName) }) {
-                                    Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.resume), tint = OmniTheme.status.info)
-                                }
-                                IconButton(onClick = { viewModel.requestRemoveSavedSession(s.serverId, s.tmuxName) }) {
-                                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.remove_saved_session), tint = OmniTheme.status.error)
-                                }
+                                ActionMenuButton(
+                                    actions = listOf(
+                                        MenuAction(
+                                            label = stringResource(R.string.remove_saved_session),
+                                            testTag = "term.savedSession.remove.${s.serverId}.${s.tmuxName}",
+                                            destructive = true,
+                                            onClick = { viewModel.requestRemoveSavedSession(s.serverId, s.tmuxName) },
+                                        ),
+                                    ),
+                                    testTag = "term.savedSession.actions.${s.serverId}.${s.tmuxName}",
+                                    description = stringResource(R.string.more_actions_for, displayTmuxSessionName(s.tmuxName)),
+                                )
                             }
                         }
                     }
@@ -425,18 +432,23 @@ fun ShellScreen(viewModel: AppViewModel) {
     // vanishes with the screen, which used to swallow background-session sets silently
     // while the user was on another tab.
     val clipboardSyncFromHost = viewModel.clipboardSyncFromHost
+    // Until the startup settings read lands, clipboardSyncFromHost is still its
+    // default (on) on a recreated ViewModel: applying the gate then would briefly
+    // re-enable sync the user turned off. The read applies the stored value itself.
+    val securitySettingsLoaded = viewModel.securitySettingsLoaded
     SafeLaunchedEffect(
         colorQueryBgArgb,
         colorQueryFgArgb,
         sessionsForColorQueries.map { it.id },
         clipboardSyncFromHost,
+        securitySettingsLoaded,
     ) {
         sessionsForColorQueries.forEach { session ->
             session.emulator.colorQueryResponder = { background ->
                 if (background) colorQueryBgArgb else colorQueryFgArgb
             }
         }
-        TerminalSessionManager.applyClipboardSyncGate(clipboardSyncFromHost)
+        if (securitySettingsLoaded) TerminalSessionManager.applyClipboardSyncGate(clipboardSyncFromHost)
     }
     // The header identifies exactly the focused terminal. Do not fall back to the other split pane
     // when the focused pane is empty; that made the top host name actively misleading.
@@ -454,8 +466,10 @@ fun ShellScreen(viewModel: AppViewModel) {
     // session picker stays reachable when every host is offline at once.
     // A Quick connect, Telnet or serial session is no saved host; it stands for itself, and keeps
     // the session picker reachable when no saved host is online (or none exists).
+    // The host shown stays when it goes offline: Connect must never quietly point at another host.
+    var shownHostId by rememberSaveable { mutableStateOf<Int?>(null) }
     val srv = headerSession?.let { s -> servers.find { it.id == s.serverId } ?: s.unsavedHost }
-        ?: onlineServers.find { it.id == viewModel.selectedServerId }
+        ?: servers.find { it.id == viewModel.selectedServerId && (viewModel.isPickableHost(it) || it.id == shownHostId) }
         // A failed connect shows on its own host's card, offline as such a host often is, not on
         // the first online host's view in its place.
         ?: viewModel.selectedServer?.takeIf { viewModel.hasOwnConnectError(it.id) }
@@ -510,6 +524,7 @@ fun ShellScreen(viewModel: AppViewModel) {
     // Keep the VM selection on the host shown here so Connect / NEW / split-pane actions target
     // exactly what's displayed (the displayed host can differ when the selected one went offline).
     SafeLaunchedEffect(srv.id, headerSession?.id) {
+        shownHostId = srv.id
         if (headerSession == null && !viewModel.isTerminalConnecting && srv.id > 0 && viewModel.selectedServerId != srv.id) {
             viewModel.selectedServerId = srv.id
         }
@@ -538,7 +553,7 @@ fun ShellScreen(viewModel: AppViewModel) {
         if (viewModel.isTerminalConnecting && viewModel.isMultiSsh) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(viewModel.terminalConnectionPhase, Modifier.weight(1f), color = OmniTheme.status.info)
+                Text(stringResource(viewModel.terminalConnectionPhase), Modifier.weight(1f), color = OmniTheme.status.info)
                 TextButton(onClick = { viewModel.cancelConnect() }) { Text(stringResource(R.string.cancel)) }
             }
         }
@@ -1226,10 +1241,12 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
     val blankProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.Blank)
     val dashProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.LeadingDash)
     val charsProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.InvalidCharacter)
+    val reservedProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.Reserved)
     fun problemText(problem: RemoteCommands.TmuxSessionNameProblem): String = when (problem) {
         RemoteCommands.TmuxSessionNameProblem.Blank -> blankProblemText
         RemoteCommands.TmuxSessionNameProblem.LeadingDash -> dashProblemText
         RemoteCommands.TmuxSessionNameProblem.InvalidCharacter -> charsProblemText
+        RemoteCommands.TmuxSessionNameProblem.Reserved -> reservedProblemText
     }
     val notPersistentText = stringResource(R.string.tmux_name_host_not_persistent)
     AlertDialog(
@@ -1457,25 +1474,16 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                 }
             }
             Spacer(Modifier.height(18.dp))
-            Box(
-                Modifier
-                    .clickable {
-                        if (viewModel.terminalConnectError != null) viewModel.retryTerminalConnectError()
-                        else viewModel.connectTerminal()
-                    }
-                    .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(8.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 22.dp, vertical = 12.dp),
-            ) {
-                Text(
-                    stringResource(
-                        if (viewModel.terminalConnectError == null) R.string.connect else R.string.retry,
-                    ),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp,
-                )
-            }
+            OmniActionButton(
+                label = stringResource(
+                    if (viewModel.terminalConnectError == null) R.string.connect else R.string.retry,
+                ),
+                onClick = {
+                    if (viewModel.terminalConnectError != null) viewModel.retryTerminalConnectError()
+                    else viewModel.connectTerminal()
+                },
+                modifier = Modifier.testTag("terminal.connectCard.connect"),
+            )
             if (viewModel.isQuickConnectAvailable) {
                 Spacer(Modifier.height(10.dp))
                 TextButton(onClick = { viewModel.quickConnectSheetOpen = true }) {
@@ -1528,67 +1536,26 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
     var proxyUser by rememberSaveable { mutableStateOf("") }
     var proxyPassword by remember { mutableStateOf("") }
     var proxyKeyAlias by rememberSaveable { mutableStateOf("") }
-    var showProxyHostPicker by rememberSaveable { mutableStateOf(false) }
+    var proxyExpanded by rememberSaveable { mutableStateOf(false) }
+    // The saved host this connection jumps through, picked from the list; null = the typed fields.
+    var jumpHostId by rememberSaveable { mutableStateOf<Int?>(null) }
 
     var errorText by remember { mutableStateOf<String?>(null) }
 
-    val portIssue = portError(port)
-    val proxyPortIssue = if (proxyType != "none") portError(proxyPort) else null
+    val portIssue = portError(port)?.resolve()
+    val proxyPortIssue = if (proxyType != "none") portError(proxyPort)?.resolve() else null
 
     fun dismiss() {
         viewModel.quickConnectSheetOpen = false
     }
 
     // Saved hosts offered as jump hosts. Only meaningful for an SSH jump (an HTTP/SOCKS proxy is not
-    // a shell host), and a saved host's own key alias carries over so the jump authenticates the
-    // same way it does when that host is connected to directly. The typed target itself is never
+    // a shell host); the jump signs in as that saved host does. The typed target itself is never
     // offered: a host cannot jump to itself.
     val jumpCandidates = servers.filterNot { candidate ->
         candidate.host.equals(host.trim(), ignoreCase = true) && candidate.port == port.trim().toIntOrNull()
     }
-    if (showProxyHostPicker) {
-        AlertDialog(
-            onDismissRequest = { showProxyHostPicker = false },
-            title = { Text(stringResource(R.string.use_a_saved_host_as_jump)) },
-            text = {
-                if (jumpCandidates.isEmpty()) {
-                    Text(stringResource(R.string.no_saved_hosts_to_use_as))
-                } else {
-                    OverflowLazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
-                        items(jumpCandidates) { candidate ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .clickable {
-                                        // Resolve through the candidate's credential profile: a
-                                        // profile-auth jump contributed a blank user and no key
-                                        // before. A password profile sets the user only; no stored
-                                        // password is ever copied into a form field.
-                                        val fields = jumpHostFields(candidate, savedProfiles)
-                                        proxyHost = fields.host
-                                        proxyPort = fields.port.toString()
-                                        proxyUser = fields.username
-                                        proxyKeyAlias = fields.keyAlias
-                                        proxyPassword = ""
-                                        showProxyHostPicker = false
-                                    }
-                                    .padding(vertical = 8.dp),
-                            ) {
-                                Text(candidate.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(
-                                    "${HostDisplay.userAtHost(candidate)}:${candidate.port}",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showProxyHostPicker = false }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) { Text(stringResource(R.string.cancel)) } },
-        )
-    }
+    val linkedJump = jumpHostId?.takeIf { proxyType == "ssh" }
 
     AlertDialog(
         onDismissRequest = { dismiss() },
@@ -1643,12 +1610,12 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
 
                 Text(stringResource(R.string.authentication), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("password" to "Password", "key" to "SSH key", "profile" to "Profile")
-                        .forEach { (key, label) ->
+                    listOf("password" to R.string.password, "key" to R.string.ssh_key, "profile" to R.string.profile)
+                        .forEach { (key, labelRes) ->
                             FilterChip(
                                 selected = authType == key,
                                 onClick = { authType = key },
-                                label = { Text(label, fontSize = 11.sp) },
+                                label = { Text(stringResource(labelRes), fontSize = 11.sp) },
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             )
                         }
@@ -1719,25 +1686,58 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                 }
 
                 HorizontalDivider()
-                Text(stringResource(R.string.proxy_jump_host), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                val proxyTypeLabelRes = when (proxyType) {
+                    "ssh" -> R.string.proxy_type_ssh_jump
+                    "http" -> R.string.proxy_type_http
+                    "socks5" -> R.string.proxy_type_socks5
+                    else -> R.string.proxy_type_none
+                }
+                OutlinedButton(
+                    onClick = { proxyExpanded = !proxyExpanded },
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("quickConnect.proxy.toggle")
+                        .opensAndCloses(proxyExpanded) { proxyExpanded = !proxyExpanded },
+                ) {
+                    Text(
+                        stringResource(R.string.proxy_jump_host_value, stringResource(proxyTypeLabelRes)),
+                        modifier = Modifier.weight(1f),
+                        fontSize = 12.sp,
+                    )
+                    Icon(if (proxyExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null)
+                }
+                if (proxyExpanded) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("none" to "None", "ssh" to "SSH jump", "http" to "HTTP", "socks5" to "SOCKS5")
-                        .forEach { (key, label) ->
+                    listOf(
+                        "none" to R.string.proxy_type_none,
+                        "ssh" to R.string.proxy_type_ssh_jump,
+                        "http" to R.string.proxy_type_http,
+                        "socks5" to R.string.proxy_type_socks5,
+                    )
+                        .forEach { (key, labelRes) ->
                             FilterChip(
                                 selected = proxyType == key,
                                 onClick = { proxyType = key },
-                                label = { Text(label, fontSize = 11.sp) },
+                                label = { Text(stringResource(labelRes), fontSize = 11.sp) },
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             )
                         }
                 }
 
-                if (proxyType != "none") {
-                    if (proxyType == "ssh" && servers.isNotEmpty()) {
-                        TextButton(onClick = { showProxyHostPicker = true }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
-                            Text(stringResource(R.string.use_a_saved_host), fontSize = 12.sp)
-                        }
-                    }
+                if (proxyType == "ssh") {
+                    SavedJumpHostPicker(
+                        servers = servers,
+                        candidates = jumpCandidates,
+                        linkedId = linkedJump,
+                        onPick = { candidate ->
+                            // The jump signs in as the saved host does, read when connecting; no
+                            // stored password is ever copied into a form field.
+                            jumpHostId = candidate.id
+                            proxyPassword = ""
+                        },
+                        onUnlink = { jumpHostId = null },
+                        tagPrefix = "quickConnect",
+                    )
+                }
+                if (proxyType != "none" && linkedJump == null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = proxyHost,
@@ -1798,6 +1798,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                         }
                     }
                 }
+                }
 
                 errorText?.let {
                     Text(it, color = OmniTheme.status.error, fontSize = 12.sp)
@@ -1813,7 +1814,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                     // Field-level checks first so the message points at the offending field; the VM
                     // repeats them because it is also the entry point for any non-UI caller.
                     portIssue?.let { errorText = "SSH port: $it"; return@Button }
-                    proxyPortIssue?.let { errorText = "Proxy port: $it"; return@Button }
+                    if (linkedJump == null) proxyPortIssue?.let { proxyExpanded = true; errorText = "Proxy port: $it"; return@Button }
                     viewModel.quickConnect(
                         host = host,
                         port = port.trim().toIntOrNull() ?: 22,
@@ -1828,6 +1829,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                         proxyUser = proxyUser,
                         proxyPassword = proxyPassword,
                         proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
+                        jumpHostId = linkedJump,
                     ) { validationError ->
                         // Rejected input only: the sheet stays open showing why. An accepted
                         // connection closes the sheet and reports its own outcome in the terminal.
@@ -1841,13 +1843,13 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
 }
 
 @Composable
-private fun ConnectingView(phase: String, onCancel: () -> Unit) {
+private fun ConnectingView(@StringRes phase: Int, onCancel: () -> Unit) {
     val chrome = shellChromePalette()
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator(color = OmniTheme.status.info, strokeWidth = 2.dp)
             Spacer(Modifier.height(12.dp))
-            Text(phase, color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 14.sp)
+            Text(stringResource(phase), color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 14.sp)
             Spacer(Modifier.height(16.dp))
             TextButton(onClick = onCancel) {
                 Text(stringResource(R.string.cancel), color = OmniTheme.status.error)
@@ -2281,7 +2283,7 @@ private fun MultiSshEmptyPane(viewModel: AppViewModel, paneIndex: Int) {
         ) {
             CircularProgressIndicator(color = OmniTheme.status.info, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
             Spacer(Modifier.height(10.dp))
-            Text(viewModel.terminalConnectionPhase, color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 12.sp, textAlign = TextAlign.Center)
+            Text(stringResource(viewModel.terminalConnectionPhase), color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 12.sp, textAlign = TextAlign.Center)
             Spacer(Modifier.height(8.dp))
             TextButton(onClick = { viewModel.cancelConnect() }) {
                 Text(stringResource(R.string.cancel), color = OmniTheme.status.error, fontSize = 12.sp)
@@ -2747,9 +2749,11 @@ private fun PaneTerminalContent(
                 }
             }
 
-            val visibleFindMatches = remember(currentSession.find.matches, snapshot.firstRow, snapshot.rows.size) {
+            val visibleFindMatches = remember(currentSession.find.matches, snapshot.firstRow, snapshot.rows.size, snapshot.rowAbove != null) {
+                // From the row above the window too: a drag toward older rows draws it.
+                val top = snapshot.firstRow - (if (snapshot.rowAbove != null) 1 else 0)
                 val last = snapshot.firstRow + snapshot.rows.size
-                currentSession.find.matches.filter { it.endRow >= snapshot.firstRow && it.row < last }
+                currentSession.find.matches.filter { it.endRow >= top && it.row < last }
             }
             // Memoized on the snapshot's row list: recompositions that keep the same published
             // snapshot (focus, font, cursor) skip the join; a new published snapshot rebuilds it,
@@ -2924,8 +2928,10 @@ private fun PaneTerminalContent(
                                 // A tap on a URL opens it; anywhere else keeps the old behavior
                                 // (summon keyboard / focus the pane). Read the session's snapshot
                                 // fresh — this closure outlives the composition it captured.
-                                // The logical line is rebuilt across soft-wrapped rows so a URL
-                                // that wrapped at the right edge still matches end to end.
+                                // An OSC 8 link on the tapped cell wins over text matching. The
+                                // logical line is rebuilt across soft-wrapped rows and across a
+                                // hard-wrapped full row so a URL that wrapped at the right edge
+                                // still matches end to end.
                                 val snap = currentSession.terminalScreen
                                 // Content is drawn translated by the fractional drag offset, so
                                 // the tapped row shifts back by the same amount.
@@ -2933,12 +2939,13 @@ private fun PaneTerminalContent(
                                     .toInt().coerceAtLeast(0)
                                 val col = (offset.x / cellWidth).toInt()
                                 val url = if (viewModel.terminalLinkDetection) {
-                                    logicalLineAt(snap.rows, rowIdx)?.let { (line, colOffset) ->
-                                        terminalLinkAt(
-                                            line,
-                                            colOffset + terminalColumnToTextIndex(snap.rows[rowIdx], col),
-                                        )
-                                    }
+                                    snap.rows.getOrNull(rowIdx)?.let { terminalOsc8LinkAt(it, col) }
+                                        ?: logicalLineAt(snap.rows, rowIdx, cols = snap.cols)?.let { (line, colOffset) ->
+                                            terminalLinkAt(
+                                                line,
+                                                colOffset + terminalColumnToTextIndex(snap.rows[rowIdx], col),
+                                            )
+                                        }
                                 } else null
                                 if (url != null) {
                                     if (!openLink(linkContext, url, viewModel.linkOpenInApp, linkToolbarColor)) {
@@ -3097,13 +3104,14 @@ private fun PaneTerminalContent(
                     if (now === searched) continue
                     val trimmed = (now.trimmedRows - searched.trimmedRows).toInt()
                     val previousTotal = searched.totalRows
-                    searched = now
                     // Delta rescan: matches in rows that cannot have changed (above the live
                     // screen window, less the trim) are kept, shifted by the trim; only the
-                    // tail window that may have been rewritten is re-searched. A shrink beyond
-                    // the trim (scrollback cleared/replaced) falls back to a full rescan.
-                    val shrankBeyondTrim = trimmed < 0 || now.totalRows < previousTotal - trimmed
-                    if (shrankBeyondTrim) {
+                    // tail window that may have been rewritten is re-searched. A generation
+                    // change (scrollback adopted/cleared, resize reflowed) or a shrink beyond
+                    // the trim falls back to a full rescan.
+                    val needsFullRescan = findDeltaNeedsFullRescan(searched, now)
+                    searched = now
+                    if (needsFullRescan) {
                         find.beginSearch()
                         find.refresh(
                             withContext(Dispatchers.Default) { viewModel.terminalMatchesFor(currentSession, findQuery) },
@@ -3234,6 +3242,10 @@ private fun PaneTerminalContent(
         // that land before the field takes inputField back would otherwise be sent twice.
         val fieldBuffer = rememberTerminalInputBuffer(sessionId, inputFieldState)
         val smartSwipe = viewModel.smartSwipeInput
+        // A typed line whose Enter came in the same commit, waiting one frame in case it is the first
+        // piece of a paste (see HeldTypedLine).
+        val heldLineState = remember(sessionId) { mutableStateOf<HeldTypedLine?>(null) }
+        var heldLine by heldLineState
 
         // Swipe-typing mode keeps the keyboard's text in the field and mirrors edits to the remote by
         // diffing, exactly like a plain text editor: when the field changes we drop the part that no
@@ -3248,6 +3260,35 @@ private fun PaneTerminalContent(
                 if (viewModel.pendingSwipeFlush === ownedCallback) viewModel.pendingSwipeFlush = null
             }
         }
+
+        // Submits a typed line up to the Enter committed with it.
+        val submitLine: (HeldTypedLine) -> Unit = { (prevText, newText) ->
+            if (smartSwipe) {
+                val newline = newText.indexOfFirst { it == '\n' || it == '\r' }
+                diffToRemote(prevText, newText.substring(0, newline), viewModel)
+                viewModel.sendKey(TermKey.ENTER)
+                val newlineLength = if (newText.startsWith("\r\n", newline)) 2 else 1
+                val remainder = newText.substring(newline + newlineLength)
+                if (remainder.isNotEmpty()) viewModel.pasteText(remainder)
+            } else {
+                // Preserve the entire clipboard/IME block, including every newline. The old
+                // path submitted only the first line and silently discarded the remainder.
+                // A software keyboard's Enter is different: it arrives as one newline, but
+                // an interactive PTY expects the terminal Enter key (CR). Sending the raw LF
+                // only moved the cursor and left the command pending until another Enter.
+                val typed = newText.removePrefix(prevText)
+                if (isSingleTerminalEnter(typed)) viewModel.sendKey(TermKey.ENTER)
+                else viewModel.pasteText(typed)
+            }
+        }
+        // Sends the held line now: its frame is over, or a key that is not part of a paste follows it.
+        val sendHeldLine = {
+            heldLine?.let { line ->
+                heldLine = null
+                submitLine(line)
+            }
+        }
+        SendHeldLineNextFrame(heldLineState) { sendHeldLine() }
 
         BasicTextField(
             value = inputField,
@@ -3275,9 +3316,25 @@ private fun PaneTerminalContent(
                     inputField = TextFieldValue("")
                     return@BasicTextField
                 }
+                heldLine?.let { line ->
+                    // More text in the frame of a typed line is a paste committed in pieces: the
+                    // whole of it asks first, the held line included.
+                    if (newText.length > prevText.length && newText.startsWith(prevText)) {
+                        heldLine = null
+                        viewModel.pendingTerminalPaste = PendingTerminalPaste(
+                            line.inserted + newText.substring(prevText.length),
+                            viewModel.captureTerminalPasteTarget(currentSession),
+                        )
+                    }
+                    if (newText.startsWith(prevText)) {
+                        inputField = TextFieldValue("")
+                        return@BasicTextField
+                    }
+                    sendHeldLine()
+                }
                 val inserted = insertedCodePoints(prevText, newText)
-                if (terminalPasteNeedsConfirmation(inserted)) {
-                    // A paste that asks first (the same rule as the Paste from clipboard button):
+                if (terminalImeCommitNeedsConfirmation(inserted)) {
+                    // A paste that asks first (typed text with only its trailing Enter does not):
                     // hand it to the paste dialog and clear the field. The text before it has
                     // already been sent.
                     viewModel.pendingTerminalPaste = PendingTerminalPaste(
@@ -3321,27 +3378,10 @@ private fun PaneTerminalContent(
                     return@BasicTextField
                 }
                 // Enter committed as text (rare for soft keyboards): submit the line up to it.
-                val newline = newText.indexOfFirst { it == '\n' || it == '\r' }
-                if (newline >= 0) {
-                    val before = newText.substring(0, newline)
-                    if (smartSwipe) {
-                        diffToRemote(prevText, before, viewModel)
-                        viewModel.sendKey(TermKey.ENTER)
-                        val newlineLength = if (newText[newline] == '\r' &&
-                            newline + 1 < newText.length && newText[newline + 1] == '\n'
-                        ) 2 else 1
-                        val remainder = newText.substring(newline + newlineLength)
-                        if (remainder.isNotEmpty()) viewModel.pasteText(remainder)
-                    } else {
-                        // Preserve the entire clipboard/IME block, including every newline. The old
-                        // path submitted only the first line and silently discarded the remainder.
-                        // A software keyboard's Enter is different: it arrives as one newline, but
-                        // an interactive PTY expects the terminal Enter key (CR). Sending the raw LF
-                        // only moved the cursor and left the command pending until another Enter.
-                        val typed = newText.removePrefix(prevText)
-                        if (isSingleTerminalEnter(typed)) viewModel.sendKey(TermKey.ENTER)
-                        else viewModel.pasteText(typed)
-                    }
+                if (newText.any { it == '\n' || it == '\r' }) {
+                    val line = HeldTypedLine(prevText, newText, inserted)
+                    if (isTypedTextWithTerminalEnter(inserted) && !isSingleTerminalEnter(inserted)) heldLine = line
+                    else submitLine(line)
                     inputField = TextFieldValue("")
                     return@BasicTextField
                 }
@@ -3391,6 +3431,7 @@ private fun PaneTerminalContent(
                     if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     // Nothing typed is sent while a paste waits for the user's answer.
                     if (viewModel.pendingTerminalPaste != null) return@onPreviewKeyEvent true
+                    sendHeldLine()
                     fun physicalKey(key: TermKey): Boolean {
                         // Hardware modifiers arm this chord only; they never clear a key-bar latch.
                         viewModel.setHardwareKeyModifier(StickyModifier.CTRL, e.isCtrlPressed)
@@ -3543,13 +3584,12 @@ private fun PaneTerminalContent(
                             }
                         }
                         /**
-                         * Host-side clipboard actions, beside the phone-clipboard paste above. The
-                         * dialog stays open while one runs (busy disables the rows and the failure
-                         * shows inline); success closes it — copy through the awaited copy helper,
-                         * paste through the guarded paste path or host-side `paste-buffer`.
+                         * The host-side copy, beside the phone-clipboard paste above. The dialog
+                         * stays open while it runs (busy disables it and the failure shows inline);
+                         * success closes it through the awaited copy helper.
                          */
                         @Composable
-                        fun RemoteClipboardActions() {
+                        fun CopyHostAction() {
                             val busy = currentSession.remoteClipboardBusy
                             val persistent = currentSession.persistent
                             OutlinedButton(
@@ -3565,61 +3605,6 @@ private fun PaneTerminalContent(
                                 Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(stringResource(if (persistent) R.string.copy_tmux_buffer else R.string.copy_host_clipboard))
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.pasteRemoteClipboardIntoSession(currentSession) {
-                                        currentSession.copyOptionsOpen = false
-                                        if (persistent) {
-                                            android.widget.Toast.makeText(
-                                                linkContext,
-                                                linkResources.getString(R.string.tmux_buffer_pasted),
-                                                android.widget.Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                    }
-                                },
-                                enabled = !busy && !currentSession.inputLocked && currentSession.pasteFeedback?.busy != true,
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("terminal.clipboard.pasteHost"),
-                            ) {
-                                Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    when {
-                                        currentSession.inputLocked -> stringResource(R.string.paste_unavailable_in_read_only_mode)
-                                        persistent -> stringResource(R.string.paste_tmux_buffer)
-                                        else -> stringResource(R.string.paste_host_clipboard)
-                                    },
-                                )
-                            }
-                            if (persistent) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val text = phoneClipboardText()
-                                        if (text.isNullOrEmpty()) {
-                                            android.widget.Toast.makeText(
-                                                linkContext,
-                                                linkResources.getString(R.string.clipboard_has_no_text_to_paste),
-                                                android.widget.Toast.LENGTH_SHORT,
-                                            ).show()
-                                        } else {
-                                            viewModel.sendPhoneClipboardToTmuxBuffer(currentSession, text) {
-                                                currentSession.copyOptionsOpen = false
-                                                android.widget.Toast.makeText(
-                                                    linkContext,
-                                                    linkResources.getString(R.string.clipboard_sent_to_tmux_buffer),
-                                                    android.widget.Toast.LENGTH_SHORT,
-                                                ).show()
-                                            }
-                                        }
-                                    },
-                                    enabled = !busy,
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("terminal.clipboard.sendToTmux"),
-                                ) {
-                                    Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(stringResource(R.string.send_clipboard_to_tmux_buffer))
-                                }
                             }
                             if (busy) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3650,12 +3635,6 @@ private fun PaneTerminalContent(
                                 // Rendered as Switch rows: the switch shows current state at a glance, and
                                 // flipping it acts immediately. Unlike the copy actions, these stay on the
                                 // menu after toggling so the user can adjust both without re-opening it.
-                                OutlinedButton(onClick = {
-                                    currentSession.copyOptionsOpen = false
-                                    viewModel.showTerminalTypingPicker = true
-                                }, modifier = Modifier.fillMaxWidth().testTag("terminal.typing.options")) {
-                                    Text(stringResource(R.string.type_to_terminals))
-                                }
                                 Text(stringResource(R.string.this_session), fontWeight = FontWeight.Bold, fontSize = 18.sp)
                                 TerminalToggleRow(
                                     title = stringResource(R.string.swipe_typing),
@@ -3691,7 +3670,7 @@ private fun PaneTerminalContent(
                                     captureFullBufferText(fromOptions = true, kindBefore = currentSession.copyDialogKind)
                                 },
                                 enabled = !currentSession.copyCaptureBusy,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).testTag("terminal.clipboard.fullBuffer"),
                             ) {
                                 CopyCaptureBusyIndicator()
                                 Text(stringResource(R.string.full_buffer))
@@ -3699,21 +3678,95 @@ private fun PaneTerminalContent(
                         }
                         @Composable
                         fun RowScope.ClosingActions() {
-                            OutlinedButton(
-                                onClick = {
-                                    currentSession.copyOptionsOpen = false
-                                    confirm.ask(
-                                        confirm.str(R.string.clear_scrollback_2),
-                                        confirm.str(R.string.clear_the_current_terminal_scrollback_buffer),
-                                        confirmLabel = confirm.str(R.string.clear),
-                                    ) {
-                                        viewModel.clearTerminalScrollbackFor(currentSession)
-                                    }
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(stringResource(R.string.clear_scrollback))
-                            }
+                            val busy = currentSession.remoteClipboardBusy
+                            val persistent = currentSession.persistent
+                            GroupedActionMenuButton(
+                                listOf(
+                                    MenuGroup(R.string.term_group_host_clipboard, buildList {
+                                        add(
+                                            MenuAction(
+                                                label = when {
+                                                    currentSession.inputLocked -> stringResource(R.string.paste_unavailable_in_read_only_mode)
+                                                    persistent -> stringResource(R.string.paste_tmux_buffer)
+                                                    else -> stringResource(R.string.paste_host_clipboard)
+                                                },
+                                                testTag = "terminal.clipboard.pasteHost",
+                                                enabled = !busy && !currentSession.inputLocked && currentSession.pasteFeedback?.busy != true,
+                                                onClick = {
+                                                    viewModel.pasteRemoteClipboardIntoSession(currentSession) {
+                                                        currentSession.copyOptionsOpen = false
+                                                        if (persistent) {
+                                                            android.widget.Toast.makeText(
+                                                                linkContext,
+                                                                linkResources.getString(R.string.tmux_buffer_pasted),
+                                                                android.widget.Toast.LENGTH_SHORT,
+                                                            ).show()
+                                                        }
+                                                    }
+                                                },
+                                            ),
+                                        )
+                                        if (persistent) {
+                                            add(
+                                                MenuAction(
+                                                    label = stringResource(R.string.send_clipboard_to_tmux_buffer),
+                                                    testTag = "terminal.clipboard.sendToTmux",
+                                                    enabled = !busy,
+                                                    onClick = {
+                                                        val text = phoneClipboardText()
+                                                        if (text.isNullOrEmpty()) {
+                                                            android.widget.Toast.makeText(
+                                                                linkContext,
+                                                                linkResources.getString(R.string.clipboard_has_no_text_to_paste),
+                                                                android.widget.Toast.LENGTH_SHORT,
+                                                            ).show()
+                                                        } else {
+                                                            viewModel.sendPhoneClipboardToTmuxBuffer(currentSession, text) {
+                                                                currentSession.copyOptionsOpen = false
+                                                                android.widget.Toast.makeText(
+                                                                    linkContext,
+                                                                    linkResources.getString(R.string.clipboard_sent_to_tmux_buffer),
+                                                                    android.widget.Toast.LENGTH_SHORT,
+                                                                ).show()
+                                                            }
+                                                        }
+                                                    },
+                                                ),
+                                            )
+                                        }
+                                    }),
+                                    MenuGroup(R.string.term_group_session, listOf(
+                                        MenuAction(
+                                            label = stringResource(R.string.type_to_terminals),
+                                            testTag = "terminal.typing.options",
+                                            onClick = {
+                                                currentSession.copyOptionsOpen = false
+                                                viewModel.showTerminalTypingPicker = true
+                                            },
+                                        ),
+                                    )),
+                                    MenuGroup(R.string.action_group_remove, listOf(
+                                        MenuAction(
+                                            label = stringResource(R.string.clear_scrollback),
+                                            testTag = "terminal.clipboard.clearScrollback",
+                                            destructive = true,
+                                            onClick = {
+                                                currentSession.copyOptionsOpen = false
+                                                confirm.ask(
+                                                    confirm.str(R.string.clear_scrollback_2),
+                                                    confirm.str(R.string.clear_the_current_terminal_scrollback_buffer),
+                                                    confirmLabel = confirm.str(R.string.clear),
+                                                ) {
+                                                    viewModel.clearTerminalScrollbackFor(currentSession)
+                                                }
+                                            },
+                                        ),
+                                    )),
+                                ),
+                                testTag = "terminal.copyOptions.more",
+                                description = stringResource(R.string.more_actions),
+                            )
+                            Spacer(Modifier.weight(1f))
                             TextButton(
                                 onClick = { currentSession.copyOptionsOpen = false },
                             ) {
@@ -3755,7 +3808,7 @@ private fun PaneTerminalContent(
                                 ) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         PasteAction()
-                                        RemoteClipboardActions()
+                                        CopyHostAction()
                                         SessionOptions()
                                     }
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -3768,7 +3821,7 @@ private fun PaneTerminalContent(
                                 }
                             } else {
                                 PasteAction()
-                                RemoteClipboardActions()
+                                CopyHostAction()
                                 SessionOptions()
                                 HorizontalDivider()
                                 FindAction()
@@ -3825,11 +3878,14 @@ private fun PaneTerminalContent(
                 title = { Text(pluralStringResource(R.plurals.paste_characters, characters, characters)) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(when {
-                            !pending.tmuxBufferPaste && (pending.target.receivers.orEmpty().size > 1 || viewModel.terminalTyping.enabled) ->
+                        val severalTerminals = !pending.tmuxBufferPaste &&
+                            (pending.target.receivers.orEmpty().size > 1 || viewModel.terminalTyping.enabled)
+                        Text(when (terminalPasteConfirmReason(pending.text, severalTerminals)) {
+                            TerminalPasteConfirmReason.SEVERAL_TERMINALS ->
                                 pending.target.receivers.orEmpty().size.let { pluralStringResource(R.plurals.typing_paste_confirmation, it, it) }
-                            pending.text.any { it == '\n' || it == '\r' } -> stringResource(R.string.paste_has_line_breaks)
-                            else -> stringResource(R.string.you_re_about_to_paste_a)
+                            TerminalPasteConfirmReason.LINE_BREAK -> stringResource(R.string.paste_has_line_breaks)
+                            TerminalPasteConfirmReason.CONTROL_CHARACTERS -> stringResource(R.string.paste_has_control_characters)
+                            TerminalPasteConfirmReason.LONG -> stringResource(R.string.you_re_about_to_paste_a)
                         })
                         Text(stringResource(R.string.paste_preview_label), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         Box(
@@ -3840,7 +3896,7 @@ private fun PaneTerminalContent(
                                 .testTag("terminal.paste.preview"),
                         ) {
                             Text(
-                                previewLines.joinToString("\n"),
+                                terminalPastePreviewText(previewLines.joinToString("\n")),
                                 fontFamily = OmniFonts.mono,
                                 fontSize = 11.sp,
                             )
@@ -3997,9 +4053,27 @@ private fun PaneTerminalContent(
                                 .clip(RoundedCornerShape(8.dp)),
                         )
                         Spacer(Modifier.height(10.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { dismiss() }, modifier = Modifier.weight(1f)) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            TextButton(onClick = { dismiss() }) {
                                 Text(stringResource(R.string.close))
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val unwrapped = unwrapCopiedTerminalText(currentSession.copyDialogText)
+                                    val tooLarge = terminalClipboardTooLargeMessage(unwrapped)
+                                    if (tooLarge != null) {
+                                        currentSession.copyCaptureError = tooLarge
+                                    } else {
+                                        copyWithConfirmation(unwrapped)
+                                        dismiss()
+                                    }
+                                },
+                                enabled = currentSession.copyDialogText.isNotBlank(),
+                            ) {
+                                Text(stringResource(R.string.copy_unwrapped))
                             }
                             Button(
                                 onClick = {
@@ -4016,7 +4090,6 @@ private fun PaneTerminalContent(
                                     }
                                 },
                                 enabled = currentSession.copyDialogText.isNotBlank(),
-                                modifier = Modifier.weight(1f),
                             ) {
                                 Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -4175,6 +4248,9 @@ private fun TerminalCanvas(
         val rowsToDraw = ceil(size.height / cellHeightPx).toInt()
             .plus(if (scrollOffsetPx != 0f) 1 else 0).coerceAtLeast(1)
         val end = rowsToDraw.coerceAtMost(snapshot.rows.size)
+        // A drag toward older rows (negative offset) moves the content down and exposes the top
+        // edge instead: the published row above the window fills it, drawn at row -1.
+        val start = if (scrollOffsetPx < 0f && snapshot.rowAbove != null) -1 else 0
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
             // CENTER alignment so each glyph can be pinned to the centre of its grid cell (see the
@@ -4185,9 +4261,9 @@ private fun TerminalCanvas(
             native.save()
             native.translate(0f, -scrollOffsetPx)
 
-            for (rowIndex in 0 until end) {
+            for (rowIndex in start until end) {
                 val absoluteRow = snapshot.firstRow + rowIndex
-                val row = snapshot.rows[rowIndex]
+                val row = if (rowIndex < 0) snapshot.rowAbove ?: continue else snapshot.rows[rowIndex]
                 val yTop = rowIndex * cellHeightPx
                 bgPaint.color = backgroundArgb
                 native.drawRect(0f, yTop, size.width, yTop + cellHeightPx, bgPaint)
@@ -4344,6 +4420,20 @@ internal fun insertedCodePoints(old: String, new: String): String {
 /** True only for one IME Enter commit; multi-line clipboard/paste blocks stay byte-preserving. */
 internal fun isSingleTerminalEnter(text: String): Boolean =
     text == "\n" || text == "\r" || text == "\r\n"
+
+/**
+ * True for typed text plus one trailing Enter, as a keyboard commits a suggestion and Enter
+ * together ("/context\n"): the only line break is that trailing Enter. A break anywhere else,
+ * or more than one, is a paste, not typing.
+ */
+internal fun isTypedTextWithTerminalEnter(text: String): Boolean {
+    val body = when {
+        text.endsWith("\r\n") -> text.dropLast(2)
+        text.endsWith("\n") || text.endsWith("\r") -> text.dropLast(1)
+        else -> return false
+    }
+    return body.none { it == '\n' || it == '\r' }
+}
 
 private data class CursorGlyph(val text: String, val startColumn: Int, val width: Int)
 
@@ -4819,7 +4909,11 @@ internal fun forwardsPointerToMouseApp(type: PointerType): Boolean = type == Poi
 // ── Terminal hyperlink detection ──
 // Matched on tap only (never per draw frame): the tapped row's text is assembled from its spans
 // and scanned for a URL covering the tapped column. Kept top-level for unit testing.
-private val TERMINAL_URL_REGEX = Regex("""(?:https?://|www\.)[^\s'"<>()\[\]{}]+""")
+internal object TerminalUrlRegex {
+    // Lazily created: a top-level Regex would compile at class load, and Android's ICU regex
+    // engine rejects unescaped literal braces/brackets that the desktop JDK tolerates.
+    val pattern: Regex by lazy { Regex("""(?:https?://|www\.)[^\s'"<>()\[\]\{\}]+""") }
+}
 
 /**
  * The URL under column [col] of a terminal [lineText], or null. Trailing punctuation that shells
@@ -4828,7 +4922,7 @@ private val TERMINAL_URL_REGEX = Regex("""(?:https?://|www\.)[^\s'"<>()\[\]{}]+"
  * punctuation still counts as "outside".
  */
 internal fun terminalLinkAt(lineText: String, col: Int): String? {
-    for (m in TERMINAL_URL_REGEX.findAll(lineText)) {
+    for (m in TerminalUrlRegex.pattern.findAll(lineText)) {
         if (col in m.range) {
             val url = m.value.trimEnd('.', ',', ';', ':', '!', '?')
             if (col >= m.range.first + url.length) return null

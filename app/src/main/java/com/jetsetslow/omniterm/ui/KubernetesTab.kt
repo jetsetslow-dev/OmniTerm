@@ -68,6 +68,7 @@ import com.jetsetslow.omniterm.data.KubeService
 import com.jetsetslow.omniterm.data.KubeSnapshot
 import com.jetsetslow.omniterm.data.KubeView
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 
@@ -236,7 +237,7 @@ internal fun KubeClusterEditDialog(viewModel: AppViewModel, start: KubeClusterEn
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             modifier = Modifier.fillMaxWidth().testTag("kube.edit.field.server"),
         )
-        TunnelChoice(viewModel, tunnelId, { tunnelId = it }, stringResource(R.string.tunnel_only_note), "kube.edit", excludeSshOnly = true)
+        TunnelChoice(viewModel, tunnelId, { tunnelId = it }, stringResource(R.string.tunnel_only_note), "kube.edit", use = TunnelUse.OTHER)
     }
 }
 
@@ -420,12 +421,10 @@ private fun KubeCluster(viewModel: AppViewModel, serverId: Int, snapshot: KubeSn
             }
             if (loading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
         }
-        OutlinedTextField(
+        OmniFilterField(
             value = search,
             onValueChange = { search = it },
-            placeholder = { Text(stringResource(R.string.search), fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            singleLine = true,
+            placeholder = stringResource(R.string.search),
             modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp).testTag("k8s.search"),
         )
         val viewError = snapshot.errors[scope.view]
@@ -567,11 +566,15 @@ private fun PodList(viewModel: AppViewModel, serverId: Int, pods: List<KubePod>,
                         OmniActionButton(
                             stringResource(R.string.delete),
                             onClick = {
+                                // Bound to this host+cluster at open, as Scale is (U4-9): a
+                                // source switch meanwhile refuses instead of deleting a
+                                // same-named pod on the new source's cluster.
+                                val boundKey = viewModel.kubeKey(serverId)
                                 confirm.ask(
                                     confirm.str(R.string.kube_delete_pod_title),
                                     confirm.str(R.string.kube_delete_pod_message, pod.name, pod.namespace),
                                     confirmLabel = confirm.str(R.string.delete),
-                                ) { viewModel.kubeDeletePod(serverId, pod) }
+                                ) { viewModel.kubeDeletePod(serverId, pod, expectedServerId = serverId, expectedKubeKey = boundKey) }
                             },
                             containerColor = OmniTheme.status.error,
                             small = true,
@@ -669,12 +672,13 @@ private fun DeploymentList(viewModel: AppViewModel, serverId: Int, deployments: 
                         OmniActionButton(
                             stringResource(R.string.restart),
                             onClick = {
+                                val boundKey = viewModel.kubeKey(serverId)
                                 confirm.ask(
                                     confirm.str(R.string.kube_restart_title),
                                     confirm.str(R.string.kube_restart_message, deployment.name),
                                     confirmLabel = confirm.str(R.string.restart),
                                     destructive = false,
-                                ) { viewModel.kubeRestart(serverId, deployment) }
+                                ) { viewModel.kubeRestart(serverId, deployment, expectedServerId = serverId, expectedKubeKey = boundKey) }
                             },
                             containerColor = OmniTheme.status.warn,
                             small = true,
@@ -781,11 +785,12 @@ private fun NodeList(viewModel: AppViewModel, serverId: Int, nodes: List<KubeNod
                             OmniActionButton(
                                 stringResource(R.string.kube_cordon),
                                 onClick = {
+                                    val boundKey = viewModel.kubeKey(serverId)
                                     confirm.ask(
                                         confirm.str(R.string.kube_cordon_title),
                                         confirm.str(R.string.kube_cordon_message, node.name),
                                         confirmLabel = confirm.str(R.string.kube_cordon),
-                                    ) { viewModel.kubeCordon(serverId, node, cordon = true) }
+                                    ) { viewModel.kubeCordon(serverId, node, cordon = true, expectedServerId = serverId, expectedKubeKey = boundKey) }
                                 },
                                 containerColor = OmniTheme.status.warn,
                                 small = true,
@@ -795,12 +800,13 @@ private fun NodeList(viewModel: AppViewModel, serverId: Int, nodes: List<KubeNod
                             OmniActionButton(
                                 stringResource(R.string.kube_uncordon),
                                 onClick = {
+                                    val boundKey = viewModel.kubeKey(serverId)
                                     confirm.ask(
                                         confirm.str(R.string.kube_uncordon_title),
                                         confirm.str(R.string.kube_uncordon_message, node.name),
                                         confirmLabel = confirm.str(R.string.kube_uncordon),
                                         destructive = false,
-                                    ) { viewModel.kubeCordon(serverId, node, cordon = false) }
+                                    ) { viewModel.kubeCordon(serverId, node, cordon = false, expectedServerId = serverId, expectedKubeKey = boundKey) }
                                 },
                                 containerColor = OmniTheme.status.ok,
                                 small = true,

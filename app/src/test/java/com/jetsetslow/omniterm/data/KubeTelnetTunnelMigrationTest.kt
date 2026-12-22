@@ -13,7 +13,7 @@ import java.io.File
 import java.lang.reflect.Proxy
 
 /**
- * Version 38 gives saved Kubernetes clusters and Telnet hosts a tunnel (OB-1). Every row saved
+ * Version 39 gives saved Kubernetes clusters and Telnet hosts a tunnel (OB-1). Every row saved
  * before keeps going direct, as it did: the new column is nullable with no default, so it reads
  * NULL. The migration itself runs against a real database in `AppDatabaseMigrationTest` (device).
  */
@@ -35,10 +35,10 @@ class KubeTelnetTunnelMigrationTest {
     @Test
     fun clustersAndTelnetHostsGainANullableTunnelColumn() {
         for (table in listOf("kube_clusters", "telnet_hosts")) {
-            assertThat(columns(37, table)).doesNotContainKey("tunnelId")
-            val now = columns(38, table)
+            assertThat(columns(38, table)).doesNotContainKey("tunnelId")
+            val now = columns(39, table)
             assertThat(now["tunnelId"]).isEqualTo(false to "INTEGER")
-            assertThat(now - "tunnelId").isEqualTo(columns(37, table))
+            assertThat(now - "tunnelId").isEqualTo(columns(38, table))
         }
     }
 
@@ -51,12 +51,12 @@ class KubeTelnetTunnelMigrationTest {
             null
         } as SupportSQLiteDatabase
 
-        AppDatabase.MIGRATION_37_38.migrate(db)
+        AppDatabase.MIGRATION_38_39.migrate(db)
 
         assertThat(run).containsExactly(
             "ALTER TABLE `kube_clusters` ADD COLUMN `tunnelId` INTEGER",
             "ALTER TABLE `telnet_hosts` ADD COLUMN `tunnelId` INTEGER",
         )
-        assertThat(AppDatabase.ALL_MIGRATIONS.last()).isSameInstanceAs(AppDatabase.MIGRATION_37_38)
+        assertThat(AppDatabase.ALL_MIGRATIONS.last()).isSameInstanceAs(AppDatabase.MIGRATION_38_39)
     }
 }

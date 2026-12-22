@@ -154,7 +154,7 @@ class WebDavFsClient(
                         )
                     }
                     val xml = String(readCappedBytes(respBody.byteStream(), MAX_PROPFIND_BYTES), Charsets.UTF_8)
-                    val self = path.trim('/')
+                    val self = decodeWebDavPathForDisplay(path).trim('/')
                     parseMultistatus(xml)
                         .filter { it.path.trim('/') != self && it.name.isNotBlank() }
                         .map { e ->
@@ -336,7 +336,8 @@ internal fun decodeWebDavSegment(segment: String): String {
     val bytes = ByteArrayOutputStream(segment.length)
     var i = 0
     while (i < segment.length) {
-        val escaped = if (segment[i] == '%' && i + 2 < segment.length) segment.substring(i + 1, i + 3).toIntOrNull(16) else null
+        val hex = if (segment[i] == '%' && i + 2 < segment.length) segment.substring(i + 1, i + 3) else null
+        val escaped = hex?.takeIf { it.all { c -> c in "0123456789abcdefABCDEF" } }?.toIntOrNull(16)
         if (escaped != null) {
             bytes.write(escaped)
             i += 3

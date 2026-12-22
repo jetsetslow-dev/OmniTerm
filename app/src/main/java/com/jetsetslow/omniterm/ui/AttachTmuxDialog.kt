@@ -95,7 +95,7 @@ fun AttachTmuxDialog(viewModel: AppViewModel) {
                         onClick = viewModel::refreshAttachTmux,
                         enabled = !listing.loading,
                         modifier = Modifier.testTag("tmux.attach.refresh"),
-                    ) { Text(stringResource(R.string.retry)) }
+                    ) { Text(stringResource(R.string.refresh_2)) }
                     TextButton(onClick = viewModel::dismissAttachTmux, modifier = Modifier.testTag("tmux.attach.close")) {
                         Text(stringResource(R.string.close))
                     }
@@ -111,6 +111,7 @@ internal fun tmuxNameProblemText(problem: RemoteCommands.TmuxSessionNameProblem)
     RemoteCommands.TmuxSessionNameProblem.Blank -> stringResource(R.string.tmux_name_blank)
     RemoteCommands.TmuxSessionNameProblem.LeadingDash -> stringResource(R.string.tmux_name_leading_dash)
     RemoteCommands.TmuxSessionNameProblem.InvalidCharacter -> stringResource(R.string.tmux_name_invalid_chars)
+    RemoteCommands.TmuxSessionNameProblem.Reserved -> stringResource(R.string.tmux_name_reserved)
 }
 
 @Composable

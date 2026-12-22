@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.jetsetslow.omniterm.data.term.TermRow
 import com.jetsetslow.omniterm.data.term.TermSpan
+import com.jetsetslow.omniterm.data.term.TerminalSnapshot
 
 /**
  * One occurrence of a search in the terminal, from cell [startCol] of absolute [row] (scrollback
@@ -113,6 +114,20 @@ internal fun logicalLineStartRow(fromRow: Int, totalRows: Int, rowSoftWrap: (Int
     var start = fromRow.coerceIn(0, totalRows.coerceAtLeast(0))
     while (start > 0 && rowSoftWrap(start - 1)) start--
     return start
+}
+
+/**
+ * Whether a find delta rescan from [previous] to [now] must become a full rescan. The delta
+ * keeps matches above the live window shifted only by head trims, which assumes nothing else
+ * moved absolute rows: scrollback adoption, a resize reflow and a clear rebuild the row space
+ * ([TerminalSnapshot.generation] changes, no trim counted), and a shrink beyond the trim
+ * likewise invalidates every kept row. Appends and counted trims stay on the delta path.
+ */
+internal fun findDeltaNeedsFullRescan(previous: TerminalSnapshot, now: TerminalSnapshot): Boolean {
+    val trimmed = (now.trimmedRows - previous.trimmedRows).toInt()
+    return previous.generation != now.generation ||
+        trimmed < 0 ||
+        now.totalRows < previous.totalRows - trimmed
 }
 
 /**

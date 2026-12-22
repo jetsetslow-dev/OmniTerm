@@ -68,6 +68,15 @@ fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 17
 
+[suite.back-navigation]
+# The system Back over the real screens, and what must never move the user. It uses the gesture or
+# the button, whichever navigation mode the device is in.
+run = "E2eBackNavigationTest"
+args = ["omniterm_e2e_back=yes"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
 [suite.ansible-playbook]
 run = "E2eAnsiblePlaybookTest"
 args = ["omniterm_e2e_ansible=yes", "host", "port", "user", "pass"]
@@ -109,6 +118,22 @@ args = ["omniterm_e2e_autorefresh=yes", "host", "port", "user", "pass", "second_
 fixtures = ["omniterm-test-runtime-docker", "omniterm-test-direct"]
 lab_host = false
 seconds = 47
+
+[suite.history-retention]
+run = "E2eHistoryRetentionTest"
+args = ["omniterm_e2e_history_retention=yes", "host", "user", "pass", "second_port"]
+fixtures = ["omniterm-test-direct"]
+lab_host = false
+seconds = 17
+
+[suite.host-power]
+# Dialogs, cancelling and refused sudo passwords only. The class's other test turns the bastion
+# fixture off, so it is run by hand (its doc comment says how).
+run = "E2eHostPowerTest#cancellingOrARefusedPasswordLeavesTheHostRunning"
+args = ["omniterm_e2e_host_power=yes", "host", "user", "pass", "second_port"]
+fixtures = ["omniterm-test-bastion", "omniterm-test-direct"]
+lab_host = false
+seconds = 27
 
 [suite.fleet-tags]
 run = "E2eFleetTagsTest"
@@ -157,6 +182,13 @@ args = ["omniterm_e2e_paste_confirm=yes"]
 fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 21
+
+[suite.terminal-copy-links]
+run = "E2eTerminalCopyLinksTest"
+args = ["omniterm_e2e_copy_links=yes"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
 
 [suite.term-hosts]
 run = "E2eTermHostErrorsTest"
@@ -210,9 +242,9 @@ seconds = 30
 [suite.vpn]
 run = "E2eVpnTunnelTest"
 args = ["omniterm_e2e_vpn=yes", "wg_client_key", "wg_server_pub", "user", "pass"]
-fixtures = ["omniterm-test-wireguard", "omniterm-test-internal-a"]
+fixtures = ["omniterm-test-wireguard", "omniterm-test-internal-a", "omniterm-test-bastion"]
 lab_host = true
-seconds = 130
+seconds = 160
 
 [suite.tailscale]
 run = "E2eTailscaleTunnelTest"
@@ -641,6 +673,20 @@ fixtures = ["omniterm-test-shares", "omniterm-test-runtime-docker"]
 lab_host = false
 seconds = 120
 
+[suite.jump-host-link]
+run = "E2eJumpHostLinkTest"
+args = ["omniterm_e2e_jump_link=yes", "network_host", "user", "pass"]
+fixtures = ["omniterm-test-bastion", "omniterm-test-internal-a"]
+lab_host = false
+seconds = 60
+
+[suite.jump-host-screens]
+run = "E2eJumpHostScreensTest"
+args = ["omniterm_e2e_jump_screens=yes"]
+fixtures = []
+lab_host = false
+seconds = 120
+
 [suite.terminal-options]
 run = "E2eTerminalOptionsTest"
 args = ["omniterm_e2e_terminal_options=yes"]
@@ -707,7 +753,10 @@ suites = ["snmp", "discovery", "crash-smoke"]
 suites = ["proxmox", "proxmox-tailnet", "discovery", "crash-smoke"]
 
 [area.terminal]
-suites = ["terminal", "paste-confirm", "term-hosts", "app-surfaces", "crash-smoke", "term-scope", "terminal-lifecycle-stress", "terminal-navigation-matrix", "terminal-network-recovery-stress", "terminal-options", "terminal-paste-ownership", "terminal-repaint", "terminal-scroll-history-repro", "terminal-typing", "tmux-recovery-retention"]
+suites = ["terminal", "paste-confirm", "terminal-copy-links", "term-hosts", "app-surfaces", "crash-smoke", "term-scope", "terminal-lifecycle-stress", "terminal-navigation-matrix", "terminal-network-recovery-stress", "terminal-options", "terminal-paste-ownership", "terminal-repaint", "terminal-scroll-history-repro", "terminal-typing", "tmux-recovery-retention"]
+
+[area.jump-host]
+suites = ["jump-host-link", "jump-host-screens", "vpn", "terminal-network-recovery-stress", "app-surfaces", "crash-smoke"]
 
 [area.ping]
 suites = ["ping", "crash-smoke"]
@@ -725,10 +774,10 @@ suites = ["fleet-tags", "host-sort", "bulk-host-edit", "ux-screens", "crash-smok
 suites = ["alert-pause", "crash-smoke", "alert-forwarding", "alert-lifecycle-stress", "alert-runbook"]
 
 [area.monitor]
-suites = ["auto-refresh", "host-sort", "bulk-host-edit", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
+suites = ["auto-refresh", "history-retention", "host-power", "host-sort", "bulk-host-edit", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
 
 [area.smoke]
-suites = ["app-surfaces", "crash-smoke", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
+suites = ["app-surfaces", "back-navigation", "crash-smoke", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
 
 [area.containers]
 suites = ["compose-builder-ui-stress", "compose-builder-back-navigation", "compose-builder-state-sync", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke", "ansible-playbook", "terraform-plan", "automation-editors"]
@@ -826,6 +875,15 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/TuiScrollRouter.kt",
 ]
 areas = ["terminal"]
+
+[[rule]]
+# A saved host's jump host link and the one connect-time credential resolver that follows it.
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/data/HostCredentials.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/JumpHostLinks.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/JumpHostPicker.kt",
+]
+areas = ["jump-host"]
 
 [[rule]]
 paths = [
@@ -942,6 +1000,10 @@ areas = ["containers", "shares"]
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/InfraScreen.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/ImageUpdateList.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/StackActions.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/StackCards.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/StackModel.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreens.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/AutomationGen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/ComposeBuilder.kt",

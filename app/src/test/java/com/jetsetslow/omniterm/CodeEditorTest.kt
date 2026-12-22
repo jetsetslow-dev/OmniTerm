@@ -20,6 +20,7 @@ import com.jetsetslow.omniterm.ui.highlightAll
 import com.jetsetslow.omniterm.ui.highlightLine
 import com.jetsetslow.omniterm.ui.languageForFileName
 import com.jetsetslow.omniterm.ui.largeEditorWindowEnd
+import com.jetsetslow.omniterm.ui.largeEditorWindowStartForSelection
 import com.jetsetslow.omniterm.ui.spliceCodeReplacement
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
@@ -671,5 +672,33 @@ class CodeEditorTest {
         assertEquals(100_000, largeEditorWindowEnd(text, 96_000))
         assertEquals(100_000, largeEditorWindowEnd(text, Int.MAX_VALUE))
         assertEquals(4_096, largeEditorWindowEnd(text, Int.MIN_VALUE))
+    }
+
+    @Test
+    fun largeEditorWindowFollowsASelectionOutsideTheRequestedPage() {
+        // Find/go-to-line far ahead: the window moves so the selection sits mid-page.
+        val ahead = largeEditorWindowStartForSelection(300_000, requestedStart = 0, selectionStart = 150_000)
+        assertEquals(150_000 - 2_048, ahead)
+        assertTrue(150_000 in ahead until ahead + 4_096)
+        // A selection just past this page's end (typing at the end of a page) is inside the
+        // moved window too — one char past 4,096.
+        val typedPastEnd = largeEditorWindowStartForSelection(210_001, requestedStart = 0, selectionStart = 4_097)
+        assertTrue(4_097 in typedPastEnd until typedPastEnd + 4_096)
+        // Behind the requested page: mid-page again, never the clamped request.
+        val behind = largeEditorWindowStartForSelection(300_000, requestedStart = 100_000, selectionStart = 99_999)
+        assertTrue(99_999 in behind until behind + 4_096)
+    }
+
+    @Test
+    fun largeEditorWindowKeepsTheRequestedPageWhileTheSelectionIsInsideIt() {
+        assertEquals(100_000, largeEditorWindowStartForSelection(300_000, requestedStart = 100_000, selectionStart = 100_500))
+        // The end of the text is visible in the last page: no move for a cursor there.
+        assertEquals(5_904, largeEditorWindowStartForSelection(10_000, requestedStart = 5_904, selectionStart = 10_000))
+        // Out-of-range requests and selections clamp to the text.
+        assertEquals(0, largeEditorWindowStartForSelection(300_000, requestedStart = Int.MIN_VALUE, selectionStart = 0))
+        assertEquals(
+            300_000 - 4_096,
+            largeEditorWindowStartForSelection(300_000, requestedStart = 0, selectionStart = Int.MAX_VALUE),
+        )
     }
 }

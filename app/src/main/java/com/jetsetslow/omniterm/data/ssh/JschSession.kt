@@ -178,7 +178,7 @@ internal fun buildJschSession(
     applyProxy(session, creds)
     session.setConfig(Properties().apply {
         put("StrictHostKeyChecking", "yes")
-        put("KexAlgorithms", KEX_ALGORITHMS)
+        put("kex", KEX_ALGORITHMS)
         if (algorithms.isNotEmpty()) put("PubkeyAcceptedAlgorithms", acceptedAlgorithms(algorithms))
         put("PreferredAuthentications", preferredAuthentications(creds))
         put(
@@ -202,10 +202,17 @@ internal fun buildJschSession(
     return session
 }
 
-/** How the phone dials [creds]'s first hop: through its tunnel when it has one, else directly. */
-internal fun socketFactoryFor(creds: SshCredentials): com.jcraft.jsch.SocketFactory =
-    com.jetsetslow.omniterm.data.tunnel.HostRoute.socketFactory(creds.host, creds.tunnelId, creds.tunnelHost, creds.tunnelOwner)
-        ?: EveryAddressSocketFactory()
+/**
+ * How the phone dials [creds]'s first hop: through its tunnel when it has one, else directly. A
+ * linked jump host goes at its own address through that tunnel. Only the dial is renamed: the
+ * session keeps the host's or jump host's own address, which its saved key is checked under.
+ */
+internal fun socketFactoryFor(creds: SshCredentials): com.jcraft.jsch.SocketFactory {
+    val jumpHost = creds.jumpTunnelHost?.takeIf { creds.proxyType == "ssh" }
+    return com.jetsetslow.omniterm.data.tunnel.HostRoute.socketFactory(
+        if (jumpHost != null) creds.proxyHost else creds.host, creds.tunnelId, jumpHost ?: creds.tunnelHost, creds.tunnelOwner, jumpHost != null,
+    ) ?: EveryAddressSocketFactory()
+}
 
 /**
  * Apply an HTTP or SOCKS5 proxy to [session] before it connects. This is transparent to the
@@ -220,8 +227,10 @@ internal fun applyProxy(session: Session, creds: SshCredentials) {
     // Last-resort guard for direct SshCredentials callers: HostCredentials.build already refuses
     // an incomplete proxy with the host's name, but a caller that built credentials by hand and
     // named an http/socks5 proxy must fail loudly here instead of silently dialling the target
-    // directly (which would bypass the proxy the user asked for). "ssh" jump hosts are owned by
-    // buildJumpedJschSession and "none" needs no proxy, so neither is policed here.
+    // directly (which would bypass the proxy the user asked for). A complete "ssh" jump is owned by
+    // buildJumpedJschSession, which builds its target session with "none": one that arrives here has
+    // no usable jump host, and dialling the target directly is never the answer.
+    check(creds.proxyType != "ssh") { "The jump host is incomplete: it needs an address and a port." }
     if (creds.proxyType == "http" || creds.proxyType == "socks5") {
         check(host.isNotEmpty() && host.none { it.isWhitespace() } && creds.proxyPort in 1..65535) {
             "Proxy is incomplete: a ${creds.proxyType} proxy needs a proxy host and a port 1-65535."
@@ -267,9 +276,8 @@ internal fun pinJumpTargetToLogicalHost(session: Session, host: String, port: In
  *
  * Limitation: jump-host sessions are deliberately NOT pooled. The pool keys on the target creds and
  * has no place to store/close the paired jump session, so wiring it in cleanly would be invasive.
- * Interactive shells and SFTP (which already build un-pooled sessions) get full jump support; the
- * pooled one-shot exec/stream path falls back to a direct connection for jump hosts (see
- * JschSshTransport.execOnce / execStreamOnce comments). HTTP/SOCKS5 proxies work everywhere.
+ * One-shot commands, streams, shells and SFTP each open and close their own jump and target pair
+ * for such a host; none connects to the target directly. HTTP/SOCKS5 proxies work everywhere.
  */
 internal fun buildJumpedJschSession(
     creds: SshCredentials,
@@ -302,7 +310,7 @@ internal fun buildJumpedJschSession(
     jump.userInfo = jumpSignIn
     jump.setConfig(Properties().apply {
         put("StrictHostKeyChecking", "yes")
-        put("KexAlgorithms", KEX_ALGORITHMS)
+        put("kex", KEX_ALGORITHMS)
         if (jumpAlgorithms.isNotEmpty()) put("PubkeyAcceptedAlgorithms", acceptedAlgorithms(jumpAlgorithms))
         put(
             "PreferredAuthentications",

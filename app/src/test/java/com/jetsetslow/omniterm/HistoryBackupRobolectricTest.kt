@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.ActiveAlertEntity
+import com.jetsetslow.omniterm.data.AlertHistoryEntity
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
@@ -305,6 +306,8 @@ class HistoryBackupRobolectricTest {
             "host_scan_snmp" to "false", "host_scan_ports" to "1161,2222,8007", "host_sort" to "memory",
             // Owner, 2026-12-01: the sort's direction and Term's session list choice.
             "host_sort_direction" to "reversed", "term_session_scope" to "host",
+            // Owner, 2026-12-21: the Hosts list card density.
+            "host_density" to "compact",
         )
         restored.forEach { (key, value) -> repo.insertSetting(key, value) }
         repo.insertRule(
@@ -320,7 +323,7 @@ class HistoryBackupRobolectricTest {
             waitWhileOnMain(main) { fresh.hostSort != HostSort.Name }
             fun shown() = listOf(fresh.toolPingCount, fresh.hostPingCount, fresh.hostScanPings, fresh.hostScanSnmp.toString(),
                 listOf(fresh.hostScanSnmpPort, fresh.hostScanSshPort, fresh.hostScanProxmoxPort).joinToString(","), fresh.hostSort.settingValue,
-                fresh.hostSortDirection.settingValue, fresh.termSessionScope.settingValue)
+                fresh.hostSortDirection.settingValue, fresh.termSessionScope.settingValue, fresh.hostDensity.settingValue)
             val defaults = withContext(main) { shown() }
             assertTrue("the fresh phone starts at its defaults: $defaults", restored.values.toList() != defaults)
 
@@ -332,6 +335,15 @@ class HistoryBackupRobolectricTest {
         } finally {
             clearViewModelsAndAwaitTerminalJobs(freshStore, main)
         }
+    }
+
+    /** The Hosts card density is remembered the moment it is chosen (and starts as Comfortable). */
+    @Test
+    fun theHostCardDensityIsSavedWhenChosen() = withModel { model, main, repo, _ ->
+        assertEquals(com.jetsetslow.omniterm.ui.HostListDensity.Comfortable, withContext(main) { model.hostDensity })
+        withContext(main) { model.updateHostDensity(com.jetsetslow.omniterm.ui.HostListDensity.Compact) }
+        kotlinx.coroutines.withTimeout(5_000) { while (repo.getSetting("host_density") != "compact") kotlinx.coroutines.delay(50) }
+        assertEquals(com.jetsetslow.omniterm.ui.HostListDensity.Compact, withContext(main) { model.hostDensity })
     }
 
     /**
@@ -826,18 +838,50 @@ class HistoryBackupRobolectricTest {
      * A restored App Lock engages at once — the screen is locked when the restore reports, not at
      * the next cold start — and a setting write still in flight from before the restore does not
      * land afterwards and overwrite the restored value.
+     *
+     * The start-up security read is held after its first read, so it has seen the settings from
+     * before the restore. It used to be able to finish after the restore (a slow first read, as on
+     * a busy CI runner), put that old App Lock state back and make the cold-start lock decision
+     * from it, unlocking the screen the restore had just locked; the restore now waits for it.
      */
     @Test
-    fun restoredAppLockEngagesNowAndPendingWritesDoNotOverwriteIt() = withModel { model, main, repo, db ->
+    fun restoredAppLockEngagesNowAndPendingWritesDoNotOverwriteIt() {
+        val securityReadHeld = CompletableDeferred<Unit>()
+        val releaseSecurityRead = CompletableDeferred<Unit>()
+        withModel(
+            configure = { model ->
+                model.securitySettingsLoadGate = {
+                    securityReadHeld.complete(Unit)
+                    releaseSecurityRead.await()
+                }
+                // The fixed restore waits for the security read: let it go then. On the old
+                // ordering this never runs and the read is let go only after the restore reported.
+                model.backupRestoreAwaitingSecurityLoad = { releaseSecurityRead.complete(Unit) }
+            },
+        ) { model, main, repo, _ -> restoredAppLockEngagesNow(model, main, repo, securityReadHeld, releaseSecurityRead) }
+    }
+
+    private suspend fun restoredAppLockEngagesNow(
+        model: AppViewModel,
+        main: CoroutineDispatcher,
+        repo: AppRepository,
+        securityReadHeld: CompletableDeferred<Unit>,
+        releaseSecurityRead: CompletableDeferred<Unit>,
+    ) {
         val pin = hashPinForStorage("2468")
         val backup = JSONObject()
             .put("format", "omniterm-backup").put("schema", 5)
             .put(
                 "settings", JSONObject()
                     .put("app_pin", pin).put("app_lock_enabled", "true").put("app_lock_grace_ms", "60000")
-                    .put("term_session_scope", "all"),
+                    .put("term_session_scope", "all")
+                    // A value only the settings collector applies: seeing it means the collector
+                    // has applied the restored rows, so no emission is left to correct the lock
+                    // state after the security read ends below.
+                    .put("telemetry_interval", "37"),
             )
             .toString()
+        withTimeout(20_000) { securityReadHeld.await() }
         assertFalse(withContext(main) { model.isAppLocked })
 
         withContext(main) { model.updateTermSessionScope(TermSessionScope.ThisHost) }
@@ -847,8 +891,19 @@ class HistoryBackupRobolectricTest {
         assertEquals(pin, repo.getSetting("app_pin"))
         assertEquals("the pre-restore pending write did not overwrite the restored scope", "all", repo.getSetting("term_session_scope"))
         assertTrue("locked immediately at restore completion", withContext(main) { model.isAppLocked })
+
+        // The enabled flag and the PIN are also the settings collector's to set, from whichever list
+        // it holds; once it has the restored rows, nothing older can come after them.
+        waitWhileOnMain(main) { model.telemetryIntervalMs != 37_000L }
         assertTrue(withContext(main) { model.isAppLockEnabled })
         assertEquals(pin, withContext(main) { model.savedPin })
+        releaseSecurityRead.complete(Unit)
+        waitWhileOnMain(main) { !model.securitySettingsLoaded }
+        assertEquals(
+            "the restored App Lock is still engaged (locked, enabled, PIN) after the start-up security read ends",
+            Triple(true, true, pin),
+            withContext(main) { Triple(model.isAppLocked, model.isAppLockEnabled, model.savedPin) },
+        )
     }
 
     /** A backup host whose name differs only by case from a saved host's is skipped and named. */
@@ -890,12 +945,63 @@ class HistoryBackupRobolectricTest {
         assertTrue(message, "proxy is incomplete" in message)
     }
 
+    @Test
+    fun aRestoreKeepsThisPhonesLongerHistoryLimitsWhenShorterOnesWouldDeleteHistory() = withModel { model, main, repo, db ->
+        val backup = backupWithShortHistoryLimits(model, main, repo, db)
+        val web = repo.insertServer(host("web")).toInt()
+        repo.insertSetting("metrics_retention", "30")
+        repo.insertSetting("alert_history_limit", "100")
+        val old = System.currentTimeMillis() - 20 * 86_400_000L
+        repo.insertMetric(sample(web, old, cpu = 10f))
+        repeat(15) { repo.insertAlertHistory(incident(web, old + it)) }
+
+        val message = restore(model, main, backup, BackupSelection())
+
+        assertEquals("30", repo.getSetting("metrics_retention"))
+        assertEquals("100", repo.getSetting("alert_history_limit"))
+        assertEquals("no incident was pruned", 15, repo.getAlertHistory().size)
+        assertTrue(message, "This phone still keeps 30 days of monitoring history, not the backup's 5" in message)
+        assertTrue(message, "This phone still keeps 100 alert history entries per host, not the backup's 10" in message)
+    }
+
+    @Test
+    fun aRestoreTakesShorterHistoryLimitsWhenNothingHereWouldBeDeleted() = withModel { model, main, repo, db ->
+        val backup = backupWithShortHistoryLimits(model, main, repo, db)
+
+        val message = restore(model, main, backup, BackupSelection())
+
+        assertEquals("5", repo.getSetting("metrics_retention"))
+        assertEquals("10", repo.getSetting("alert_history_limit"))
+        assertFalse(message, "This phone still keeps" in message)
+    }
+
+    /** A backup from a phone that keeps 5 days and 10 incidents; the phone is left empty. */
+    private suspend fun backupWithShortHistoryLimits(
+        model: AppViewModel,
+        main: CoroutineDispatcher,
+        repo: AppRepository,
+        db: AppDatabase,
+    ): String {
+        repo.insertServer(host("web"))
+        repo.insertSetting("metrics_retention", "5")
+        repo.insertSetting("alert_history_limit", "10")
+        val backup = export(model, main, BackupSelection())
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        return backup
+    }
+
+    private fun incident(serverId: Int, time: Long) = AlertHistoryEntity(
+        activeAlertId = time.toInt(), serverId = serverId, serverName = "web", metricName = "CPU Usage",
+        currentValue = 95f, thresholdValue = 90f, severity = "Warning", triggeredTime = time, historyTime = time, status = "Resolved",
+    )
+
     private suspend fun export(model: AppViewModel, main: CoroutineDispatcher, selection: BackupSelection): String {
         val uri = Uri.parse("content://backup-fixture/history-${System.nanoTime()}.json")
         val bytes = ByteArrayOutputStream()
         shadowOf(application.contentResolver).registerOutputStream(uri, bytes)
         val done = CompletableDeferred<Pair<Boolean, String>>()
-        withContext(main) { model.exportBackup(uri, PASSPHRASE, application, selection) { ok, message -> done.complete(ok to message) } }
+        // Stands in for the authenticated UI: while App Lock is on an export asks first.
+        withContext(main) { model.exportBackup(uri, PASSPHRASE, application, selection, sensitiveActionAuthenticated = true) { ok, message -> done.complete(ok to message) } }
         val (ok, message) = withTimeout(20_000) { done.await() }
         assertTrue(message, ok)
         waitWhileOnMain(main) { model.backupExportRunning }
@@ -1279,14 +1385,18 @@ class HistoryBackupRobolectricTest {
         assertEquals("Nope.", clean)
     }
 
-    private fun withModel(block: suspend (AppViewModel, CoroutineDispatcher, AppRepository, AppDatabase) -> Unit) = runBlocking {
+    /** [configure] runs on main in the same task that builds the model, before any of its launched work resumes. */
+    private fun withModel(
+        configure: (AppViewModel) -> Unit = {},
+        block: suspend (AppViewModel, CoroutineDispatcher, AppRepository, AppDatabase) -> Unit,
+    ) = runBlocking {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
         val db = AppDatabase.getDatabase(application)
         try {
             withContext(Dispatchers.IO) { db.clearAllTables() }
-            val model = withContext(main) { AppViewModel(application) }
+            val model = withContext(main) { AppViewModel(application).also(configure) }
             store.put("backup", model)
             block(model, main, AppRepository(db), db)
         } finally {

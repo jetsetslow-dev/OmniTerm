@@ -90,11 +90,16 @@ class E2eMcpTest {
 
         try {
             // What the user picks: this host shared, reached through, any command allowed.
-            composeRule.runOnUiThread {
-                vm.saveMcpHosts(listOf(host.id))
-                vm.saveMcpTunnel(host.id, port)
-                vm.saveMcpAnyCommand(true)
-            }
+            // Each widening stages for re-authentication (U3-3); confirm it as the dialog would.
+            composeRule.runOnUiThread { vm.saveMcpHosts(listOf(host.id)) }
+            composeRule.waitUntil(10_000) { vm.pendingMcpScope != null }
+            composeRule.runOnUiThread { vm.confirmPendingMcpScope() }
+            composeRule.runOnUiThread { vm.saveMcpTunnel(host.id, port) }
+            composeRule.waitUntil(10_000) { vm.pendingMcpScope != null }
+            composeRule.runOnUiThread { vm.confirmPendingMcpScope() }
+            composeRule.runOnUiThread { vm.saveMcpAnyCommand(true) }
+            composeRule.waitUntil(10_000) { vm.pendingMcpScope != null }
+            composeRule.runOnUiThread { vm.confirmPendingMcpScope() }
             composeRule.waitUntil(10_000) {
                 vm.mcpConfig.value.let { it.tunnelHostId == host.id && it.tunnelPort == port && host.id in it.hostIds && it.anyCommand }
             }

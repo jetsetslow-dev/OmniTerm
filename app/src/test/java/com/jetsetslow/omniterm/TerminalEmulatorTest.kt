@@ -4,6 +4,11 @@ import com.jetsetslow.omniterm.data.term.MouseButtonSequences
 import com.jetsetslow.omniterm.data.term.MouseWheelSequences
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -11,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** Deterministic unit tests for the pure-Kotlin ANSI emulator. No Android/network deps. */
@@ -295,7 +301,12 @@ class TerminalEmulatorTest {
      * synchronously with no write at all.
      */
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun osc52ResponderIsProcessScopedAndGateable() {
+        // The responder launches its write on Dispatchers.Main (Toast needs a Looper
+        // thread); a plain JVM test has no Main, so lend it a single thread for this test.
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
         val written = CopyOnWriteArrayList<String>()
         val landed = CountDownLatch(1)
         val previous = TerminalSessionManager.hostClipboardWriter
@@ -320,6 +331,8 @@ class TerminalEmulatorTest {
             assertEquals(listOf("from-background-session"), written.toList())
         } finally {
             TerminalSessionManager.hostClipboardWriter = previous
+            Dispatchers.resetMain()
+            main.close()
         }
     }
 

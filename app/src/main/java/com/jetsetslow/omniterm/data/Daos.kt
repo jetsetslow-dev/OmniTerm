@@ -48,6 +48,17 @@ interface ServerDao {
     @Delete
     suspend fun deleteServer(server: ServerEntity)
 
+    /** Links [id] to jump host [jumpHostId], dropping its copied jump key (the jump host's own is used). */
+    @Query("UPDATE servers SET jumpHostId = :jumpHostId, proxyKeyAlias = NULL WHERE id = :id")
+    suspend fun linkJumpHost(id: Int, jumpHostId: Int)
+
+    /** Replaces [id]'s jump host link with a manual jump to those fields; touches no secret column. */
+    @Query(
+        "UPDATE servers SET jumpHostId = NULL, proxyHost = :host, proxyPort = :port, proxyUser = :user, " +
+            "proxyKeyAlias = :keyAlias WHERE id = :id",
+    )
+    suspend fun detachJumpHost(id: Int, host: String, port: Int, user: String, keyAlias: String?)
+
     @Query("DELETE FROM servers WHERE id NOT IN (:keepIds)")
     suspend fun deleteServersExcept(keepIds: List<Int>)
 
@@ -61,6 +72,7 @@ data class HourlyMetricRow(
     val avgCpu: Float,
     val avgRam: Float,
     val avgTemp: Float?,
+    val samples: Int,
 )
 
 @Dao
@@ -91,7 +103,8 @@ interface MetricHistoryDao {
     @Query(
         """
         SELECT ((ts + off) - ((ts + off) % 3600) - off) * 1000 AS bucketStart,
-        AVG(cpuUsage) AS avgCpu, AVG(ramUsage) AS avgRam, AVG(cpuTemperatureC) AS avgTemp
+        AVG(cpuUsage) AS avgCpu, AVG(ramUsage) AS avgRam, AVG(cpuTemperatureC) AS avgTemp,
+        COUNT(*) AS samples
         FROM (
             SELECT timestamp / 1000 AS ts, cpuUsage, ramUsage, cpuTemperatureC,
             CAST(strftime('%s', datetime(timestamp / 1000, 'unixepoch', 'localtime')) AS INTEGER)
@@ -154,6 +167,9 @@ interface MetricHistoryDao {
 
     @Query("SELECT MIN(timestamp) AS firstAt, MAX(timestamp) AS lastAt FROM metric_history WHERE serverId = :serverId")
     suspend fun historySpan(serverId: Int): MetricHistorySpan
+
+    @Query("SELECT EXISTS(SELECT 1 FROM metric_history WHERE timestamp < :cutoffTimestamp)")
+    suspend fun hasMetricsBefore(cutoffTimestamp: Long): Boolean
 
     @Query("DELETE FROM metric_history WHERE timestamp < :cutoffTimestamp")
     suspend fun pruneMetrics(cutoffTimestamp: Long)
@@ -279,6 +295,10 @@ interface ActiveAlertDao {
 
 @Dao
 interface AlertHistoryDao {
+    /** Whether some host has more than [limit] alert history rows. */
+    @Query("SELECT EXISTS(SELECT 1 FROM alert_history GROUP BY serverId HAVING COUNT(*) > :limit)")
+    suspend fun hasMoreThanPerServer(limit: Int): Boolean
+
     @Query("SELECT * FROM alert_history ORDER BY historyTime DESC")
     fun getAlertHistoryFlow(): Flow<List<AlertHistoryEntity>>
 
@@ -450,7 +470,7 @@ interface WolTargetDao {
     suspend fun getAllWolTargets(): List<WolTargetEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertWolTarget(target: WolTargetEntity)
+    suspend fun insertWolTarget(target: WolTargetEntity): Long
 
     @Query("UPDATE wol_targets SET lastWokenTime = :time WHERE id = :id")
     suspend fun updateLastWoken(id: Int, time: Long)
@@ -648,11 +668,15 @@ interface FleetRunDao {
     @Query("SELECT id FROM fleet_runs ORDER BY startedAt DESC, id DESC LIMIT -1 OFFSET :keep")
     suspend fun idsBeyond(keep: Int): List<Int>
 
-    @Query("DELETE FROM fleet_run_hosts")
-    suspend fun clearHosts()
+    /** Runs with a host still running: clearing the history keeps them, they would save themselves again. */
+    @Query("SELECT DISTINCT runId FROM fleet_run_hosts WHERE status = 'Running'")
+    suspend fun runningRunIds(): List<Int>
 
-    @Query("DELETE FROM fleet_runs")
-    suspend fun clearRuns()
+    @Query("DELETE FROM fleet_run_hosts WHERE runId NOT IN (:keepRunIds)")
+    suspend fun clearHostsExcept(keepRunIds: List<Int>)
+
+    @Query("DELETE FROM fleet_runs WHERE id NOT IN (:keepRunIds)")
+    suspend fun clearRunsExcept(keepRunIds: List<Int>)
 }
 
 @Dao
@@ -787,19 +811,36 @@ interface TunnelDao {
     @Query("DELETE FROM tunnels WHERE id = :id")
     suspend fun delete(id: Int)
 
-    /**
-     * The hosts, SNMP devices, Proxmox servers, network shares, Kubernetes clusters and Telnet hosts
-     * that go through tunnel [id]: while there are any, it cannot be deleted.
-     */
+    /** The hosts through tunnel [id], each with its linked jump host's address as it is now. */
     @Query(
-        "SELECT name FROM servers WHERE tunnelId = :id UNION ALL SELECT name FROM snmp_devices WHERE tunnelId = :id " +
-            "UNION ALL SELECT name FROM proxmox_servers WHERE tunnelId = :id " +
-            "UNION ALL SELECT name FROM network_shares WHERE tunnelId = :id " +
-            "UNION ALL SELECT name FROM kube_clusters WHERE tunnelId = :id " +
-            "UNION ALL SELECT name FROM telnet_hosts WHERE tunnelId = :id ORDER BY name COLLATE NOCASE"
+        "SELECT s.id, s.name, s.host AS address, s.tunnelHost, s.proxyType, s.proxyHost, s.jumpHostId, " +
+            "j.host AS jumpAddress, j.tunnelId AS jumpTunnelId, j.tunnelHost AS jumpTunnelHost " +
+            "FROM servers s LEFT JOIN servers j ON j.id = s.jumpHostId WHERE s.tunnelId = :id ORDER BY s.name COLLATE NOCASE",
     )
-    suspend fun hostsUsing(id: Int): List<String>
+    suspend fun serversThrough(id: Int): List<TunnelHostRow>
+
+    @Query("SELECT id, name, address, tunnelHost FROM network_shares WHERE tunnelId = :id ORDER BY name COLLATE NOCASE")
+    suspend fun sharesThrough(id: Int): List<TunnelUserRow>
+
+    @Query("UPDATE servers SET tunnelHost = :tunnelHost WHERE id = :id")
+    suspend fun setServerTunnelHost(id: Int, tunnelHost: String)
+
+    @Query("UPDATE servers SET proxyHost = :proxyHost WHERE id = :id")
+    suspend fun setServerProxyHost(id: Int, proxyHost: String)
+
+    @Query("UPDATE network_shares SET tunnelHost = :tunnelHost WHERE id = :id")
+    suspend fun setShareTunnelHost(id: Int, tunnelHost: String)
 }
+
+/** A host that goes through a tunnel, with what its connection starts at: its proxy or jump host, or itself. */
+data class TunnelHostRow(
+    val id: Int, val name: String, val address: String, val tunnelHost: String,
+    val proxyType: String, val proxyHost: String, val jumpHostId: Int?,
+    val jumpAddress: String?, val jumpTunnelId: Int?, val jumpTunnelHost: String?,
+)
+
+/** A network share that goes through a tunnel: its own [address] and the one through the tunnel. */
+data class TunnelUserRow(val id: Int, val name: String, val address: String, val tunnelHost: String)
 
 @Dao
 interface FleetScheduleDao {

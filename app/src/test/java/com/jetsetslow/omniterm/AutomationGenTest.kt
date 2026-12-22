@@ -4,6 +4,7 @@ import com.jetsetslow.omniterm.data.AnsibleTask
 import com.jetsetslow.omniterm.data.InventoryHost
 import com.jetsetslow.omniterm.data.PlaybookForm
 import com.jetsetslow.omniterm.data.TfVariable
+import com.jetsetslow.omniterm.data.ansibleTargetRefusal
 import com.jetsetslow.omniterm.data.buildInventory
 import com.jetsetslow.omniterm.data.generatePlaybookYaml
 import com.jetsetslow.omniterm.data.generateVariablesTf
@@ -66,14 +67,28 @@ class AutomationGenTest {
         assertTrue(files.inventoryYaml.contains("\"Web_1\":"))
         assertTrue(files.inventoryYaml.contains("\"Web-1\":"))
         assertTrue(files.inventoryYaml.contains("\"Web_1_2\":"))
-        assertTrue(files.inventoryYaml.contains("ansible_password: \"s3cret\""))
-        assertTrue(files.inventoryYaml.contains("ansible_become_password: \"sudo1\""))
+        assertTrue(files.inventoryYaml.contains("ansible_password: !unsafe \"s3cret\""))
+        assertTrue(files.inventoryYaml.contains("ansible_become_password: !unsafe \"sudo1\""))
         assertTrue(files.inventoryYaml.contains("ansible_port: 2222"))
         assertFalse(files.inventoryYaml.contains("ansible_port: 22\n"))
         assertEquals("KEYDATA", files.files["keys/Web-1.pem"])
         // OpenSSH looks for "<key>-cert.pub" (suffix applies to the whole path).
         assertEquals("CERTDATA", files.files["keys/Web-1.pem-cert.pub"])
         assertTrue(files.inventoryYaml.contains("keys/Web-1.pem"))
+    }
+
+    @Test
+    fun inventorySecretsAreUnsafeQuotedAgainstJinjaTemplating() {
+        // U4-8: Ansible templates inventory values when it uses them, so a password holding
+        // Jinja syntax must be tagged !unsafe to stay a literal instead of breaking the run.
+        val files = buildInventory(
+            "",
+            listOf(
+                InventoryHost("Templ", "10.0.0.7", 22, "admin", password = "a{{b", becomePassword = "x{%y"),
+            ),
+        )
+        assertTrue(files.inventoryYaml, files.inventoryYaml.contains("ansible_password: !unsafe \"a{{b\""))
+        assertTrue(files.inventoryYaml, files.inventoryYaml.contains("ansible_become_password: !unsafe \"x{%y\""))
     }
 
     @Test
@@ -88,6 +103,18 @@ class AutomationGenTest {
     }
 
     @Test
+    fun routedTargetsAreRefusedForAnsibleAndDirectOnesAreNot() {
+        // U4-7: a route only this phone dials (jump/proxy) does not exist on the control
+        // host, so the target is refused with its reason instead of dialled direct. A tunnel
+        // is no refusal: the control host reaches the saved address itself.
+        assertTrue(ansibleTargetRefusal("Jumped", "ssh").orEmpty().contains("Jumped"))
+        assertTrue(ansibleTargetRefusal("Jumped", "ssh").orEmpty().contains("jump host"))
+        assertTrue(ansibleTargetRefusal("Proxied", "socks5").orEmpty().contains("SOCKS5"))
+        assertEquals(null, ansibleTargetRefusal("Direct", "none"))
+        assertEquals(null, ansibleTargetRefusal("Direct", ""))
+    }
+
+    @Test
     fun localHostUsesLocalConnectionWithoutCredentials() {
         val files = buildInventory(
             "",
@@ -99,8 +126,22 @@ class AutomationGenTest {
         assertTrue(files.inventoryYaml.contains("ansible_connection: local"))
         assertFalse(files.inventoryYaml.contains("must-not-leak"))
         assertFalse(files.inventoryYaml.contains("2205"))
-        assertTrue(files.inventoryYaml.contains("ansible_password: \"target-pw\""))
+        assertTrue(files.inventoryYaml.contains("ansible_password: !unsafe \"target-pw\""))
         assertTrue(files.files.isEmpty())
+    }
+
+    @Test
+    fun theHostsScalarIsReadInItsCommonSpellings() {
+        val cases = listOf(
+            "  hosts: webservers" to "webservers",
+            "  hosts: 'webservers'" to "webservers",
+            "  hosts: \"web\" # prod" to "web",
+            "- hosts: web" to "web",
+        )
+        for ((line, expected) in cases) {
+            val yaml = "$line\n  tasks:\n    - name: t\n      shell: \"true\"\n"
+            assertEquals(line, expected, parsePlaybookYaml(yaml).form.group)
+        }
     }
 
     @Test

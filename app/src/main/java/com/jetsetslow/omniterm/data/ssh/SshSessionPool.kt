@@ -81,7 +81,7 @@ internal class SshSessionPool(
             "|cert=${fingerprint(c.certificate)}" +
             "|proxy=${c.proxyType}:${c.proxyUser}@${c.proxyHost}:${c.proxyPort}:${fingerprint(c.proxyPassword)}" +
             ":${fingerprint(c.proxyKeyPem)}:${fingerprint(c.proxyCertificate)}|ka=${c.keepAliveSeconds}|z=${c.compression}" +
-            "|tun=${c.tunnelId}:${c.tunnelHost}"
+            "|tun=${c.tunnelId}:${c.tunnelHost}|jump=${c.jumpTunnelHost}"
 
     private fun fingerprint(secret: String?): String {
         if (secret.isNullOrEmpty()) return "empty"
@@ -163,30 +163,58 @@ internal class SshSessionPool(
      * but throttled to at most once per [SESSION_POOL_SWEEP_MIN_INTERVAL_MS]: the telemetry
      * poller acquires constantly, and a full scan (sessions plus a filtering pass over the
      * lock map) on every one was quadratic-feeling churn for a sweep whose contents change
-     * on a five-minute TTL. Eviction itself claims a lease first (increment, then re-check):
-     * a caller incrementing between a bare `leases == 0` check and the removal could
-     * otherwise be handed a session this sweep just disconnected. Expired needs-user marks
-     * are swept here too, so those maps cannot grow one entry per painful host forever.
-     * [nowMs] is a parameter so tests drive expiry deterministically.
+     * on a five-minute TTL. Eviction try-locks the entry's per-key mutex (the same one
+     * acquires hold across selection and lease hand-out) and claims a lease inside it
+     * (increment, then re-check), so it cannot interleave an acquire's hand-out. A busy
+     * key is skipped for this sweep, not waited on: an acquire also holds that mutex
+     * across a connect, and this sweep must not stall behind it. Expired needs-user
+     * marks are swept here too, so those maps cannot grow one entry per painful host
+     * forever. [nowMs] is a parameter so tests drive expiry deterministically.
      */
     internal fun sweepIdle(nowMs: Long = System.currentTimeMillis()) {
         val last = lastSweepMs.get()
         if (nowMs - last < SESSION_POOL_SWEEP_MIN_INTERVAL_MS) return
         if (!lastSweepMs.compareAndSet(last, nowMs)) return
         sessions.entries.forEach { (key, entry) ->
-            entry.leases.incrementAndGet()
+            val lockEntry = synchronized(locks) {
+                locks.getOrPut(key) { LockEntry() }.also { it.refs.incrementAndGet() }
+            }
             try {
-                if (entry.leases.get() == 1 && !entry.retired.get() &&
-                    sessionPoolIdleExpired(entry.lastUsedMs, nowMs, idleTtlMs) &&
-                    sessions.remove(key, entry)
-                ) {
-                    retire(entry)
+                if (lockEntry.mutex.tryLock()) {
+                    try {
+                        if (sessions[key] === entry) {
+                            entry.leases.incrementAndGet()
+                            try {
+                                if (entry.leases.get() == 1 && !entry.retired.get() &&
+                                    sessionPoolIdleExpired(entry.lastUsedMs, nowMs, idleTtlMs) &&
+                                    sessions.remove(key, entry)
+                                ) {
+                                    // leaseSignedIn and adopt take no per-key mutex. A lease that
+                                    // landed after the check above keeps the entry: put it back
+                                    // rather than retire it under its holder. A lease taken after
+                                    // this re-check sees the removal (leaseSignedIn re-checks the
+                                    // mapping) and backs out.
+                                    if (entry.leases.get() == 1 || sessions.putIfAbsent(key, entry) != null) {
+                                        retire(entry)
+                                    }
+                                }
+                            } finally {
+                                // The sweep's claim is not use: restamping lastUsedMs here would restart the
+                                // idle clock on every sweep, so a session polled by constant acquires (each of
+                                // which throttled-sweeps) would never reach the TTL. Only real leases touch.
+                                release(entry, touch = false)
+                            }
+                        }
+                    } finally {
+                        lockEntry.mutex.unlock()
+                    }
                 }
             } finally {
-                // The sweep's claim is not use: restamping lastUsedMs here would restart the
-                // idle clock on every sweep, so a session polled by constant acquires (each of
-                // which throttled-sweeps) would never reach the TTL. Only real leases touch.
-                release(entry, touch = false)
+                synchronized(locks) {
+                    if (lockEntry.refs.decrementAndGet() == 0 && !sessions.containsKey(key)) {
+                        locks.remove(key, lockEntry)
+                    }
+                }
             }
         }
         synchronized(locks) {
@@ -204,10 +232,13 @@ internal class SshSessionPool(
      * is still connected, else null. A terminal opens on it rather than asking for another code.
      */
     fun leaseSignedIn(creds: SshCredentials): Lease? {
-        val entry = sessions[key(creds)] ?: return null
+        val k = key(creds)
+        val entry = sessions[k] ?: return null
         if (!entry.signedInByUser || entry.retired.get() || !entry.session.isConnected) return null
         entry.leases.incrementAndGet()
-        if (entry.retired.get() || !entry.session.isConnected) {
+        // Re-checked after the increment, mapping included: an idle sweep that removed the entry
+        // before it could see this lease retires it (see sweepIdle), so it must not be handed out.
+        if (entry.retired.get() || sessions[k] !== entry || !entry.session.isConnected) {
             release(entry)
             return null
         }

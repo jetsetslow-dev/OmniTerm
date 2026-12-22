@@ -7,8 +7,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
-import androidx.test.runner.lifecycle.Stage
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.MultiSshLayout
 import com.jetsetslow.omniterm.ui.Screen
@@ -268,7 +266,9 @@ class E2eTerminalLifecycleStressTest {
             val (displayWidth, displayHeight) = physicalDisplaySize()
             instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_APP_SWITCH").close()
             delay(1_000)
-            assertTrue("OmniTerm card missing before Recents swipe", recentsContainsOmniTermCard())
+            // Overview can still be settling after that second, and its cards are not readable until it
+            // has: wait for the card itself, not for a guessed time.
+            await("OmniTerm card in Recents before the swipe", 10_000) { recentsContainsOmniTermCard() }
             instrumentation.uiAutomation.executeShellCommand(
                 "input swipe ${displayWidth / 2} ${(displayHeight * 2) / 3} " +
                     "${displayWidth / 2} ${displayHeight / 12} 200",
@@ -334,19 +334,6 @@ class E2eTerminalLifecycleStressTest {
     private fun ActivityScenario<MainActivity>.viewModel(): AppViewModel {
         val result = AtomicReference<AppViewModel>()
         onActivity { result.set(ViewModelProvider(it)[AppViewModel::class.java]) }
-        return result.get()
-    }
-
-    private fun resumedMainActivity(): MainActivity? {
-        val result = AtomicReference<MainActivity?>()
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            result.set(
-                ActivityLifecycleMonitorRegistry.getInstance()
-                    .getActivitiesInStage(Stage.RESUMED)
-                    .filterIsInstance<MainActivity>()
-                    .firstOrNull(),
-            )
-        }
         return result.get()
     }
 

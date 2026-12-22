@@ -25,7 +25,7 @@ type wireGuardConf struct {
 type wireGuardPeer struct {
 	publicKey    string // hex
 	presharedKey string // hex, or empty
-	endpoint     string // host:port as written; resolved when the tunnel starts
+	endpoint     string // host:port as written; resolved at start and on network changes
 	allowed      []netip.Prefix
 	keepalive    int
 }

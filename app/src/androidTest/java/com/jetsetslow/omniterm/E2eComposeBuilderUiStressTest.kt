@@ -109,8 +109,10 @@ class E2eComposeBuilderUiStressTest {
 
         // Rotation recreates every composable; raw mode and the unsaved 382 KB buffer must come
         // back from the ViewModel, not silently reset to the on-disk YAML.
-        composeRule.runOnUiThread {
-            composeRule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        turnScreen(Configuration.ORIENTATION_PORTRAIT) {
+            composeRule.runOnUiThread {
+                composeRule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
         }
         composeRule.waitUntil(20_000) {
             composeRule.activity.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT &&
@@ -139,8 +141,10 @@ class E2eComposeBuilderUiStressTest {
         }
         composeRule.onNodeWithText("service-000").fetchSemanticsNode()
 
-        composeRule.runOnUiThread {
-            composeRule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        turnScreen(Configuration.ORIENTATION_LANDSCAPE) {
+            composeRule.runOnUiThread {
+                composeRule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            }
         }
         composeRule.waitUntil(20_000) {
             composeRule.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE

@@ -54,14 +54,16 @@ internal object ShareTunnelSockets {
     }
 
     /**
-     * Opens and closes one connection to [host]:[port] through [route]'s tunnel, for a [protocol]
-     * share: null when it answered, else why not. Throws
-     * [com.jetsetslow.omniterm.data.tunnel.TunnelCannotCarry] when the tunnel cannot carry it.
+     * Opens and closes one connection to the share at [host]:[port] (its own address) through
+     * [route]'s tunnel, at its tunnel address there, for a [protocol] share: null when it answered,
+     * else why not. Throws [com.jetsetslow.omniterm.data.tunnel.TunnelCannotCarry] when the tunnel
+     * cannot carry it.
      */
     fun reach(route: ShareRoute, protocol: String, host: String, port: Int, timeoutMs: Int): String? {
         val tunnelId = route.tunnelId ?: error("reach is for a share with a tunnel")
         val use = ShareRoute.use(protocol)
-        val (_, why) = EndpointChecks.connect(host, port, timeoutMs) { TunnelSocketFactory.javaSocket(tunnelId, use, route.owner) }
+        val own = host.trim()
+        val (_, why) = EndpointChecks.connect(own, port, timeoutMs) { TunnelSocketFactory.javaSocket(tunnelId, use, route.owner, route.address(own)) }
         return why
     }
 

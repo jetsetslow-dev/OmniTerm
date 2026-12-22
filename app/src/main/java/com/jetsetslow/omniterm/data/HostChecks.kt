@@ -147,14 +147,15 @@ object HostChecks {
 
     /** Containers that are unhealthy, restarting, or exited with an error (not a stop). */
     fun containerProblems(dockerPs: String): List<String> =
-        RemoteParsers.parseDockerPs(dockerPs).mapNotNull { c ->
-            when {
-                c.health == "unhealthy" -> "${c.name} (unhealthy)"
-                c.status == "restarting" -> "${c.name} (restarting)"
-                c.status == "exited" && c.exitCode != null && c.exitCode !in STOPPED_EXIT_CODES -> "${c.name} (exited ${c.exitCode})"
-                else -> null
-            }
-        }
+        RemoteParsers.parseDockerPs(dockerPs).mapNotNull { c -> containerProblem(c)?.let { "${c.name} ($it)" } }
+
+    /** What is wrong with [c], or null when nothing is. The Containers tab marks the same ones. */
+    fun containerProblem(c: SimContainer): String? = when {
+        c.health == "unhealthy" -> "unhealthy"
+        c.status == "restarting" -> "restarting"
+        c.status == "exited" && c.exitCode != null && c.exitCode !in STOPPED_EXIT_CODES -> "exited ${c.exitCode}"
+        else -> null
+    }
 
     /** md arrays with a missing member (`[U_]`) or not running, from /proc/mdstat. */
     fun mdArrayProblems(lines: List<String>): List<String> {
@@ -184,8 +185,11 @@ object HostChecks {
             STORAGE_HEALTH -> {
                 val failing = disks.filter { it.health.isNotBlank() && !it.health.equals("PASSED", true) && !it.health.equals("OK", true) }
                     .map { "${it.filesystem} (SMART ${it.health})" }.distinct()
-                if (reading.arrayProblems == null && failing.isEmpty() && disks.none { it.health.isNotBlank() }) null
-                else (reading.arrayProblems.orEmpty() + failing).let { it.size.toFloat() to it }
+                // An answered mdstat with no arrays is not a healthy reading when no disk's
+                // SMART was read either: nothing said the storage is fine.
+                val arrayProblems = reading.arrayProblems.orEmpty()
+                if (arrayProblems.isEmpty() && failing.isEmpty() && disks.none { it.health.isNotBlank() }) null
+                else (arrayProblems + failing).let { it.size.toFloat() to it }
             }
             SCRUB_AGE -> reading.scrubbedAt?.takeIf { it.isNotEmpty() }?.let { pools ->
                 val (pool, at) = pools.minBy { it.value }

@@ -19,11 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Fullscreen
@@ -213,38 +210,6 @@ private fun ControlHostPicker(
     }
 }
 
-/** One secondary action in a card's overflow menu (playbook/terraform, Proxmox and SNMP cards). */
-internal data class AutomationCardAction(
-    val label: String,
-    val testTag: String? = null,
-    val enabled: Boolean = true,
-    val onClick: () -> Unit,
-)
-
-/** The ⋮ menu holding a card's secondary actions, so the row keeps name/host and the primary action only. */
-@Composable
-internal fun AutomationCardOverflowMenu(actions: List<AutomationCardAction>, testTag: String) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        IconButton(onClick = { open = true }, modifier = Modifier.testTag(testTag)) {
-            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.actions))
-        }
-        OverflowDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            actions.forEach { action ->
-                DropdownMenuItem(
-                    text = { Text(action.label) },
-                    onClick = {
-                        open = false
-                        action.onClick()
-                    },
-                    enabled = action.enabled,
-                    modifier = action.testTag?.let { Modifier.testTag(it) } ?: Modifier,
-                )
-            }
-        }
-    }
-}
-
 /** Clears a stale control-host selection if that host was deleted while an editor is open. */
 @Composable
 private fun ClearStaleControlHostSelection(hosts: List<ServerEntity>, controlHostId: Int?, onClear: () -> Unit) {
@@ -416,22 +381,22 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                                 enabled = !viewModel.automationBusy,
                                 modifier = Modifier.testTag("automation.playbook.run.${playbook.id}"),
                             ) { Text(stringResource(R.string.automation_run)) }
-                            AutomationCardOverflowMenu(
+                            ActionMenuButton(
                                 testTag = "automation.playbook.actions.${playbook.id}",
                                 actions = listOf(
-                                    AutomationCardAction(
+                                    MenuAction(
                                         label = stringResource(R.string.automation_check_mode),
                                         testTag = "automation.playbook.check.${playbook.id}",
                                         enabled = !viewModel.automationBusy,
                                         onClick = { viewModel.beginAnsibleRunConfirm(playbook, true) },
                                     ),
-                                    AutomationCardAction(
+                                    MenuAction(
                                         label = stringResource(R.string.edit),
                                         testTag = "automation.playbook.edit.${playbook.id}",
                                         enabled = viewModel.runningAnsiblePlaybookId != playbook.id,
                                         onClick = { viewModel.openAnsiblePlaybookEditor(playbook) },
                                     ),
-                                    AutomationCardAction(
+                                    MenuAction(
                                         label = stringResource(R.string.delete),
                                         testTag = "automation.playbook.delete.${playbook.id}",
                                         enabled = viewModel.runningAnsiblePlaybookId != playbook.id,
@@ -1020,6 +985,12 @@ private fun TaskEditorRow(
     val packageRequiredText = stringResource(R.string.automation_task_package_required)
     val stateInvalidText = stringResource(R.string.automation_task_state_invalid)
     val module = ansibleTaskModuleName(task)
+    val moduleLabels = mapOf(
+        "shell" to stringResource(R.string.automation_module_shell),
+        "copy" to stringResource(R.string.automation_module_copy),
+        "service" to stringResource(R.string.automation_module_service),
+        "package" to stringResource(R.string.automation_module_package),
+    )
     val shown = { problem: TaskProblem -> showProblems && problem in problems }
     SafeLaunchedEffect(bringIntoViewRequester) {
         bringIntoViewRequester?.bringIntoView()
@@ -1045,8 +1016,8 @@ private fun TaskEditorRow(
                 confirm.str(R.string.automation_switch_module),
                 confirm.str(
                     R.string.automation_switch_task_module,
-                    task.name.ifBlank { module },
-                    candidate,
+                    task.name.ifBlank { moduleLabels[module] ?: module },
+                    moduleLabels[candidate] ?: candidate,
                 ),
                 confirmLabel = confirm.str(R.string.automation_switch_module),
             ) { applySwitch() }
@@ -1073,7 +1044,7 @@ private fun TaskEditorRow(
                 modifier = Modifier.padding(end = 8.dp),
             )
             Text(
-                task.name.ifBlank { module },
+                task.name.ifBlank { moduleLabels[module] ?: module },
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1095,7 +1066,7 @@ private fun TaskEditorRow(
                     modifier = Modifier.fillMaxWidth().testTag("$testTagPrefix.module"),
                 ) {
                     Text(
-                        stringResource(R.string.automation_task_module, module),
+                        stringResource(R.string.automation_task_module, moduleLabels[module] ?: module),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1104,42 +1075,35 @@ private fun TaskEditorRow(
                 OverflowDropdownMenu(expanded = pickingModule, onDismissRequest = { pickingModule = false }) {
                     listOf("shell", "copy", "service", "package").forEach { candidate ->
                         DropdownMenuItem(
-                            text = { Text(candidate) },
+                            text = { Text(moduleLabels[candidate] ?: candidate) },
                             onClick = { switchModule(candidate) },
                         )
                     }
                 }
             }
-            IconButton(
-                onClick = { onMoveUp?.invoke() },
-                enabled = onMoveUp != null,
-                modifier = Modifier.testTag("$testTagPrefix.moveUp"),
-            ) {
-                Icon(
-                    Icons.Filled.ArrowUpward,
-                    contentDescription = stringResource(R.string.automation_move_task_up, index + 1),
-                )
+            val moveActions = buildList {
+                onMoveUp?.let {
+                    add(MenuAction(stringResource(R.string.automation_move_task_up, index + 1), "$testTagPrefix.moveUp", onClick = it))
+                }
+                onMoveDown?.let {
+                    add(MenuAction(stringResource(R.string.automation_move_task_down, index + 1), "$testTagPrefix.moveDown", onClick = it))
+                }
             }
-            IconButton(
-                onClick = { onMoveDown?.invoke() },
-                enabled = onMoveDown != null,
-                modifier = Modifier.testTag("$testTagPrefix.moveDown"),
-            ) {
-                Icon(
-                    Icons.Filled.ArrowDownward,
-                    contentDescription = stringResource(R.string.automation_move_task_down, index + 1),
-                )
-            }
-            IconButton(
-                onClick = onRemove,
-                modifier = Modifier.testTag("$testTagPrefix.delete"),
-            ) {
-                Icon(
-                    Icons.Filled.Delete,
-                    contentDescription = stringResource(R.string.automation_delete_task, index + 1),
-                    tint = OmniTheme.status.error,
-                )
-            }
+            ActionMenuButton(
+                moveActions + MenuAction(
+                    label = stringResource(R.string.automation_delete_task, index + 1),
+                    testTag = "$testTagPrefix.delete",
+                    destructive = true,
+                ) {
+                    confirm.ask(
+                        confirm.str(R.string.automation_delete_task_title, index + 1),
+                        confirm.str(R.string.automation_delete_task_text),
+                        confirmLabel = confirm.str(R.string.delete),
+                    ) { onRemove() }
+                },
+                testTag = "$testTagPrefix.more",
+                description = stringResource(R.string.more_actions_for, stringResource(R.string.automation_task_n, index + 1)),
+            )
         }
         if (expanded) {
             OutlinedTextField(
@@ -1307,22 +1271,22 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                                 enabled = !viewModel.automationBusy,
                                 modifier = Modifier.testTag("automation.terraform.plan.${config.id}"),
                             ) { Text(stringResource(R.string.automation_plan)) }
-                            AutomationCardOverflowMenu(
+                            ActionMenuButton(
                                 testTag = "automation.terraform.actions.${config.id}",
                                 actions = listOf(
-                                    AutomationCardAction(
+                                    MenuAction(
                                         label = stringResource(R.string.automation_apply),
                                         testTag = "automation.terraform.apply.${config.id}",
                                         enabled = !viewModel.automationBusy,
                                         onClick = { viewModel.beginTerraformApplyConfirm(config) },
                                     ),
-                                    AutomationCardAction(
+                                    MenuAction(
                                         label = stringResource(R.string.edit),
                                         testTag = "automation.terraform.edit.${config.id}",
                                         enabled = viewModel.runningTerraformConfigId != config.id,
                                         onClick = { viewModel.openTerraformConfigEditor(config) },
                                     ),
-                                    AutomationCardAction(
+                                    MenuAction(
                                         label = stringResource(R.string.delete),
                                         testTag = "automation.terraform.delete.${config.id}",
                                         enabled = viewModel.runningTerraformConfigId != config.id,
@@ -1367,29 +1331,49 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
         )
     }
     viewModel.pendingTerraformDelete?.let { config ->
+        val destroying = viewModel.destroyingTerraformId == config.id
         AlertDialog(
             onDismissRequest = { viewModel.cancelTerraformDelete() },
             title = { Text(stringResource(R.string.automation_delete_confirm, config.name)) },
-            text = viewModel.terraformDeleteError?.let { message ->
-                {
+            text = {
+                val message = viewModel.terraformDeleteError
+                if (message != null) {
                     Text(
                         message,
                         fontSize = 13.sp,
                         color = OmniTheme.status.error,
                         modifier = Modifier.testTag("automation.terraform.delete.error"),
                     )
+                } else {
+                    Text(
+                        stringResource(
+                            if (destroying) R.string.automation_tf_destroying else R.string.automation_tf_delete_warning,
+                        ),
+                        fontSize = 13.sp,
+                        modifier = Modifier.testTag("automation.terraform.delete.warning"),
+                    )
                 }
             },
             confirmButton = {
-                // ViewModel scope, as for playbooks: a refusal (its run is in flight, or
-                // its remote state could not be removed) stays in this dialog.
+                // ViewModel scope, as for playbooks: a refusal (its run is in flight, or a
+                // destroy that could not run) stays in this dialog. Both choices wait while
+                // any run (this destroy included) holds the one-run lock.
                 TextButton(
-                    onClick = { viewModel.confirmTerraformDelete() },
-                    modifier = Modifier.testTag("automation.terraform.delete.confirm"),
-                ) { Text(stringResource(R.string.delete)) }
+                    onClick = { viewModel.confirmTerraformDestroy() },
+                    enabled = !viewModel.automationBusy,
+                    modifier = Modifier.testTag("automation.terraform.delete.destroy"),
+                ) { Text(stringResource(R.string.automation_tf_destroy_first)) }
             },
             dismissButton = {
-                TextButton(onClick = { viewModel.cancelTerraformDelete() }) { Text(stringResource(R.string.cancel)) }
+                Row {
+                    TextButton(onClick = { viewModel.cancelTerraformDelete() }) { Text(stringResource(if (destroying) R.string.close else R.string.cancel)) }
+                    // The plain delete: only this config goes; its state stays on the host.
+                    TextButton(
+                        onClick = { viewModel.confirmTerraformDelete() },
+                        enabled = !viewModel.automationBusy,
+                        modifier = Modifier.testTag("automation.terraform.delete.confirm"),
+                    ) { Text(stringResource(R.string.automation_tf_keep_state)) }
+                }
             },
         )
     }

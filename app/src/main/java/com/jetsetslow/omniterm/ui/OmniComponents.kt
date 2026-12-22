@@ -1,5 +1,12 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.selection.selectableGroup
 import android.content.ClipData
 import android.content.res.Configuration
 import androidx.annotation.StringRes
@@ -124,7 +131,7 @@ fun rememberCopyWithConfirmation(): (String) -> Unit {
                     android.widget.Toast.makeText(context, resources.getString(R.string.copied_to_clipboard), android.widget.Toast.LENGTH_SHORT).show()
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
-                    android.widget.Toast.makeText(context, "Copy failed: ${e.message ?: "clipboard unavailable"}", android.widget.Toast.LENGTH_LONG).show()
+                    android.widget.Toast.makeText(context, resources.getString(R.string.copy_failed_toast, e.message ?: resources.getString(R.string.clipboard_unavailable)), android.widget.Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -216,12 +223,14 @@ fun dotColor(state: DotState): Color = when (state) {
  */
 @Composable
 fun StatusDot(state: DotState, modifier: Modifier = Modifier, size: Dp = 8.dp, contentDescription: String? = null) {
-    val desc = contentDescription ?: when (state) {
-        DotState.Online -> "Server online"
-        DotState.Offline -> "Server offline"
-        DotState.Warning -> "Server connecting"
-        DotState.Unknown -> "Server status unknown"
-    }
+    val desc = contentDescription ?: stringResource(
+        when (state) {
+            DotState.Online -> R.string.server_online
+            DotState.Offline -> R.string.server_offline
+            DotState.Warning -> R.string.server_connecting
+            DotState.Unknown -> R.string.server_status_unknown
+        },
+    )
     val described = if (desc.isEmpty()) Modifier else Modifier.semantics { this.contentDescription = desc }
     Box(modifier.size(size).clip(CircleShape).background(dotColor(state)).then(described))
 }
@@ -276,7 +285,7 @@ fun healthScoreColor(score: Int): Color = when {
 /** A health score as a number in its band colour (the ring's text, without the ring). */
 @Composable
 fun HealthScoreText(score: Int, modifier: Modifier = Modifier) {
-    val desc = if (score < 0) "Health unavailable. Waiting for verified metrics." else "Health score: $score out of 100"
+    val desc = if (score < 0) stringResource(R.string.health_unavailable_waiting) else stringResource(R.string.health_score_out_of_100, score)
     Text(
         if (score < 0) "—" else "$score",
         color = healthScoreColor(score),
@@ -396,14 +405,20 @@ fun LoadingState(label: String? = null, modifier: Modifier = Modifier) {
 
 /** A short tonal label, e.g. a group name or a target OS (Direction A badge: 4 dp, no border). */
 @Composable
-fun OmniBadge(label: String, modifier: Modifier = Modifier, color: Color = OmniTheme.status.info) {
+fun OmniBadge(
+    label: String,
+    modifier: Modifier = Modifier,
+    color: Color = OmniTheme.status.info,
+    /** False lets a long label wrap inside the badge instead of ending in an ellipsis. */
+    singleLine: Boolean = true,
+) {
     Box(
         modifier
             .clip(OmniShapes.badge)
             .background(color.copy(alpha = 0.14f))
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
-        Text(label, color = color, fontFamily = OmniFonts.ui, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, color = color, fontFamily = OmniFonts.ui, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = if (singleLine) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -414,7 +429,7 @@ fun OmniBadge(label: String, modifier: Modifier = Modifier, color: Color = OmniT
  * neutral accent ([tunnelBadgeColor]), never a status or host colour: it says how, not how well.
  */
 @Composable
-fun TunnelRouteBadge(route: LiveRoute?, modifier: Modifier = Modifier, compact: Boolean = false) {
+fun TunnelRouteBadge(route: LiveRoute?, modifier: Modifier = Modifier, compact: Boolean = false, nameMaxWidth: Dp = 110.dp) {
     route ?: return
     val color = tunnelBadgeColor(MaterialTheme.colorScheme)
     val description = stringResource(R.string.tunnel_badge_description, route.tunnelName)
@@ -434,9 +449,10 @@ fun TunnelRouteBadge(route: LiveRoute?, modifier: Modifier = Modifier, compact: 
                 fontFamily = OmniFonts.mono,
                 fontWeight = FontWeight.Bold,
                 fontSize = 10.sp,
-                maxLines = 1,
+                // An unbounded [nameMaxWidth] means the caller has room to wrap the name; otherwise cap it.
+                maxLines = if (nameMaxWidth == Dp.Infinity) Int.MAX_VALUE else 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 110.dp),
+                modifier = Modifier.widthIn(max = nameMaxWidth),
             )
         }
     }
@@ -454,8 +470,8 @@ fun Modifier.outlinedBadge(color: Color, compact: Boolean = false): Modifier =
 
 /** The badge for host [serverId]: the tunnel any of its live connections goes through, or [use]'s alone. */
 @Composable
-fun TunnelRouteBadge(serverId: Int, modifier: Modifier = Modifier, compact: Boolean = false, use: String? = null) =
-    TunnelRouteBadge(rememberLiveRoute(LiveRoutes.host(serverId), use), modifier, compact)
+fun TunnelRouteBadge(serverId: Int, modifier: Modifier = Modifier, compact: Boolean = false, use: String? = null, nameMaxWidth: Dp = 110.dp) =
+    TunnelRouteBadge(rememberLiveRoute(LiveRoutes.host(serverId), use), modifier, compact, nameMaxWidth)
 
 /**
  * The badge for network share [shareId]: the tunnel its last check or its open Files browser went
@@ -658,6 +674,7 @@ fun OmniCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     contentDescription: String? = null,
+    contentPadding: androidx.compose.ui.unit.Dp = 12.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(10.dp)
@@ -667,7 +684,26 @@ fun OmniCard(
         .border(1.dp, MaterialTheme.colorScheme.outline, shape)
     if (onClick != null) m = m.clickable { onClick() }
     if (contentDescription != null) m = m.semantics { this.contentDescription = contentDescription }
-    Column(m.padding(12.dp), content = content)
+    Column(m.padding(contentPadding), content = content)
+}
+
+/**
+ * A screen's title with its summary (counts, freshness) on the same line, the summary right-aligned
+ * and dropping under the title only when the width runs out (large font sizes), so no part of it is
+ * cut. Hosts uses it; Fleet's boxed summary is the same idea with a border.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun OmniTitleSummaryBar(title: String, modifier: Modifier = Modifier, summary: @Composable RowScope.() -> Unit) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, fontFamily = OmniFonts.ui)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, content = summary)
+    }
 }
 
 @Composable
@@ -820,18 +856,44 @@ fun OmniBottomNav(items: List<OmniNavItem>, isActive: (Any) -> Boolean, onNaviga
                     )
                 }
                 Spacer(Modifier.height(3.dp))
-                Text(
+                FitNavLabel(
                     item.label,
                     color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontFamily = OmniFonts.ui,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    maxSize = 11.sp,
                 )
             }
         }
     }
+}
+
+/**
+ * A navigation label that shrinks to fit its slot instead of ending in an ellipsis: at the largest
+ * system font scale "Servers" or "Monitor" would otherwise read "Ser..." / "Mon...". Never below
+ * 6sp (about 12dp on screen at the 2.0 scale), and it stays one line. [maxSize] is the normal size.
+ */
+@Composable
+fun FitNavLabel(
+    text: String,
+    color: Color,
+    fontFamily: androidx.compose.ui.text.font.FontFamily,
+    fontWeight: FontWeight,
+    maxSize: androidx.compose.ui.unit.TextUnit,
+    modifier: Modifier = Modifier,
+) {
+    // Every label shares one ceiling that never grows past what 130% text shows, so at 200% the
+    // tabs shrink together instead of each settling on its own size.
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val ceiling = (maxSize.value * minOf(fontScale, 1.3f) / fontScale).sp
+    androidx.compose.foundation.text.BasicText(
+        text,
+        modifier = modifier,
+        style = TextStyle(color = color, fontFamily = fontFamily, fontWeight = fontWeight, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+        maxLines = 1,
+        softWrap = false,
+        autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = ceiling, stepSize = 0.5.sp),
+    )
 }
 
 // ─── Landscape navigation rail ───────────────────────────────────────────────
@@ -968,15 +1030,7 @@ private fun OmniRailItem(
             Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(19.dp))
         }
         Spacer(Modifier.height(2.dp))
-        Text(
-            label,
-            color = color,
-            fontFamily = OmniFonts.mono,
-            fontWeight = FontWeight.Bold,
-            fontSize = 8.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        FitNavLabel(label, color = color, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold, maxSize = 8.sp)
     }
 }
 
@@ -1037,7 +1091,7 @@ fun ageText(@StringRes ago: Int, @StringRes justNow: Int, sinceMs: Long, nowMs: 
     formatAge(sinceMs, nowMs)?.let { stringResource(ago, it) } ?: stringResource(justNow)
 
 /** The age [ageText] puts in "%1$s ago": "12m", "3h 04m", "2d 07h", or null in the first minute. */
-private fun formatAge(sinceMs: Long, nowMs: Long): String? {
+internal fun formatAge(sinceMs: Long, nowMs: Long): String? {
     if (sinceMs <= 0L) return "—"
     // A time ahead of the clock, which was set back since, counts as just now too.
     val totalMinutes = (nowMs - sinceMs) / 60_000L
@@ -1347,4 +1401,63 @@ internal fun hostMatchesSearch(server: ServerEntity, query: String): Boolean {
         server.host.contains(q, ignoreCase = true) ||
         server.groupName.orEmpty().contains(q, ignoreCase = true) ||
         HostTags.parse(server.tags).any { it.contains(q.removePrefix("#"), ignoreCase = true) }
+}
+
+/** One choice of [OmniSectionChips]: its [label] and test tag. */
+data class OmniSection(val label: String, val testTag: String)
+
+/**
+ * A screen's sections as chips that never break a word: narrow enough for four on a 360 dp phone,
+ * and wrapping whole chips to a second row at larger text sizes.
+ */
+@Composable
+fun OmniSectionChips(sections: List<OmniSection>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    FlowRow(
+        modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        sections.forEachIndexed { index, section ->
+            val isSelected = index == selected
+            Box(
+                Modifier.heightIn(min = 48.dp)
+                    .selectable(selected = isSelected, role = Role.Tab, onClick = { onSelect(index) })
+                    .testTag(section.testTag),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                    contentColor = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    border = if (isSelected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Text(
+                        section.label, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** A one-line field that narrows the list under it as you type, with a clear button once it holds text. */
+@Composable
+fun OmniFilterField(value: String, onValueChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        placeholder = { Text(placeholder, fontSize = 13.sp) },
+        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+        trailingIcon = if (value.isEmpty()) null else {
+            {
+                IconButton(onClick = { onValueChange("") }) {
+                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.clear))
+                }
+            }
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(8.dp),
+        colors = omniTextFieldColors(),
+        modifier = modifier,
+    )
 }

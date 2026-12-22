@@ -38,6 +38,7 @@ case "$*" in
   *"cmd wifi status") [[ ${WIFI_CONNECTED:-1} == 1 || -f "$(dirname "$CALLS")/wifi-joined" ]] && echo "Wifi is connected" ;;
   *"connect-network"*) touch "$(dirname "$CALLS")/wifi-joined" ;;
   *"id -u") echo 0 ;;
+  *"kill -3"*) echo '"main" prio=5 tid=1 Runnable' ;;
   *"dumpsys fingerprint") echo '{"service":"Fingerprint Manager","isUdfps":false,"prints":[{"id":0,"count":'"${BIOMETRIC_ENROLLED:-0}"',"accept":0,"reject":0}]}' ;;
 esac
 EOF
@@ -70,6 +71,7 @@ case "$2" in
       echo "Tests run: 1,  Failures: 1"; exit 1; fi ;;
   E2eVpnTunnelTest) echo "java.lang.AssertionError: expected the badge"; echo "Tests run: 2,  Failures: 1"
     echo "== $2: Tests run: 2,  Failures: 1 (0 skipped by their opt-in)"; exit 1 ;;
+  E2eUxScreensTest) [[ ${HANG:-} == 1 ]] && { echo "No compose hierarchies found"; sleep 60; } ;;
   E2eAutoRefreshTest)  # U7-5: not a setup failure any more; would pass on a rerun
     if [[ "$seen" == 1 ]]; then echo "SSH Error: connection is closed by foreign host"
       echo "Tests run: 1,  Failures: 1"; exit 1; fi ;;
@@ -93,8 +95,8 @@ EOF
 chmod +x "$WORK/bin/adb" "$TREE/scripts/test-hosts.sh" "$TREE/gradlew" "$TREE/scripts/build-tunnel.sh"
 export CALLS="$LOG" OMNITERM_ADB="$WORK/bin/adb"
 ALL_UP="omniterm-test-runtime-docker omniterm-test-direct omniterm-test-runtime-podman omniterm-test-wireguard
-  omniterm-test-internal-a omniterm-test-cloudflare-access omniterm-test-shares"
-sweep() { (cd "$TREE" && UP="${UP:-$ALL_UP}" ./scripts/device-sweep.sh "$@"); }
+  omniterm-test-internal-a omniterm-test-bastion omniterm-test-cloudflare-access omniterm-test-shares"
+sweep() { (cd "$TREE" && UP="${UP:-$ALL_UP}" OMNITERM_GRADLEW= OMNITERM_TEST_HOSTS= ./scripts/device-sweep.sh "$@"); }
 
 # No serial: refused before any adb command.
 : >"$LOG"
@@ -130,11 +132,22 @@ grep -q '| vpn | .* | 2 | 0 | 1 | .* | failed (log: ' <<<"$out" || fail "the fai
 [[ "$(sort "$WORK/results.tsv" | paste -sd' ' -)" == "app-surfaces	passed host-sort	passed vpn	failed" ]] ||
   fail "results file: $(cat "$WORK/results.tsv")"
 
+# A suite that never ends: stopped at the limit, failed with the app's threads kept, not run again
+# even though its output shows a setup failure, and the next suite still runs.
+: >"$LOG"
+rc=0; out="$(HANG=1 OMNITERM_SUITE_LIMIT=2 ANDROID_SERIAL=emulator-5582 sweep --suite ux-screens --suite app-surfaces --no-build 2>&1)" || rc=$?
+[[ $rc -eq 1 ]] || fail "a hung suite must fail the sweep (exit $rc): $out"
+grep -q '| ux-screens | .* | failed: hung, stopped after 2 s (threads: ' <<<"$out" || fail "the hung row: $out"
+[[ "$(grep -c '^suite E2eUxScreensTest' "$LOG")" == 1 ]] || fail "a hung suite was rerun"
+grep -q 'am force-stop com.jetsetslow.omniterm.app.oss$' "$LOG" || fail "the hung test was left running on the device"
+grep -rqs '"main" prio=5' "$TREE"/build/device-sweep/*/ux-screens.threads.txt || fail "no thread dump of the hung suite"
+grep -q '| app-surfaces | .* | passed |' <<<"$out" || fail "the suite after a hung one did not run: $out"
+
 # A fixture down: that suite is not run, the others pass, and the sweep says it is incomplete.
 : >"$LOG"
 rc=0; out="$(UP="omniterm-test-runtime-docker" ANDROID_SERIAL=emulator-5582 sweep --suite app-surfaces --suite vpn --no-build 2>&1)" || rc=$?
 [[ $rc -eq 2 ]] || fail "a suite left out must not pass the sweep (exit $rc)"
-grep -q '| vpn | .* | not run: fixture down: omniterm-test-wireguard omniterm-test-internal-a |' <<<"$out" ||
+grep -q '| vpn | .* | not run: fixture down: omniterm-test-wireguard omniterm-test-internal-a omniterm-test-bastion |' <<<"$out" ||
   fail "the fixture-down row: $out"
 grep -q '^suite E2eVpnTunnelTest' "$LOG" && fail "ran a suite whose fixture is down"
 
@@ -210,7 +223,7 @@ mv "$TREE/scripts/test-hosts/.nebula/phone.json" "$TREE/scripts/test-hosts/.nebu
 # An expired CA (the negative control): not run, nothing sent to the device for it.
 nebula_config $((NOW - 3600)) $((NOW + 86400))
 : >"$LOG"
-rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite nebula --suite app-surfaces --no-build 2>&1)" || rc=$?
+rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 OMNITERM_RENEW_FIXTURES= sweep --suite nebula --suite app-surfaces --no-build 2>&1)" || rc=$?
 [[ $rc -eq 2 ]] || fail "a suite with an expired CA must leave the sweep incomplete, not failed (exit $rc): $out"
 grep -q '| nebula | .* | not run: fixture credentials expired — run ./scripts/test-hosts.sh nebula (nebula_config valid until [0-9-]* [0-9:]*) |' <<<"$out" ||
   fail "the expired-CA row: $out"
@@ -220,12 +233,12 @@ grep -q '^suite E2eNebulaTunnelTest' "$LOG" && fail "ran a suite whose CA expire
 grep -q '| app-surfaces | .* | passed |' <<<"$out" || fail "a suite without that credential did not run: $out"
 # A configuration whose certificates cannot be read is not run either, and says so.
 printf '{' >"$TREE/scripts/test-hosts/.nebula/phone.json"
-rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite nebula --no-build 2>&1)" || rc=$?
+rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 OMNITERM_RENEW_FIXTURES= sweep --suite nebula --no-build 2>&1)" || rc=$?
 [[ $rc -eq 2 && "$out" == *"not run: fixture credentials expired — run ./scripts/test-hosts.sh nebula (nebula_config unreadable)"* ]] ||
   fail "an unreadable Nebula configuration (exit $rc): $out"
 # A certificate that ends before the sweep could finish (its seconds and the build margin) counts too.
 nebula_config $((NOW + 86400)) $((NOW + 600))
-rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite nebula --no-build 2>&1)" || rc=$?
+rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 OMNITERM_RENEW_FIXTURES= sweep --suite nebula --no-build 2>&1)" || rc=$?
 [[ $rc -eq 2 && "$out" == *"not run: fixture credentials expired"* ]] || fail "a certificate ending mid-sweep (exit $rc): $out"
 # Fresh: it runs.
 nebula_config $((NOW + 86400)) $((NOW + 82800))
@@ -235,7 +248,7 @@ rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite nebula -
 # The tailnet key's recorded end: past, not run; ahead, run.
 printf 'OMNITERM_TEST_TS_PHONE_KEY_EXPIRES=%s\n' $((NOW - 60)) >"$TREE/scripts/test-hosts/.env"
 : >"$LOG"
-rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite tailscale --no-build 2>&1)" || rc=$?
+rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 OMNITERM_RENEW_FIXTURES= sweep --suite tailscale --no-build 2>&1)" || rc=$?
 [[ $rc -eq 2 ]] && grep -q '| tailscale | .* | not run: fixture credentials expired — run ./scripts/test-hosts.sh tailnet-phone (ts_key valid until ' <<<"$out" ||
   fail "an expired tailnet key (exit $rc): $out"
 grep -q '^suite E2eTailscaleTunnelTest' "$LOG" && fail "ran a suite whose tailnet key expired"

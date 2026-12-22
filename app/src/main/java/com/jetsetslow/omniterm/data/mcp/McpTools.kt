@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.data.mcp
 
+import com.jetsetslow.omniterm.data.UsageShare
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
@@ -55,7 +56,13 @@ interface McpBackend {
     /** The danger list's hits for [command], shown when approving. */
     fun dangerHits(command: String): List<String>
     /** Runs [script] on [servers]; [values] fill its `{{values}}`, and null runs the command exactly as typed. */
-    suspend fun run(script: QuickScriptEntity, servers: List<ServerEntity>, values: Map<String, String>?, by: String): Automation.RunResult
+    suspend fun run(
+        script: QuickScriptEntity,
+        servers: List<ServerEntity>,
+        values: Map<String, String>?,
+        by: String,
+        notRun: List<Automation.HostResult> = emptyList(),
+    ): Automation.RunResult
 }
 
 /**
@@ -106,9 +113,9 @@ class McpTools(private val backend: McpBackend) {
                         val m = backend.latestMetric(srv.id)
                         if (m == null) put("metrics", null as String?) else putJsonObject("metrics") {
                             put("measured_at_ms", m.timestamp)
-                            put("cpu_percent", m.cpuUsage)
-                            put("memory_percent", m.ramUsage)
-                            put("disk_percent", m.diskUsage)
+                            put("cpu_percent", UsageShare.clamp(m.cpuUsage))
+                            put("memory_percent", UsageShare.clamp(m.ramUsage))
+                            put("disk_percent", UsageShare.clamp(m.diskUsage))
                             put("cpu_temperature_c", m.cpuTemperatureC)
                             put("network_in_kbps", m.networkIn)
                             put("network_out_kbps", m.networkOut)
@@ -305,14 +312,20 @@ class McpTools(private val backend: McpBackend) {
         } else {
             script
         }
-        val result = backend.run(scriptToRun, stillShared, values, caller.clientName)
+        val result = backend.run(
+            scriptToRun, stillShared, values, caller.clientName,
+            dropped.map { Automation.HostResult(it.id, it.name, exit = null, output = "", note = NOT_SHARED_NOTE, skipped = true) },
+        )
         result.error?.let { throw McpToolError(it) }
         val droppedNote = dropped.takeIf { it.isNotEmpty() }?.let {
             "Not run (no longer shared with AI assistants): ${it.joinToString(", ") { srv -> srv.name }}"
         }
         val rows = buildJsonArray {
             result.hosts.forEach { h -> add(runHostRow(h.serverId, h.name, h.exit != null, h.exit, tail(h.output), h.note)) }
-            dropped.forEach { srv -> add(runHostRow(srv.id, srv.name, false, null, "", NOT_SHARED_NOTE)) }
+            // The run already carries the hosts dropped before it started as skipped rows: only
+            // add one here if a backend left it out, never a second copy.
+            dropped.filter { srv -> result.hosts.none { it.serverId == srv.id } }
+                .forEach { srv -> add(runHostRow(srv.id, srv.name, false, null, "", NOT_SHARED_NOTE)) }
         }
         val baseText = result.combinedOutput().ifBlank { result.errorMessage ?: "Done; no output." }
         return McpToolResult(
@@ -323,8 +336,12 @@ class McpTools(private val backend: McpBackend) {
             },
             isError = !result.succeeded,
             runKey = result.runKey,
-            detail = droppedNote?.let { listOf(result.useDetail(), it).filter { s -> s.isNotEmpty() }.joinToString("; ") }
-                ?: result.useDetail(),
+            // The record's detail is capped, so the note goes in first: a long ran-detail is cut
+            // instead of the dropped hosts' note.
+            detail = droppedNote?.let { note ->
+                val room = (Automation.USE_DETAIL_CHARS - note.length - 2).coerceAtLeast(0)
+                listOf(result.useDetail().take(room).trimEnd(), note).filter { it.isNotEmpty() }.joinToString("; ")
+            } ?: result.useDetail(),
         )
     }
 

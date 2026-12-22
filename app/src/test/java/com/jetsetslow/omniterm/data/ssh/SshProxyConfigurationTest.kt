@@ -82,4 +82,12 @@ class SshProxyConfigurationTest {
         }
         error("${instance.javaClass.name} does not declare field $name")
     }
+
+    @Test
+    fun anIncompleteJumpHostIsRefusedNotDialledDirectly() {
+        for (jump in listOf(credentials("ssh").copy(proxyHost = ""), credentials("ssh").copy(proxyPort = 0))) {
+            val refused = assertThrows(IllegalStateException::class.java) { sessionWithProxy(jump) }
+            assertThat(refused).hasMessageThat().contains("jump host is incomplete")
+        }
+    }
 }

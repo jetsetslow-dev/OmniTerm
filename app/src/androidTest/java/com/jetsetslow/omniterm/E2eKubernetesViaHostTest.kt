@@ -50,6 +50,8 @@ class E2eKubernetesViaHostTest {
         val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
         composeRule.runOnUiThread { vm.isAppLocked = false }
         val alias = "E2E os-lab k3s"
+        // A key a host still uses is never deleted: a leftover host from an earlier run goes first.
+        repository.getAllServers().filter { it.name == HOST }.forEach { repository.deleteServer(it) }
         repository.getKeyByAlias(alias)?.let { repository.deleteKey(it) }
         repository.insertKey(
             SshKeyEntity(
@@ -110,8 +112,8 @@ class E2eKubernetesViaHostTest {
                 vm.activeInfraTab = 0
                 vm.infraSection = INFRA_SECTION_CONTAINERS
             }
-            repository.getKeyByAlias(alias)?.let { repository.deleteKey(it) }
             E2eLabHosts.remove(vm, HOST)
+            repository.getKeyByAlias(alias)?.let { repository.deleteKey(it) }
         }
         Unit
     }

@@ -126,6 +126,44 @@ class AutoRefreshRobolectricTest {
     }
 
     @Test
+    fun aDroppedTerminalWaitsForReconnectAfterAShutdownFromHereButNotAfterAReboot() = withModel(
+        // The host goes down before it answers, as after a real poweroff.
+        RecordingShellTransport { _, command ->
+            if ("poweroff" in command || "reboot" in command) "SSH Error: connection lost before the command finished" else ""
+        },
+    ) { model, main, repo, transport ->
+        val id = repo.insertServer(ServerEntity(name = "nas", host = "nas.invalid", username = "fixture")).toInt()
+        waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id } }
+        val row = repo.getServerById(id)!!
+        withContext(main) {
+            model.selectedServerId = id
+            model.connectTerminal()
+        }
+        val (_, first) = withTimeout(10_000) { transport.shells.receive() }
+        withTimeout(10_000) { first.reading.await() }
+        val session = withContext(main) { model.activeSessions.single { it.serverId == id } }
+
+        suspend fun confirmAndDrop(shell: RecordedShell, power: () -> Unit) {
+            withContext(main) { power() }
+            waitWhileOnMain(main, 10_000) { model.pendingSudoAction == null }
+            withContext(main) { model.confirmPendingSudoAction() }
+            waitWhileOnMain(main, 10_000) { model.actionStreamRunning || model.actionStreamOutput.isBlank() }
+            shell.drop()
+        }
+
+        confirmAndDrop(first) { model.rebootSelectedServer(row) }
+        val (_, second) = withTimeout(15_000) { transport.shells.receive() }
+        withTimeout(10_000) { second.reading.await() }
+
+        confirmAndDrop(second) { model.shutDownSelectedServer(row) }
+        assertNull("no new connection by itself", withTimeoutOrNull(4_000) { transport.shells.receive() })
+        assertEquals(
+            "Connection lost: this host was shut down from OmniTerm. Tap Reconnect once it is back on.",
+            withContext(main) { session.disconnectError },
+        )
+    }
+
+    @Test
     fun aDroppedTerminalOnAHostWithAutoRefreshOffWaitsForReconnect() = withModel(RecordingShellTransport()) { model, main, repo, transport ->
         val tunnel = repo.insertTunnel(TunnelEntity(name = "Home", config = "[Interface]\n"))
         val id = repo.insertServer(ServerEntity(name = "nas", host = "nas.invalid", username = "fixture", autoRefresh = false)).toInt()

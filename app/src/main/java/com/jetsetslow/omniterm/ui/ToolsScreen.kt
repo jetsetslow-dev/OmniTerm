@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -288,7 +289,7 @@ private fun ScriptPresetToggleCard(title: String, subtitle: String, checked: Boo
 fun ToolsScreen(viewModel: AppViewModel) {
 
     Column(modifier = Modifier.fillMaxSize()) {
-        SectionHeader("OmniTerm utilities")
+        SectionHeader(stringResource(R.string.tools_utilities))
 
         // Direction A: tools as a hairline list, not an icon-tile grid. Icon and label both
         // keep the tool's name as their semantics (tests navigate by them).
@@ -334,7 +335,7 @@ fun ToolScaffold(
             modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = { viewModel.navigateTo(Screen.Tools) }) {
+            IconButton(onClick = { viewModel.closeTool() }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
             }
             Spacer(modifier = Modifier.width(4.dp))
@@ -511,6 +512,11 @@ fun AlertPopupIncidentList(
 ) {
     OverflowLazyColumn(
         modifier = modifier.testTag("alerts-popup-list"),
+        // An alert that fires while the list is open joins it at the top: shown there, not above.
+        state = rememberTopAnchoredLazyListState(
+            order = Unit,
+            keys = active.map { "active-${it.id}" } + muted.map { "muted-${it.id}" } + paused.map { "paused-${it.id}" },
+        ),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         uniqueItems(active, key = { "active-${it.id}" }) { alert ->
@@ -717,6 +723,58 @@ internal fun AlertNotificationBlockedNote(alertsEnabled: Boolean, notificationsA
 internal fun alertNotificationsAllowed(context: android.content.Context): Boolean =
     androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
 
+/** The alert rule editor's work, held by the ViewModel across rotation (see [KeyedEditorDraftSlot]). */
+@Stable
+class AlertRuleDraft(val initial: AlertRuleEntity?, measurementSystem: MeasurementSystem) {
+    val key: String = "alert-rule:${initial?.id ?: 0}"
+    val selectedSrvIds: SnapshotStateList<Int> = mutableStateListOf(initial?.serverId?.takeIf { it >= 0 } ?: 0)
+    val metricSelectState = mutableStateOf(initial?.metricName ?: "CPU Usage")
+    private val seedThreshInput: String = initial?.let {
+        val shown = if (it.metricName == "Temperature") celsiusToDisplay(it.thresholdValue, measurementSystem) else it.thresholdValue
+        shown.toString()
+    } ?: "80"
+    val threshInputState = mutableStateOf(seedThreshInput)
+    val severitySelectState = mutableStateOf(initial?.severity ?: "CRITICAL")
+    val windowSelectState = mutableStateOf(initial?.triggerWindow ?: "5m")
+    val notesInputState = mutableStateOf(initial?.notes ?: "")
+    val targetInputState = mutableStateOf(initial?.target ?: "")
+    val pingCountInputState = mutableStateOf((initial?.pingCount ?: 1).toString())
+    private val seedCheckScriptId: Int? = initial?.takeIf { it.metricName == HostChecks.SCRIPT_CHECK }?.let(ScriptChecks::scriptId)
+    val checkScriptIdState = mutableStateOf(seedCheckScriptId)
+    private val seedBackupTarget: BackupChecks.Target =
+        initial?.takeIf { it.metricName == HostChecks.BACKUP_AGE }?.let { BackupChecks.decode(it.target) }
+            ?: BackupChecks.Target(BackupChecks.Tool.RESTIC, "")
+    val backupTargetState = mutableStateOf(seedBackupTarget)
+    val backupSecretState = mutableStateOf(initial?.secret.orEmpty())
+    val runbookIdState = mutableStateOf(initial?.runbookScriptId)
+    val runbookAutoState = mutableStateOf(initial?.runbookAuto ?: false)
+    val runbookNotifyState = mutableStateOf(RunNotify.of(initial?.runbookNotify))
+    private val seedDeviceSubject: Int? = initial?.serverId?.takeIf { AlertSubjects.isDevice(it) }
+    val deviceSubjectState = mutableStateOf(seedDeviceSubject)
+    private val seedPickedItems: List<String> = DeviceChecks.picked(initial?.target.orEmpty())
+    val pickedItems: SnapshotStateList<String> = mutableStateListOf<String>().apply { addAll(seedPickedItems) }
+    val pickingCheckScriptState = mutableStateOf(false)
+    val pickingRunbookState = mutableStateOf(false)
+
+    /** Whether the draft differs from the rule it opened from. */
+    fun isDirty(): Boolean = selectedSrvIds.toList() != listOf(initial?.serverId?.takeIf { it >= 0 } ?: 0) ||
+        metricSelectState.value != (initial?.metricName ?: "CPU Usage") ||
+        threshInputState.value != seedThreshInput ||
+        severitySelectState.value != (initial?.severity ?: "CRITICAL") ||
+        windowSelectState.value != (initial?.triggerWindow ?: "5m") ||
+        notesInputState.value != (initial?.notes ?: "") ||
+        targetInputState.value != (initial?.target ?: "") ||
+        pingCountInputState.value != (initial?.pingCount ?: 1).toString() ||
+        checkScriptIdState.value != seedCheckScriptId ||
+        backupTargetState.value != seedBackupTarget ||
+        backupSecretState.value != initial?.secret.orEmpty() ||
+        runbookIdState.value != initial?.runbookScriptId ||
+        runbookAutoState.value != (initial?.runbookAuto ?: false) ||
+        runbookNotifyState.value != RunNotify.of(initial?.runbookNotify) ||
+        deviceSubjectState.value != seedDeviceSubject ||
+        pickedItems.toList() != seedPickedItems
+}
+
 @Composable
 fun AlertsToolView(viewModel: AppViewModel) {
     val confirm = rememberConfirm()
@@ -733,8 +791,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
     val proxmoxServers by viewModel.proxmoxServers.collectAsStateWithLifecycle()
     val deviceNames = rememberDeviceNames(viewModel)
     val measurementSystem = viewModel.measurementSystem
-    var showCreateRuleDialog by remember { mutableStateOf(false) }
-    var editRule by remember { mutableStateOf<AlertRuleEntity?>(null) }
+
     // A runbook's run opens here, over the alerts, rather than on Fleet's screen: [shownRun] keeps
     // the history open, [runToOpen] opens that run's details once.
     var shownRun by remember { mutableStateOf<String?>(null) }
@@ -773,7 +830,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
     ToolScaffold(
         viewModel = viewModel,
         title = stringResource(R.string.alerts_center),
-        onAdd = if (shownTab == 1) { { showCreateRuleDialog = true } } else null
+        onAdd = if (shownTab == 1) { { viewModel.openAlertRuleEditor(null) } } else null
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
             // Honest scope: rules are evaluated by the in-app telemetry poller, so alerts only
@@ -1060,15 +1117,15 @@ fun AlertsToolView(viewModel: AppViewModel) {
                                                 onCheckedChange = { viewModel.updateAlertRule(r.copy(enabled = it)) },
                                                 modifier = Modifier.testTag("alertRule.enabled.${r.id}").semantics { contentDescription = onLabel },
                                             )
-                                            IconButton(onClick = { editRule = r }) {
-                                                Icon(Icons.Filled.Edit, "Edit rule", tint = OmniTheme.status.info)
+                                            IconButton(onClick = { viewModel.openAlertRuleEditor(r) }) {
+                                                Icon(Icons.Filled.Edit, stringResource(R.string.edit_rule_cd), tint = OmniTheme.status.info)
                                             }
                                             IconButton(onClick = {
                                                 confirm.ask(confirm.str(R.string.delete_rule), confirm.str(R.string.delete_the_alert_rule_for, r.metricName, srv?.name ?: deviceNames[r.serverId] ?: "this host"), confirmLabel = confirm.str(R.string.delete)) {
                                                     viewModel.deleteAlertRule(r)
                                                 }
                                             }) {
-                                                Icon(Icons.Filled.Delete, "Delete rule", tint = OmniTheme.status.error)
+                                                Icon(Icons.Filled.Delete, stringResource(R.string.delete_rule_cd), tint = OmniTheme.status.error)
                                             }
                                         }
                                     }
@@ -1142,58 +1199,35 @@ fun AlertsToolView(viewModel: AppViewModel) {
         }
     }
 
-    if (showCreateRuleDialog || editRule != null) {
-        val existing = editRule
+    viewModel.alertRuleDrafts.current?.let { draft ->
+        val existing = draft.initial
         // Creating supports multiple hosts (one rule per host, or id 0 = "All hosts"); editing an
         // existing rule keeps its single-host identity, so the picker becomes single-select.
-        val selectedSrvIds = remember(existing) { mutableStateListOf(existing?.serverId?.takeIf { it >= 0 } ?: 0) }
-        var metricSelect by remember(existing) { mutableStateOf(existing?.metricName ?: "CPU Usage") }
-        val seedThreshInput by remember(existing, measurementSystem) {
-            mutableStateOf(
-                existing?.let {
-                    val shown = if (it.metricName == "Temperature") {
-                        celsiusToDisplay(it.thresholdValue, measurementSystem)
-                    } else {
-                        it.thresholdValue
-                    }
-                    shown.toString()
-                } ?: "80"
-            )
-        }
-        var threshInput by remember(existing, measurementSystem) { mutableStateOf(seedThreshInput) }
-        var severitySelect by remember(existing) { mutableStateOf(existing?.severity ?: "CRITICAL") }
-        var windowSelect by remember(existing) { mutableStateOf(existing?.triggerWindow ?: "5m") }
-        var notesInput by remember(existing) { mutableStateOf(existing?.notes ?: "") }
-        var targetInput by remember(existing) { mutableStateOf(existing?.target ?: "") }
-        var pingCountInput by remember(existing) { mutableStateOf((existing?.pingCount ?: 1).toString()) }
-        val seedCheckScriptId by remember(existing) {
-            mutableStateOf(existing?.takeIf { it.metricName == HostChecks.SCRIPT_CHECK }?.let(ScriptChecks::scriptId))
-        }
-        var checkScriptId by remember(existing) { mutableStateOf(seedCheckScriptId) }
-        val seedBackupTarget by remember(existing) {
-            mutableStateOf(
-                existing?.takeIf { it.metricName == HostChecks.BACKUP_AGE }?.let { BackupChecks.decode(it.target) }
-                    ?: BackupChecks.Target(BackupChecks.Tool.RESTIC, "")
-            )
-        }
-        var backupTarget by remember(existing) { mutableStateOf(seedBackupTarget) }
-        var backupSecret by remember(existing) { mutableStateOf(existing?.secret.orEmpty()) }
-        var runbookId by remember(existing) { mutableStateOf(existing?.runbookScriptId) }
-        var runbookAuto by remember(existing) { mutableStateOf(existing?.runbookAuto ?: false) }
-        var runbookNotify by remember(existing) { mutableStateOf(RunNotify.of(existing?.runbookNotify)) }
+        val selectedSrvIds = draft.selectedSrvIds
+        var metricSelect by draft.metricSelectState
+        var threshInput by draft.threshInputState
+        var severitySelect by draft.severitySelectState
+        var windowSelect by draft.windowSelectState
+        var notesInput by draft.notesInputState
+        var targetInput by draft.targetInputState
+        var pingCountInput by draft.pingCountInputState
+        var checkScriptId by draft.checkScriptIdState
+        var backupTarget by draft.backupTargetState
+        var backupSecret by draft.backupSecretState
+        var runbookId by draft.runbookIdState
+        var runbookAuto by draft.runbookAutoState
+        var runbookNotify by draft.runbookNotifyState
         // A device check is about one SNMP device or Proxmox server ([AlertSubjects]), not a host.
-        val seedDeviceSubject by remember(existing) { mutableStateOf(existing?.serverId?.takeIf { AlertSubjects.isDevice(it) }) }
-        var deviceSubject by remember(existing) { mutableStateOf(seedDeviceSubject) }
-        val seedPickedItems = remember(existing) { DeviceChecks.picked(existing?.target.orEmpty()) }
-        val pickedItems = remember(existing) { mutableStateListOf<String>().apply { addAll(seedPickedItems) } }
+        var deviceSubject by draft.deviceSubjectState
+        val pickedItems = draft.pickedItems
         val deviceMetric = DeviceChecks.isDeviceCheck(metricSelect)
         val deviceError = when {
             !deviceMetric -> null
             deviceSubject == null -> stringResource(R.string.alert_rule_pick_device)
             else -> DeviceChecks.problem(metricSelect, DeviceChecks.encodePicked(pickedItems))
         }
-        var pickingCheckScript by remember { mutableStateOf(false) }
-        var pickingRunbook by remember { mutableStateOf(false) }
+        var pickingCheckScript by draft.pickingCheckScriptState
+        var pickingRunbook by draft.pickingRunbookState
         val sortedScripts = scripts.sortedWith(compareBy<QuickScriptEntity> { it.name.lowercase() }.thenBy { it.id })
         val checkScript = checkScriptId?.let { id -> scripts.find { it.id == id } }
         val runbook = runbookId?.let { id -> scripts.find { it.id == id } }
@@ -1220,27 +1254,12 @@ fun AlertsToolView(viewModel: AppViewModel) {
         val runbookError = runbook?.takeIf { runbookAuto }
             ?.let { UnattendedScripts.problem(it, runbookHits, UnattendedScripts.Runner.ALERT) }
         val discardSubject = stringResource(R.string.discard_subject_alert_rule)
-        val alertRuleDirty = selectedSrvIds.toList() != listOf(existing?.serverId?.takeIf { it >= 0 } ?: 0) ||
-            metricSelect != (existing?.metricName ?: "CPU Usage") ||
-            threshInput != seedThreshInput ||
-            severitySelect != (existing?.severity ?: "CRITICAL") ||
-            windowSelect != (existing?.triggerWindow ?: "5m") ||
-            notesInput != (existing?.notes ?: "") ||
-            targetInput != (existing?.target ?: "") ||
-            pingCountInput != (existing?.pingCount ?: 1).toString() ||
-            checkScriptId != seedCheckScriptId ||
-            backupTarget != seedBackupTarget ||
-            backupSecret != existing?.secret.orEmpty() ||
-            runbookId != existing?.runbookScriptId ||
-            runbookAuto != (existing?.runbookAuto ?: false) ||
-            runbookNotify != RunNotify.of(existing?.runbookNotify) ||
-            deviceSubject != seedDeviceSubject ||
-            pickedItems.toList() != seedPickedItems
+        val alertRuleDirty = draft.isDirty()
         fun attemptDismissAlertRule() {
             if (alertRuleDirty) {
-                confirm.askDiscardUnsavedEdits(discardSubject) { showCreateRuleDialog = false; editRule = null }
+                confirm.askDiscardUnsavedEdits(discardSubject) { viewModel.closeAlertRuleEditor(draft) }
             } else {
-                showCreateRuleDialog = false; editRule = null
+                viewModel.closeAlertRuleEditor(draft)
             }
         }
 
@@ -1269,63 +1288,59 @@ fun AlertsToolView(viewModel: AppViewModel) {
                             }
                         },
                     )
-                    Text(stringResource(R.string.select_metric_key))
-                    val metricsOptions = listOf(
-                        "CPU Usage", "Memory Usage", "Disk Usage", "Latency", "Temperature",
-                        EndpointChecks.TLS_EXPIRY, EndpointChecks.URL_CHECK,
-                        EndpointChecks.PING, EndpointChecks.TCP_PORT, EndpointChecks.DNS_CHECK,
-                    ) + HostChecks.ALL +
-                        // Device checks once there is a device to check (or the rule is one already).
-                        (if (snmpDevices.isNotEmpty() || DeviceChecks.isSnmp(existing?.metricName.orEmpty())) DeviceChecks.SNMP else emptyList()) +
-                        (if (proxmoxServers.isNotEmpty() || DeviceChecks.isProxmox(existing?.metricName.orEmpty())) DeviceChecks.PROXMOX else emptyList())
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        metricsOptions.forEach { opt ->
-                            FilterChip(
-                                selected = metricSelect == opt,
-                                onClick = {
-                                    if (metricSelect != opt) {
-                                        metricSelect = opt
-                                        threshInput = when (opt) {
-                                            "Latency" -> "250"
-                                            "Temperature" ->
-                                                celsiusToDisplay(80f, measurementSystem).toString()
-                                            EndpointChecks.TLS_EXPIRY -> "14"
-                                            EndpointChecks.URL_CHECK -> "2000"
-                                            EndpointChecks.PING -> "200"
-                                            EndpointChecks.TCP_PORT -> "1000"
-                                            EndpointChecks.DNS_CHECK -> "500"
-                                            in HostChecks.ALL -> HostChecks.defaultThreshold(opt).roundToInt().toString()
-                                            in DeviceChecks.ALL -> DeviceChecks.defaultThreshold(opt).roundToInt().toString()
-                                            else -> "90"
-                                        }
-                                        // A device of the other kind, and its items, do not carry over.
-                                        if (DeviceChecks.isSnmp(opt) != (deviceSubject?.let { AlertSubjects.kind(it) } == AlertSubjects.Kind.SNMP)) {
-                                            deviceSubject = null
-                                        }
-                                        if (deviceSubject == null) {
-                                            deviceSubject = when {
-                                                DeviceChecks.isSnmp(opt) -> snmpDevices.singleOrNull()?.let { AlertSubjects.snmp(it.id) }
-                                                DeviceChecks.isDeviceCheck(opt) -> proxmoxServers.singleOrNull()?.let { AlertSubjects.proxmox(it.id) }
-                                                else -> null
-                                            }
-                                        }
-                                        pickedItems.clear()
-                                        // A certificate's expiry needs no sustained window; host
-                                        // checks have their own; the others start from five minutes.
-                                        windowSelect = when {
-                                            HostChecks.isHostCheck(opt) -> HostChecks.defaultWindow(opt)
-                                            DeviceChecks.isDeviceCheck(opt) -> DeviceChecks.defaultWindow(opt)
-                                            opt == EndpointChecks.TLS_EXPIRY -> "0m"
-                                            windowSelect == "0m" -> "5m"
-                                            else -> windowSelect
-                                        }
-                                    }
-                                },
-                                label = { Text(opt) },
-                            )
+                    fun selectMetric(opt: String) {
+                        if (metricSelect == opt) return
+                        metricSelect = opt
+                        threshInput = when (opt) {
+                            "Latency" -> "250"
+                            "Temperature" ->
+                                celsiusToDisplay(80f, measurementSystem).toString()
+                            EndpointChecks.TLS_EXPIRY -> "14"
+                            EndpointChecks.URL_CHECK -> "2000"
+                            EndpointChecks.PING -> "200"
+                            EndpointChecks.TCP_PORT -> "1000"
+                            EndpointChecks.DNS_CHECK -> "500"
+                            in HostChecks.ALL -> HostChecks.defaultThreshold(opt).roundToInt().toString()
+                            in DeviceChecks.ALL -> DeviceChecks.defaultThreshold(opt).roundToInt().toString()
+                            else -> "90"
+                        }
+                        // A device of the other kind, and its items, do not carry over.
+                        if (DeviceChecks.isSnmp(opt) != (deviceSubject?.let { AlertSubjects.kind(it) } == AlertSubjects.Kind.SNMP)) {
+                            deviceSubject = null
+                        }
+                        if (deviceSubject == null) {
+                            deviceSubject = when {
+                                DeviceChecks.isSnmp(opt) -> snmpDevices.singleOrNull()?.let { AlertSubjects.snmp(it.id) }
+                                DeviceChecks.isDeviceCheck(opt) -> proxmoxServers.singleOrNull()?.let { AlertSubjects.proxmox(it.id) }
+                                else -> null
+                            }
+                        }
+                        pickedItems.clear()
+                        // A certificate's expiry needs no sustained window; host
+                        // checks have their own; the others start from five minutes.
+                        windowSelect = when {
+                            HostChecks.isHostCheck(opt) -> HostChecks.defaultWindow(opt)
+                            DeviceChecks.isDeviceCheck(opt) -> DeviceChecks.defaultWindow(opt)
+                            opt == EndpointChecks.TLS_EXPIRY -> "0m"
+                            windowSelect == "0m" -> "5m"
+                            else -> windowSelect
                         }
                     }
+                    AlertMetricPicker(
+                        selected = metricSelect,
+                        hostMetrics = listOf(
+                            "CPU Usage", "Memory Usage", "Disk Usage", "Latency", "Temperature",
+                        ) + HostChecks.ALL,
+                        endpointMetrics = listOf(
+                            EndpointChecks.TLS_EXPIRY, EndpointChecks.URL_CHECK,
+                            EndpointChecks.PING, EndpointChecks.TCP_PORT, EndpointChecks.DNS_CHECK,
+                        ),
+                        // Device checks once there is a device to check (or the rule is one already).
+                        deviceMetrics =
+                            (if (snmpDevices.isNotEmpty() || DeviceChecks.isSnmp(existing?.metricName.orEmpty())) DeviceChecks.SNMP else emptyList()) +
+                                (if (proxmoxServers.isNotEmpty() || DeviceChecks.isProxmox(existing?.metricName.orEmpty())) DeviceChecks.PROXMOX else emptyList()),
+                        onSelect = ::selectMetric,
+                    )
                     // CPU temperature comes from the host's thermal sensors, which plenty of hosts
                     // (most VMs and containers) simply don't expose. The rule is harmless there, it
                     // just never evaluates — say so rather than let it look silently broken.
@@ -1408,13 +1423,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                     if (metricSelect != EndpointChecks.TLS_EXPIRY && !(HostChecks.isHostCheck(metricSelect) && HostChecks.defaultWindow(metricSelect) == "0m") &&
                         !(deviceMetric && DeviceChecks.defaultWindow(metricSelect) == "0m")
                     ) {
-                        Text(stringResource(R.string.trigger_window_label))
-                        @OptIn(ExperimentalLayoutApi::class)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("2m", "5m", "10m", "15m").forEach { opt ->
-                                FilterChip(selected = windowSelect == opt, onClick = { windowSelect = opt }, label = { Text(opt) })
-                            }
-                        }
+                        AlertWindowPicker(selected = windowSelect, onSelect = { windowSelect = it })
                     }
                     Text(stringResource(R.string.alert_severity))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1510,8 +1519,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                         } else {
                             viewModel.updateAlertRule(existing.copy(serverId = selectedSrvIds.first(), metricName = metricSelect, thresholdValue = thresh, severity = severitySelect, triggerWindow = windowSelect, notes = notesInput.trim(), target = target, runbookScriptId = runbookToSave, runbookAuto = autoToSave, runbookNotify = runbookNotify, secret = secret, pingCount = pings))
                         }
-                        showCreateRuleDialog = false
-                        editRule = null
+                        viewModel.closeAlertRuleEditor(draft)
                     }
                 ) {
                     Text(stringResource(R.string.confirm))
@@ -1573,6 +1581,46 @@ internal fun ScriptChoiceField(
 }
 
 
+
+/**
+ * The alert rule's metric choice, grouped by where the metric comes from: the host's own
+ * figures and checks, the phone-side endpoint checks, and the SNMP/Proxmox device checks.
+ */
+@Composable
+internal fun AlertMetricPicker(
+    selected: String,
+    hostMetrics: List<String>,
+    endpointMetrics: List<String>,
+    deviceMetrics: List<String>,
+    onSelect: (String) -> Unit,
+) {
+    ChoiceRow(
+        label = stringResource(R.string.select_metric_key),
+        current = selected,
+        groups = listOf(
+            MenuGroup(R.string.host, hostMetrics.map { metricOption(it, selected, onSelect) }),
+            MenuGroup(R.string.alert_metric_group_endpoint, endpointMetrics.map { metricOption(it, selected, onSelect) }),
+            MenuGroup(R.string.alert_rule_device, deviceMetrics.map { metricOption(it, selected, onSelect) }),
+        ),
+        testTag = "alertRule.metric",
+    )
+}
+
+private fun metricOption(metric: String, current: String, onSelect: (String) -> Unit) =
+    MenuAction(label = metric, testTag = "alertRule.metric.option.$metric", selected = metric == current) { onSelect(metric) }
+
+/** How long a reading must hold before the rule alerts. */
+@Composable
+internal fun AlertWindowPicker(selected: String, onSelect: (String) -> Unit) {
+    ChoiceRow(
+        label = stringResource(R.string.trigger_window_label),
+        current = selected,
+        groups = listOf(MenuGroup(null, listOf("2m", "5m", "10m", "15m").map { opt ->
+            MenuAction(opt, selected = opt == selected) { onSelect(opt) }
+        })),
+        testTag = "alertRule.window",
+    )
+}
 
 /**
  * The target field of a phone-side check: its [label], an example as [placeholder], and a [hint]
@@ -1847,6 +1895,7 @@ private fun presetOffMessage(confirm: ConfirmController, base: String, tokens: I
 @Composable
 fun QuickScriptsToolView(viewModel: AppViewModel) {
     val confirm = rememberConfirm()
+    val deleteScope = rememberSafeCoroutineScope("ScriptDelete")
     ConfirmHost(confirm)
     val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
     var showCreateScriptSheet by rememberSaveable { mutableStateOf(false) }
@@ -1904,9 +1953,9 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = if (activeScriptTab == 0) {
-                                "Quick scripts run on the currently selected host and can be filtered by OS or platform."
+                                stringResource(R.string.quick_scripts_explanation)
                             } else {
-                                "Fleet commands are broadcast commands for multiple hosts or groups from the Fleet screen."
+                                stringResource(R.string.fleet_commands_explanation)
                             },
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2030,17 +2079,15 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                                         onClick = { editScriptId = s.id },
                                                         modifier = Modifier.size(48.dp)
                                                     ) {
-                                                        Icon(Icons.Filled.Edit, "Edit script", tint = OmniTheme.status.info, modifier = Modifier.size(16.dp))
+                                                        Icon(Icons.Filled.Edit, stringResource(R.string.edit_script), tint = OmniTheme.status.info, modifier = Modifier.size(16.dp))
                                                     }
                                                     IconButton(
                                                         onClick = {
-                                                            confirm.ask(confirm.str(R.string.delete_script), confirm.str(R.string.delete_quick_script, s.name), confirmLabel = confirm.str(R.string.delete)) {
-                                                                viewModel.deleteQuickScript(s)
-                                                            }
+                                                            deleteScope.launch { confirm.askDeleteScript(viewModel, s) }
                                                         },
                                                         modifier = Modifier.size(48.dp)
                                                     ) {
-                                                        Icon(Icons.Filled.Delete, "Delete script", tint = OmniTheme.status.error, modifier = Modifier.size(16.dp))
+                                                        Icon(Icons.Filled.Delete, stringResource(R.string.delete_script_cd), tint = OmniTheme.status.error, modifier = Modifier.size(16.dp))
                                                     }
                                                 }
                                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2142,10 +2189,10 @@ fun NetworkToolView(viewModel: AppViewModel) {
     // Subtab index lives in the VM so the app's global horizontal-swipe gesture (swipeNavigate) can
     // page between these tabs the same way it does Monitor/Infra/SFTP/Fleet.
     val tab = viewModel.activeNetworkTab
-    val tabs = listOf("Host Scan", "Wake-on-LAN", "Ping", "Traceroute", "Port Scan", "DNS Lookup", "WHOIS", "Speed Test", "Tunnels")
+    val tabs = listOf(stringResource(R.string.network_tab_host_scan), stringResource(R.string.network_tab_wake_on_lan), stringResource(R.string.ping), stringResource(R.string.traceroute), stringResource(R.string.network_tab_port_scan), stringResource(R.string.network_tab_dns_lookup), stringResource(R.string.network_tab_whois), stringResource(R.string.network_tab_speed_test), stringResource(R.string.network_tab_tunnels))
     val pages = rememberSubtabPages(tab, tabs.size) { viewModel.activeNetworkTab = it }
 
-    ToolScaffold(viewModel, "Network tools") {
+    ToolScaffold(viewModel, stringResource(R.string.tools_network_tools)) {
         Column(modifier = Modifier.fillMaxSize()) {
             SubtabRow(pages, scrollable = true, edgePadding = 0.dp, containerColor = Color.Transparent) {
                 tabs.forEachIndexed { i, label ->
@@ -2517,35 +2564,52 @@ private fun ScannedHostActionsSheet(
                     HostActionRow(Icons.Filled.NetworkPing, stringResource(R.string.ping), pingDetail, tag = "hostScan.tool.ping") {
                         act { viewModel.pingTargetFromScan(host.ip) }
                     }
-                    HostActionRow(Icons.Filled.Route, stringResource(R.string.traceroute), stringResource(R.string.host_scan_trace_detail)) {
-                        act { viewModel.tracerouteTargetFromScan(host.ip) }
-                    }
-                    HostActionRow(
-                        icon = Icons.Filled.NetworkCheck,
-                        label = stringResource(R.string.port_scan),
-                        detail = if (host.openPorts.isEmpty()) {
-                            stringResource(R.string.host_scan_ports_common)
-                        } else {
-                            pluralStringResource(R.plurals.host_scan_ports_found, host.openPorts.size, host.openPorts.size)
-                        },
-                    ) { act { viewModel.portScanTargetFromScan(host.ip, host.openPorts) } }
-                    HostActionRow(Icons.Filled.Dns, stringResource(R.string.dns_lookup), stringResource(R.string.host_scan_resolve, host.displayName)) {
-                        act { viewModel.dnsLookupTargetFromScan(host.displayName) }
-                    }
-
-                    if (host.mac.isNotBlank()) {
-                        HostActionRow(
-                            icon = Icons.Filled.PowerSettingsNew,
-                            label = stringResource(R.string.add_as_wake_on_lan_target),
-                            detail = stringResource(R.string.host_scan_wol_detail, host.mac),
-                        ) { act { viewModel.addWolTargetFromScan(host) } }
-                    }
                 }
 
                 HostActionRow(Icons.Filled.ContentCopy, stringResource(R.string.copy_ip_address), host.ip) {
                     act {
                         val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                         clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("IP address", host.ip))
+                    }
+                }
+
+                val addAs = buildList {
+                    if (networkTools && host.mac.isNotBlank()) add(MenuAction(
+                        label = stringResource(R.string.add_as_wake_on_lan_target),
+                        testTag = "hostScan.add.wol",
+                    ) { act { viewModel.addWolTargetFromScan(host) } })
+                }
+                val diagnose = buildList {
+                    if (networkTools) {
+                        add(MenuAction(
+                            label = stringResource(R.string.traceroute),
+                            testTag = "hostScan.tool.traceroute",
+                        ) { act { viewModel.tracerouteTargetFromScan(host.ip) } })
+                        add(MenuAction(
+                            label = stringResource(R.string.port_scan),
+                            testTag = "hostScan.tool.portScan",
+                        ) { act { viewModel.portScanTargetFromScan(host.ip, host.openPorts) } })
+                        add(MenuAction(
+                            label = stringResource(R.string.dns_lookup),
+                            testTag = "hostScan.tool.dns",
+                        ) { act { viewModel.dnsLookupTargetFromScan(host.displayName) } })
+                    }
+                }
+                if (addAs.isNotEmpty() || diagnose.isNotEmpty()) {
+                    var moreOpen by remember { mutableStateOf(false) }
+                    Box {
+                        HostActionRow(
+                            icon = Icons.Filled.MoreHoriz,
+                            label = stringResource(R.string.more_actions),
+                            tag = "hostScan.more",
+                        ) { moreOpen = true }
+                        ActionMenu(
+                            moreOpen,
+                            listOf(
+                                MenuGroup(R.string.add_as, addAs),
+                                MenuGroup(R.string.diagnose, diagnose),
+                            ),
+                        ) { moreOpen = false }
                     }
                 }
             }
@@ -2558,7 +2622,7 @@ private fun ScannedHostActionsSheet(
 private fun HostActionRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
-    detail: String,
+    detail: String? = null,
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     tag: String? = null,
     onClick: () -> Unit,
@@ -2575,7 +2639,9 @@ private fun HostActionRow(
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(label, fontSize = 14.sp)
-            Text(detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (detail != null) {
+                Text(detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
@@ -2637,7 +2703,7 @@ private fun LanHostPickerDialog(
                     enabled = !isScanning,
                 ) {
                     if (isScanning) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(stringResource(R.string.scanning_network))
                     } else {
@@ -2756,7 +2822,7 @@ private fun PingTab(viewModel: AppViewModel) {
             enabled = run.running || (viewModel.portScannerTarget.isNotBlank() && count != null),
         ) {
             if (run.running) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(stringResource(R.string.stop))
             } else {
@@ -2801,7 +2867,7 @@ private fun TracerouteTab(viewModel: AppViewModel) {
             enabled = viewModel.tracerouteRunning || viewModel.portScannerTarget.isNotBlank(),
         ) {
             if (viewModel.tracerouteRunning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(stringResource(R.string.stop))
             } else {
@@ -2865,7 +2931,7 @@ private fun PortScanTab(viewModel: AppViewModel) {
             enabled = viewModel.isPortScannerScanning || (viewModel.portScannerTarget.isNotBlank() && rangeValid)
         ) {
             if (viewModel.isPortScannerScanning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(stringResource(R.string.stop))
             } else {
@@ -3043,6 +3109,7 @@ private fun WolTab(viewModel: AppViewModel) {
         }
         val discardSubject = stringResource(R.string.discard_subject_wol_target)
         val dirty = draft.isDirty()
+        var macMenuOpen by remember { mutableStateOf(false) }
         fun attemptDismissEditor() {
             if (dirty) {
                 confirm.askDiscardUnsavedEdits(discardSubject) { dismissEditor() }
@@ -3066,7 +3133,33 @@ private fun WolTab(viewModel: AppViewModel) {
                         label = { Text(stringResource(R.string.mac_address_target)) },
                         modifier = Modifier.fillMaxWidth(),
                         isError = mac.isNotEmpty() && macError != null,
-                        supportingText = macError?.takeIf { mac.isNotEmpty() }?.let { { Text(it) } },
+                        supportingText = (macError?.takeIf { mac.isNotEmpty() }?.resolve() ?: draft.macNote.takeIf { it.isNotEmpty() })
+                            ?.let { { Text(it) } },
+                        trailingIcon = if (draft.macCandidates.size > 1) {
+                            {
+                                Box {
+                                    IconButton(onClick = { macMenuOpen = true }) {
+                                        Icon(
+                                            Icons.Filled.ArrowDropDown,
+                                            contentDescription = stringResource(R.string.wol_host_mac_candidates),
+                                        )
+                                    }
+                                    OverflowDropdownMenu(expanded = macMenuOpen, onDismissRequest = { macMenuOpen = false }) {
+                                        draft.macCandidates.forEach { candidate ->
+                                            DropdownMenuItem(
+                                                text = { Text(candidate) },
+                                                onClick = {
+                                                    viewModel.updateWolDialogDraft(draft.copy(mac = candidate, macNote = ""))
+                                                    macMenuOpen = false
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            null
+                        },
                     )
                     OutlinedTextField(
                         value = broadcastIp,
@@ -3078,7 +3171,7 @@ private fun WolTab(viewModel: AppViewModel) {
                         isError = broadcastIp.isNotEmpty() && broadcastError != null,
                         supportingText = {
                             Text(
-                                broadcastError?.takeIf { broadcastIp.isNotEmpty() }
+                                broadcastError?.takeIf { broadcastIp.isNotEmpty() }?.resolve()
                                     ?: stringResource(R.string.wol_broadcast_hint),
                             )
                         },
@@ -3092,7 +3185,7 @@ private fun WolTab(viewModel: AppViewModel) {
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         isError = wolPortError != null,
-                        supportingText = wolPortError?.let { { Text(it) } },
+                        supportingText = wolPortError?.let { { Text(it.resolve()) } },
                     )
                     OmniPasswordField(
                         value = secureOnPassword,
@@ -3100,7 +3193,7 @@ private fun WolTab(viewModel: AppViewModel) {
                         label = stringResource(R.string.wol_secure_on_password),
                         modifier = Modifier.fillMaxWidth(),
                         isError = secureOnFieldError != null,
-                        supportingText = secureOnFieldError?.let { error -> { Text(error) } },
+                        supportingText = secureOnFieldError?.let { error -> { Text(error.resolve()) } },
                     )
                     OutlinedTextField(value = notes, onValueChange = { viewModel.updateWolDialogDraft(draft.copy(notes = it)) }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2)
                     saveError?.let { error ->
@@ -3113,8 +3206,14 @@ private fun WolTab(viewModel: AppViewModel) {
                     onClick = {
                         // Only a save the view model accepted dismisses (it clears the draft,
                         // password included): a refusal stays open on the reason instead of
-                        // pretending the target saved.
-                        viewModel.saveWolDialogDraft { }
+                        // pretending the target saved. A target set up from a saved host is
+                        // offered a wake straight away, through the one wake flow.
+                        val fromHost = !editing && draft.hostId > 0
+                        viewModel.saveWolDialogDraft(
+                            onNewTarget = { target ->
+                                if (fromHost) confirmAndWake(confirm, viewModel, target, context)
+                            },
+                        ) { }
                     },
                     enabled = name.isNotBlank() && broadcastIp.isNotBlank() &&
                         macError == null && broadcastError == null && wolPortError == null && secureOnFieldError == null,
@@ -3209,14 +3308,12 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
     ConfirmHost(confirm)
     val keysList by viewModel.keys.collectAsStateWithLifecycle()
     val profilesList by viewModel.profiles.collectAsStateWithLifecycle()
-    // For the delete dialogs' dependent-host counts: deleting stays allowed after the warning,
-    // and the hosts left behind then fail naming the missing credential (HostCredentials.build).
-    val serversList by viewModel.servers.collectAsStateWithLifecycle()
-    fun usingSuffix(count: Int): String = when (count) {
-        0 -> " No saved host uses it."
-        1 -> " 1 saved host uses it."
-        else -> " $count saved hosts use it."
-    }
+    // What uses each key, for its "Used by N hosts" line (ResourceUsage, the same count every
+    // delete is refused by). Null until read, so nothing claims "unused" before it knows.
+    val usageRows by viewModel.usageRows.collectAsStateWithLifecycle()
+    var deletingProfile by remember { mutableStateOf<CredentialProfileEntity?>(null) }
+    var deletingKey by remember { mutableStateOf<SshKeyEntity?>(null) }
+    var keyUsage by remember { mutableStateOf<SshKeyEntity?>(null) }
     var showCreateKey by remember { mutableStateOf(false) }
     var showCreateProfile by remember { mutableStateOf(false) }
     var showImportKeyDialog by remember { mutableStateOf(false) }
@@ -3284,16 +3381,10 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                             }
                             Row {
                                 IconButton(modifier = Modifier.testTag("profile.edit.${profile.id}"), onClick = { editProfile = profile }) {
-                                    Icon(Icons.Filled.Edit, "Edit profile", tint = OmniTheme.status.info)
+                                    Icon(Icons.Filled.Edit, stringResource(R.string.edit_profile_cd), tint = OmniTheme.status.info)
                                 }
-                                IconButton(onClick = {
-                                    val detail = confirm.str(R.string.delete_credential_profile_hosts_using_it, profile.profileName) +
-                                        usingSuffix(hostsUsingProfileCount(serversList, profile.id))
-                                    confirm.ask(confirm.str(R.string.delete_profile), detail, confirmLabel = confirm.str(R.string.delete)) {
-                                        viewModel.deleteProfile(profile)
-                                    }
-                                }) {
-                                    Icon(Icons.Filled.Delete, "Delete profile", tint = OmniTheme.status.error)
+                                IconButton(modifier = Modifier.testTag("profile.delete.${profile.id}"), onClick = { deletingProfile = profile }) {
+                                    Icon(Icons.Filled.Delete, stringResource(R.string.delete_profile_cd), tint = OmniTheme.status.error)
                                 }
                             }
                         }
@@ -3312,6 +3403,15 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(key.alias, fontWeight = FontWeight.Bold)
                                 Text(stringResource(R.string.crypto_fingerprint, key.keyType, key.fingerprint), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                usageRows?.let { rows ->
+                                    val hosts = ResourceUsage.hostCount(SharedResource.Key(key.alias), rows)
+                                    Text(
+                                        pluralStringResource(R.plurals.used_by_hosts, hosts, hosts),
+                                        fontSize = 11.sp,
+                                        color = OmniTheme.status.info,
+                                        modifier = Modifier.clickable { keyUsage = key }.testTag("authKeys.usedBy.${key.id}"),
+                                    )
+                                }
                                 certificateSummary(key.certificate)?.let { (summary, problem) ->
                                     Text(
                                         summary,
@@ -3326,16 +3426,10 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                                     Icon(Icons.Filled.Upload, stringResource(R.string.key_install_on_hosts), tint = OmniTheme.status.accent)
                                 }
                                 IconButton(onClick = { editKey = key }) {
-                                    Icon(Icons.Filled.Edit, "Edit key", tint = OmniTheme.status.accent)
+                                    Icon(Icons.Filled.Edit, stringResource(R.string.edit_key_cd), tint = OmniTheme.status.accent)
                                 }
-                                IconButton(onClick = {
-                                    val detail = confirm.str(R.string.delete_ssh_key_from_omniterm_hosts, key.alias) +
-                                        usingSuffix(hostsUsingKeyCount(serversList, profilesList, key.alias))
-                                    confirm.ask(confirm.str(R.string.delete_key), detail, confirmLabel = confirm.str(R.string.delete)) {
-                                        viewModel.deleteKey(key)
-                                    }
-                                }) {
-                                    Icon(Icons.Filled.Delete, "Delete key", tint = OmniTheme.status.error)
+                                IconButton(modifier = Modifier.testTag("authKeys.delete.${key.id}"), onClick = { deletingKey = key }) {
+                                    Icon(Icons.Filled.Delete, stringResource(R.string.delete_key_cd), tint = OmniTheme.status.error)
                                 }
                             }
                         }
@@ -3345,7 +3439,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                 item {
                     val hosts = viewModel.knownHosts
                     Column {
-                        SectionHeader("Trusted host keys", modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
+                        SectionHeader(stringResource(R.string.trusted_host_keys), modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
                         if (hosts.isEmpty()) {
                             Text(stringResource(R.string.no_trusted_host_keys_yet), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                         } else {
@@ -3363,7 +3457,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                                                 viewModel.removeKnownHost(kh.host)
                                             }
                                         }) {
-                                            Icon(Icons.Filled.Delete, "Remove trusted key", tint = OmniTheme.status.error)
+                                            Icon(Icons.Filled.Delete, stringResource(R.string.remove_trusted_key_cd), tint = OmniTheme.status.error)
                                         }
                                     }
                                 }
@@ -3414,146 +3508,50 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
     }
 
     if (showImportKeyDialog) {
-        var importAlias by remember { mutableStateOf("") }
-        var importedPrivateKey by remember { mutableStateOf("") }
-        var importedPublicKey by remember { mutableStateOf("") }
-        var importPassphrase by remember { mutableStateOf("") }
-        var importedCertificate by remember { mutableStateOf("") }
-        // Shown inside the dialog: the screen's feedback line sits behind it, so a failed import
-        // otherwise looked like a Save button that did nothing.
-        var importError by remember { mutableStateOf<String?>(null) }
-        val pickPrivateKey = rememberTextFilePicker { importedPrivateKey = it }
-        val pickPublicKey = rememberTextFilePicker { importedPublicKey = it }
-        val pickCertificate = rememberTextFilePicker { importedCertificate = it }
-        val discardSubject = stringResource(R.string.discard_subject_key)
-        val importDirty = importAlias.isNotBlank() || importedPrivateKey.isNotBlank() ||
-            importedPublicKey.isNotBlank() || importPassphrase.isNotBlank() || importedCertificate.isNotBlank()
-        fun attemptDismissImport() {
-            if (importDirty) {
-                confirm.askDiscardUnsavedEdits(discardSubject) { showImportKeyDialog = false }
-            } else {
+        ImportKeyDialog(
+            viewModel = viewModel,
+            onDismiss = { showImportKeyDialog = false },
+            onImported = { _, msg ->
+                authFeedbackOk = true
+                authFeedback = msg
                 showImportKeyDialog = false
-            }
-        }
-
-        AlertDialog(
-            onDismissRequest = { attemptDismissImport() },
-            title = { Text(stringResource(R.string.import_existing_ssh_key)) },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
-                ) {
-                    Text(
-                        stringResource(R.string.only_the_private_key_is_required),
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(value = importAlias, onValueChange = { importAlias = it }, label = { Text(stringResource(R.string.key_custom_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-
-                    KeyTextField(
-                        title = stringResource(R.string.private_key_required),
-                        value = importedPrivateKey,
-                        onValueChange = { importedPrivateKey = it },
-                        label = stringResource(R.string.begin_private_key),
-                        height = 130.dp,
-                        maxLines = 6,
-                        pickLabel = stringResource(R.string.load_private_key_from_file),
-                        pick = pickPrivateKey,
-                    )
-
-                    KeyTextField(
-                        title = stringResource(R.string.public_key_optional),
-                        value = importedPublicKey,
-                        onValueChange = { importedPublicKey = it },
-                        label = stringResource(R.string.ssh_rsa_aaaa_leave_blank_to),
-                        height = 90.dp,
-                        maxLines = 3,
-                        pickLabel = stringResource(R.string.load_public_key_pub_from_file),
-                        pick = pickPublicKey,
-                    )
-                    KeyPassphraseField(importPassphrase, { importPassphrase = it }, "authKeys.import.passphrase")
-                    CertificateField(importedCertificate, { importedCertificate = it }, pickCertificate, "authKeys.import.certificate")
-                    importError?.let { message ->
-                        Text(
-                            message,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.testTag("authKeys.import.error"),
-                        )
-                    }
-                }
             },
-            confirmButton = {
-                Button(
-                    enabled = importAlias.isNotBlank() && importedPrivateKey.isNotBlank(),
-                    onClick = {
-                        importError = null
-                        viewModel.addSshKey(importAlias, "", importedPrivateKey, importedPublicKey, importPassphrase, importedCertificate) { ok, msg ->
-                            authFeedbackOk = ok
-                            authFeedback = msg
-                            if (ok) showImportKeyDialog = false else importError = msg
-                        }
-                    }
-                ) {
-                    Text(stringResource(R.string.save_key))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { attemptDismissImport() }) { Text(stringResource(R.string.cancel)) }
-            }
         )
+    }
+
+    deletingProfile?.let { profile ->
+        DeleteSharedResourceDialog(
+            viewModel = viewModel,
+            resource = SharedResource.Profile(profile.id),
+            name = profile.profileName,
+            title = stringResource(R.string.delete_profile),
+            body = stringResource(R.string.delete_credential_profile_unused, profile.profileName),
+            onDismiss = { deletingProfile = null },
+            onDeleted = { deletingProfile = null },
+        )
+    }
+    deletingKey?.let { key ->
+        DeleteSharedResourceDialog(
+            viewModel = viewModel,
+            resource = SharedResource.Key(key.alias),
+            name = key.alias,
+            title = stringResource(R.string.delete_key),
+            body = stringResource(R.string.delete_ssh_key_unused, key.alias),
+            onDismiss = { deletingKey = null },
+            onDeleted = { deletingKey = null },
+        )
+    }
+    keyUsage?.let { key ->
+        ResourceUsageDialog(viewModel, SharedResource.Key(key.alias), key.alias) { keyUsage = null }
     }
 
     // Edit an existing credential profile (name / username / password).
     editProfile?.let { profile ->
-        var pName by remember(profile.id) { mutableStateOf(profile.profileName) }
-        var pUser by remember(profile.id) { mutableStateOf(profile.username) }
-        var pPass by remember(profile.id) { mutableStateOf("") }
-        var saving by remember(profile.id) { mutableStateOf(false) }
-        var saveError by remember(profile.id) { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { if (!saving) editProfile = null },
-            title = { Text(stringResource(R.string.edit_credential_profile)) },
-            text = {
-                Column(modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(value = pName, onValueChange = { pName = it }, enabled = !saving, label = { Text(stringResource(R.string.profile_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = pUser, onValueChange = { pUser = it }, enabled = !saving, label = { Text(stringResource(R.string.username)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    if (profile.authType == "password") {
-                        OmniPasswordField(
-                            value = pPass,
-                            onValueChange = { if (!saving) pPass = it },
-                            label = stringResource(R.string.password_leave_blank_to_keep_current),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    } else {
-                        Text(stringResource(R.string.key_profile_bound_to_key, profile.keyAlias ?: "?"), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    saveError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("profile.save.error")) }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !saving && pName.isNotBlank() && pUser.isNotBlank(),
-                    onClick = {
-                    saving = true
-                    saveError = null
-                    viewModel.updateCredentialProfile(profile, pName, pUser, pPass) { ok, msg ->
-                        saving = false
-                        saveError = if (ok) null else msg
-                        authFeedbackOk = ok
-                        authFeedback = msg
-                        if (ok) editProfile = null
-                    }
-                }) {
-                    if (saving) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(stringResource(if (saving) R.string.saving else R.string.save_changes))
-                }
-            },
-            dismissButton = { TextButton(enabled = !saving, onClick = { editProfile = null }) { Text(stringResource(R.string.cancel)) } }
-        )
+        EditCredentialProfileDialog(viewModel, profile, onDismiss = { editProfile = null }) { ok, msg ->
+            authFeedbackOk = ok
+            authFeedback = msg
+            if (ok) editProfile = null
+        }
     }
 
     // Edit an existing SSH key: rename and/or replace the key material.
@@ -3641,6 +3639,178 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
 }
 
 /** A key's passphrase, asked for when importing it: OmniTerm stores the key opened, encrypted on the phone. */
+/**
+ * Edit a saved credential profile's name, username and (password profiles) password: from Tools >
+ * Auth & keys, or from a "Used by" list naming it. [onFinished] gets each save's outcome; the
+ * caller closes the dialog on success.
+ */
+@Composable
+internal fun EditCredentialProfileDialog(
+    viewModel: AppViewModel,
+    profile: CredentialProfileEntity,
+    onDismiss: () -> Unit,
+    onFinished: (ok: Boolean, message: String) -> Unit,
+) {
+    var pName by remember(profile.id) { mutableStateOf(profile.profileName) }
+    var pUser by remember(profile.id) { mutableStateOf(profile.username) }
+    var pPass by remember(profile.id) { mutableStateOf("") }
+    var pKey by remember(profile.id) { mutableStateOf(profile.keyAlias) }
+    val savedKeys by viewModel.keys.collectAsStateWithLifecycle()
+    var saving by remember(profile.id) { mutableStateOf(false) }
+    var saveError by remember(profile.id) { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text(stringResource(R.string.edit_credential_profile)) },
+        text = {
+            Column(modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(value = pName, onValueChange = { pName = it }, enabled = !saving, label = { Text(stringResource(R.string.profile_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = pUser, onValueChange = { pUser = it }, enabled = !saving, label = { Text(stringResource(R.string.username)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (profile.authType == "password") {
+                    OmniPasswordField(
+                        value = pPass,
+                        onValueChange = { if (!saving) pPass = it },
+                        label = stringResource(R.string.password_leave_blank_to_keep_current),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    Text(stringResource(R.string.key_profile_bound_to_key, pKey ?: "?"), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // Another key can be chosen here, so a key only this profile uses can be let go of.
+                    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        savedKeys.forEach { key ->
+                            FilterChip(
+                                selected = pKey == key.alias,
+                                enabled = !saving,
+                                onClick = { pKey = key.alias },
+                                label = { Text(key.alias) },
+                                modifier = Modifier.testTag("profile.key.${key.id}"),
+                            )
+                        }
+                    }
+                }
+                saveError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("profile.save.error")) }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !saving && pName.isNotBlank() && pUser.isNotBlank(),
+                onClick = {
+                saving = true
+                saveError = null
+                viewModel.updateCredentialProfile(profile, pName, pUser, pPass, pKey) { ok, msg ->
+                    saving = false
+                    saveError = if (ok) null else msg
+                    onFinished(ok, msg)
+                }
+            }) {
+                if (saving) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(stringResource(if (saving) R.string.saving else R.string.save_changes))
+            }
+        },
+        dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text(stringResource(R.string.cancel)) } }
+    )
+}
+
+/**
+ * Import an existing private key (pasted or from a file), shared by Tools > Auth & keys and the
+ * host editor's key picker. [onImported] gets the saved alias and the result message; a failure
+ * stays inside the dialog. The key text lives only in this dialog's memory, never in saved state.
+ */
+@Composable
+internal fun ImportKeyDialog(viewModel: AppViewModel, onDismiss: () -> Unit, onImported: (alias: String, message: String) -> Unit) {
+    val confirm = rememberConfirm()
+    ConfirmHost(confirm)
+    var importAlias by remember { mutableStateOf("") }
+    var importedPrivateKey by remember { mutableStateOf("") }
+    var importedPublicKey by remember { mutableStateOf("") }
+    var importPassphrase by remember { mutableStateOf("") }
+    var importedCertificate by remember { mutableStateOf("") }
+    // Shown inside the dialog: the screen's feedback line sits behind it, so a failed import
+    // otherwise looked like a Save button that did nothing.
+    var importError by remember { mutableStateOf<String?>(null) }
+    val pickPrivateKey = rememberTextFilePicker { importedPrivateKey = it }
+    val pickPublicKey = rememberTextFilePicker { importedPublicKey = it }
+    val pickCertificate = rememberTextFilePicker { importedCertificate = it }
+    val discardSubject = stringResource(R.string.discard_subject_key)
+    val importDirty = importAlias.isNotBlank() || importedPrivateKey.isNotBlank() ||
+        importedPublicKey.isNotBlank() || importPassphrase.isNotBlank() || importedCertificate.isNotBlank()
+    fun attemptDismissImport() {
+        if (importDirty) {
+            confirm.askDiscardUnsavedEdits(discardSubject) { onDismiss() }
+        } else {
+            onDismiss()
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { attemptDismissImport() },
+        title = { Text(stringResource(R.string.import_existing_ssh_key)) },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
+            ) {
+                Text(
+                    stringResource(R.string.only_the_private_key_is_required),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(value = importAlias, onValueChange = { importAlias = it }, label = { Text(stringResource(R.string.key_custom_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                KeyTextField(
+                    title = stringResource(R.string.private_key_required),
+                    value = importedPrivateKey,
+                    onValueChange = { importedPrivateKey = it },
+                    label = stringResource(R.string.begin_private_key),
+                    height = 130.dp,
+                    maxLines = 6,
+                    pickLabel = stringResource(R.string.load_private_key_from_file),
+                    pick = pickPrivateKey,
+                )
+
+                KeyTextField(
+                    title = stringResource(R.string.public_key_optional),
+                    value = importedPublicKey,
+                    onValueChange = { importedPublicKey = it },
+                    label = stringResource(R.string.ssh_rsa_aaaa_leave_blank_to),
+                    height = 90.dp,
+                    maxLines = 3,
+                    pickLabel = stringResource(R.string.load_public_key_pub_from_file),
+                    pick = pickPublicKey,
+                )
+                KeyPassphraseField(importPassphrase, { importPassphrase = it }, "authKeys.import.passphrase")
+                CertificateField(importedCertificate, { importedCertificate = it }, pickCertificate, "authKeys.import.certificate")
+                importError?.let { message ->
+                    Text(
+                        message,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("authKeys.import.error"),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = importAlias.isNotBlank() && importedPrivateKey.isNotBlank(),
+                onClick = {
+                    importError = null
+                    viewModel.addSshKey(importAlias, "", importedPrivateKey, importedPublicKey, importPassphrase, importedCertificate) { ok, msg ->
+                        if (ok) onImported(importAlias, msg) else importError = msg
+                    }
+                }
+            ) {
+                Text(stringResource(R.string.save_key))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { attemptDismissImport() }) { Text(stringResource(R.string.cancel)) }
+        }
+    )
+}
+
 @Composable
 private fun KeyPassphraseField(value: String, onValueChange: (String) -> Unit, tag: String) {
     Text(stringResource(R.string.key_passphrase_optional), fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -3749,6 +3919,11 @@ fun BackupToolView(viewModel: AppViewModel) {
     var importPassword by remember { mutableStateOf("") }
     var exportPassword by remember { mutableStateOf("") }
     var pendingExportPassword by remember { mutableStateOf("") }
+    // A confirmed restore waiting on its App Lock check (U3-1): held here, between the
+    // plain restore confirmation and the restore itself, only while this phone has a PIN.
+    var pendingLockAuthenticatedRestore by remember { mutableStateOf<PendingAuthenticatedRestore?>(null) }
+    // While App Lock is on, an export first asks for App Lock / the device lock.
+    var showExportAuthDialog by remember { mutableStateOf(false) }
     val exportSelection = viewModel.backupExportSelection
     fun setExportSelection(selection: BackupSelection) {
         viewModel.updateBackupExportSelection(selection)
@@ -3757,6 +3932,8 @@ fun BackupToolView(viewModel: AppViewModel) {
     fun cancelExport() {
         showExportSelectionDialog = false
         showExportPasswordDialog = false
+        showExportAuthDialog = false
+        viewModel.clearPendingBackupExport()
         exportPassword = ""
         pendingExportPassword = ""
         pendingExportSelection = BackupSelection()
@@ -3774,7 +3951,7 @@ fun BackupToolView(viewModel: AppViewModel) {
         viewModel.reportBackupFeedback("Restore cancelled. Nothing was changed.")
     }
 
-    ToolScaffold(viewModel, "App backup") {
+    ToolScaffold(viewModel, stringResource(R.string.tools_app_backup)) {
         Column(
             modifier = Modifier.fillMaxSize().verticalScrollWithIndicators(rememberScrollState()).padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -3851,13 +4028,34 @@ fun BackupToolView(viewModel: AppViewModel) {
                         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")
                     ) { uri ->
                         if (uri != null) {
-                            viewModel.exportBackup(uri, pendingExportPassword, context, pendingExportSelection) { ok, msg ->
-                                viewModel.reportBackupFeedback(msg, ok)
-                                pendingExportPassword = ""
-                                pendingExportSelection = BackupSelection()
-                            }
+                            viewModel.exportStagedBackup(uri, context)
                         } else {
                             cancelExport()
+                        }
+                    }
+
+                    // The choices go to the ViewModel for as long as the picker is open: this
+                    // screen's own state is gone if Android recreates it meanwhile.
+                    fun openExportPicker(authenticated: Boolean) {
+                        viewModel.stageBackupExport(
+                            AppViewModel.PendingBackupExport(pendingExportPassword, pendingExportSelection, authenticated),
+                        )
+                        pendingExportPassword = ""
+                        val opened = launcher.launchOrTell(
+                            "omniterm_backup_${System.currentTimeMillis() / 1000}.json",
+                            context,
+                            R.string.no_app_saves_files,
+                        )
+                        if (!opened) viewModel.clearPendingBackupExport()
+                    }
+
+                    // While App Lock is on the export asks for App Lock / the device
+                    // lock before the file picker opens; cancelling it writes nothing.
+                    fun startExportPicker() {
+                        if (viewModel.isAppLockEnabled) {
+                            showExportAuthDialog = true
+                        } else {
+                            openExportPicker(authenticated = false)
                         }
                     }
 
@@ -3964,7 +4162,7 @@ fun BackupToolView(viewModel: AppViewModel) {
                                             showExportPasswordDialog = true
                                         } else {
                                             pendingExportPassword = ""
-                                            launcher.launchOrTell("omniterm_backup_${System.currentTimeMillis() / 1000}.json", context, R.string.no_app_saves_files)
+                                            startExportPicker()
                                         }
                                     }
                                 ) {
@@ -4006,13 +4204,30 @@ fun BackupToolView(viewModel: AppViewModel) {
                                         pendingExportPassword = exportPassword
                                         exportPassword = ""
                                         showExportPasswordDialog = false
-                                        launcher.launchOrTell("omniterm_backup_${System.currentTimeMillis() / 1000}.json", context, R.string.no_app_saves_files)
+                                        startExportPicker()
                                     }
                                 ) { Text(stringResource(R.string.choose_location)) }
                             },
                             dismissButton = {
                                 TextButton(onClick = { cancelExport() }) { Text(stringResource(R.string.cancel)) }
                             }
+                        )
+                    }
+
+                    if (showExportAuthDialog) {
+                        SensitiveActionDialog(
+                            viewModel = viewModel,
+                            key = "backup.export",
+                            title = R.string.backup_export_auth_title,
+                            question = stringResource(R.string.backup_export_auth_question),
+                            biometricSubtitle = R.string.confirm_it_s_you,
+                            noScreenLockText = R.string.backup_export_no_screen_lock,
+                            onCancel = { cancelExport() },
+                            onAuthenticated = {
+                                showExportAuthDialog = false
+                                openExportPicker(authenticated = true)
+                            },
+                            confirmTag = "backup.export.confirm",
                         )
                     }
                 }
@@ -4134,8 +4349,19 @@ fun BackupToolView(viewModel: AppViewModel) {
                                     confirmLabel = confirm.str(R.string.restore),
                                     onCancel = { cancelRestore() },
                                 ) {
-                                    viewModel.restoreEncryptedBackup(content, pwd, selection, selectedHostIds) { ok, msg ->
-                                        viewModel.reportBackupFeedback(msg, ok)
+                                    // U3-1: a PIN or the phone's screen lock (for an unreadable
+                                    // PIN) is asked before the restore can replace this phone's
+                                    // lock PIN; the ViewModel refuses an unauthenticated replacement too.
+                                    when {
+                                        viewModel.pinStorageUnreadable ->
+                                            pendingLockAuthenticatedRestore =
+                                                PendingAuthenticatedRestore(content, pwd, selection, selectedHostIds)
+                                        viewModel.hasUsablePin ->
+                                            pendingLockAuthenticatedRestore =
+                                                PendingAuthenticatedRestore(content, pwd, selection, selectedHostIds)
+                                        else -> viewModel.restoreEncryptedBackup(content, pwd, selection, selectedHostIds) { ok, msg ->
+                                            viewModel.reportBackupFeedback(msg, ok)
+                                        }
                                     }
                                 }
                             }
@@ -4150,9 +4376,52 @@ fun BackupToolView(viewModel: AppViewModel) {
                     }
                 )
             }
+            // U3-1: the check before the restore applies. An unreadable PIN needs the
+            // phone's screen lock: no PIN entry can match it.
+            pendingLockAuthenticatedRestore?.let { pending ->
+                val onCancelRestore = {
+                    pendingLockAuthenticatedRestore = null
+                    cancelRestore()
+                }
+                val onAuthenticatedRestore = {
+                    pendingLockAuthenticatedRestore = null
+                    viewModel.restoreEncryptedBackup(
+                        pending.content, pending.password, pending.selection, pending.selectedHostIds,
+                        sensitiveActionAuthenticated = true,
+                    ) { ok, msg ->
+                        viewModel.reportBackupFeedback(msg, ok)
+                    }
+                }
+                if (viewModel.pinStorageUnreadable) {
+                    SensitiveActionDialog(
+                        viewModel = viewModel,
+                        key = "backup.restoreDevice",
+                        title = R.string.authenticate_to_save,
+                        question = stringResource(R.string.pin_storage_unreadable),
+                        biometricSubtitle = R.string.confirm_it_s_you,
+                        noScreenLockText = R.string.pin_reset_no_screen_lock,
+                        onCancel = onCancelRestore,
+                        onAuthenticated = onAuthenticatedRestore,
+                    )
+                } else {
+                    SettingsSaveAuthDialog(
+                        viewModel = viewModel,
+                        onCancel = onCancelRestore,
+                        onAuthenticated = onAuthenticatedRestore,
+                    )
+                }
+            }
         }
     }
 }
+
+/** A restore confirmed on screen but not yet started, waiting on its App Lock check (U3-1). */
+private class PendingAuthenticatedRestore(
+    val content: String,
+    val password: String,
+    val selection: BackupSelection,
+    val selectedHostIds: Set<Int>,
+)
 
 @Composable
 internal fun BackupReadProgressDialog(decrypting: Boolean) {
@@ -4369,6 +4638,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
     var draftIntervalSec by rememberSaveable { mutableStateOf((viewModel.telemetryIntervalMs / 1000).toInt()) }
     var draftKeepOn by rememberSaveable { mutableStateOf(viewModel.defaultKeepScreenOn) }
     var draftBgKeepAlive by rememberSaveable { mutableStateOf(viewModel.isBackgroundKeepAlive) }
+    var draftKeepAwake by rememberSaveable { mutableStateOf(viewModel.isKeepAwakeEnabled) }
     var draftBatterySaver by rememberSaveable { mutableStateOf(viewModel.batterySaverEnabled) }
     var draftBatterySaverPct by rememberSaveable { mutableStateOf(viewModel.batterySaverThresholdPct) }
     var draftRetention by rememberSaveable { mutableStateOf(viewModel.metricsRetentionDays) }
@@ -4421,6 +4691,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         draftIntervalSec != (viewModel.telemetryIntervalMs / 1000).toInt() ||
         draftKeepOn != viewModel.defaultKeepScreenOn ||
         draftBgKeepAlive != viewModel.isBackgroundKeepAlive ||
+        draftKeepAwake != viewModel.isKeepAwakeEnabled ||
         draftBatterySaver != viewModel.batterySaverEnabled ||
         draftBatterySaverPct != viewModel.batterySaverThresholdPct ||
         draftRetention != viewModel.metricsRetentionDays ||
@@ -4458,6 +4729,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         draftIntervalSec = (viewModel.telemetryIntervalMs / 1000).toInt()
         draftKeepOn = viewModel.defaultKeepScreenOn
         draftBgKeepAlive = viewModel.isBackgroundKeepAlive
+        draftKeepAwake = viewModel.isKeepAwakeEnabled
         draftBatterySaver = viewModel.batterySaverEnabled
         draftBatterySaverPct = viewModel.batterySaverThresholdPct
         draftRetention = viewModel.metricsRetentionDays
@@ -4499,6 +4771,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         if (draftIntervalSec != (viewModel.telemetryIntervalMs / 1000).toInt()) viewModel.saveTelemetryInterval(draftIntervalSec)
         if (draftKeepOn != viewModel.defaultKeepScreenOn) viewModel.saveKeepScreenOnToggle(draftKeepOn)
         if (draftBgKeepAlive != viewModel.isBackgroundKeepAlive) viewModel.saveBackgroundKeepAliveToggle(draftBgKeepAlive)
+        if (draftKeepAwake != viewModel.isKeepAwakeEnabled) viewModel.saveKeepAwakeToggle(draftKeepAwake)
         if (draftBatterySaver != viewModel.batterySaverEnabled) viewModel.saveBatterySaverEnabled(draftBatterySaver)
         if (draftBatterySaverPct != viewModel.batterySaverThresholdPct) viewModel.saveBatterySaverThreshold(draftBatterySaverPct)
         if (draftRetention != viewModel.metricsRetentionDays) viewModel.saveRetentionSetting(draftRetention)
@@ -4536,7 +4809,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         if (draftHideSensitive != viewModel.hideSensitiveInfo) viewModel.saveHideSensitiveInfo(draftHideSensitive)
     }
 
-    ToolScaffold(viewModel, "App settings") {
+    ToolScaffold(viewModel, stringResource(R.string.tools_app_settings)) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
             Column(
                 modifier = Modifier.fillMaxWidth().weight(1f).verticalScrollWithIndicators(rememberScrollState()),
@@ -4546,8 +4819,8 @@ fun SettingsToolView(viewModel: AppViewModel) {
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         SettingsCardHeader(
-                            "Security gate app lock",
-                            "Require a PIN or biometrics at startup and after time away.",
+                            stringResource(R.string.settings_security_gate_title),
+                            stringResource(R.string.settings_security_gate_subtitle),
                             OmniTheme.status.info,
                         )
 
@@ -4620,38 +4893,30 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             }
 
                             Spacer(Modifier.height(8.dp))
-                            Text(stringResource(R.string.lock_when_returning_after), fontSize = 13.sp)
-                            Text(
-                                stringResource(R.string.the_countdown_starts_once_omniterm_is),
-                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            @OptIn(ExperimentalLayoutApi::class)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                APP_LOCK_TIMEOUT_PRESETS.forEach { (label, timeoutMs) ->
-                                    FilterChip(
-                                        selected = !draftCustomLockSelected &&
-                                            draftAppLockTimeout == timeoutMs,
-                                        onClick = {
-                                            val updated = appLockTimeoutDraft.selectPreset(timeoutMs)
-                                            draftAppLockTimeout = updated.timeoutMs
-                                            draftCustomLockSelected = updated.customSelected
-                                        },
-                                        label = { Text(label, fontSize = 12.sp) },
-                                    )
-                                }
-                                FilterChip(
-                                    selected = draftCustomLockSelected,
-                                    onClick = {
-                                        val updated = appLockTimeoutDraft.selectCustom()
+                            ChoiceRow(
+                                label = stringResource(R.string.lock_when_returning_after),
+                                detail = stringResource(R.string.the_countdown_starts_once_omniterm_is),
+                                current = if (draftCustomLockSelected) {
+                                    stringResource(R.string.custom)
+                                } else {
+                                    APP_LOCK_TIMEOUT_PRESETS.firstOrNull { it.second == draftAppLockTimeout }?.first
+                                        ?: stringResource(R.string.custom)
+                                },
+                                testTag = "settings.appLockTimeout",
+                                groups = listOf(MenuGroup(null, APP_LOCK_TIMEOUT_PRESETS.map { (label, timeoutMs) ->
+                                    MenuAction(label, selected = !draftCustomLockSelected && timeoutMs == draftAppLockTimeout) {
+                                        val updated = appLockTimeoutDraft.selectPreset(timeoutMs)
                                         draftAppLockTimeout = updated.timeoutMs
-                                        draftCustomLockValue = updated.customValue
-                                        draftCustomLockUnit = updated.customUnit
                                         draftCustomLockSelected = updated.customSelected
-                                    },
-                                    label = { Text(stringResource(R.string.custom), fontSize = 12.sp) },
-                                )
-                            }
+                                    }
+                                } + MenuAction(stringResource(R.string.custom), selected = draftCustomLockSelected) {
+                                    val updated = appLockTimeoutDraft.selectCustom()
+                                    draftAppLockTimeout = updated.timeoutMs
+                                    draftCustomLockValue = updated.customValue
+                                    draftCustomLockUnit = updated.customUnit
+                                    draftCustomLockSelected = updated.customSelected
+                                })),
+                            )
                             if (draftCustomLockSelected) {
                                 Spacer(Modifier.height(6.dp))
                                 Row(
@@ -4746,38 +5011,28 @@ fun SettingsToolView(viewModel: AppViewModel) {
 
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        SettingsCardHeader("Display Behavior", "App appearance, refresh cadence, and screen power.", OmniTheme.status.ok)
+                        SettingsCardHeader(
+                            stringResource(R.string.display_behavior),
+                            stringResource(R.string.display_behavior_summary),
+                            OmniTheme.status.ok,
+                        )
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(stringResource(R.string.measurement_system))
-                                Text(
-                                    stringResource(R.string.applies_to_temperatures_and_other_physical),
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(
-                                    selected = draftMeasurementSystem == MeasurementSystem.Metric.settingValue,
-                                    onClick = {
-                                        draftMeasurementSystem = MeasurementSystem.Metric.settingValue
-                                    },
-                                    label = { Text(stringResource(R.string.metric)) },
-                                )
-                                FilterChip(
-                                    selected = draftMeasurementSystem == MeasurementSystem.Imperial.settingValue,
-                                    onClick = {
-                                        draftMeasurementSystem = MeasurementSystem.Imperial.settingValue
-                                    },
-                                    label = { Text(stringResource(R.string.imperial)) },
-                                )
-                            }
-                        }
+                        ChoiceRow(
+                            label = stringResource(R.string.measurement_system),
+                            detail = stringResource(R.string.applies_to_temperatures_and_other_physical),
+                            current = stringResource(
+                                if (draftMeasurementSystem == MeasurementSystem.Metric.settingValue) R.string.metric else R.string.imperial,
+                            ),
+                            testTag = "settings.measurementSystem",
+                            groups = listOf(MenuGroup(null, listOf(
+                                MenuAction(stringResource(R.string.metric), selected = draftMeasurementSystem == MeasurementSystem.Metric.settingValue) {
+                                    draftMeasurementSystem = MeasurementSystem.Metric.settingValue
+                                },
+                                MenuAction(stringResource(R.string.imperial), selected = draftMeasurementSystem == MeasurementSystem.Imperial.settingValue) {
+                                    draftMeasurementSystem = MeasurementSystem.Imperial.settingValue
+                                },
+                            ))),
+                        )
 
                         Spacer(modifier = Modifier.height(10.dp))
 
@@ -4807,17 +5062,14 @@ fun SettingsToolView(viewModel: AppViewModel) {
                         }
                         if (draftBatterySaver) {
                             Spacer(modifier = Modifier.height(6.dp))
-                            Text(stringResource(R.string.engage_below, draftBatterySaverPct), fontSize = 12.sp)
-                            @OptIn(ExperimentalLayoutApi::class)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(10, 15, 20, 30).forEach { pct ->
-                                    FilterChip(
-                                        selected = draftBatterySaverPct == pct,
-                                        onClick = { draftBatterySaverPct = pct },
-                                        label = { Text("$pct%", fontSize = 12.sp) },
-                                    )
-                                }
-                            }
+                            ChoiceRow(
+                                label = stringResource(R.string.low_battery_saver_threshold),
+                                current = "$draftBatterySaverPct%",
+                                testTag = "settings.batterySaverPct",
+                                groups = listOf(MenuGroup(null, listOf(10, 15, 20, 30).map { pct ->
+                                    MenuAction("$pct%", selected = pct == draftBatterySaverPct) { draftBatterySaverPct = pct }
+                                })),
+                            )
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -4848,6 +5100,21 @@ fun SettingsToolView(viewModel: AppViewModel) {
 
                         Spacer(modifier = Modifier.height(10.dp))
 
+                        // Applies at once, like the Hosts sort: it is a view choice, not a setting to save.
+                        ChoiceRow(
+                            label = stringResource(R.string.host_density_title),
+                            detail = stringResource(R.string.host_density_detail),
+                            current = stringResource(viewModel.hostDensity.label),
+                            testTag = "settings.hostDensity",
+                            groups = listOf(MenuGroup(null, HostListDensity.entries.map { density ->
+                                MenuAction(
+                                    label = stringResource(density.label),
+                                    testTag = "settings.hostDensity.${density.settingValue}",
+                                        selected = density == viewModel.hostDensity,
+                                ) { viewModel.updateHostDensity(density) }
+                            })),
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -4890,24 +5157,32 @@ fun SettingsToolView(viewModel: AppViewModel) {
                                 enabled = draftDark != false,
                             )
                         }
+                        if (draftDark == false) {
+                            Text(
+                                stringResource(R.string.amoled_needs_dark_mode),
+                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
 
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text(stringResource(R.string.editor_syntax_highlighting), fontWeight = FontWeight.Bold)
-                        Text(
-                            stringResource(R.string.max_file_size_to_colourise_in),
-                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val highlightOptions = listOf(
                             // 0 = off; the largest option is the enforced cap (users can only lower it).
-                            listOf(0 to "Off", 50_000 to "50 KB", 100_000 to "100 KB", HIGHLIGHT_MAX_CHARS_CAP to "Max").forEach { (value, label) ->
-                                FilterChip(
-                                    selected = draftHighlightLimit == value,
-                                    onClick = { draftHighlightLimit = value },
-                                    label = { Text(label) },
-                                )
-                            }
-                        }
+                            0 to stringResource(R.string.settings_choice_off),
+                            50_000 to stringResource(R.string.settings_choice_kb, 50),
+                            100_000 to stringResource(R.string.settings_choice_kb, 100),
+                            HIGHLIGHT_MAX_CHARS_CAP to stringResource(R.string.settings_choice_max),
+                        )
+                        ChoiceRow(
+                            label = stringResource(R.string.editor_syntax_highlighting),
+                            detail = stringResource(R.string.max_file_size_to_colourise_in),
+                            // A limit saved by another version or restored from a backup may be none of these.
+                            current = highlightOptions.firstOrNull { it.first == draftHighlightLimit }?.second
+                                ?: stringResource(R.string.settings_choice_kb, draftHighlightLimit / 1_000),
+                            testTag = "settings.highlightLimit",
+                            groups = listOf(MenuGroup(null, highlightOptions.map { (value, label) ->
+                                MenuAction(label, selected = value == draftHighlightLimit) { draftHighlightLimit = value }
+                            })),
+                        )
 
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(
@@ -4925,18 +5200,20 @@ fun SettingsToolView(viewModel: AppViewModel) {
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text(stringResource(R.string.text_size), fontWeight = FontWeight.Bold)
-                        Text(stringResource(R.string.scales_text_across_all_screens), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("small" to "Small", "normal" to "Default", "large" to "Large").forEach { (key, label) ->
-                                FilterChip(
-                                    selected = draftTextScale == key,
-                                    onClick = { draftTextScale = key },
-                                    label = { Text(label) }
-                                )
-                            }
-                        }
+                        val textScaleOptions = listOf(
+                            "small" to stringResource(R.string.text_size_small),
+                            "normal" to stringResource(R.string.text_size_default),
+                            "large" to stringResource(R.string.text_size_large),
+                        )
+                        ChoiceRow(
+                            label = stringResource(R.string.text_size),
+                            detail = stringResource(R.string.scales_text_across_all_screens),
+                            current = textScaleOptions.firstOrNull { it.first == draftTextScale }?.second ?: draftTextScale,
+                            testTag = "settings.textScale",
+                            groups = listOf(MenuGroup(null, textScaleOptions.map { (key, label) ->
+                                MenuAction(label, selected = key == draftTextScale) { draftTextScale = key }
+                            })),
+                        )
 
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(
@@ -4951,35 +5228,82 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             Switch(checked = draftBgKeepAlive, onCheckedChange = { draftBgKeepAlive = it })
                         }
                         if (draftBgKeepAlive) KeepAlivePermissionsRow(viewModel)
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(stringResource(R.string.keep_cpu_awake_for_sessions))
+                                Text(stringResource(R.string.keep_cpu_awake_for_sessions_note), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(checked = draftKeepAwake, onCheckedChange = { draftKeepAwake = it })
+                        }
                     }
                 }
 
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        SettingsCardHeader("Metrics Data Pruning", "Pruning metric history logs prevents database overflow.", OmniTheme.status.warn)
-                        Text(stringResource(R.string.retention_window_days, draftRetention))
-                        IntSlider(draftRetention, { draftRetention = it }, 1..30, steps = 28)
+                        SettingsCardHeader(
+                            stringResource(R.string.background_checks),
+                            stringResource(R.string.background_checks_card_summary),
+                            OmniTheme.status.ok,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(stringResource(R.string.background_checks_run_while_closed))
+                                Text(
+                                    stringResource(R.string.background_checks_summary),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            // Immediate, like the app-lock switch: the warning is the confirmation,
+                            // so an unconfirmed turn-on must leave it off (the ViewModel refuses it).
+                            Switch(
+                                checked = viewModel.backgroundChecksEnabled,
+                                onCheckedChange = { on ->
+                                    if (!on) {
+                                        viewModel.setBackgroundChecks(false)
+                                    } else {
+                                        confirm.ask(
+                                            confirm.str(R.string.background_checks_warning_title),
+                                            confirm.str(R.string.background_checks_warning),
+                                            confirmLabel = confirm.str(R.string.background_checks_turn_on),
+                                            destructive = false,
+                                        ) { viewModel.setBackgroundChecks(true, warningConfirmed = true) }
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
 
+                MetricsPruningCard(draftRetention, { draftRetention = it })
+
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SettingsCardHeader("Terminal", "Persistent terminal display preferences.", OmniTheme.status.accent)
+                        SettingsCardHeader(
+                            stringResource(R.string.terminal_settings),
+                            stringResource(R.string.terminal_settings_summary),
+                            OmniTheme.status.accent,
+                        )
                         Text(stringResource(R.string.font_size_sp, draftTerminalFontSize), fontSize = 12.sp)
                         IntSlider(draftTerminalFontSize, { draftTerminalFontSize = it }, 8..28, steps = 19)
-                        Text(stringResource(R.string.theme), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        @OptIn(ExperimentalLayoutApi::class)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            TERMINAL_SCHEMES.forEach { scheme ->
-                                val key = scheme.key
-                                val label = scheme.label
-                                FilterChip(
-                                    selected = draftTerminalTheme == key,
-                                    onClick = { draftTerminalTheme = key },
-                                    label = { Text(label, fontSize = 11.sp, maxLines = 1) },
-                                )
-                            }
-                        }
+                        ChoiceRow(
+                            label = stringResource(R.string.theme),
+                            current = TERMINAL_SCHEMES.firstOrNull { it.key == draftTerminalTheme }?.label ?: draftTerminalTheme,
+                            testTag = "settings.terminalTheme",
+                            groups = listOf(MenuGroup(null, TERMINAL_SCHEMES.map { scheme ->
+                                MenuAction(scheme.label, selected = scheme.key == draftTerminalTheme) { draftTerminalTheme = scheme.key }
+                            })),
+                        )
                         Text(stringResource(R.string.scrollback_k_lines, draftTerminalScrollbackLimit / 1000), fontSize = 12.sp)
                         IntSlider(draftTerminalScrollbackLimit, { draftTerminalScrollbackLimit = it }, 1_000..50_000, steps = 48)
                         Text(stringResource(R.string.applies_to_new_terminal_sessions_existing),
@@ -5090,15 +5414,23 @@ fun SettingsToolView(viewModel: AppViewModel) {
 
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        SettingsCardHeader("Alert History", "Keep the newest acknowledged, muted, and resolved incidents per host.", OmniTheme.status.error)
+                        SettingsCardHeader(
+                            stringResource(R.string.alert_history),
+                            stringResource(R.string.alert_history_summary),
+                            OmniTheme.status.error,
+                        )
                         Text(stringResource(R.string.history_entries_per_host, draftAlertHistoryLimit))
-                        IntSlider(draftAlertHistoryLimit, { draftAlertHistoryLimit = it }, 10..100, steps = 8)
+                        IntSlider(draftAlertHistoryLimit, { draftAlertHistoryLimit = it }, 10..100, steps = 8, modifier = Modifier.testTag("alert.history.slider"))
                     }
                 }
 
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SettingsCardHeader("SFTP Transfer Warnings", "Warn before large multi-file uploads or downloads.", OmniTheme.status.info)
+                        SettingsCardHeader(
+                            stringResource(R.string.sftp_transfer_warnings),
+                            stringResource(R.string.sftp_transfer_warnings_summary),
+                            OmniTheme.status.info,
+                        )
                         OutlinedTextField(
                             value = draftSftpWarnFileCount,
                             onValueChange = { draftSftpWarnFileCount = it.filter(Char::isDigit).take(5) },
@@ -5144,14 +5476,24 @@ fun SettingsToolView(viewModel: AppViewModel) {
                                 else -> showSaveAuth = true
                             }
                         }
+                        // A shorter history window or alert limit deletes stored history, so
+                        // the warning comes before anything is saved; cancelling keeps every draft.
+                        val saveWithHistoryCheck = {
+                            confirm.askHistoryLimitShrink(
+                                viewModel.metricsRetentionDays,
+                                draftRetention,
+                                viewModel.alertHistoryLimit,
+                                draftAlertHistoryLimit,
+                            ) { save() }
+                        }
                         if (disablingAppLock) {
                             confirm.ask(
                                 confirm.str(R.string.turn_off_app_lock),
                                 confirm.str(R.string.this_deletes_your_saved_pin_and),
                                 confirmLabel = confirm.str(R.string.turn_off),
-                            ) { save() }
+                            ) { saveWithHistoryCheck() }
                         } else {
-                            save()
+                            saveWithHistoryCheck()
                         }
                     },
                     enabled = dirty && appLockTimeoutValid,
@@ -5369,6 +5711,22 @@ fun SettingsToolView(viewModel: AppViewModel) {
     }
 }
 
+/** The metrics pruning card, shared by Settings and a host's history popup: one slider, bound to whatever holds the value. */
+@Composable
+internal fun MetricsPruningCard(retention: Int, onRetentionChange: (Int) -> Unit, modifier: Modifier = Modifier) {
+    OmniCard(modifier = modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            SettingsCardHeader(
+                stringResource(R.string.metrics_data_pruning),
+                stringResource(R.string.metrics_data_pruning_summary),
+                OmniTheme.status.warn,
+            )
+            Text(pluralStringResource(R.plurals.retention_window_days, retention, retention))
+            IntSlider(retention, onRetentionChange, 1..30, steps = 28, modifier = Modifier.testTag("metrics.pruning.slider"))
+        }
+    }
+}
+
 
 
 private fun readBackupTextLimited(input: InputStream, maxChars: Int = BACKUP_MAX_INPUT_CHARS): String =
@@ -5403,8 +5761,10 @@ fun AboutToolView(viewModel: AppViewModel) {
     // Advertising ID is flavor-resolved (Play Services in playStore; "N/A" in source-available) and the
     // lookup is a background IPC call, so fetch it once and hold the result for display + copy.
     var advertisingId by remember { mutableStateOf("…") }
+    val noBrowserText = stringResource(R.string.no_browser_app_found)
+    val diagnosticsCopiedText = stringResource(R.string.diagnostics_copied)
     SafeLaunchedEffect(Unit) { advertisingId = flavorAdvertisingId(context) }
-    ToolScaffold(viewModel, "About OmniTerm") {
+    ToolScaffold(viewModel, stringResource(R.string.tools_about_omniterm)) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -5431,9 +5791,9 @@ fun AboutToolView(viewModel: AppViewModel) {
             Text(
                 stringResource(R.string.build_source_available_for_noncommercial_use, com.jetsetslow.omniterm.BuildConfig.DISTRIBUTION_NAME) +
                     if (com.jetsetslow.omniterm.BuildConfig.FLAVOR == "playStore") {
-                        "Play Store builds may contact Google for billing, consent, ads, and in-app review."
+                        stringResource(R.string.about_play_store_builds_text)
                     } else {
-                        "Source builds do not include Google billing, ads, consent, or in-app review services."
+                        stringResource(R.string.about_source_builds_text)
                     },
                 fontSize = 14.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -5457,7 +5817,7 @@ fun AboutToolView(viewModel: AppViewModel) {
                     Button(
                         onClick = {
                             if (!openLink(context, GITHUB_URL, viewModel.linkOpenInApp, aboutToolbarColor)) {
-                                linkFeedback = "No browser app found."
+                                linkFeedback = noBrowserText
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -5469,7 +5829,7 @@ fun AboutToolView(viewModel: AppViewModel) {
                     OutlinedButton(
                         onClick = {
                             if (!openLink(context, CODEBERG_URL, viewModel.linkOpenInApp, aboutToolbarColor)) {
-                                linkFeedback = "No browser app found."
+                                linkFeedback = noBrowserText
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -5481,7 +5841,7 @@ fun AboutToolView(viewModel: AppViewModel) {
                     OutlinedButton(
                         onClick = {
                             if (!openLink(context, "https://github.com/jetsetslow-dev/OmniTerm/blob/main/PRIVACY.md", viewModel.linkOpenInApp, aboutToolbarColor)) {
-                                linkFeedback = "No browser app found."
+                                linkFeedback = noBrowserText
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -5493,7 +5853,7 @@ fun AboutToolView(viewModel: AppViewModel) {
                     OutlinedButton(
                         onClick = {
                             if (!openLink(context, USER_GUIDE_URL, viewModel.linkOpenInApp, aboutToolbarColor)) {
-                                linkFeedback = "No browser app found."
+                                linkFeedback = noBrowserText
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -5517,20 +5877,20 @@ fun AboutToolView(viewModel: AppViewModel) {
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SectionHeader("Device & diagnostics")
+                    SectionHeader(stringResource(R.string.device_diagnostics_heading))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
-                    DiagnosticRow("App version", com.jetsetslow.omniterm.BuildConfig.VERSION_NAME)
-                    DiagnosticRow("Build", com.jetsetslow.omniterm.BuildConfig.VERSION_CODE.toString())
-                    DiagnosticRow("Distribution", com.jetsetslow.omniterm.BuildConfig.DISTRIBUTION_NAME)
-                    DiagnosticRow("Device", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
-                    DiagnosticRow("Android", "${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
-                    DiagnosticRow("ABI", android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown")
-                    DiagnosticRow("Ad ID", advertisingId)
+                    DiagnosticRow(stringResource(R.string.about_diag_app_version), com.jetsetslow.omniterm.BuildConfig.VERSION_NAME)
+                    DiagnosticRow(stringResource(R.string.about_diag_build), com.jetsetslow.omniterm.BuildConfig.VERSION_CODE.toString())
+                    DiagnosticRow(stringResource(R.string.about_diag_distribution), com.jetsetslow.omniterm.BuildConfig.DISTRIBUTION_NAME)
+                    DiagnosticRow(stringResource(R.string.about_diag_device), "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+                    DiagnosticRow(stringResource(R.string.about_diag_android), "${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
+                    DiagnosticRow(stringResource(R.string.about_diag_abi), android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: stringResource(R.string.unknown_value))
+                    DiagnosticRow(stringResource(R.string.about_diag_ad_id), advertisingId)
                     Spacer(modifier = Modifier.height(2.dp))
                     OutlinedButton(
                         onClick = {
                             copyToClipboard(deviceDiagnostics() + "\nAd ID: " + advertisingId)
-                            diagFeedback = "Diagnostics copied to clipboard."
+                            diagFeedback = diagnosticsCopiedText
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -5560,6 +5920,8 @@ fun AboutToolView(viewModel: AppViewModel) {
  */
 @Composable
 private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
+    val confirm = rememberConfirm()
+    ConfirmHost(confirm)
     val context = LocalContext.current
     val resources = LocalResources.current
     val copyToClipboard = rememberClipboardCopy()
@@ -5596,7 +5958,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            SectionHeader("Crash history")
+            SectionHeader(stringResource(R.string.crash_history))
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
 
             if (entries.isEmpty()) {
@@ -5726,11 +6088,17 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                 }
                 OutlinedButton(
                     onClick = {
-                        com.jetsetslow.omniterm.data.CrashLog.clear(context)
-                        entries = emptyList()
-                        expandedIndex = -1
-                        feedbackIsError = false
-                        feedback = "Crash history cleared."
+                        confirm.ask(
+                            confirm.str(R.string.clear_history_3),
+                            confirm.str(R.string.crash_history_clear_text),
+                            confirmLabel = confirm.str(R.string.clear),
+                        ) {
+                            com.jetsetslow.omniterm.data.CrashLog.clear(context)
+                            entries = emptyList()
+                            expandedIndex = -1
+                            feedbackIsError = false
+                            feedback = "Crash history cleared."
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -5860,13 +6228,13 @@ private class TierErrors(f: TierFields, isPercent: Boolean) {
         else if (w > h || h > c) "Thresholds must increase: warn <= high <= crit" else null
     }
 
-    val firstError: String? = warn ?: high ?: crit ?: warnPen ?: highPen ?: critPen ?: order
+    val firstError: UiText? = warn ?: high ?: crit ?: warnPen ?: highPen ?: critPen
 }
 
 /** Dedicated Tools section hosting the health-scoring editor. */
 @Composable
 fun HealthScoringToolView(viewModel: AppViewModel) {
-    ToolScaffold(viewModel, "Health scoring") {
+    ToolScaffold(viewModel, stringResource(R.string.health_scoring)) {
         Column(
             modifier = Modifier.fillMaxSize().verticalScrollWithIndicators(rememberScrollState()).padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -5903,21 +6271,23 @@ private fun HealthScoringCard(viewModel: AppViewModel) {
             val latErrors = TierErrors(lat, isPercent = false)
             val scoringError = cpuErrors.firstError ?: memErrors.firstError
                 ?: diskErrors.firstError ?: latErrors.firstError
+            val scoringOrderError = cpuErrors.order ?: memErrors.order
+                ?: diskErrors.order ?: latErrors.order
 
             @Composable
             fun block(name: String, unit: String, f: TierFields, e: TierErrors) {
                 Text(stringResource(R.string.threshold_then_penalty, name, unit), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ScoreField("warn ≥", f.warn, error = e.warn ?: e.order) { f.warn = it }
-                    ScoreField("high ≥", f.high, error = e.high ?: e.order) { f.high = it }
-                    ScoreField("crit ≥", f.crit, error = e.crit ?: e.order) { f.crit = it }
+                    ScoreField("warn ≥", f.warn, error = e.warn?.resolve() ?: e.order) { f.warn = it }
+                    ScoreField("high ≥", f.high, error = e.high?.resolve() ?: e.order) { f.high = it }
+                    ScoreField("crit ≥", f.crit, error = e.crit?.resolve() ?: e.order) { f.crit = it }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ScoreField("-pts", f.warnPen, error = e.warnPen) { f.warnPen = it }
-                    ScoreField("-pts", f.highPen, error = e.highPen) { f.highPen = it }
-                    ScoreField("-pts", f.critPen, error = e.critPen) { f.critPen = it }
+                    ScoreField("-pts", f.warnPen, error = e.warnPen?.resolve()) { f.warnPen = it }
+                    ScoreField("-pts", f.highPen, error = e.highPen?.resolve()) { f.highPen = it }
+                    ScoreField("-pts", f.critPen, error = e.critPen?.resolve()) { f.critPen = it }
                 }
-                e.firstError?.let {
+                (e.firstError?.resolve() ?: e.order)?.let {
                     Text(it, color = OmniTheme.status.error, fontSize = 11.sp)
                 }
             }
@@ -5928,7 +6298,7 @@ private fun HealthScoringCard(viewModel: AppViewModel) {
             block("Latency", "ms", lat, latErrors)
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = scoringError == null, onClick = {
+                Button(enabled = scoringError == null && scoringOrderError == null, onClick = {
                     confirm.ask(
                         confirm.str(R.string.save_scoring_config),
                         confirm.str(R.string.replace_the_current_health_scoring_thresholds),
@@ -5986,7 +6356,7 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
                 modifier = Modifier.fillMaxWidth(),
                 trailingIcon = {
                     IconButton(onClick = { dropdownExpanded = true }) {
-                        Icon(Icons.Filled.ArrowDropDown, "Pick Type")
+                        Icon(Icons.Filled.ArrowDropDown, stringResource(R.string.pick_type_cd))
                     }
                 }
             )
@@ -6016,7 +6386,7 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
             enabled = viewModel.isDnsLookupRunning || viewModel.dnsLookupTarget.isNotBlank()
         ) {
             if (viewModel.isDnsLookupRunning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(stringResource(R.string.stop))
             } else {
@@ -6081,7 +6451,7 @@ private fun WhoisTab(viewModel: AppViewModel) {
             enabled = viewModel.isWhoisRunning || viewModel.whoisTarget.isNotBlank()
         ) {
             if (viewModel.isWhoisRunning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(stringResource(R.string.stop))
             } else {
@@ -6141,7 +6511,7 @@ private fun SpeedTestTab(viewModel: AppViewModel) {
                 modifier = Modifier.fillMaxWidth(),
                 trailingIcon = {
                     IconButton(onClick = { serverMenuOpen = true }) {
-                        Icon(Icons.Filled.ArrowDropDown, "Pick test server")
+                        Icon(Icons.Filled.ArrowDropDown, stringResource(R.string.pick_test_server_cd))
                     }
                 },
             )
@@ -6209,7 +6579,7 @@ private fun SpeedTestTab(viewModel: AppViewModel) {
             colors = if (viewModel.isSpeedTestRunning) statusButtonColors(OmniTheme.status.warn) else ButtonDefaults.buttonColors(),
         ) {
             if (viewModel.isSpeedTestRunning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(stringResource(R.string.stop))
             } else {
@@ -6232,8 +6602,7 @@ private fun SpeedTestTab(viewModel: AppViewModel) {
 private fun TunnelsTab(viewModel: AppViewModel) {
     val tunnels = viewModel.portForwards.collectAsStateWithLifecycle().value
     val servers by viewModel.servers.collectAsStateWithLifecycle()
-    var editing by remember { mutableStateOf<PortForwardEntity?>(null) }
-    var showEditor by remember { mutableStateOf(false) }
+    val editorDraft = viewModel.portForwardEditorDrafts.current
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
 
@@ -6241,7 +6610,7 @@ private fun TunnelsTab(viewModel: AppViewModel) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.ssh_tunnels), fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
             Button(
-                onClick = { editing = null; showEditor = true },
+                onClick = { viewModel.openPortForwardEditor(null, servers.firstOrNull()?.id ?: 0) },
                 enabled = servers.isNotEmpty(),
             ) {
                 Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp))
@@ -6295,7 +6664,7 @@ private fun TunnelsTab(viewModel: AppViewModel) {
                                 Text(err, color = OmniTheme.status.error, fontSize = 11.sp, fontFamily = OmniFonts.mono, modifier = Modifier.padding(top = 4.dp))
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
-                                TextButton(onClick = { editing = pf; showEditor = true }, enabled = !active) { Text(stringResource(R.string.edit)) }
+                                TextButton(onClick = { viewModel.openPortForwardEditor(pf, servers.firstOrNull()?.id ?: 0) }, enabled = !active) { Text(stringResource(R.string.edit)) }
                                 TextButton(onClick = {
                                     confirm.ask(confirm.str(R.string.delete_6, pf.name), confirm.str(R.string.remove_this_saved_tunnel_if_it), confirmLabel = confirm.str(R.string.delete)) {
                                         viewModel.deletePortForward(pf)
@@ -6309,21 +6678,18 @@ private fun TunnelsTab(viewModel: AppViewModel) {
         }
     }
 
-    if (showEditor) {
+    editorDraft?.let { draft ->
         TunnelEditorDialog(
             viewModel = viewModel,
-            existing = editing,
+            draft = draft,
             servers = servers,
-            onDismiss = { showEditor = false },
+            onDismiss = { viewModel.closePortForwardEditor(draft) },
         )
     }
 }
 
-/** True when [host] binds only this phone (loopback), so no other device can reach the forward. */
-private fun isLoopbackBind(host: String): Boolean {
-    val h = host.trim().lowercase()
-    return h == "localhost" || h == "::1" || h.startsWith("127.")
-}
+internal fun bindHostLanWarningRes(kind: String): Int =
+    if (kind == "remote") R.string.bind_host_lan_warning_remote else R.string.bind_host_lan_warning
 
 private fun tunnelSummary(pf: PortForwardEntity): String = when (pf.kind) {
     "remote" -> "-R ${pf.bindHost}:${pf.bindPort} → ${HostDisplay.sensitive(pf.destHost)}:${pf.destPort}"
@@ -6331,23 +6697,48 @@ private fun tunnelSummary(pf: PortForwardEntity): String = when (pf.kind) {
     else -> "-L ${pf.bindHost}:${pf.bindPort} → ${HostDisplay.sensitive(pf.destHost)}:${pf.destPort}"
 }
 
+/** The SSH tunnel editor's work, held by the ViewModel across rotation (see [KeyedEditorDraftSlot]). */
+@Stable
+class PortForwardEditDraft(val initial: PortForwardEntity?, firstServerId: Int) {
+    val key: String = "port-forward:${initial?.id ?: 0}"
+    val nameState = mutableStateOf(initial?.name ?: "")
+    val kindState = mutableStateOf(initial?.kind ?: "local")
+    val serverIdState = mutableStateOf(initial?.serverId ?: firstServerId)
+    val bindHostState = mutableStateOf(initial?.bindHost ?: "127.0.0.1")
+    val bindPortState = mutableStateOf(initial?.bindPort?.toString() ?: "")
+    val destHostState = mutableStateOf(initial?.destHost ?: "")
+    val destPortState = mutableStateOf(initial?.destPort?.toString() ?: "")
+    val autoStartState = mutableStateOf(initial?.autoStart ?: false)
+    val errorState = mutableStateOf<String?>(null)
+    val savingState = mutableStateOf(false)
+    private val seed = fields()
+
+    private fun fields(): List<Any?> = listOf(
+        nameState.value, kindState.value, serverIdState.value, bindHostState.value,
+        bindPortState.value, destHostState.value, destPortState.value, autoStartState.value,
+    )
+
+    fun hasChanges(): Boolean = fields() != seed
+}
+
 @Composable
 private fun TunnelEditorDialog(
     viewModel: AppViewModel,
-    existing: PortForwardEntity?,
+    draft: PortForwardEditDraft,
     servers: List<ServerEntity>,
     onDismiss: () -> Unit,
 ) {
-    var name by remember { mutableStateOf(existing?.name ?: "") }
-    var kind by remember { mutableStateOf(existing?.kind ?: "local") }
-    var serverId by remember { mutableStateOf(existing?.serverId ?: servers.firstOrNull()?.id ?: 0) }
-    var bindHost by remember { mutableStateOf(existing?.bindHost ?: "127.0.0.1") }
-    var bindPort by remember { mutableStateOf(existing?.bindPort?.toString() ?: "") }
-    var destHost by remember { mutableStateOf(existing?.destHost ?: "") }
-    var destPort by remember { mutableStateOf(existing?.destPort?.toString() ?: "") }
-    var autoStart by remember { mutableStateOf(existing?.autoStart ?: false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
+    val existing = draft.initial
+    var name by draft.nameState
+    var kind by draft.kindState
+    var serverId by draft.serverIdState
+    var bindHost by draft.bindHostState
+    var bindPort by draft.bindPortState
+    var destHost by draft.destHostState
+    var destPort by draft.destPortState
+    var autoStart by draft.autoStartState
+    var error by draft.errorState
+    var saving by draft.savingState
     var serverMenu by remember { mutableStateOf(false) }
     var kindMenu by remember { mutableStateOf(false) }
     val confirm = rememberConfirm()
@@ -6356,14 +6747,16 @@ private fun TunnelEditorDialog(
     // instead of letting a tap fail. A dynamic (SOCKS) forward has no destination.
     val bindPortError = portError(bindPort)
     val destPortError = if (kind == "dynamic") null else portError(destPort)
-    val destHostError = if (kind == "dynamic" || destHost.isNotBlank()) null else "Required"
+    val destHostError = if (kind == "dynamic" || destHost.isNotBlank()) null else stringResource(R.string.field_required_label)
     val tunnelValid = name.isNotBlank() && bindPortError == null &&
         destPortError == null && destHostError == null
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) stringResource(R.string.new_tunnel) else stringResource(R.string.edit_tunnel)) },
-        text = {
+    EditorDialog(
+        title = stringResource(if (existing == null) R.string.new_tunnel else R.string.edit_tunnel),
+        hasChanges = draft::hasChanges,
+        saving = saving,
+        onClose = onDismiss,
+        content = {
             Column(
                 modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -6373,13 +6766,13 @@ private fun TunnelEditorDialog(
                 // Kind picker.
                 Box {
                     OutlinedTextField(
-                        value = when (kind) { "remote" -> "Remote (-R)"; "dynamic" -> "Dynamic SOCKS (-D)"; else -> "Local (-L)" },
+                        value = when (kind) { "remote" -> stringResource(R.string.tunnel_kind_remote); "dynamic" -> stringResource(R.string.tunnel_kind_dynamic); else -> stringResource(R.string.tunnel_kind_local) },
                         onValueChange = {}, readOnly = true, label = { Text(stringResource(R.string.type)) },
-                        trailingIcon = { IconButton(onClick = { kindMenu = true }) { Icon(Icons.Filled.ArrowDropDown, "Pick ${stringResource(R.string.type)}") } },
+                        trailingIcon = { IconButton(onClick = { kindMenu = true }) { Icon(Icons.Filled.ArrowDropDown, stringResource(R.string.pick_format, stringResource(R.string.type))) } },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OverflowDropdownMenu(expanded = kindMenu, onDismissRequest = { kindMenu = false }) {
-                        listOf("local" to "Local (-L)", "remote" to "Remote (-R)", "dynamic" to "Dynamic SOCKS (-D)").forEach { (k, label) ->
+                        listOf("local" to stringResource(R.string.tunnel_kind_local), "remote" to stringResource(R.string.tunnel_kind_remote), "dynamic" to stringResource(R.string.tunnel_kind_dynamic)).forEach { (k, label) ->
                             DropdownMenuItem(text = { Text(label) }, onClick = { kind = k; kindMenu = false })
                         }
                     }
@@ -6388,9 +6781,9 @@ private fun TunnelEditorDialog(
                 // Server picker.
                 Box {
                     OutlinedTextField(
-                        value = servers.find { it.id == serverId }?.name ?: "Select host",
+                        value = servers.find { it.id == serverId }?.name ?: stringResource(R.string.select_host),
                         onValueChange = {}, readOnly = true, label = { Text(stringResource(R.string.ssh_host)) },
-                        trailingIcon = { IconButton(onClick = { serverMenu = true }) { Icon(Icons.Filled.ArrowDropDown, "Pick ${stringResource(R.string.ssh_host)}") } },
+                        trailingIcon = { IconButton(onClick = { serverMenu = true }) { Icon(Icons.Filled.ArrowDropDown, stringResource(R.string.pick_format, stringResource(R.string.ssh_host))) } },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OverflowDropdownMenu(expanded = serverMenu, onDismissRequest = { serverMenu = false }) {
@@ -6410,12 +6803,12 @@ private fun TunnelEditorDialog(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f),
                         isError = bindPortError != null,
-                        supportingText = bindPortError?.let { { Text(it) } },
+                        supportingText = bindPortError?.let { { Text(it.resolve()) } },
                     )
                 }
                 if (!isLoopbackBind(bindHost)) {
                     Text(
-                        stringResource(R.string.bind_host_lan_warning, bindHost.trim()),
+                        stringResource(bindHostLanWarningRes(kind), bindHost.trim()),
                         color = OmniTheme.status.warn,
                         fontSize = 12.sp,
                     )
@@ -6439,15 +6832,15 @@ private fun TunnelEditorDialog(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f),
                             isError = destPortError != null,
-                            supportingText = destPortError?.let { { Text(it) } },
+                            supportingText = destPortError?.let { { Text(it.resolve()) } },
                         )
                     }
                 }
                 Text(
                     when (kind) {
-                        "remote" -> "The remote host listens on its bind port and forwards connections back to dest host:port reachable from this device."
-                        "dynamic" -> "Opens a SOCKS5 proxy on the bind host:port; point apps at it to route through the SSH host."
-                        else -> "This device listens on bind host:port and forwards to dest host:port reachable from the SSH host."
+                        "remote" -> stringResource(R.string.tunnel_help_remote)
+                        "dynamic" -> stringResource(R.string.tunnel_help_dynamic)
+                        else -> stringResource(R.string.tunnel_help_local)
                     },
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -6465,7 +6858,7 @@ private fun TunnelEditorDialog(
                 error?.let { Text(it, color = OmniTheme.status.error, fontSize = 12.sp) }
             }
         },
-        confirmButton = {
+        actions = {
             fun doSave() {
                 val pf = PortForwardEntity(
                     id = existing?.id ?: 0,
@@ -6488,26 +6881,39 @@ private fun TunnelEditorDialog(
                     }
                 }
             }
-            Button(enabled = tunnelValid && !saving, onClick = {
+            fun save() {
                 val h = bindHost.trim().ifBlank { "127.0.0.1" }
                 if (!isLoopbackBind(h)) {
                     confirm.ask(
                         title = confirm.str(R.string.bind_host_lan_confirm_title),
-                        message = confirm.str(R.string.bind_host_lan_warning, h),
+                        message = confirm.str(bindHostLanWarningRes(kind), h),
                         confirmLabel = confirm.str(R.string.save),
                     ) { doSave() }
                 } else {
                     doSave()
                 }
-            }) {
-                if (saving) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(stringResource(if (saving) R.string.saving else R.string.save))
             }
+            EditorActionBar(
+                onCancel = onDismiss,
+                onSave = ::save,
+                saveLabel = stringResource(R.string.save),
+                saving = saving,
+                saveEnabled = tunnelValid,
+                savingLabel = stringResource(R.string.saving),
+            )
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
     ConfirmHost(confirm)
+}
+
+/** Asks before deleting [script], naming the tokens, check rules and schedules that go with it. */
+private suspend fun ConfirmController.askDeleteScript(viewModel: AppViewModel, script: QuickScriptEntity) {
+    val impact = viewModel.scriptDeleteImpact(script.id)
+    val message = listOfNotNull(
+        str(R.string.delete_quick_script, script.name),
+        impact.tokens.takeIf { it > 0 }?.let { str(R.string.script_delete_tokens, it) },
+        impact.checkRules.takeIf { it > 0 }?.let { str(R.string.script_delete_checks, it) },
+        impact.schedules.takeIf { it > 0 }?.let { str(R.string.script_delete_schedules, it) },
+    ).joinToString("\n")
+    ask(str(R.string.delete_script), message, confirmLabel = str(R.string.delete)) { viewModel.deleteQuickScript(script) }
 }

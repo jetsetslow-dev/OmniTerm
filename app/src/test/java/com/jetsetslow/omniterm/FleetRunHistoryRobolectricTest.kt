@@ -352,6 +352,31 @@ class FleetRunHistoryRobolectricTest {
         assertTrue(repository.fleetRunsFlow.first().isEmpty())
     }
 
+    @Test
+    fun clearingTheHistoryKeepsARunThatIsStillGoing() = runBlocking {
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val repository = AppRepository(AppDatabase.getDatabase(application))
+        repository.clearFleetRuns()
+        fun run(key: String, at: Long) = FleetRunEntity(runKey = key, startedAt = at, finishedAt = at, command = "cmd-$key")
+        fun host(status: String) = FleetRunHostEntity(runId = 0, serverId = 1, serverName = "h", status = status, output = "out")
+        repository.recordFleetRun(run("done", 1), listOf(host(BroadcastStatus.Success.name)), keep = 10)
+        repository.recordFleetRun(run("live", 2), listOf(host(BroadcastStatus.Running.name)), keep = 10)
+
+        // A live run's next save would bring it back: clearing leaves it (and its hosts) alone.
+        repository.clearFleetRuns()
+
+        val kept = repository.fleetRunsFlow.first()
+        assertEquals(listOf("live"), kept.map { it.run.runKey })
+        assertEquals(listOf(BroadcastStatus.Running.name), repository.fleetRunHosts(kept.single().run.id).map { it.status })
+
+        // Put the shared database back: Clear kept this run on purpose above.
+        AppDatabase.getDatabase(application).fleetRunDao().apply {
+            clearHostsExcept(emptyList())
+            clearRunsExcept(emptyList())
+        }
+        Unit
+    }
+
     private var nasId = 0
     private var piId = 0
     private lateinit var repository: AppRepository
@@ -373,7 +398,11 @@ class FleetRunHistoryRobolectricTest {
         try {
             val application = ApplicationProvider.getApplicationContext<Application>()
             repository = AppRepository(AppDatabase.getDatabase(application))
-            repository.clearFleetRuns()
+            // The history's Clear keeps live runs on purpose; these tests mean a clean history.
+            AppDatabase.getDatabase(application).fleetRunDao().apply {
+                clearHostsExcept(emptyList())
+                clearRunsExcept(emptyList())
+            }
             nasId = repository.insertServer(ServerEntity(name = "nas", host = NAS, username = "fixture", status = "online")).toInt()
             piId = repository.insertServer(ServerEntity(name = "pi", host = PI, username = "fixture", status = "online")).toInt()
             val model = withContext(executor) { AppViewModel(application, transport) }
