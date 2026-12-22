@@ -95,8 +95,11 @@ fun MonitorScreen(viewModel: AppViewModel) {
                 else RemoteCommands.rebootLabel(viewModel.knownOs(host)),
                 canWake = wolTargetFor(host, wolTargets) != null,
                 onConfirm = {
-                    powerRequest = null
-                    if (request.shutDown) viewModel.shutDownSelectedServer(host) else viewModel.rebootSelectedServer(host)
+                    // A second tap before the dialog is gone finds its request already used.
+                    if (powerRequest === request) {
+                        powerRequest = null
+                        if (request.shutDown) viewModel.shutDownSelectedServer(host) else viewModel.rebootSelectedServer(host)
+                    }
                 },
                 onDismiss = { powerRequest = null },
             )
@@ -149,9 +152,10 @@ private data class HostPowerRequest(val server: ServerEntity, val shutDown: Bool
 /** The host bar's power actions, Reboot then Shut down, for an online host only. */
 @Composable
 internal fun HostPowerButtons(srv: ServerEntity, onReboot: () -> Unit, onShutDown: () -> Unit) {
-    // Compact, so the bar's width goes to the host's name; still a 48 dp touch.
+    // Compact, so the bar's width goes to the host's name; still a 48 dp touch. Amber for the one
+    // that comes back by itself, red for the one that does not: they sit side by side.
     CompactIconButton(onClick = onReboot, enabled = srv.status == "online") {
-        Icon(Icons.Filled.RestartAlt, contentDescription = stringResource(R.string.reboot_host), tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
+        Icon(Icons.Filled.RestartAlt, contentDescription = stringResource(R.string.reboot_host), tint = OmniTheme.status.warn, modifier = Modifier.size(18.dp))
     }
     // The bar spaces its icons 8 dp apart; 4 dp more keeps the two 48 dp touch targets from overlapping.
     CompactIconButton(onClick = onShutDown, enabled = srv.status == "online", modifier = Modifier.padding(start = 4.dp)) {
@@ -171,6 +175,13 @@ private fun HostPowerDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                if (shutDown) Icons.Filled.PowerSettingsNew else Icons.Filled.RestartAlt,
+                contentDescription = null,
+                tint = if (shutDown) OmniTheme.status.error else OmniTheme.status.warn,
+            )
+        },
         title = { Text(stringResource(if (shutDown) R.string.shut_down_host_title else R.string.reboot_2, srv.name)) },
         text = {
             Text(

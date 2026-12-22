@@ -38,7 +38,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -135,9 +134,73 @@ class MonitorHostPowerRobolectricTest {
         compose.waitForIdle()
         compose.onNodeWithText(title).assertExists()
         compose.onNodeWithText(confirm).performClick()
-        withTimeout(10_000) { while (transport.streamed.isEmpty()) delay(10) }
+        confirmSudo("$confirm power fixture with sudo?")
+        waitForResult()
         assertEquals(listOf("power.invalid"), transport.streamed.map { it.host })
         assertEquals(listOf(expected), transport.streamed.map { it.command })
+    }
+
+    @Test
+    fun aWrongSudoPasswordSaysTheHostWasNotShutDown() = withMonitor {
+        transport.answer = "SSH Error: command failed (1): Sorry, try again.\nsudo: no password was provided\nsudo: 1 incorrect password attempt\n"
+        assertEquals("power fixture was not shut down.\nsudo refused the saved password for this host.", shutDown())
+    }
+
+    @Test
+    fun aMissingSudoPasswordSaysTheHostWasNotShutDown() = withMonitor {
+        transport.answer = "SSH Error: command failed (1): sudo: a password is required\npoweroff: Operation not permitted\n"
+        assertEquals(
+            "power fixture was not shut down.\nsudo needs a password on this host. Save one for it in the host editor, or run the command in a terminal.",
+            shutDown(),
+        )
+    }
+
+    @Test
+    fun aConnectionThatClosesOnTheWayDownIsNotShownAsAnError() = withMonitor {
+        transport.answer = "SSH Error: connection lost before the command finished"
+        val shown = shutDown()
+        assertTrue(shown, shown.startsWith("The connection to power fixture closed before it answered. It is probably shutting down"))
+        assertFalse(shown, "SSH Error" in shown)
+    }
+
+    @Test
+    fun aHostThatIsGoneMeanwhileIsSaidNotToHaveBeenReached() = withMonitor {
+        transport.answer = "SSH Error: java.net.ConnectException: Connection refused"
+        val shown = shutDown()
+        assertTrue(shown, shown.startsWith("power fixture was not shut down: the command did not reach it."))
+    }
+
+    @Test
+    fun decliningSudoRunsNothing() = withMonitor {
+        compose.onNodeWithContentDescription("Shut down host").performClick()
+        compose.onNodeWithText("Shut down").performClick()
+        waitWhileOnMain(main, 10_000) { model.pendingSudoAction == null }
+        withContext(main) { model.cancelPendingSudoAction() }
+        delay(500)
+        assertTrue(transport.streamed.isEmpty())
+    }
+
+    /** Shuts down the selected host through its dialog and returns what the action panel says. */
+    private suspend fun MonitorHarness.shutDown(): String {
+        compose.onNodeWithContentDescription("Shut down host").performClick()
+        compose.onNodeWithText("Shut down").performClick()
+        confirmSudo("Shut down power fixture with sudo?")
+        return waitForResult()
+    }
+
+    /** The sudo check is the app's own dialog, over every screen, so it is answered on the model here. */
+    private suspend fun MonitorHarness.confirmSudo(question: String) {
+        waitWhileOnMain(main, 10_000) { model.pendingSudoAction == null }
+        assertTrue("nothing runs before sudo is confirmed", transport.streamed.isEmpty())
+        withContext(main) {
+            assertEquals(question, model.pendingSudoAction?.question)
+            model.confirmPendingSudoAction()
+        }
+    }
+
+    private suspend fun MonitorHarness.waitForResult(): String {
+        waitWhileOnMain(main, 10_000) { transport.streamed.isEmpty() || model.actionStreamRunning }
+        return withContext(main) { model.actionStreamOutput }
     }
 
     private fun twoHosts() = listOf(
@@ -148,7 +211,7 @@ class MonitorHostPowerRobolectricTest {
     @Test
     fun theDialogSaysTheHostStaysOffWithoutAWakeTarget() = withMonitor {
         compose.onNodeWithContentDescription("Shut down host").performClick()
-        compose.onNodeWithText("The host stays off until someone turns it on.", substring = true).assertExists()
+        compose.onNodeWithText("until someone turns it on at the machine.", substring = true).assertExists()
         assertFalse(
             compose.onAllNodesWithText("wake it from Hosts with Wake-on-LAN", substring = true).fetchSemanticsNodes().isNotEmpty(),
         )
@@ -166,7 +229,7 @@ class MonitorHostPowerRobolectricTest {
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText("wake it from Hosts with Wake-on-LAN", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("The host stays off until someone turns it on.", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("until someone turns it on at the machine.", substring = true).assertDoesNotExist()
     }
 
     private class MonitorHarness(
@@ -227,6 +290,9 @@ class MonitorHostPowerRobolectricTest {
     private class RecordingPowerTransport : SshTransport {
         val streamed = CopyOnWriteArrayList<Streamed>()
 
+        /** What the host returns for a power command. */
+        @Volatile var answer = ""
+
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = ""
 
         override suspend fun execStream(
@@ -236,7 +302,7 @@ class MonitorHostPowerRobolectricTest {
             onChunk: suspend (String) -> Unit,
         ): String {
             streamed.add(Streamed(creds.host, command))
-            return ""
+            return answer
         }
 
         override suspend fun testConnection(creds: SshCredentials): String? = null

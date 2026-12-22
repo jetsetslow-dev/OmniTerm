@@ -711,7 +711,7 @@ fun SudoAuthDialog(viewModel: AppViewModel) {
         viewModel = viewModel,
         key = pending,
         title = R.string.authenticate_for_sudo,
-        question = stringResource(R.string.run_this_with_sudo_on, pending.hostName),
+        question = pending.question ?: stringResource(R.string.run_this_with_sudo_on, pending.hostName),
         biometricSubtitle = R.string.confirm_to_run_the_privileged_action,
         noScreenLockText = R.string.sudo_asks_without_a_screen_lock,
         onCancel = { viewModel.cancelPendingSudoAction(pending) },
