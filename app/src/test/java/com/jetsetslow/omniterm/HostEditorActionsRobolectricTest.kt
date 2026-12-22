@@ -328,6 +328,60 @@ class HostEditorActionsRobolectricTest {
         }
     }
 
+    /**
+     * Editing a jump host so its Access tunnel no longer reaches it warns before anything is
+     * saved, naming the hosts behind it: Cancel keeps the saved row, Save anyway saves the change.
+     */
+    @Test
+    fun editingAJumpHostThatCutsOffTheHostsBehindItWarnsBeforeSave() {
+        val (jump, tunnelId, innerId) = runBlocking {
+            val repo = repository()
+            val settings = CloudflareAccessSettings("ssh.example.com", "fixture-id", "fixture-value")
+            val tunnel = repo.insertTunnel(TunnelEntity(name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = settings.toConfig()))
+            val jumpId = repo.insertServer(
+                ServerEntity(
+                    name = "Cut bastion", host = "bastion.invalid", username = "fixture-user",
+                    tunnelId = tunnel, tunnelHost = "ssh.example.com",
+                ),
+            ).toInt()
+            val innerId = repo.insertServer(
+                ServerEntity(
+                    name = "Cut inner", host = "inner.invalid", username = "fixture-user", tunnelId = tunnel,
+                    proxyType = "ssh", proxyHost = "bastion.invalid", proxyPort = 22, jumpHostId = jumpId,
+                ),
+            ).toInt()
+            Triple(repo.getServerById(jumpId)!!, tunnel, innerId)
+        }
+        withEditor(serverToEdit = jump) { model, _ ->
+            composeTestRule.waitUntil(10_000) { model.accessHostnames.value != null && model.servers.value.any { it.id == innerId } }
+            composeTestRule.onNodeWithText("Advanced").performClick()
+            composeTestRule.onNodeWithTag("host.tunnel.none").performScrollTo().performClick()
+
+            composeTestRule.onNodeWithText("Update Server").performClick()
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodes(hasTestTag("serverForm.jumpCutOff.dialog")).fetchSemanticsNodes().isNotEmpty()
+            }
+            check(composeTestRule.onAllNodesWithText("Cut inner", substring = true).fetchSemanticsNodes().isNotEmpty()) {
+                "the warning does not name the host behind the jump host"
+            }
+            composeTestRule.onNodeWithTag("serverForm.jumpCutOff.cancel").performClick()
+            composeTestRule.waitForIdle()
+            check(model.servers.value.first { it.id == jump.id }.tunnelId == tunnelId) { "Cancel saved the change" }
+
+            composeTestRule.onNodeWithText("Update Server").performClick()
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodes(hasTestTag("serverForm.jumpCutOff.dialog")).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithTag("serverForm.jumpCutOff.save").performClick()
+            // The existing save-without-testing confirmation still follows: it is not weakened.
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodes(hasTestTag("serverForm.unverified.dialog")).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithText("Save anyway").performClick()
+            composeTestRule.waitUntil(10_000) { model.servers.value.first { it.id == jump.id }.tunnelId == null }
+        }
+    }
+
     /** The name label says unique: renaming onto another host's name, in any case, is refused. */
     @Test
     fun renamingAHostToAnotherHostsNameInAnotherCaseIsRefused() {
