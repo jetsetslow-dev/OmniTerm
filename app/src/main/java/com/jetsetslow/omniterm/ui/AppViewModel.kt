@@ -2061,7 +2061,22 @@ internal const val HOMELAB_UPDATES_COMMAND =
         "elif command -v pacman >/dev/null 2>&1; then checkupdates 2>/dev/null || pacman -Qu 2>/dev/null || true; " +
         "elif command -v apk >/dev/null 2>&1; then apk version -l '<'; " +
         "elif command -v pkg >/dev/null 2>&1; then pkg version -vRL=; " +
-        "else echo 'No supported package manager found.'; fi"
+        "elif command -v brew >/dev/null 2>&1; then brew outdated 2>/dev/null; " +
+        "else echo 'Package updates are not supported on this host.'; fi"
+
+/**
+ * Whether a reboot is pending, where the host can tell: Debian's flag, the Red Hat family's
+ * needs-restarting, FreeBSD's running kernel against the installed one, or Arch's running
+ * kernel modules. A host that can tell none of them says so, not "no reboot needed".
+ */
+internal const val HOMELAB_REBOOT_COMMAND =
+    "if [ -f /var/run/reboot-required ]; then echo 'reboot required'; " +
+        "elif command -v needs-restarting >/dev/null 2>&1; then needs-restarting -r >/dev/null 2>&1; s=\$?; " +
+        "if [ \$s -eq 0 ]; then echo 'no reboot needed'; elif [ \$s -eq 1 ]; then echo 'reboot required'; else echo 'not supported on this host'; fi; " +
+        "elif command -v freebsd-version >/dev/null 2>&1; then [ \"\$(freebsd-version -k 2>/dev/null)\" = \"\$(freebsd-version -r 2>/dev/null)\" ] && echo 'no reboot needed' || echo 'reboot required'; " +
+        "elif command -v apt-get >/dev/null 2>&1; then echo 'no reboot needed'; " +
+        "elif [ -f /etc/arch-release ] && [ -d /usr/lib/modules ]; then [ -d \"/usr/lib/modules/\$(uname -r)\" ] && echo 'no reboot needed' || echo 'reboot required'; " +
+        "else echo 'not supported on this host'; fi"
 
 /**
  * Curated read-mostly command snippets popular in the homelab community (Proxmox VE, CasaOS,
@@ -2083,7 +2098,7 @@ internal val homelabPresetScripts: List<QuickScriptEntity> = listOf(
     QuickScriptEntity(0, "SUP", "HA: supervisor logs", "ha supervisor logs 2>/dev/null | tail -100", "cyan", false, "Home Assistant", presetKey = "homelab.ha_supervisor_logs"),
     QuickScriptEntity(0, "TMP", "Temperature", "if [ \"\$(uname -s 2>/dev/null)\" = Linux ]; then max=\"\"; for f in /sys/class/thermal/thermal_zone*/temp; do [ -r \"\$f\" ] || continue; v=\$(cat \"\$f\" 2>/dev/null); case \"\$v\" in ''|*[!0-9]*) continue;; esac; [ -z \"\$max\" ] || [ \"\$v\" -gt \"\$max\" ] && max=\"\$v\"; done; if [ -n \"\$max\" ]; then awk -v t=\"\$max\" 'BEGIN { printf \"CPU %.1f°C\\n\", t / 1000 }'; elif command -v vcgencmd >/dev/null 2>&1; then vcgencmd measure_temp; else echo \"No thermal sensor exposed\"; fi; else echo \"Temperature preset supports Linux hosts\"; fi", "red", false, "Linux", presetKey = "homelab.temperature"),
     QuickScriptEntity(0, "UPD", "Updates available", HOMELAB_UPDATES_COMMAND, "amber", false, "Homelab", presetKey = "homelab.updates"),
-    QuickScriptEntity(0, "RBT", "Reboot required?", "test -f /var/run/reboot-required && echo 'reboot required' || echo 'no reboot needed'", "amber", false, "Homelab", presetKey = "homelab.reboot_required"),
+    QuickScriptEntity(0, "RBT", "Reboot required?", HOMELAB_REBOOT_COMMAND, "amber", false, "Homelab", presetKey = "homelab.reboot_required"),
     QuickScriptEntity(0, "CPU", "Top 10 by CPU", "ps aux --sort=-%cpu | head -11", "purple", false, "Homelab", presetKey = "homelab.top_cpu"),
     QuickScriptEntity(0, "CTR", "Docker stats", "docker stats --no-stream 2>/dev/null || podman stats --no-stream", "purple", false, "Homelab", presetKey = "homelab.docker_stats"),
     QuickScriptEntity(0, "DSK", "Disk usage", "df -h | grep -vE 'tmpfs|udev'", "purple", false, "Homelab", presetKey = "homelab.disk_usage"),

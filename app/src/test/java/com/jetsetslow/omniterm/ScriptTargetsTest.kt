@@ -125,6 +125,56 @@ class ScriptTargetsTest {
         }
     }
 
+    /** The update preset checks Homebrew too (the app's own install helper knows it), and says so where it cannot check. */
+    @Test
+    fun updatesPresetChecksBrewAndSaysWhenItCannot() {
+        assumeTrue("needs sh", TestShell.sh != null)
+        val brew = kotlin.io.path.createTempDirectory("omniterm-updates").toFile()
+        val empty = kotlin.io.path.createTempDirectory("omniterm-updates-none").toFile()
+        try {
+            File(brew, "brew").apply { writeText("#!/bin/sh\necho 'wget 1.21 -> 1.22'\n"); setExecutable(true) }
+            val withBrew = TestShell.run(HOMELAB_UPDATES_COMMAND, env = mapOf("PATH" to brew.path), timeoutSeconds = 10)
+            assertTrue(withBrew.output, withBrew.output.contains("wget 1.21"))
+            assertEquals(withBrew.output, 0, withBrew.exit)
+
+            val none = TestShell.run(HOMELAB_UPDATES_COMMAND, env = mapOf("PATH" to empty.path), timeoutSeconds = 10)
+            assertTrue(none.output, none.output.contains("not supported on this host"))
+        } finally {
+            brew.deleteRecursively()
+            empty.deleteRecursively()
+        }
+    }
+
+    /** The reboot preset asks each system that can answer, and says it cannot where none can, instead of "no reboot needed". */
+    @Test
+    fun rebootPresetTellsEachSystemOrSaysItCannot() {
+        assumeTrue("needs sh", TestShell.sh != null)
+        val command = homelabPresetScripts.single { it.presetKey == "homelab.reboot_required" }.command
+        val dir = kotlin.io.path.createTempDirectory("omniterm-reboot").toFile()
+        fun tool(name: String, body: String) = File(dir, name).apply { writeText("#!/bin/sh\n$body\n"); setExecutable(true) }
+        fun run() = TestShell.run(command, env = mapOf("PATH" to dir.path), timeoutSeconds = 10)
+        try {
+            tool("needs-restarting", "exit 1")
+            val needed = run()
+            assertTrue(needed.output, needed.output.contains("reboot required"))
+
+            tool("needs-restarting", "exit 0")
+            val notNeeded = run()
+            assertTrue(notNeeded.output, notNeeded.output.contains("no reboot needed"))
+
+            File(dir, "needs-restarting").delete()
+            tool("freebsd-version", "case \"\$1\" in -k) echo 14.0-RELEASE;; -r) echo 14.1-RELEASE;; esac")
+            val bsd = run()
+            assertTrue(bsd.output, bsd.output.contains("reboot required"))
+
+            File(dir, "freebsd-version").delete()
+            val unknown = run()
+            assertTrue(unknown.output, unknown.output.contains("not supported on this host"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     /** Every system a script can target is one the metrics probe can report. */
     @Test
     fun everyTargetSystemIsDetected() {
