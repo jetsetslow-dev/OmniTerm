@@ -2976,6 +2976,8 @@ class AppViewModel @JvmOverloads constructor(
     var expandedProcessPid by mutableStateOf<Int?>(null)
     var logFilterType by mutableStateOf("ALL")
     var isLogsLive by mutableStateOf(true)
+    /** When set, Logs shows only this systemd unit's entries (opened from the unit's service row). */
+    var logUnitFilter by mutableStateOf<String?>(null); private set
 
     // FLEET SCREEN MODE
     var fleetTabIndex by mutableStateOf(0) // 0: Dashboard, 1: Broadcast, 2: Schedules
@@ -4041,6 +4043,8 @@ class AppViewModel @JvmOverloads constructor(
     /** A tool the host lacks that would add to the list, offered for install above it. */
     var processMissingTool by mutableStateOf<HostTool?>(null); private set
     var processesLoading by mutableStateOf(false); private set
+    /** Why the process read failed (SSH/auth), so the tab shows an error instead of an empty list. */
+    var processesError by mutableStateOf<String?>(null); private set
 
     var services by mutableStateOf<List<SimService>>(emptyList()); private set
     var servicesLoading by mutableStateOf(false); private set
@@ -4048,7 +4052,6 @@ class AppViewModel @JvmOverloads constructor(
     var servicesUnsupported by mutableStateOf(false); private set
     /** Why the services read failed (SSH/auth), so the tab shows an error instead of a blank pane. */
     var servicesError by mutableStateOf<String?>(null); private set
-    var serviceActionFeedback by mutableStateOf<String?>(null)
 
     /** A privileged action waiting on the sudo check, and the name of the host it would run on. [onCancel], when set, runs instead of [run] when the check is abandoned (a confirmed Fleet run says so on its cards). */
     /** [question] is what the check asks, for an action worth naming; else it asks to run "this" on [hostName]. */
@@ -19317,19 +19320,40 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // ── LOGS (real `journalctl` over SSH) ──
+    /** What one Logs view shows: another host, level or unit is another view with its own answer. */
+    private data class LogsView(val serverId: Int?, val level: String, val unit: String?)
+
+    /** The view [logsJob] was started for, so a live refresh of the same view does not cancel it. */
+    private var logsJobView: LogsView? = null
+
+    /** The view the host last answered for; null until it has, and after a failed read. */
+    private var logsAnsweredView by mutableStateOf<LogsView?>(null)
+
+    /** True once the host has answered for the view on screen, so an empty list means no entries. */
+    val logsAnswered: Boolean
+        get() = logsAnsweredView == LogsView(selectedServerId, logFilterType, logUnitFilter)
+
     fun loadLogs(level: String) {
         val srv = selectedServer ?: return
+        val unit = logUnitFilter
+        val view = LogsView(srv.id, level, unit)
+        // The live loop asks again every 5 s; on a slow host each read was cancelled by the next
+        // before it finished, so the pane never updated. The same view waits for the read in
+        // flight; another host, level or unit still replaces it.
+        if (logsJob?.isActive == true && logsJobView == view) return
         logsJob?.cancel()
+        logsJobView = view
         logsJob = safeScope.launch {
             logsLoading = true
             try {
                 // journalctl only exists on systemd hosts; pass the probed OS so BSD/macOS/Windows
                 // and non-systemd Linux get their own log source instead of silent empty output.
-                val raw = executeSshCommand(srv, RemoteCommands.journal(os = hostOs(srv)))
+                val raw = executeSshCommand(srv, RemoteCommands.journal(os = hostOs(srv), unit = unit))
                 if (srv.id != selectedServerId) return@launch
                 if (raw.startsWith("SSH Error")) {
                     logs = emptyList()
                     logsUnsupported = false
+                    logsAnsweredView = null
                     logsError = cleanSshError(raw)
                     return@launch
                 }
@@ -19337,17 +19361,38 @@ class AppViewModel @JvmOverloads constructor(
                 logsUnsupported = RemoteParsers.journalUnsupported(raw)
                 logsError = null
                 logs = if (level == "ALL") all else all.filter { it.level == level }
+                logsAnsweredView = view
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (srv.id == selectedServerId) {
                     logs = emptyList()
+                    logsAnsweredView = null
                     logsError = e.message ?: "Could not load logs"
                 }
             } finally {
                 if (logsJob == coroutineContext[Job]) logsLoading = false
             }
         }
+    }
+
+    /** Opens Logs for one service's unit; the whole-host entries on screen are dropped at once. */
+    fun openServiceLogs(serviceName: String) {
+        logsJob?.cancel()
+        logUnitFilter = serviceName
+        logs = emptyList()
+        logsError = null
+        logsUnsupported = false
+        activeMonitorTab = MonitorTab.Logs.ordinal
+    }
+
+    /** Back to the whole host's logs; the unit's entries are dropped at once. */
+    fun clearLogUnitFilter() {
+        logsJob?.cancel()
+        logUnitFilter = null
+        logs = emptyList()
+        logsError = null
+        logsUnsupported = false
     }
 
     // ── HOST METRICS (real, for Monitor → Overview) ──
@@ -19405,16 +19450,29 @@ class AppViewModel @JvmOverloads constructor(
             processesLoading = true
             try {
                 val output = executeSshCommand(srv, RemoteCommands.processesFor(hostOs(srv)))
+                if (srv.id != selectedServerId) return@launch
+                if (output.startsWith("SSH Error")) {
+                    processes = emptyList()
+                    processesError = cleanSshError(output)
+                    return@launch
+                }
                 val usage = RemoteParsers.parseProcessUsage(output)
                 val list = RemoteParsers.parseProcesses(output).map {
                     it.copy(disk = usage.disk[it.pid], gpu = usage.gpu[it.pid] ?: if (usage.gpuReported) 0f else null)
                 }
-                if (srv.id != selectedServerId) return@launch
                 processDiskReported = usage.disk.isNotEmpty()
                 processGpuReported = usage.gpuReported
                 processMissingTool = usage.missingTool
+                processesError = null
                 // A Disk or GPU sort chosen on another host may not apply to this one (shownProcessSort).
                 processes = sortProcesses(list, shownProcessSort, processSortDirection)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (srv.id == selectedServerId) {
+                    processes = emptyList()
+                    processesError = e.message ?: "Could not load processes"
+                }
             } finally {
                 if (processesJob == coroutineContext[Job]) processesLoading = false
             }
@@ -19545,15 +19603,19 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun clearMonitorHostData() {
         processes = emptyList()
+        processesError = null
         processDiskReported = false
         processGpuReported = false
         processMissingTool = null
         expandedProcessPid = null
         services = emptyList()
         servicesUnsupported = false
-        serviceActionFeedback = null
+        servicesError = null
         logs = emptyList()
         logsUnsupported = false
+        logsError = null
+        logsAnsweredView = null
+        logUnitFilter = null
         cronText = ""
         cronReadable = false
         cronStatus = ""
@@ -19595,6 +19657,14 @@ class AppViewModel @JvmOverloads constructor(
                 cronText = read.text
                 if (!read.readable) {
                     cronStatus = read.error.ifBlank { "This host would not show its crontab." }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Not read, so not editable either: a save rewrites the whole file.
+                if (srv.id == selectedServerId) {
+                    cronReadable = false
+                    cronStatus = e.message ?: getApplication<Application>().getString(R.string.could_not_read_crontab)
                 }
             } finally {
                 if (cronJob == coroutineContext[Job]) cronLoading = false

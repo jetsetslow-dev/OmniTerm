@@ -136,6 +136,7 @@
     <string name="infra_volumes_failed">"Could not load volumes"</string>
     <string name="infra_networks_failed">"Could not load networks"</string>
     <string name="monitor_services_failed">"Could not load services"</string>
+    <string name="monitor_processes_failed">"Could not load processes"</string>
     <string name="monitor_logs_failed">"Could not load logs"</string>
     <string name="log_level_info">"Info"</string>
     <string name="log_level_warn">"Warn"</string>
@@ -571,6 +572,11 @@
     <string name="generate_keys">"Generate Keys"</string>
     <string name="generating">"Generating…"</string>
     <string name="no_readable_log_source">"This host exposes no readable log source (no journalctl, logread, or syslog file)."</string>
+    <string name="no_journalctl_for_unit_logs">"This host has no journalctl, so it cannot show one unit's logs."</string>
+    <string name="logs_for_unit">"Logs for %1$s"</string>
+    <string name="no_log_entries">"The host returned no log entries."</string>
+    <string name="no_log_entries_at_level">"No entries of this level in the last %1$d log lines."</string>
+    <string name="no_log_entries_for_unit">"The host returned no entries for this service. The account you connect with may not be allowed to read them."</string>
     <string name="exporting">"Exporting…"</string>
     <string name="restoring">"Restoring…"</string>
     <string name="import_existing_ssh_key">"Import existing SSH Key"</string>
@@ -864,6 +870,7 @@
     <string name="sudo_refused_saved_password">"sudo refused the saved password for this host."</string>
     <string name="sudo_not_allowed">"This user is not allowed to use sudo on this host."</string>
     <string name="no_crontab_entries_for">"No crontab entries for %1$s."</string>
+    <string name="could_not_read_crontab">"Could not read this host's crontab."</string>
     <string name="preview_2">"Preview: %1$s"</string>
     <string name="retry_metrics">"Retry metrics"</string>
     <string name="temp">"Temp: %1$s"</string>

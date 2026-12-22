@@ -999,12 +999,22 @@ object RemoteCommands {
         else -> SERVICES
     }
 
+    /** How many of the newest log lines one Logs read asks for. */
+    const val JOURNAL_LINES = 300
+
     /**
      * Host logs. `journalctl` only exists on systemd hosts, so fall through the same way [SERVICES]
      * does rather than returning silently-empty output on Alpine/OpenWrt/BSD/macOS: syslog-style
      * files, then OpenWrt's `logread`, then a marker the UI turns into an explanation.
      */
-    fun journal(lines: Int = 300, os: String = "") = when (normaliseOs(os)) {
+    fun journal(lines: Int = JOURNAL_LINES, os: String = "", unit: String? = null): String = if (!unit.isNullOrBlank()) {
+        // One unit's entries: only journalctl can answer that (logread and a syslog file have no
+        // unit concept), so no whole-host source is consulted under a unit filter.
+        OT_HELPER +
+            "if command -v journalctl >/dev/null 2>&1; then " +
+            "ot 20 journalctl -u ${shellQuote(unit)} -n $lines --no-pager -o short-iso 2>/dev/null; " +
+            "else echo '---NOJOURNAL---'; fi"
+    } else when (normaliseOs(os)) {
         "Windows" -> journalWindows(lines)
         "Darwin" ->
             "log show --last 1h --style syslog 2>/dev/null | tail -n $lines || " +
@@ -2548,7 +2558,8 @@ object RemoteParsers {
     private val JOURNAL_WINDOWS_RE = Regex("""^(\S*T\S*)\s+([^:\s]+):\s?(.*)$""")
 
     /** True when the host exposes no readable log source, so the UI can explain rather than show empty. */
-    fun journalUnsupported(output: String): Boolean = output.contains("---NOLOGS---")
+    fun journalUnsupported(output: String): Boolean =
+        output.contains("---NOLOGS---") || output.contains("---NOJOURNAL---")
 
     /**
      * Parse [RemoteCommands.compareForConflicts] output.

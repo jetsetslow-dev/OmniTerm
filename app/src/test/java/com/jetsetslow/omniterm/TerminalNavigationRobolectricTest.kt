@@ -558,14 +558,12 @@ class TerminalNavigationRobolectricTest {
         // name, next to live Kill and service actions that would run on B.
         viewModel.selectedServerId = 1
         viewModel.expandedProcessPid = 1
-        viewModel.serviceActionFeedback = "restart nginx: done"
 
         viewModel.selectedServerId = 1
         assertEquals("re-selecting the same host keeps its state", 1, viewModel.expandedProcessPid)
 
         viewModel.selectedServerId = 2
         assertNull(viewModel.expandedProcessPid)
-        assertNull(viewModel.serviceActionFeedback)
         assertTrue(viewModel.processes.isEmpty() && viewModel.services.isEmpty() && viewModel.logs.isEmpty())
         assertEquals("", viewModel.cronText)
     }
