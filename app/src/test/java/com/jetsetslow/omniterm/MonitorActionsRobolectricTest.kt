@@ -266,6 +266,14 @@ class MonitorActionsRobolectricTest {
     }
 
     @Test
+    fun anEmptyJournalSaysSoInsteadOfABlankPane() {
+        setContent { LogsTab(model) }
+        composeTestRule.waitUntil(10_000) {
+            composeTestRule.onAllNodesWithText("No log entries.").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test
     fun theLogsFilterChipsComeFromResourcesAndAllIsTheClearedState() {
         setContent { LogsTab(model) }
 

@@ -1438,6 +1438,20 @@ fun LogsTab(viewModel: AppViewModel) {
                     modifier = Modifier.padding(24.dp),
                 )
             }
+        } else if (loadedLogs.isEmpty() && viewModel.logsLoading) {
+            LoadingState()
+        } else if (loadedLogs.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxWidth().weight(1f).background(Color.Black),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    stringResource(R.string.no_log_entries),
+                    color = OmniBlackPane.muted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(24.dp),
+                )
+            }
         } else
         SelectionContainer(modifier = Modifier.fillMaxWidth().weight(1f)) {
             // journalctl lists oldest first, so the newest entries are at the end: follow them.

@@ -550,6 +550,7 @@
     <string name="generate_keys">"Generate Keys"</string>
     <string name="generating">"Generating…"</string>
     <string name="no_readable_log_source">"This host exposes no readable log source (no journalctl, logread, or syslog file)."</string>
+    <string name="no_log_entries">"No log entries."</string>
     <string name="exporting">"Exporting…"</string>
     <string name="restoring">"Restoring…"</string>
     <string name="import_existing_ssh_key">"Import existing SSH Key"</string>
