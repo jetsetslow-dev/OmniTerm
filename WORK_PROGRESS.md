@@ -1,3 +1,148 @@
+# Combined app batch (app lane, 2026-12-21)
+
+Branch `app-batch-dec21`: one pull request that carries the next set of app changes. One section per part follows
+(the terminal copy section after them is the first part). Validation of the combined tree: see the pull request.
+
+## Back button, tab restore and scroll position (`nav-jumps`)
+
+- Lists keep their scroll position, filters and expanded rows when you leave a screen and come back (tabs and the
+  screens Back returns to); a screen that Back closed opens fresh.
+- After Android kills the app in the background it reopens on the tab and subtabs you left, while it is still on Hosts.
+- Lists that re-sort on refresh (Monitor processes, the alerts popup) stay anchored at the top; the Hosts list keeps its
+  position through a filter that briefly matches nothing.
+- Back from any tab goes to Hosts, then exits, instead of walking back through every tab swiped past (droppable last
+  commit if the old behaviour is preferred).
+- Not fixed, product choices: Monitor/Files switching host when the selected one goes offline, the empty-state subtab
+  jumps, Back during the exit animation.
+- Tests: `NavigationHistoryTest`, `NavSnapshotTest`, `ScreenStateRetentionRobolectricTest`, two cases in
+  `TerminalNavigationRobolectricTest`; each seen failing on the unfixed behaviour first.
+
+## Restore and App Lock ordering (`fix-restore-applock-race`)
+
+- A backup restore now waits for the start-up security read, and applying a restored App Lock reads settings before it
+  sets the lock state, so a restored lock is engaged at restore completion on a slow runner.
+- Test: `HistoryBackupRobolectricTest.restoredAppLockEngagesNowAndPendingWritesDoNotOverwriteIt`, shown failing 3 of 3
+  with the wait and the reorder removed, then repeated on the fix in both flavours.
+
+## Battery: session service and wake lock (`oc-bg-wakelock`)
+
+- The session service and its wake lock stop when no session is live, including a session waiting for Reconnect; a
+  session reconnecting on its own keeps them.
+- "Keep the CPU awake for sessions" is a setting, off by default; the lock is released after 15 minutes with the screen
+  off and no output. Background checks sleep until the next check is due.
+- A refused long-operation service start is shown to the user; the MCP server restarts after process death when on and
+  stops quietly if Android refuses the restart.
+- Tests: `SessionKeepAliveServiceTest`, `McpServiceRobolectricTest`, `SessionWakeLockRobolectricTest`,
+  `BackgroundLoopPolicyTest`, `LongOperationServiceRobolectricTest`, `LatestRunTest`.
+- Not in this part: the widget's 30-minute `updatePeriodMillis` wake-ups.
+
+## Wake-on-LAN from the Hosts screen (`oc-host-wol`)
+
+- Each saved host has a Wake-on-LAN entry; a host without a target opens the editor prefilled, and the MAC is read over
+  SSH with read-only commands (Linux, macOS, Windows) for the user to confirm; nothing is saved until Add.
+- Only a strict IP address is interpolated into a remote command; multicast, broadcast and all-zero MACs are refused.
+- Tests: `WakeOnLanTest`, `WakeOnLanRobolectricTest`, `HostListTest`.
+- An offline host's card offers Wake itself (or "Set up Wake-on-LAN…" without a target) in both card sizes. After the
+  packet went out the card says "Wake packet sent — checking…" and the host is checked again for up to three minutes, so
+  the card turns online by itself. Test: `HostCardStatusRobolectricTest`.
+- Untested on real hosts: Windows, macOS, FreeBSD.
+
+## Home-screen widget (`oc-bg-widget`)
+
+- Rows show the data age; data older than an hour turns grey with "stale"/"no data", and the title counts only fresh
+  hosts. With "Hide sensitive info" on, rows show "Host N" and a status dot only; turning it off restores recycled rows.
+- Tests: `WidgetRowModelTest`, `WidgetRowRecycleRobolectricTest`, `WidgetRenderOutcomeTest`, `AgeTextRobolectricTest`.
+
+## Crash handling and StrictMode (`oc-bg-crash`)
+
+- A fatal VM error (such as out of memory) ends the app as a normal crash after being recorded in Crash history; debug
+  builds log main-thread violations with StrictMode; the README states database version 37.
+- Tests: `CrashGuardRobolectricTest`, `CrashGuardSourceTest`, `StrictModePolicyTest`, `ReadmeSchemaVersionTest`.
+
+## Editor drafts and contrast (`oc-ui-consist-1`)
+
+- The VPN, port-forward, cron, SNMP, Proxmox, alert-rule and bulk-edit editors keep their draft in memory through
+  rotation, and Back or a tap outside asks before discarding changes; code-editor and on-accent colours meet contrast on every theme.
+- Tests: `EditorDraftRotationTest`, `DraftSaveableSourceTest`, `AutomationEditorDraftsTest`, `CodeEditorTest`,
+  `ThemeContrastTest`, `StatusColorGuardTest`.
+
+## Strings in resources (`oc-ui-strings`)
+
+- Remaining hard-coded English moves to `strings.xml` through `UiText`; 25 unused strings removed; a guard keeps text
+  at or above 11sp. Conflict with the editor-drafts part resolved in `ToolsScreen.kt` and the Wake-on-LAN save path.
+- Tests: `FontSizeFloorGuardTest`, `InputValidationTest`, `CronSummaryTest`, `HostDraftCheckTest`, `UiTextResolutionTest`.
+
+## Hosts cards (`hosts-polish`)
+
+- Each host is an `OmniCard`; the credentials line wraps and shows auth method, key or profile, jump host or proxy,
+  tunnel, group and tags. Status messages take the full width with their buttons below; a failed login shows its detail
+  above Retry. Filter and Sort are labelled chips, the Servers header is one line, and bottom-tab names shrink to fit.
+- Optional Compact card size (Hosts toolbar, sort menu, Settings > Display Behavior), saved and part of a backup.
+- Back with hosts selected clears the selection instead of starting the exit prompt.
+- Tests: `HostCredentialLinesRobolectricTest`, `HostSelectionBackRobolectricTest`, `HostCardStatusRobolectricTest`,
+  `TunnelRouteBadgeRobolectricTest`, `HistoryBackupRobolectricTest`.
+
+## Smaller parts
+
+- Tunnel core (`oc-go-recover`, `oc-go-ts-counters`): a crash inside a tunnel's Go goroutine becomes a tunnel error
+  instead of ending the app; the Tailscale counters read stops with its tunnel and starts are free of data races.
+  Checked with `scripts/test-tunnel.sh`.
+- Name lookups (`oc-go-resolve`): one 15-second budget bounds a Nebula start or network change; WireGuard looks its
+  named endpoints up again when the phone changes network, keeping the last one when that fails.
+- Background checks (`oc-bg-monitor`): opt-in, off by default, with a battery warning. A job about every 15 minutes
+  stores each host's metrics for the widget and history; no alert rules, no wake lock, never switched on by a backup.
+  Tests: `BackgroundChecksTest`, `BackgroundChecksRobolectricTest`, `BackupCoverageTest`.
+- Run notifications (`oc-run-notif-ids`): each run keeps its own notification, so a result is not replaced by another.
+- Port forwards (`oc-bind-warning`): a bind address reachable from the network warns and asks, for local and remote
+  forwards; `localhost`, `127.0.0.0/8` and `::1` in every spelling do not. Test: `InputValidationTest`.
+- Tests with two small fixes (`oc-test-remote-cmds`, `oc-test-kube-snmp-lan`, `oc-test-ui-helpers`): Kubernetes memory
+  such as `129e6` or `1Ei` is shown as a size, and a malformed `%+1` in a WebDAV name is left as it is.
+
+## Merges with main (#225, #223)
+
+- Both sides stopped the paused telemetry loop from spinning; this branch's version stays (no wake-up when nothing is
+  scheduled) and replaces main's `stoppedSleepMs`.
+- Main asks before any control character is pasted; the keyboard-commit rule asks for them too.
+
+---
+
+# Terminal copy, typed-line paste and link fixes (app lane, 2026-12-21)
+
+Branch `oc-term-copy` (Lane: app). Three owner terminal bugs, reviewed and extended before the push.
+
+## What changed
+
+- Copy dialog: **Copy unwrapped** joins rows a full-screen app hard-wrapped (2-space continuation indent), keeps blank
+  lines, bullets and code; `unwrapCopiedTerminalText`.
+- Keyboard commit of a typed line plus one trailing Enter (`/context\n`) is typing, not a paste: no confirm dialog
+  (`terminalImeCommitNeedsConfirmation`). Clipboard actions, interior newlines and the length limit still ask.
+  Such a line waits one frame before it is sent: more text in that frame is a paste committed in pieces, which asks as
+  one (`HeldTypedLine`, `TerminalPasteConfirmRobolectricTest`).
+- Links: a URL hard-wrapped at the last column is detected across both rows; OSC 8 hyperlinks are parsed and tappable.
+  Review fix: only http(s) OSC 8 URIs ever open (no intent:, file:, content:, tel:, javascript:).
+- New opt-in suite `E2eTerminalCopyLinksTest` (`terminal-copy-links` in `scripts/device-suites.toml`).
+  Its link taps run in read-only mode and wait until the terminal grid fits the canvas: the first version derived the row
+  height from a canvas and a grid of different sizes while the keyboard moved, and tapped one to three rows too low.
+- Reconnect: a line typed right after a terminal reconnected could go to the dropped channel's input queue and be lost,
+  because the session was published as connected before its new queue existed, and a running health check could stretch
+  that gap. Both now happen in one step (`reconnectSession`). Test:
+  `TerminalEndHealthRobolectricTest.aLineTypedAsSoonAsTheTerminalReconnectsReachesTheServer`, seen failing first.
+
+## Validation
+
+- Unit: `./gradlew :app:testOpenSourceDebugUnitTest --tests TerminalBufferTextTest --tests TerminalControlSequenceTest
+  --tests TerminalCopyUnwrapTest --tests TerminalClipboardPastePolicyTest --tests TerminalTypingInputRobolectricTest`.
+- Failing first on main: typed-line Robolectric test and hard-wrapped URL check fail on behaviour; the Copy unwrapped
+  and OSC 8 tests fail to compile (the code did not exist).
+- Device: `ANDROID_SERIAL=<api35> ./scripts/local-pr-check.sh` (results in the pull request).
+
+## Known limits
+
+- A keyboard clipboard chip commits through the same IME path as typing, so a single-line clipboard entry ending in
+  Enter runs without the dialog; the length limit and any interior newline still ask.
+- A hard-wrapped URL needs its scheme in the row before the break.
+
+---
 # Audit follow-up: security and data fixes (B2, Lane: security, 2026-12-21)
 
 Branch `b2-followup`, rebased on main `52f95221`. It collects the reviewed fix branches of the December

@@ -2,8 +2,6 @@ package com.jetsetslow.omniterm
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Paint
-import android.graphics.Typeface
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -185,7 +183,7 @@ class E2eTerminalThemeMatrixTest {
         val palette = terminalPalette(schemeKey, kind, omniColorScheme(kind))
         val effectiveBg = palette.ansiBgOverride ?: TerminalEmulator.PALETTE_256
         val pane = terminalPaneBounds()
-        val (cellW, cellH) = cellMetricsPx(vm)
+        val (cellW, cellH) = terminalCellPx(composeRule.activity, vm)
         val snapshot = session.terminalScreen
         fun rowText(index: Int): String = snapshot.rows[index].spans.joinToString("") { it.text }
         fun labelledRow(tag: String): Int {
@@ -290,22 +288,6 @@ class E2eTerminalThemeMatrixTest {
             .fetchSemanticsNodes()
         assertTrue("no 'Terminal output:' semantics node for the terminal canvas", nodes.isNotEmpty())
         return nodes.maxByOrNull { it.boundsInRoot.width * it.boundsInRoot.height }!!.boundsInRoot
-    }
-
-    /** The same cell metrics `PaneTerminalContent` derives, so centres land mid-cell. */
-    private fun cellMetricsPx(vm: AppViewModel): Pair<Float, Float> {
-        val metrics = composeRule.activity.resources.displayMetrics
-        val appScale = when (vm.textScale) {
-            "small" -> 0.8f
-            "large" -> 1.1f
-            else -> 0.92f
-        }
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.MONOSPACE
-            textSize = vm.terminalFontSize * metrics.scaledDensity * appScale
-        }
-        val fm = paint.fontMetrics
-        return paint.measureText("M") to (fm.descent - fm.ascent)
     }
 
     /**

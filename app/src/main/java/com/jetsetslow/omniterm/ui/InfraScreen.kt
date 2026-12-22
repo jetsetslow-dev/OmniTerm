@@ -109,9 +109,10 @@ fun InfraScreen(viewModel: AppViewModel) {
                 }
             }
         }
+        // Scrolls: with larger text the last chip was left a sliver and broke its label by letter.
         if (!typing) Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().horizontalScrollWithIndicators(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             FilterChip(
                 selected = viewModel.infraSection == INFRA_SECTION_ANSIBLE,
@@ -740,7 +741,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                     colors = omniTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                     isError = replicasError != null,
-                    supportingText = replicasError?.let { { Text(it) } },
+                    supportingText = replicasError?.let { { Text(it.resolve()) } },
                 )
             },
             confirmButton = {

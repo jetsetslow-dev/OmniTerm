@@ -153,7 +153,7 @@ fun SftpScreen(viewModel: AppViewModel) {
                     if (viewModel.sftpTransfers.isNotEmpty()) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Box(modifier = Modifier.defaultMinSize(minWidth = 16.dp, minHeight = 16.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.primary).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
-                            Text("${viewModel.sftpTransfers.size}", fontSize = 10.sp, color = Color.White, maxLines = 1)
+                            Text("${viewModel.sftpTransfers.size}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onPrimary, maxLines = 1)
                         }
                     }
                 }
@@ -391,7 +391,7 @@ private fun NetworkShareScanDialog(
                     enabled = !scanning,
                 ) {
                     if (scanning) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.scanning_shares))
                     } else {
@@ -759,7 +759,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
     }
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    SafeLaunchedEffect(viewModel.sharePath) { listState.scrollToItem(0) }
+    ScrollToTopOnChange(listState, viewModel.sharePath)
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (selectionMode) {
@@ -1865,7 +1865,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     // Compose reuses the prior scroll offset because common entry names (bin, etc, var…) collide
     // across folders, leaving the new listing scrolled partway down.
     val fileListState = androidx.compose.foundation.lazy.rememberLazyListState()
-    SafeLaunchedEffect(viewModel.sftpPath) { fileListState.scrollToItem(0) }
+    ScrollToTopOnChange(fileListState, viewModel.sftpPath)
 
     // Saved by name and re-resolved from the VM's listing, as in the shares pane above.
     var renameTargetName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -3052,7 +3052,7 @@ private fun SftpSplitHandle(onReset: () -> Unit, onDrag: (Float) -> Unit) {
 private fun SftpSecondPane(viewModel: AppViewModel, confirm: ConfirmController, modifier: Modifier = Modifier) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     var serverMenu by remember { mutableStateOf(false) }
-    val srvName = servers.find { it.id == viewModel.paneBServerId }?.name ?: "Select host"
+    val srvName = servers.find { it.id == viewModel.paneBServerId }?.name ?: stringResource(R.string.select_host)
 
     Column(modifier = modifier.fillMaxWidth()) {
         // Pane header: host picker + up/refresh + path.

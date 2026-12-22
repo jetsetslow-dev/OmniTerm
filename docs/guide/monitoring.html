@@ -35,7 +35,7 @@
 <li><strong>Script checks</strong>: run one of your saved scripts on the host and alert on a non-zero exit. Destructive-looking scripts are refused.</li>
 <li><strong>Runbooks</strong>: a rule can name a saved script; its notification offers a Run button that opens Fleet and asks for confirmation first.</li>
 </ul>
-<p>Checks run from the phone while OmniTerm is running.</p>
+<p>Host checks run from the phone while OmniTerm is open. With <strong>Background checks</strong> on in Settings, hosts are also checked about every 15 minutes while the app is closed (Android may delay them to save battery), and the widget and metrics history keep updating. Alert rules are evaluated while the app is open.</p>
 <h2>Alert forwarding</h2>
 <p>Off unless you set it up. Alerts can be sent to an <a href="https://ntfy.sh">ntfy</a> topic, a <a href="https://gotify.net">Gotify</a> server or any webhook you name, with <strong>Send test</strong> before you save. Only the alert's title and text go out. A plain <code>http://</code> address sends in clear text and the form says so.</p>
 <h2>Network tools</h2>

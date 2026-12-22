@@ -18,22 +18,23 @@ import com.jetsetslow.omniterm.ui.theme.OmniTheme
 fun rememberHighlightPalette(): HighlightPalette {
     val scheme = androidx.compose.material3.MaterialTheme.colorScheme
     val dark = scheme.surface.luminance() < 0.5f
-    return androidx.compose.runtime.remember(scheme.surface, scheme.primary) {
-        if (dark) HighlightPalette(
-            comment = Color(0xFF6B7A90),   // readable grey-blue on dark
-            string = Color(0xFF6BE39B),
-            number = Color(0xFFFFC04D),
-            key = Color(0xFF4DD0E1),
-            keyword = Color(0xFFCE93D8),
-        ) else HighlightPalette(
-            comment = Color(0xFF6A737D),
-            string = Color(0xFF0A7D33),    // deep green, legible on white
-            number = Color(0xFF9A5B00),    // deep amber
-            key = Color(0xFF00697A),       // deep cyan
-            keyword = Color(0xFF7B1FA2),   // deep purple
-        )
-    }
+    return androidx.compose.runtime.remember(scheme.surface, scheme.primary) { highlightPalette(dark) }
 }
+
+/** The syntax palette for a dark or light editor surface, pure so every colour's contrast can be tested. */
+fun highlightPalette(dark: Boolean): HighlightPalette = if (dark) HighlightPalette(
+    comment = Color(0xFF7A899F),   // readable grey-blue on dark
+    string = Color(0xFF6BE39B),
+    number = Color(0xFFFFC04D),
+    key = Color(0xFF4DD0E1),
+    keyword = Color(0xFFCE93D8),
+) else HighlightPalette(
+    comment = Color(0xFF616A73),
+    string = Color(0xFF0A7D33),    // deep green, legible on white
+    number = Color(0xFF9A5B00),    // deep amber
+    key = Color(0xFF00697A),       // deep cyan
+    keyword = Color(0xFF7B1FA2),   // deep purple
+)
 
 private fun Color.luminance(): Float = 0.299f * red + 0.587f * green + 0.114f * blue
 
