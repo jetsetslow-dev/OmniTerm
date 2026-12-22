@@ -116,11 +116,10 @@ fun InfraScreen(viewModel: AppViewModel) {
                 INFRA_SECTION_KUBERNETES to OmniSection(stringResource(R.string.kubernetes), "infra.section.kubernetes"),
                 INFRA_SECTION_TERRAFORM to OmniSection(stringResource(R.string.infra_section_terraform), "infra.section.terraform"),
             )
-            OmniSectionChips(
+            InfraSectionPicker(
                 sections.map { it.second },
                 selected = sections.indexOfFirst { it.first == viewModel.infraSection },
                 onSelect = { viewModel.infraSection = sections[it].first },
-                modifier = Modifier.padding(horizontal = 12.dp),
             )
         }
         val pages = rememberSubtabPages(viewModel.activeInfraTab, INFRA_TAB_COUNT) { viewModel.activeInfraTab = it }
@@ -174,6 +173,25 @@ fun InfraScreen(viewModel: AppViewModel) {
         }
         ImageUpdateListPopup(viewModel)
         if (viewModel.automationOutputVisible) AutomationRunDialog(viewModel) { viewModel.hideAutomationOutput() }
+    }
+}
+
+/** The Infra sections as one menu: the selected one names the button, every other one is inside. */
+@Composable
+internal fun InfraSectionPicker(sections: List<OmniSection>, selected: Int, onSelect: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box(Modifier.padding(horizontal = 12.dp)) {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.testTag("infra.section.picker")) {
+            Text((sections.getOrNull(selected) ?: sections.first()).label)
+            Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+        }
+        ActionMenu(
+            expanded = open,
+            groups = listOf(MenuGroup(null, sections.mapIndexed { index, section ->
+                MenuAction(section.label, section.testTag) { onSelect(index) }
+            })),
+            onDismiss = { open = false },
+        )
     }
 }
 
