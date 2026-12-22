@@ -1193,6 +1193,8 @@ sealed interface ExternalLaunchRequest {
     data object OpenBackup : ExternalLaunchRequest
     /** An alert's "Run" action: its rule's runbook on that host, after the usual confirmation. */
     data class OpenRunbook(val ruleId: Int, val serverId: Int) : ExternalLaunchRequest
+    /** An alert's notification: its incident, or the alerts list when it is gone. */
+    data class OpenAlert(val ruleId: Int, val serverId: Int) : ExternalLaunchRequest
     /** An Image Updates alert: the images with an update on that host. */
     data class OpenImageUpdates(val serverId: Int) : ExternalLaunchRequest
     /** An `ssh://` link, text or files another app handed over; each opens a screen and waits. */
@@ -2293,6 +2295,9 @@ class AppViewModel @JvmOverloads constructor(
      * particular, must never enter the live-terminal leave/disconnect transaction).
      */
     var showAlertsPopup by mutableStateOf(false)
+        private set
+    /** The incident an alert notification opened the popup for, brought into view; null: the list only. */
+    var alertsPopupSelectedId by mutableStateOf<Int?>(null)
         private set
     var showKeepScreenOnBatteryWarning by mutableStateOf(false)
     var pendingDisconnectSessionId by mutableStateOf<String?>(null)
@@ -8178,7 +8183,7 @@ class AppViewModel @JvmOverloads constructor(
         openAppIntent.setClass(app, MainActivity::class.java)
         openAppIntent.data = Uri.parse(
             if (rule.metricName == HostChecks.IMAGE_UPDATES) NotificationLinks.imageUpdates(subject.id)
-            else "omniterm://notification/alert/${rule.id}/${subject.id}",
+            else NotificationLinks.alert(rule.id, subject.id),
         )
         openAppIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         val contentIntent = PendingIntent.getActivity(
@@ -8243,11 +8248,29 @@ class AppViewModel @JvmOverloads constructor(
 
     // MULTI-SCREEN NAVIGATION ENGINE (custom, failsafe backstack)
     fun openAlertsPopup() {
+        alertsPopupSelectedId = null
         showAlertsPopup = true
     }
 
     fun closeAlertsPopup() {
         showAlertsPopup = false
+        alertsPopupSelectedId = null
+    }
+
+    /**
+     * An alert notification's tap: opens the Alerts popup on [ruleId]'s incident on [serverId],
+     * or on the list when the incident or its host is gone (resolved, deleted, or another device's).
+     */
+    fun openAlert(ruleId: Int, serverId: Int) {
+        safeScope.launch {
+            val alert = if (repository.getServerById(serverId) == null) {
+                null
+            } else {
+                repository.getActiveAlerts().find { it.ruleId == ruleId && it.serverId == serverId }
+            }
+            openAlertsPopup()
+            alertsPopupSelectedId = alert?.id
+        }
     }
 
     /** Set by the "New host" static launcher shortcut; ServersMainView consumes it to open the add sheet. */
@@ -9091,6 +9114,7 @@ class AppViewModel @JvmOverloads constructor(
                 ExternalLaunchRequest.OpenInfra -> navigateTo(Screen.Infra)
                 ExternalLaunchRequest.OpenBackup -> navigateTo(Screen.Backup)
                 is ExternalLaunchRequest.OpenRunbook -> openRunbook(request.ruleId, request.serverId)
+                is ExternalLaunchRequest.OpenAlert -> openAlert(request.ruleId, request.serverId)
                 is ExternalLaunchRequest.OpenImageUpdates -> openImageUpdates(request.serverId)
                 is ExternalLaunchRequest.FromApp -> openIncoming(request.incoming)
             }

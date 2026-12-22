@@ -6,6 +6,9 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.ActiveAlertEntity
+import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.ui.AppViewModel
@@ -17,6 +20,7 @@ import com.jetsetslow.omniterm.ui.normalizeBackupDocument
 import java.io.File
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -432,6 +436,43 @@ class TerminalNavigationRobolectricTest {
         viewModel.closeAlertsPopup()
     }
 
+    /** An alert's notification opens its incident; a gone alert or host still opens the list. */
+    @Test
+    fun anAlertNotificationOpensItsIncidentOrTheListWhenItIsGone() = runBlocking {
+        awaitSecuritySettings()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val repository = AppRepository(AppDatabase.getDatabase(application))
+        val serverId = withContext(Dispatchers.IO) {
+            repository.insertServer(
+                ServerEntity(name = "Alert host", host = "alert.invalid", username = "fixture"),
+            ).toInt()
+        }
+        val alertId = withContext(Dispatchers.IO) {
+            repository.insertAlert(
+                ActiveAlertEntity(
+                    ruleId = 42,
+                    serverId = serverId,
+                    metricName = "CPU Usage",
+                    currentValue = 95f,
+                    thresholdValue = 80f,
+                    severity = "CRITICAL",
+                    triggeredTime = System.currentTimeMillis(),
+                ),
+            ).toInt()
+        }
+
+        viewModel.handleExternalLaunch(ExternalLaunchRequest.OpenAlert(42, serverId))
+        waitUntil { viewModel.showAlertsPopup }
+        assertEquals(alertId, viewModel.alertsPopupSelectedId)
+        viewModel.closeAlertsPopup()
+
+        // The incident is gone: the popup opens on the list, without a selection.
+        withContext(Dispatchers.IO) { repository.deleteAlert(alertId) }
+        viewModel.handleExternalLaunch(ExternalLaunchRequest.OpenAlert(42, serverId))
+        waitUntil { viewModel.showAlertsPopup }
+        assertNull(viewModel.alertsPopupSelectedId)
+    }
+
     /** Containers' sections are pages: Back returns to the section left, not out of Containers. */
     @Test
     fun aContainersSectionIsAStep() {
@@ -584,6 +625,15 @@ class TerminalNavigationRobolectricTest {
             Thread.sleep(10)
         }
         assertTrue(viewModel.securitySettingsLoaded)
+    }
+
+    private fun waitUntil(timeoutMillis: Long = 10_000, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        while (!condition() && System.nanoTime() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        assertTrue("condition not reached", condition())
     }
 
     private fun addSession(
