@@ -122,30 +122,50 @@ class ShareTunnelEditorRobolectricTest {
 
     @Test
     fun anSftpShareCanUseCloudflareAccessAtItsHostname() {
+        val saved = editSftpShareThroughAccess(tunnelHost = "ssh.example.com")
+        compose.onNodeWithTag("share.access.uses").performScrollTo().assert(hasText("ssh.example.com", substring = true))
+        assertEquals("the hostname is picked, never typed", 0, compose.onAllNodes(hasTestTag("share.tunnelHost")).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodes(hasTestTag("share.tunnel.problem")).fetchSemanticsNodes().size)
+        save().assertIsEnabled().performClick()
+        compose.waitForIdle()
+        assertEquals(EDGE, saved()?.tunnelId)
+        assertEquals("ssh.example.com", saved()?.tunnelHost)
+    }
+
+    @Test
+    fun anSftpShareIsNotSavedUntilAnAccessHostnameIsChosen() {
+        val saved = editSftpShareThroughAccess(tunnelHost = "")
+        compose.onNodeWithTag("share.access.problem").performScrollTo()
+        save().assertIsNotEnabled()
+
+        compose.onNodeWithTag("share.access.files.example.com").performScrollTo().performClick()
+        save().assertIsEnabled().performClick()
+        compose.waitForIdle()
+        assertEquals("files.example.com", saved()?.tunnelHost)
+        assertEquals("the share's own address is as it was", "nas.invalid", saved()?.address)
+    }
+
+    /** Opens an SFTP share that goes through [EDGE], which has two hostnames; what was saved, once it is. */
+    private fun editSftpShareThroughAccess(tunnelHost: String): () -> NetworkShareEntity? {
         var saved: NetworkShareEntity? = null
         compose.setContent {
             MyApplicationTheme(darkTheme = false) {
                 NetworkShareDialog(
                     initial = NetworkShareEntity(
                         id = 4, name = "files", protocol = "SFTP", address = "nas.invalid", port = 22, anonymous = false,
-                        username = "lab", tunnelId = EDGE, tunnelHost = "ssh.example.com",
+                        username = "lab", tunnelId = EDGE, tunnelHost = tunnelHost,
                     ),
                     protocols = listOf("SMB", "FTP", "SFTP", "WEBDAV"),
                     credentialProfiles = emptyList(),
                     tunnels = TUNNELS,
+                    accessHostnames = mapOf(EDGE to listOf("ssh.example.com", "files.example.com")),
                     defaultPort = { 22 },
                     onDismiss = {},
                     onSave = { saved = it },
                 )
             }
         }
-        compose.onNodeWithTag("share.tunnelHost").performScrollTo()
-        compose.onNodeWithText("an SFTP share can use this tunnel", substring = true).assertExists()
-        assertEquals(0, compose.onAllNodes(hasTestTag("share.tunnel.problem")).fetchSemanticsNodes().size)
-        save().assertIsEnabled().performClick()
-        compose.waitForIdle()
-        assertEquals(EDGE, saved?.tunnelId)
-        assertEquals("ssh.example.com", saved?.tunnelHost)
+        return { saved }
     }
 
     @Test
