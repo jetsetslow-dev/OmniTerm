@@ -329,6 +329,7 @@
     <string name="bulk_group_blank_help">"Leave blank to keep each host\'s group."</string>
     <string name="bulk_notes_blank_help">"Leave blank to keep each host\'s notes."</string>
     <string name="bulk_tunnel_note">"Applying a tunnel clears each host\'s separate tunnel address; set it again on the host if it needs one."</string>
+    <string name="bulk_tunnel_access_withheld">Not offered here: %1$s. Through Cloudflare Access each hostname is one server, and not every selected host’s address is one of them. Choose the tunnel in each host instead.</string>
     <string name="bulk_edit_skipped_title">"Some hosts were not changed"</string>
     <string name="bulk_edit_skipped_body">"These hosts were left unchanged because the edit would duplicate another host\'s address and login: %1$s"</string>
     <string name="bulk_test_hosts">"Test"</string>
@@ -2502,6 +2503,8 @@
     <string name="vpn_access_name">Name (empty uses the hostname)</string>
     <string name="vpn_access_hostname_help">The Access application that publishes a server’s SSH. If the same token is allowed on several applications, add each one here: a host then only picks which it uses. The token is sent to these hostnames and nowhere else.</string>
     <string name="vpn_access_connects_to">Connects to %1$s through Cloudflare Access.</string>
+    <string name="vpn_access_hop_connects_to">Reaches this host’s proxy or jump host, %1$s, through Cloudflare Access.</string>
+    <string name="vpn_access_hop_not_listed">This host’s proxy or jump host, “%1$s”, is not one of this tunnel’s Access hostnames, so this cannot connect. Add it to the tunnel under Tools → VPN tunnels, or change the proxy or jump host.</string>
     <string name="vpn_access_not_listed">“%1$s” is not one of this tunnel’s Access hostnames, so this cannot connect. Choose one below, or add it to the tunnel under Tools → VPN tunnels.</string>
     <string name="vpn_access_no_hostname">This tunnel’s settings could not be read. Enter them again under Tools → VPN tunnels.</string>
     <string name="vpn_access_port_note">Through Cloudflare Access the port is not used: Cloudflare selects the SSH service. It still applies when connecting directly on a listed Wi-Fi.</string>

@@ -2,6 +2,8 @@ package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.HostMetrics
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.TunnelEntity
+import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.WolTargetEntity
 import com.jetsetslow.omniterm.ui.BulkHostEdit
 import com.jetsetslow.omniterm.ui.DEVICE_LOCAL_SETTINGS
@@ -12,6 +14,7 @@ import com.jetsetslow.omniterm.ui.sortHosts
 import com.jetsetslow.omniterm.ui.sshCommandFor
 import com.jetsetslow.omniterm.ui.HostWolMenuAction
 import com.jetsetslow.omniterm.ui.hostWolMenuAction
+import com.jetsetslow.omniterm.ui.tunnelsNotForAll
 import com.jetsetslow.omniterm.ui.wolTargetFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -311,6 +314,27 @@ class HostListTest {
         val direct = BulkHostEdit(tunnelTouched = true, tunnelId = null).applyTo(keyed)
         assertNull(direct.tunnelId)
         assertEquals("", direct.tunnelHost)
+    }
+
+    // A bulk edit picks no hostname, and each Access hostname is one server.
+    @Test
+    fun `bulk edit offers an Access tunnel only to hosts whose address is one of its hostnames`() {
+        val edge = TunnelEntity(id = 1, name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = "")
+        val home = TunnelEntity(id = 2, name = "Home", kind = TunnelKinds.WIREGUARD, config = "")
+        val names = mapOf(1 to listOf("ssh.example.com", "nas.example.com"))
+        val ssh = host(1, "ssh").copy(host = "SSH.example.com")
+        val nas = host(2, "nas").copy(host = "nas.example.com")
+        val lan = host(3, "lan").copy(host = "nas.lan")
+        fun withheld(vararg hosts: ServerEntity, known: Map<Int, List<String>>? = names) = tunnelsNotForAll(listOf(edge, home), known, hosts.toList())
+        assertEquals(emptyList<TunnelEntity>(), withheld(ssh, nas))
+        assertEquals(listOf(edge), withheld(ssh, lan))
+        assertEquals(listOf(edge), withheld(lan, known = mapOf(1 to listOf("ssh.example.com"))))
+        // The hostname this host picked is cleared by the edit, so it does not count.
+        assertEquals(listOf(edge), withheld(lan.copy(tunnelId = 1, tunnelHost = "nas.example.com")))
+        // What goes through the tunnel is the jump host's address, not the host's own.
+        assertEquals(listOf(edge), withheld(ssh.copy(proxyType = "ssh", proxyHost = "bastion.lan")))
+        assertEquals(emptyList<TunnelEntity>(), withheld(lan.copy(proxyType = "ssh", proxyHost = "ssh.example.com")))
+        assertEquals("nothing is offered before the hostnames are read", listOf(edge), withheld(ssh, known = null))
     }
 
     @Test

@@ -241,6 +241,10 @@ tunnel and typed again on every host and SFTP share.
   share picks the tunnel; with one hostname there is nothing else to do, with several it picks one.
 - The token goes only to the saved hostnames. `data/tunnel/TunnelRules.kt` decides it in the app and
   the Go `omnitunnel` library checks it again before any network use.
+- Each hostname is one server, so a host reaches one only when it names it: the hostname it picked, or
+  its own address. Picking a tunnel with one hostname stores it. A host that names none is refused with
+  a message, the forms do not save it, and bulk edit offers an Access tunnel only when every selected
+  host's address (or jump host) is one of its hostnames.
 - Editing the hostnames keeps each host and share on the application it uses; one still in use
   cannot be removed. Failures name the hostname and the part that is wrong.
 - No Room migration: hostnames after the first are stored in the tunnel's encrypted settings, and a
