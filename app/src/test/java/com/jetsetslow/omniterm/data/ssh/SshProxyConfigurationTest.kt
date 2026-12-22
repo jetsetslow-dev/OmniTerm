@@ -36,8 +36,6 @@ class SshProxyConfigurationTest {
     @Test
     fun directProxySettingsNeverInstallAProxy() {
         assertThat(proxyOf(sessionWithProxy(credentials("none")))).isNull()
-        // An ssh jump host carries no http/socks proxy here: the jump session owns that hop.
-        assertThat(proxyOf(sessionWithProxy(credentials("ssh")))).isNull()
     }
 
     @Test
@@ -84,8 +82,9 @@ class SshProxyConfigurationTest {
     }
 
     @Test
-    fun anIncompleteJumpHostIsRefusedNotDialledDirectly() {
-        for (jump in listOf(credentials("ssh").copy(proxyHost = ""), credentials("ssh").copy(proxyPort = 0))) {
+    fun aJumpHostIsNeverDialledAsADirectSession() {
+        // Only buildJumpedJschSession opens a jump, and it never hands this an "ssh" one.
+        for (jump in listOf(credentials("ssh"), credentials("ssh").copy(proxyHost = ""), credentials("ssh").copy(proxyPort = 0))) {
             val refused = assertThrows(IllegalStateException::class.java) { sessionWithProxy(jump) }
             assertThat(refused).hasMessageThat().contains("jump host is incomplete")
         }
