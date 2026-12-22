@@ -5220,17 +5220,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                     }
                 }
 
-                OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        SettingsCardHeader(
-                            stringResource(R.string.metrics_data_pruning),
-                            stringResource(R.string.metrics_data_pruning_summary),
-                            OmniTheme.status.warn,
-                        )
-                        Text(stringResource(R.string.retention_window_days, draftRetention))
-                        IntSlider(draftRetention, { draftRetention = it }, 1..30, steps = 28)
-                    }
-                }
+                MetricsPruningCard(draftRetention, { draftRetention = it })
 
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -5365,7 +5355,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             OmniTheme.status.error,
                         )
                         Text(stringResource(R.string.history_entries_per_host, draftAlertHistoryLimit))
-                        IntSlider(draftAlertHistoryLimit, { draftAlertHistoryLimit = it }, 10..100, steps = 8)
+                        IntSlider(draftAlertHistoryLimit, { draftAlertHistoryLimit = it }, 10..100, steps = 8, modifier = Modifier.testTag("alert.history.slider"))
                     }
                 }
 
@@ -5421,14 +5411,24 @@ fun SettingsToolView(viewModel: AppViewModel) {
                                 else -> showSaveAuth = true
                             }
                         }
+                        // A shorter history window or alert limit deletes stored history, so
+                        // the warning comes before anything is saved; cancelling keeps every draft.
+                        val saveWithHistoryCheck = {
+                            confirm.askHistoryLimitShrink(
+                                viewModel.metricsRetentionDays,
+                                draftRetention,
+                                viewModel.alertHistoryLimit,
+                                draftAlertHistoryLimit,
+                            ) { save() }
+                        }
                         if (disablingAppLock) {
                             confirm.ask(
                                 confirm.str(R.string.turn_off_app_lock),
                                 confirm.str(R.string.this_deletes_your_saved_pin_and),
                                 confirmLabel = confirm.str(R.string.turn_off),
-                            ) { save() }
+                            ) { saveWithHistoryCheck() }
                         } else {
-                            save()
+                            saveWithHistoryCheck()
                         }
                     },
                     enabled = dirty && appLockTimeoutValid,
@@ -5643,6 +5643,22 @@ fun SettingsToolView(viewModel: AppViewModel) {
                 TextButton(onClick = { viewModel.cancelSettingsDiscard() }) { Text(stringResource(R.string.keep_editing)) }
             },
         )
+    }
+}
+
+/** The metrics pruning card, shared by Settings and a host's history popup: one slider, bound to whatever holds the value. */
+@Composable
+internal fun MetricsPruningCard(retention: Int, onRetentionChange: (Int) -> Unit, modifier: Modifier = Modifier) {
+    OmniCard(modifier = modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            SettingsCardHeader(
+                stringResource(R.string.metrics_data_pruning),
+                stringResource(R.string.metrics_data_pruning_summary),
+                OmniTheme.status.warn,
+            )
+            Text(pluralStringResource(R.plurals.retention_window_days, retention, retention))
+            IntSlider(retention, onRetentionChange, 1..30, steps = 28, modifier = Modifier.testTag("metrics.pruning.slider"))
+        }
     }
 }
 

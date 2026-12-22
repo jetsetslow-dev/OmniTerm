@@ -217,6 +217,8 @@ class AppRepository(private val db: AppDatabase) {
         db.metricHistoryDao().insertMetrics(metrics.filter { it.serverId in live })
     }
     suspend fun hourlyMetricsSince(serverId: Int, since: Long): List<HourlyMetricRow> = db.metricHistoryDao().hourlySince(serverId, since)
+    suspend fun hasMetricsBefore(cutoff: Long): Boolean = db.metricHistoryDao().hasMetricsBefore(cutoff)
+    suspend fun hasAlertHistoryBeyond(limitPerServer: Int): Boolean = db.alertHistoryDao().hasMoreThanPerServer(limitPerServer)
     suspend fun pruneMetrics(cutoff: Long) = db.metricHistoryDao().pruneMetrics(cutoff)
 
     // SSH Key functions
