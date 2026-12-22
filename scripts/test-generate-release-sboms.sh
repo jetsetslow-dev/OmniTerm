@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Pins scripts/generate-release-sboms.sh: both release graphs are built, and every Gradle
-# invocation carries Gradle's own HTTP retry settings with room for a Maven Central 429.
+# invocation carries Gradle's own HTTP retry settings with room for a Maven Central 429. The release
+# workflow builds the same graphs with its own component names, so its invocations are pinned too.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -40,5 +41,14 @@ for arg in \
   -Dorg.gradle.internal.repository.initial.backoff=2000; do
   [[ "$(grep -cFx -- "$arg" "$STUB_CALLS")" -eq 2 ]] || fail "'$arg' is not on both Gradle invocations"
 done
+
+release="$ROOT/.github/workflows/android-release.yml"
+retry_line="$(grep -E '^ *HTTP_RETRY_ARGS=' "$ROOT/scripts/generate-release-sboms.sh" | sed 's/^ *//')"
+[[ -n "$retry_line" && "$(sed 's/^ *//' "$release" | grep -cFx -- "$retry_line")" -eq 1 ]] ||
+  fail "android-release.yml does not set the same HTTP_RETRY_ARGS"
+calls="$(grep -E '^[^#]*cyclonedxBom ' "$release")"
+[[ "$(grep -c . <<<"$calls")" -eq 2 ]] || fail "expected 2 cyclonedxBom calls in android-release.yml"
+[[ "$(grep -cF '"${HTTP_RETRY_ARGS[@]}"' <<<"$calls")" -eq 2 ]] ||
+  fail "a cyclonedxBom call in android-release.yml lacks HTTP_RETRY_ARGS"
 
 echo "test-generate-release-sboms: retry settings and both release graphs checked"
