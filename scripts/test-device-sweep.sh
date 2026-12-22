@@ -473,7 +473,8 @@ echo "docker $*" >>"$CALLS"
 case "${1:-}" in
   info) exit 0 ;;
   ps) echo "omniterm-test-shares 127.0.0.1:445->445/tcp" ;;
-  exec) cat >/dev/null 2>&1 || true; echo probe-content ;;
+  # Like docker, read stdin only for `exec -i`: otherwise an open terminal or socket never ends.
+  exec) if [[ ${2:-} == -i ]]; then cat >/dev/null 2>&1 || true; fi; echo probe-content ;;
   run) echo probe-content ;;
   compose) exit 0 ;;
 esac

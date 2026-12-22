@@ -164,6 +164,14 @@ fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 60
 
+[suite.terminal-ui-regressions]
+# The host bar's full name, and taps, drags and arrow keys in a terminal behind the WireGuard fixture.
+run = "E2eTerminalUiRegressionsTest"
+args = ["omniterm_e2e_ui_regressions=yes", "wg_client_key", "wg_server_pub", "user", "pass"]
+fixtures = ["omniterm-test-wireguard", "omniterm-test-internal-a"]
+lab_host = false
+seconds = 120
+
 [suite.term-hosts]
 run = "E2eTermHostErrorsTest"
 args = ["omniterm_e2e_term_hosts=yes", "user", "pass"]
@@ -720,7 +728,7 @@ suites = ["snmp", "discovery", "crash-smoke"]
 suites = ["proxmox", "proxmox-tailnet", "discovery", "crash-smoke"]
 
 [area.terminal]
-suites = ["terminal", "paste-confirm", "terminal-copy-links", "term-hosts", "app-surfaces", "crash-smoke", "term-scope", "terminal-lifecycle-stress", "terminal-navigation-matrix", "terminal-network-recovery-stress", "terminal-options", "terminal-paste-ownership", "terminal-repaint", "terminal-scroll-history-repro", "terminal-typing", "tmux-recovery-retention"]
+suites = ["terminal", "paste-confirm", "terminal-copy-links", "term-hosts", "app-surfaces", "crash-smoke", "term-scope", "terminal-lifecycle-stress", "terminal-navigation-matrix", "terminal-network-recovery-stress", "terminal-options", "terminal-paste-ownership", "terminal-repaint", "terminal-scroll-history-repro", "terminal-typing", "terminal-ui-regressions", "tmux-recovery-retention"]
 
 [area.ping]
 suites = ["ping", "crash-smoke"]
