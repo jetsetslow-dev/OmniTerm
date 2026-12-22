@@ -3271,3 +3271,11 @@ Also carries the AppLock harness sync fix (same as picker/automation branches). 
 Validation so far: debug + androidTest compile green; full JVM unit suite green (1674 tests, 9 skipped; IconButtonLabels + LazyListKeys guards fixed during validation). Repro: `./gradlew :app:testOpenSourceDebugUnitTest` (machine lock, owner `oc`).
 
 Remaining (not run at this commit): device suites for touched areas (`app-surfaces`, terminal family incl. lifecycle/options/typing/paste suites for the menu move, fleet, monitor, files/shares, host-sort/ux/alert-pause/auto-refresh/ping), theme tour at font scales 1.0/1.3/2.0 (`E2eThemeTourTest`), crash smoke, Roborazzi verify (`-Proborazzi.test.verify=true`), docs screenshot retakes (`E2eDocsScreenshotsTest` + manual pull/resize/rename into `docs/assets`, alt-text updates in docs HTML), `UI_DIRECTION.md` as-built notes for phases 2–4, lean gate, push, PR (Lane: app), rebase over automation branch (InfraScreen/AppViewModel overlaps expected), maintainer merges. Remove this file before merge per root AGENTS.md (consolidate into secrets handover first).
+
+## Next app PR: fewer buttons, clearer empty and error states
+
+- Done: Kubernetes, Monitor and Containers rows with fewer buttons; an error per container list; Ansible check mode wording;
+  Fleet and host bar at large text; 14 corrections in the docs.
+- Not yet run at this commit: compile, unit suites, lint, device pass.
+- Open: Stats in the container menu; Kubernetes and Telnet route per host (its own branch, Room 39).
+- Validate: `./scripts/local-pr-check.sh`, then `ANDROID_SERIAL=<serial> ./scripts/device-sweep.sh`.
