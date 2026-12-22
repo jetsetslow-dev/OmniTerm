@@ -146,7 +146,9 @@ class E2eJumpHostScreensTest {
 
     private fun quickConnect(vm: AppViewModel, theme: String) {
         composeRule.runOnUiThread { vm.navigateTo(Screen.Shell); vm.quickConnectSheetOpen = true }
-        composeRule.waitUntil(10_000) { shows(hasText("SSH jump")) }
+        awaitTag("quickConnect.proxy.toggle") // the proxy fields start folded
+        composeRule.onNodeWithTag("quickConnect.proxy.toggle").performScrollTo().performClick()
+        composeRule.waitUntil(5_000) { shows(hasText("SSH jump")) }
         composeRule.onNodeWithText("SSH jump").performScrollTo().performClick()
         awaitTag("quickConnect.proxyHost.pick")
         composeRule.onNodeWithTag("quickConnect.proxyHost.pick").performScrollTo().performClick()
