@@ -2,6 +2,9 @@ package com.jetsetslow.omniterm.data
 
 import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineScope
+import com.jetsetslow.omniterm.data.tunnel.AccessHostInUse
+import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
+import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -330,6 +333,11 @@ class AppRepository(private val db: AppDatabase) {
     // tunnel's node state is read by the tunnel alone ([tunnelNodeState]): nothing else gets it.
     val tunnelsFlow: Flow<List<TunnelEntity>> =
         db.tunnelDao().tunnelsFlow().map { list -> list.map { it.copy(config = "", nodeState = "") } }
+    /** Each Cloudflare Access tunnel's hostnames, by id, for the host and share forms: never its token. */
+    val accessHostnamesFlow: Flow<Map<Int, List<String>>> = db.tunnelDao().tunnelsFlow().map { list ->
+        list.filter { TunnelRules.sshOnly(it.kind) }
+            .associate { it.id to CloudflareAccessSettings.parse(decryptTunnel(it).config)?.hostnames.orEmpty() }
+    }.flowOn(Dispatchers.IO)
     suspend fun getTunnel(id: Int): TunnelEntity? = db.tunnelDao().get(id)?.let(::decryptTunnel)
     suspend fun getAllTunnels(): List<TunnelEntity> = db.tunnelDao().getAll().map(::decryptTunnel)
     /** The Wi-Fi networks tunnel [id]'s hosts dial directly on, read on every dial: its key is not decrypted for it. */
@@ -350,6 +358,31 @@ class AppRepository(private val db: AppDatabase) {
                 nodeState = if (newNode) "" else stored.nodeState,
             ),
         )
+    }
+    /**
+     * [updateTunnel] for a Cloudflare Access tunnel: each host and share through it keeps the Access
+     * application it uses when hostnames were added or retyped ([renames], [TunnelRules.rehomed]).
+     * Nothing is saved when a hostname still in use was removed: returns which, with who uses it.
+     */
+    suspend fun updateAccessTunnel(
+        id: Int, name: String, settings: CloudflareAccessSettings, directWifi: String, renames: Map<String, String>,
+    ): Map<String, List<String>> = db.withTransaction {
+        val before = getTunnel(id)?.let { CloudflareAccessSettings.parse(it.config) }?.hostnames.orEmpty()
+        val after = CloudflareAccessSettings.cleanHostnames(settings.hostnames)
+        val inUse = linkedMapOf<String, MutableList<String>>()
+        val moves = mutableListOf<suspend () -> Unit>()
+        fun rehome(user: TunnelUserRow, set: suspend (Int, String) -> Unit) = try {
+            TunnelRules.rehomed(before, after, renames, user.address, user.tunnelHost)?.let { moves += { set(user.id, it) } }
+        } catch (e: AccessHostInUse) {
+            inUse.getOrPut(e.hostname) { mutableListOf() } += user.name
+        }
+        db.tunnelDao().serversThrough(id).forEach { rehome(it, db.tunnelDao()::setServerTunnelHost) }
+        db.tunnelDao().sharesThrough(id).forEach { rehome(it, db.tunnelDao()::setShareTunnelHost) }
+        if (inUse.isEmpty()) {
+            updateTunnel(id, name, settings.toConfig(), directWifi)
+            moves.forEach { it() }
+        }
+        inUse
     }
     /** Tunnel [id]'s node state (a Tailscale node's keys and sign-in), or "" for none. */
     suspend fun tunnelNodeState(id: Int): String = db.tunnelDao().nodeState(id)?.let(SecretStore::decrypt).orEmpty()

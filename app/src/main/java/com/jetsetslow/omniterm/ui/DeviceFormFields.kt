@@ -22,7 +22,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.data.ServerEntity
-import com.jetsetslow.omniterm.data.TunnelKinds
+import com.jetsetslow.omniterm.data.tunnel.TunnelRules
+import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
@@ -129,15 +130,16 @@ internal fun TunnelChoice(
     onChange: (Int?) -> Unit,
     note: String,
     tagPrefix: String,
-    excludeSshOnly: Boolean = false,
+    use: TunnelUse? = null,
 ) {
     val tunnels by viewModel.tunnels.collectAsStateWithLifecycle()
     if (tunnels.isEmpty()) return
-    // SSH-only tunnels (Cloudflare Access) can carry SSH but nothing else, so a non-SSH
-    // consumer must not offer them; a previously saved selection is shown disabled with the
-    // note instead of vanishing silently.
-    val visible = if (excludeSshOnly) tunnels.filter { it.kind != TunnelKinds.CLOUDFLARE_ACCESS } else tunnels
-    val selectedExcluded = if (excludeSshOnly) tunnels.firstOrNull { it.id == tunnelId && it.kind == TunnelKinds.CLOUDFLARE_ACCESS } else null
+    // A tunnel that cannot carry [use] (Cloudflare Access carries SSH only, TunnelRules) is not
+    // offered; a previously saved selection is shown disabled with the note instead of vanishing
+    // silently. No [use]: every tunnel is offered.
+    fun carries(kind: String) = use == null || TunnelRules.carries(kind, use)
+    val visible = tunnels.filter { carries(it.kind) }
+    val selectedExcluded = tunnels.firstOrNull { it.id == tunnelId && !carries(it.kind) }
     if (visible.isEmpty() && selectedExcluded == null) return
     Text(stringResource(R.string.snmp_tunnel), fontSize = 12.sp)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

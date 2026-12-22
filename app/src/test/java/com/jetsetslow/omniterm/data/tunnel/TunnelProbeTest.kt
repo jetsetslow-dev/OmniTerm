@@ -50,7 +50,7 @@ class TunnelProbeTest {
 
     @Test fun accessTestUsesOnlyTheSelectedHostnameAndClosesEverything() {
         val engine = ProbeEngine(TunnelKinds.CLOUDFLARE_ACCESS, "ssh.example.com")
-        TunnelProbe.access("service token", "ssh.example.com", engine)
+        TunnelProbe.access(CloudflareAccessSettings("ssh.example.com", "id", "secret").toConfig(), engine)
         assertTrue(engine.stopped && engine.linkClosed)
     }
 
