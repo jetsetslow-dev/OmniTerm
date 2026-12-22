@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import android.Manifest
 import android.app.Application
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.job.JobScheduler
 import android.net.ConnectivityManager
@@ -22,6 +23,7 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.alertNotificationId
 import com.jetsetslow.omniterm.ui.BackupSelection
 import com.jetsetslow.omniterm.ui.FleetTargetMode
+import com.jetsetslow.omniterm.ui.NotificationLinks
 import com.jetsetslow.omniterm.ui.Screen
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -702,6 +704,8 @@ class HostCheckAlertsRobolectricTest {
     fun anImageWithANewerBuildOpensAnIncidentAndRegistriesAreAskedOnce() {
         val host = AnsweringHost()
         withModel(host) { repository, model, hostId ->
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            shadowOf(application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
             withContext(main) { model.addAlertRule(hostId, HostChecks.IMAGE_UPDATES, "/", 0f, "WARNING", "0m") }
             val alert = withTimeout(15_000) {
                 while (repository.getActiveAlerts().isEmpty()) {
@@ -714,6 +718,22 @@ class HostCheckAlertsRobolectricTest {
             assertEquals(1f, alert.currentValue)
             val ruleId = repository.getAllRules().single().id
             assertEquals("1 image with an update: registry:5000/team/app:latest", model.hostCheckResults.getValue(ruleId to hostId).summary)
+            // Its notification names the image too, and opens the list of them.
+            val shown = withTimeout(10_000) {
+                val manager = shadowOf(application.getSystemService(NotificationManager::class.java))
+                var notice = manager.getNotification(alertNotificationId(ruleId, hostId))
+                while (notice == null) { delay(50); notice = manager.getNotification(alertNotificationId(ruleId, hostId)) }
+                notice
+            }
+            assertTrue("registry:5000/team/app:latest" in shown.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+            assertEquals(NotificationLinks.imageUpdates(hostId), shadowOf(shown.contentIntent).savedIntent.dataString)
+            withContext(main) { model.openImageUpdates(hostId) }
+            waitWhileOnMain(main, 10_000) { model.currentScreen != Screen.Infra }
+            withContext(main) {
+                assertEquals(hostId, model.imageUpdateListHostId)
+                assertEquals(hostId, model.selectedServerId)
+                model.imageUpdateListHostId = null
+            }
             val polled = host.metricsRuns.get()
             withTimeout(15_000) {
                 while (host.metricsRuns.get() < polled + 6) {
@@ -762,6 +782,18 @@ class HostCheckAlertsRobolectricTest {
                 }
             }
             assertEquals("the rule check reuses the fresh report within its interval", 3, host.registryChecks.get())
+
+            // An update or a pull ran since: the report no longer holds, however fresh it is.
+            // Host checks run at most once a minute; adding a rule makes them due at once.
+            withContext(main) { model.imageUpdateReports[hostId] = model.imageUpdateReports.getValue(hostId).copy(outdated = true) }
+            withContext(main) { model.addAlertRule(hostId, HostChecks.REBOOT_REQUIRED, "/", 0f, "WARNING", "0m") }
+            withTimeout(15_000) {
+                while (host.registryChecks.get() < 4) {
+                    withContext(main) { model.refreshServer(hostId) }
+                    delay(100)
+                }
+            }
+            waitWhileOnMain(main, 10_000) { model.imageUpdateReports.getValue(hostId).outdated }
         }
     }
 

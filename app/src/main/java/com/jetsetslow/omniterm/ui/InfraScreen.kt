@@ -4,14 +4,13 @@ import androidx.annotation.StringRes
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,13 +22,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.data.*
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import com.jetsetslow.omniterm.R
 
 // Infra sub-tab indices, named because two of them are referenced from outside the tab row itself:
@@ -109,34 +109,18 @@ fun InfraScreen(viewModel: AppViewModel) {
                 }
             }
         }
-        // Scrolls: with larger text the last chip was left a sliver and broke its label by letter.
-        if (!typing) Row(
-            modifier = Modifier.fillMaxWidth().horizontalScrollWithIndicators(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            FilterChip(
-                selected = viewModel.infraSection == INFRA_SECTION_ANSIBLE,
-                onClick = { viewModel.infraSection = INFRA_SECTION_ANSIBLE },
-                label = { Text(stringResource(R.string.infra_section_ansible)) },
-                modifier = Modifier.testTag("infra.section.ansible").heightIn(min = 48.dp),
+        if (!typing) {
+            val sections = listOf(
+                INFRA_SECTION_ANSIBLE to OmniSection(stringResource(R.string.infra_section_ansible), "infra.section.ansible"),
+                INFRA_SECTION_CONTAINERS to OmniSection(stringResource(R.string.infra_section_containers), "infra.section.containers"),
+                INFRA_SECTION_KUBERNETES to OmniSection(stringResource(R.string.kubernetes), "infra.section.kubernetes"),
+                INFRA_SECTION_TERRAFORM to OmniSection(stringResource(R.string.infra_section_terraform), "infra.section.terraform"),
             )
-            FilterChip(
-                selected = viewModel.infraSection == INFRA_SECTION_CONTAINERS,
-                onClick = { viewModel.infraSection = INFRA_SECTION_CONTAINERS },
-                label = { Text(stringResource(R.string.infra_section_containers)) },
-                modifier = Modifier.testTag("infra.section.containers").heightIn(min = 48.dp),
-            )
-            FilterChip(
-                selected = viewModel.infraSection == INFRA_SECTION_KUBERNETES,
-                onClick = { viewModel.infraSection = INFRA_SECTION_KUBERNETES },
-                label = { Text(stringResource(R.string.kubernetes)) },
-                modifier = Modifier.testTag("infra.section.kubernetes").heightIn(min = 48.dp),
-            )
-            FilterChip(
-                selected = viewModel.infraSection == INFRA_SECTION_TERRAFORM,
-                onClick = { viewModel.infraSection = INFRA_SECTION_TERRAFORM },
-                label = { Text(stringResource(R.string.infra_section_terraform)) },
-                modifier = Modifier.testTag("infra.section.terraform").heightIn(min = 48.dp),
+            OmniSectionChips(
+                sections.map { it.second },
+                selected = sections.indexOfFirst { it.first == viewModel.infraSection },
+                onSelect = { viewModel.infraSection = sections[it].first },
+                modifier = Modifier.padding(horizontal = 12.dp),
             )
         }
         val pages = rememberSubtabPages(viewModel.activeInfraTab, INFRA_TAB_COUNT) { viewModel.activeInfraTab = it }
@@ -188,6 +172,7 @@ fun InfraScreen(viewModel: AppViewModel) {
             }
             }
         }
+        ImageUpdateListPopup(viewModel)
         if (viewModel.automationOutputVisible) AutomationRunDialog(viewModel) { viewModel.hideAutomationOutput() }
     }
 }
@@ -276,55 +261,46 @@ internal fun RemoteErrorPanel(
  * which one owns the entry. Stacks already carried this badge; images, volumes and networks now
  * render the identical one.
  */
-/** A stack card's top row: its name, runtime and folder, and on the right its [state] above [stateLabel]. */
 @Composable
-private fun StackCardHeader(
-    name: String,
-    runtime: String,
-    iconTint: Color,
-    folder: String,
-    state: String,
-    stateColor: Color,
-    stateLabel: String,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-            Icon(Icons.Filled.Layers, contentDescription = null, tint = iconTint)
-            Spacer(Modifier.width(12.dp))
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(name, fontWeight = FontWeight.Bold, fontSize = 16.sp, fontFamily = OmniFonts.mono)
-                    Spacer(Modifier.width(6.dp))
-                    RuntimeTag(runtime)
-                }
-                Text(
-                    folder,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontFamily = OmniFonts.mono,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        Column(horizontalAlignment = Alignment.End) {
-            Text(state, fontWeight = FontWeight.Bold, color = stateColor)
-            Text(stateLabel, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
-private fun RuntimeTag(runtime: String) {
+internal fun RuntimeTag(runtime: String) {
     if (runtime.isBlank()) return
     OmniBadge(
         runtime.uppercase(),
         color = if (runtime == "podman") OmniTheme.status.accent else OmniTheme.status.info,
     )
+}
+
+/** Runs [action] on [stack], loaded from [host], after the question that action asks. */
+internal fun runStackAction(viewModel: AppViewModel, confirm: ConfirmController, stack: StackSummary, action: String, host: Int?) {
+    stack.down?.let { downed ->
+        confirm.ask(
+            confirm.str(R.string.bring_up, stack.name),
+            confirm.str(R.string.run_compose_up_d_from_containers, stack.workingDir),
+            confirmLabel = confirm.str(R.string.stack_action_up),
+        ) { viewModel.bringUpDownedStack(downed) }
+        return
+    }
+    // DOWN is the single exemption from the shared warning (StackActions.kt), because its
+    // dialog also carries the remove-orphans choice.
+    if (action == STACK_ACTION_WITH_ITS_OWN_DIALOG) {
+        viewModel.beginStackDown(stack.name, stack.workingDir, stack.configFiles, stack.runtime, host)
+        return
+    }
+    val run = {
+        viewModel.dockerStackAction(
+            stack.name, stack.workingDir, stack.configFiles, action,
+            runtime = stack.runtime,
+            profiles = viewModel.cachedStackProfiles(host, stack.runtime, stack.name, stack.workingDir, stack.configFiles) ?: emptyList(),
+            expectedServerId = host,
+        )
+    }
+    val warning = stackActionConfirm(action, stack.name, stack.workingDir)
+    if (warning == null) run()
+    else confirm.ask(
+        confirm.str(warning.titleRes, stack.name),
+        confirm.str(warning.messageRes, if (warning.messageUsesWorkingDir) stack.workingDir else stack.name),
+        confirmLabel = confirm.str(warning.confirmRes),
+    ) { run() }
 }
 
 @Composable
@@ -340,59 +316,11 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
     ConfirmHost(confirm)
     val containerConfirm = rememberVmConfirm(viewModel, "infra.containers")
     ContainerActionConfirmHost(containerConfirm)
-    val stacks = remember(containers) {
-        containers.groupBy { it.runtime to it.group }.map { (key, list) ->
-            val (runtime, name) = key
-            val portDetails = list
-                .filter { it.ports != "—" }
-                .map { ContainerPortDetail(it.name, it.composeService.ifBlank { it.name.substringBefore('_') }, it.ports) }
-            StackSummary(
-                name = name,
-                runtime = runtime,
-                total = list.size,
-                running = list.count { it.status == "running" },
-                unhealthy = list.count { it.health == "unhealthy" },
-                restarting = list.count { it.status == "restarting" },
-                restartCount = list.sumOf { it.restartCount },
-                exposedPorts = portDetails.size,
-                portDetails = portDetails,
-                oldestCreatedAt = list.mapNotNull { it.createdAt.takeIf(String::isNotBlank) }.minOrNull().orEmpty(),
-                // Podman/podman-compose frequently sets the config_files label but NOT
-                // working_dir; the helper falls back to the first absolute config file's parent
-                // directory — the directory `compose` would `cd` into anyway.
-                workingDir = com.jetsetslow.omniterm.data.RemoteParsers.composeStackWorkingDir(
-                    list.firstOrNull { it.composeWorkingDir.isNotBlank() }?.composeWorkingDir.orEmpty(),
-                    list.firstOrNull { it.composeConfigFiles.isNotBlank() }?.composeConfigFiles.orEmpty(),
-                ),
-                configFiles = list.firstOrNull { it.composeConfigFiles.isNotBlank() }?.composeConfigFiles.orEmpty(),
-                services = list.groupBy { it.composeService.ifBlank { it.name.substringBefore('_') } }
-                    .map { (service, serviceContainers) ->
-                        StackService(
-                            name = service.ifBlank { "service" },
-                            total = serviceContainers.size,
-                            running = serviceContainers.count { it.status == "running" },
-                            unhealthy = serviceContainers.count { it.health == "unhealthy" },
-                            containerId = serviceContainers.firstOrNull { it.status == "running" }?.id ?: serviceContainers.firstOrNull()?.id.orEmpty(),
-                            containers = serviceContainers.map {
-                                StackContainer(
-                                    id = it.id,
-                                    name = it.name,
-                                    status = it.status,
-                                    ports = it.ports,
-                                )
-                            },
-                        )
-                    }
-                    .sortedBy { it.name },
-            )
-        }
-    }
-    // Stacks known to the app-side registry with no containers in `ps -a` — downed via
-    // `compose down`. The VM already diffs against the live list; the extra filter here only
-    // covers the window between a stack action and the next refresh landing.
-    val downedStacks = viewModel.downedStacks.filter { d -> stacks.none { it.runtime == d.runtime && it.name == d.project } }
-    if (stacks.isEmpty() && downedStacks.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(stringResource(R.string.no_compose_stacks_found), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    // Live stacks and the ones known to the app-side registry with no containers in `ps -a` —
+    // downed via `compose down`, or taken away — in one list, ordered by name.
+    val stacks = remember(containers, viewModel.downedStacks) { stackSummaries(containers, viewModel.downedStacks) }
+    if (stacks.isEmpty()) {
+        EmptyState(stringResource(R.string.no_compose_stacks_found), icon = Icons.Filled.Layers)
         return
     }
     // The row whose Edit-in-Builder read is in flight ("host:runtime:name"): its button spins
@@ -450,227 +378,126 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
     // the user scrolled past it.
     val host = viewModel.selectedServer?.id
     val imageUpdateReport = host?.let { viewModel.imageUpdateReports[it] }
-    OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // The last image check found updates: say so here too, and lead to Images.
-        if (imageUpdateReport != null) {
-            item {
-                ImageUpdatesBanner(imageUpdateReport) { viewModel.activeInfraTab = 2 }
-            }
-        }
-        editBuilderError?.let { msg ->
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(OmniTheme.status.error.copy(alpha = 0.12f))
-                        .padding(10.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    androidx.compose.foundation.text.selection.SelectionContainer(
-                        modifier = Modifier.weight(1f),
+    // An open stack's services: problems first as they were when it was opened, so a row does not
+    // move under the finger while a container flaps between states; and what they are narrowed to.
+    val heldOrder = remember(host) { mutableMapOf<String, List<String>>() }
+    val filters = remember(host) { mutableStateMapOf<String, String>() }
+    fun shownServices(stack: StackSummary): List<StackService> {
+        val names = heldOrder[stack.key]?.takeIf { it.size == stack.services.size && it.toSet() == stack.services.mapTo(mutableSetOf()) { s -> s.name } }
+            ?: problemsFirst(stack.services).map { it.name }.also { heldOrder[stack.key] = it }
+        val place = names.withIndex().associate { it.value to it.index }
+        val query = filters[stack.key].orEmpty().takeIf { stack.services.size > SERVICE_FILTER_THRESHOLD }.orEmpty()
+        return stack.services.filter { it.matches(query) }.sortedBy { place[it.name] }
+    }
+    @Composable
+    fun ServiceRows(stack: StackSummary, service: StackService) = StackServiceRows(
+        service, stack.runtime, stack.canCompose, actionsEnabled = !streamsBlocked,
+        callbacks = serviceCallbacks(viewModel, stack, service, host, confirm, containerConfirm),
+        updates = imageUpdateReport?.updateNames(service.containers).orEmpty(),
+    )
+    val listState = rememberLazyListState()
+    val stackItems = mutableMapOf<String, Int>()
+    OverflowLazyColumn(modifier = Modifier.fillMaxSize(), state = listState, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        var emitted = 0
+        // One item, so an update or an error that appears pushes the list down. As items of their own
+        // they were added above the first one shown, out of sight of someone at the top of the list.
+        emitted++
+        item(key = "stacks-top") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // The last image check found updates: name them here too, and lead to the list of them.
+                imageUpdateReport?.let { ImageUpdatesBanner(it) { viewModel.imageUpdateListHostId = host } }
+                editBuilderError?.let { msg ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(OmniTheme.status.error.copy(alpha = 0.12f))
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.Top,
                     ) {
-                        Text(msg, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
-                    }
-                    IconButton(onClick = { copyToClipboard(msg) }) {
-                        Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy_error), modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
-        }
-        val stackKeys = LazyKeys.uniqueKeys(stacks.map { "${it.runtime}:${it.name}" })
-        stacks.forEachIndexed { stackIndex, stack ->
-            val canCompose = stack.name != "standalone" && stack.workingDir.isNotBlank()
-            val expandedKey = "${stack.runtime}:${stack.name}"
-            val servicesExpanded = viewModel.expandedStacks.isPicked(host, expandedKey)
-            item(key = stackKeys[stackIndex]) {
-            OmniCard(modifier = Modifier.fillMaxWidth().testTag("infra.stack.${stack.runtime}.${stack.name}"), ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    StackCardHeader(
-                        name = stack.name,
-                        runtime = stack.runtime,
-                        iconTint = OmniTheme.status.info,
-                        folder = if (canCompose) stack.workingDir else stringResource(R.string.no_compose_metadata_for_stack_actions),
-                        state = "${stack.running}/${stack.total}",
-                        stateColor = if (stack.running == stack.total) OmniTheme.status.ok else OmniTheme.status.error,
-                        stateLabel = stringResource(R.string.running),
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.End, modifier = Modifier.fillMaxWidth()) {
-                        if (canCompose) {
-                            OmniActionButton(label = stringResource(R.string.edit_in_builder), containerColor = OmniTheme.status.accent, modifier = Modifier.fillMaxWidth(), enabled = openingStackKey == null && !streamsBlocked, loading = openingStackKey == "$host:${stack.runtime}:${stack.name}", onClick = {
-                                scope.launch { openStackInBuilder(stack.name, stack.workingDir, stack.configFiles, stack.runtime, expectedServerId = host) }
-                            })
-                        }
-                        // Compose lifecycle actions need a working dir + config files to run.
-                        // Only show them when the stack actually exposes that metadata, so a
-                        // standalone group (or a runtime that hides the labels) never presents
-                        // buttons that can only fail with a "no compose metadata" message.
-                        if (canCompose) {
-                        StackActionRow(
-                            stack = stack,
-                            actions = STACK_READ_ONLY_ACTIONS,
-                            // Read-only taps wait too: a second stream would cancel the running
-                            // one (an Update killed by a stray Logs tap), so every streaming
-                            // button disables while a stream or a deploy runs.
-                            enabled = !streamsBlocked,
-                            onAction = { action ->
-                                viewModel.dockerStackAction(
-                                    stack.name, stack.workingDir, stack.configFiles, action,
-                                    runtime = stack.runtime,
-                                    profiles = viewModel.cachedStackProfiles(host, stack.runtime, stack.name, stack.workingDir, stack.configFiles) ?: emptyList(),
-                                    expectedServerId = host,
-                                )
-                            },
-                        )
-                        StackActionRow(
-                            stack = stack,
-                            actions = STACK_MUTATING_ACTIONS,
-                            enabled = !streamsBlocked,
-                            onAction = { action ->
-                                // One rule for the whole row, held in StackActions.kt: anything that
-                                // changes the host warns first. DOWN is the single exemption because
-                                // its dialog also carries the remove-orphans choice.
-                                if (action == STACK_ACTION_WITH_ITS_OWN_DIALOG) {
-                                    viewModel.beginStackDown(stack.name, stack.workingDir, stack.configFiles, stack.runtime, host)
-                                } else {
-                                    val run = {
-                                        viewModel.dockerStackAction(
-                                            stack.name, stack.workingDir, stack.configFiles, action,
-                                            runtime = stack.runtime,
-                                            profiles = viewModel.cachedStackProfiles(host, stack.runtime, stack.name, stack.workingDir, stack.configFiles) ?: emptyList(),
-                                            expectedServerId = host,
-                                        )
-                                    }
-                                    val warning = stackActionConfirm(action, stack.name, stack.workingDir)
-                                    if (warning == null) run()
-                                    else confirm.ask(
-                                        confirm.str(warning.titleRes, stack.name),
-                                        confirm.str(
-                                            warning.messageRes,
-                                            if (warning.messageUsesWorkingDir) stack.workingDir else stack.name,
-                                        ),
-                                        confirmLabel = confirm.str(warning.confirmRes),
-                                    ) { run() }
-                                }
-                            },
-                        )
-                        }
-                    }
-                    StackHealthSummary(stack, onPortsClick = {
-                        viewModel.beginStackPorts(
-                            stack.name, host,
-                            stack.portDetails.map { AppViewModel.PendingStackPortRow(it.service, it.container, it.ports) },
-                        )
-                    })
-                    if (stack.services.isNotEmpty()) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Row(
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                .clickable(role = Role.Button) { viewModel.expandedStacks.toggle(host, expandedKey) }
-                                .padding(vertical = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                        Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        androidx.compose.foundation.text.selection.SelectionContainer(
+                            modifier = Modifier.weight(1f),
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    if (servicesExpanded) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = if (servicesExpanded) stringResource(R.string.collapse_containers) else stringResource(R.string.expand_containers),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                                Text(
-                                    stringResource(R.string.service_s_containers, stack.services.size, stack.running, stack.total),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Text(
-                                if (servicesExpanded) stringResource(R.string.hide) else stringResource(R.string.show),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
+                            Text(msg, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                        IconButton(onClick = { copyToClipboard(msg) }) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy_error), modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                StacksSummaryLine(stacks) { target ->
+                    scope.launch { stackItems[target.key]?.let { listState.animateScrollToItem(it) } }
+                }
+            }
+        }
+        if (streamsBlocked) {
+            emitted++
+            item(key = "stacks-busy") { StacksBusyNotice() }
+        }
+        val stackKeys = LazyKeys.uniqueKeys(stacks.map { (if (it.down != null) "down-" else "") + it.key })
+        stacks.forEachIndexed { stackIndex, stack ->
+            val servicesExpanded = stack.services.isNotEmpty() && viewModel.expandedStacks.isPicked(host, stack.key)
+            if (!servicesExpanded) heldOrder.remove(stack.key)
+            // Past the threshold the Compose builder virtualizes at, one lazy item composing every
+            // service froze the tab (a 400-service stack), so those are items of THIS list below
+            // the card: a nested same-direction lazy list traps every drag that starts on it.
+            val large = stack.services.size > LARGE_STACK_SERVICE_THRESHOLD
+            stackItems[stack.key] = emitted++
+            item(key = stackKeys[stackIndex]) {
+                StackCard(
+                    stack = stack,
+                    servicesExpanded = servicesExpanded,
+                    actionsEnabled = !streamsBlocked,
+                    editEnabled = openingStackKey == null && !streamsBlocked,
+                    editLoading = openingStackKey == "$host:${stack.runtime}:${stack.name}",
+                    callbacks = StackCardCallbacks(
+                        onAction = { runStackAction(viewModel, confirm, stack, it, host) },
+                        onEdit = {
+                            scope.launch { openStackInBuilder(stack.name, stack.workingDir, stack.configFiles, stack.runtime, expectedServerId = host) }
+                        },
+                        onForget = {
+                            confirm.ask(
+                                confirm.str(R.string.forget_2, stack.name),
+                                confirm.str(R.string.remove_this_stack_from_omniterm_s),
+                                confirmLabel = confirm.str(R.string.forget),
+                            ) { stack.down?.let(viewModel::forgetDownedStack) }
+                        },
+                        onPorts = { viewModel.beginStackPorts(stack.name, host, stack.portRows) },
+                        onToggleServices = { viewModel.expandedStacks.toggle(host, stack.key) },
+                        onImageUpdates = { viewModel.imageUpdateListHostId = host },
+                    ),
+                    updates = imageUpdateReport?.updateNames(stack.containers).orEmpty(),
+                ) {
+                    if (servicesExpanded) {
+                        if (stack.services.size > SERVICE_FILTER_THRESHOLD) {
+                            OmniFilterField(
+                                filters[stack.key].orEmpty(), { filters[stack.key] = it }, stringResource(R.string.filter_services),
+                                Modifier.fillMaxWidth().testTag("infra.stack.${stack.runtime}.${stack.name}.filter"),
                             )
                         }
-                        // Each service/container is an indented nested card so it visibly belongs
-                        // to this stack rather than reading as one flat list. Past the same
-                        // threshold the Compose builder virtualizes at, a plain Column would
-                        // compose every service row inside this one lazy item (a 400-service
-                        // stack froze the tab) — those services are emitted as items of THIS
-                        // list below the card instead (see after the card): a nested
-                        // same-direction lazy list traps every drag that starts on it.
-                        if (servicesExpanded && stack.services.size <= LARGE_STACK_SERVICE_THRESHOLD) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(start = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                stack.services.forEach { service ->
-                                    StackServiceCard(viewModel, stack, service, canCompose, host, confirm, containerConfirm) {
-                                        viewModel.beginStackScale(
-                                            stack.name, stack.workingDir, stack.configFiles, service.name,
-                                            stack.runtime, host, service.running,
-                                        )
-                                    }
+                        val shown = shownServices(stack)
+                        if (shown.isEmpty()) {
+                            Text(
+                                stringResource(R.string.filter_services_none, filters[stack.key].orEmpty().trim()),
+                                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else if (!large) {
+                            Column {
+                                shown.forEachIndexed { index, service ->
+                                    if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    key(service.name) { ServiceRows(stack, service) }
                                 }
                             }
                         }
                     }
                 }
             }
-            }
-            // Large expanded service lists ride this outer list (see the card above), indented
-            // to belong to the stack card they follow.
-            if (servicesExpanded && stack.services.size > LARGE_STACK_SERVICE_THRESHOLD) {
-                uniqueItems(stack.services, key = { "${stack.runtime}:${stack.name}:${it.name}" }) { service ->
-                    Box(Modifier.fillMaxWidth().padding(start = 12.dp)) {
-                        StackServiceCard(viewModel, stack, service, canCompose, host, confirm, containerConfirm) {
-                            viewModel.beginStackScale(
-                                stack.name, stack.workingDir, stack.configFiles, service.name,
-                                stack.runtime, host, service.running,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        // ── Downed stacks: known to the registry, zero containers on the host ──
-        uniqueItems(downedStacks, key = { "down-${it.runtime}-${it.project}" }) { stack ->
-            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    StackCardHeader(
-                        name = stack.project,
-                        runtime = stack.runtime,
-                        iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        folder = stack.workingDir,
-                        state = stringResource(R.string.down),
-                        stateColor = OmniTheme.status.error,
-                        stateLabel = stringResource(R.string.str_0_containers),
-                    )
-                    Text(stringResource(R.string.taken_down_its_containers_and_networks),
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        OmniActionButton(label = stringResource(R.string.up_d), containerColor = OmniTheme.status.ok, modifier = Modifier.fillMaxWidth(), enabled = !streamsBlocked, onClick = {
-                            confirm.ask(
-                                confirm.str(R.string.bring_up, stack.project),
-                                confirm.str(R.string.run_compose_up_d_from_containers, stack.workingDir),
-                                confirmLabel = confirm.str(R.string.up_d),
-                            ) { viewModel.bringUpDownedStack(stack) }
-                        })
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            OmniActionButton(label = stringResource(R.string.edit_in_builder), containerColor = OmniTheme.status.accent, modifier = Modifier.weight(1f), enabled = openingStackKey == null && !streamsBlocked, loading = openingStackKey == "$host:${stack.runtime}:${stack.project}", onClick = {
-                                scope.launch { openStackInBuilder(stack.project, stack.workingDir, stack.configFiles, stack.runtime, expectedServerId = host) }
-                            })
-                            OmniActionButton(label = stringResource(R.string.forget), containerColor = OmniTheme.status.error, modifier = Modifier.weight(1f), onClick = {
-                                confirm.ask(
-                                    confirm.str(R.string.forget_2, stack.project),
-                                    confirm.str(R.string.remove_this_stack_from_omniterm_s),
-                                    confirmLabel = confirm.str(R.string.forget),
-                                ) { viewModel.forgetDownedStack(stack) }
-                            })
-                        }
-                    }
+            if (servicesExpanded && large) {
+                val shown = shownServices(stack)
+                emitted += shown.size
+                uniqueItems(shown, key = { "${stack.key}:${it.name}" }) { service ->
+                    OmniCard(Modifier.fillMaxWidth().padding(start = 12.dp), contentPadding = 8.dp) { ServiceRows(stack, service) }
                 }
             }
         }
@@ -779,58 +606,40 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/** How many stacks there are, and how many need a look: a tap goes from one of those to the next. */
 @Composable
-private fun StackActionRow(
-    stack: StackSummary,
-    actions: List<Pair<String, Int>>,
-    onAction: (String) -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-) {
+private fun StacksSummaryLine(stacks: List<StackSummary>, onShow: (StackSummary) -> Unit) {
+    val count = stacks.count { !it.isStandalone }
+    val problems = stacks.filter { it.needsAttention }
+    var next by remember(problems.map { it.key }) { mutableIntStateOf(0) }
     FlowRow(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        Modifier.fillMaxWidth().testTag("infra.stacks.summary"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        actions.forEach { (action, labelRes) ->
-            OmniActionButton(
-                label = stringResource(labelRes),
-                enabled = enabled,
-                onClick = { onAction(action) },
-                containerColor = when (action) {
-                    "down", "removeOrphans" -> OmniTheme.status.error
-                    "up" -> OmniTheme.status.ok
-                    "pull", "restart", "update" -> OmniTheme.status.warn
-                    else -> OmniTheme.status.info
-                },
-                small = true,
-            )
+        Text(
+            if (count == 0) stringResource(R.string.stacks_none) else pluralStringResource(R.plurals.stacks_count, count, count),
+            fontSize = 14.sp, fontWeight = FontWeight.Medium,
+        )
+        if (problems.isNotEmpty()) {
+            FactChip(pluralStringResource(R.plurals.stacks_need_attention, problems.size, problems.size), Modifier.testTag("infra.stacks.attention")) {
+                onShow(problems[next % problems.size])
+                next++
+            }
         }
     }
 }
 
+/** Why every action on this screen is greyed out. */
 @Composable
-private fun StackHealthSummary(stack: StackSummary, onPortsClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        MetricBar("${stack.unhealthy}", stringResource(R.string.metric_unhealthy), modifier = Modifier.weight(1f), color = if (stack.unhealthy > 0) OmniTheme.status.error else OmniTheme.status.ok)
-        MetricBar("${stack.restartCount}", stringResource(R.string.metric_restarts), modifier = Modifier.weight(1f), color = if (stack.restartCount > 0) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant)
-        MetricBar(
-            "${stack.exposedPorts}", stringResource(R.string.metric_ports),
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button) { onPortsClick() },
-            color = OmniTheme.status.info,
-        )
-        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                stack.oldestCreatedAt.take(10).ifBlank { "—" },
-                color = MaterialTheme.colorScheme.onSurface,
-                fontFamily = OmniFonts.mono,
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
-                maxLines = 1,
-            )
-            Text(stringResource(R.string.created), color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 1.1.sp)
-        }
+internal fun StacksBusyNotice() {
+    Row(
+        Modifier.fillMaxWidth().testTag("infra.stacks.busy"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        Text(stringResource(R.string.stacks_action_running), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -860,169 +669,62 @@ internal fun ContainerActionConfirmHost(controller: ConfirmController) {
 /** Above this many services an expanded stack renders its rows in a lazy list (see StacksView). */
 private const val LARGE_STACK_SERVICE_THRESHOLD = 40
 
+/** A filter field joins an open stack's services when it has more than this many. */
+private const val SERVICE_FILTER_THRESHOLD = 8
+
 /**
- * One expanded service's nested card: its containers' and the service's actions. Every mutating
- * action carries [expectedServerId] — the host this list was loaded for, captured when the row
- * composed — so a host switch between tap and confirmation refuses instead of landing the action
- * on the newly selected host. Every streaming button (mutating and logs/follow alike) is
- * disabled while an action-panel job or a deploy runs (a second stream would cancel the
- * first); shells stay tappable — they open a terminal, they do not stream to the panel.
+ * What one service's actions run. Every mutating one asks first and carries [expectedServerId] —
+ * the host this list was loaded for, captured when the row composed — so a host switch between tap
+ * and confirmation refuses instead of landing the action on the newly selected host. Shells stay
+ * tappable while a stream runs: they open a terminal, they do not stream to the panel.
  */
-@Composable
-private fun StackServiceCard(
+internal fun serviceCallbacks(
     viewModel: AppViewModel,
     stack: StackSummary,
     service: StackService,
-    canCompose: Boolean,
     expectedServerId: Int?,
     confirm: ConfirmController,
     containerConfirm: ConfirmController,
-    onScale: () -> Unit,
-) {
-    OmniCard(modifier = Modifier.fillMaxWidth()) {
-        StackServiceRow(
-            service = service,
-            canCompose = canCompose,
-            runtime = stack.runtime,
-            actionsEnabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning && !viewModel.stackProfilesResolving,
-            streamingEnabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning && !viewModel.stackProfilesResolving,
-            onContainerAction = { container, action ->
-                val verb = action.replaceFirstChar { it.uppercase() }
-                containerConfirm.ask(
-                    "$verb ${container.name}?",
-                    if (action == "remove") containerConfirm.str(R.string.stop_and_remove_only_this_container)
-                    else containerConfirm.str(R.string.only_this_container_other_containers_in, verb),
-                    confirmLabel = verb,
-                ) { viewModel.dockerAction(container.id, action, stack.runtime, expectedServerId = expectedServerId) }
-            },
-            onContainerLogs = { container -> viewModel.dockerContainerLogs(container.id, container.name, stack.runtime, expectedServerId = expectedServerId) },
-            onContainerFollow = { container -> viewModel.dockerContainerFollowLogs(container.id, container.name, stack.runtime, expectedServerId = expectedServerId) },
-            onContainerShell = { container -> viewModel.openDockerExecShell(container.id, stack.runtime, expectedServerId = expectedServerId) },
-            onLogs = { follow ->
-                viewModel.dockerStackServiceAction(
-                    stack.name,
-                    stack.workingDir,
-                    stack.configFiles,
-                    service.name,
-                    if (follow) "followLogs" else "serviceLogs",
-                    runtime = stack.runtime,
-                    profiles = viewModel.cachedStackProfiles(expectedServerId, stack.runtime, stack.name, stack.workingDir, stack.configFiles) ?: emptyList(),
-                    expectedServerId = expectedServerId,
-                )
-            },
-            onRestart = {
-                confirm.ask(
-                    confirm.str(R.string.restart_2, service.name),
-                    confirm.str(R.string.restart_all_current_containers_for_this, service.total, stack.name),
-                    confirmLabel = confirm.str(R.string.restart),
-                ) { viewModel.dockerStackServiceAction(stack.name, stack.workingDir, stack.configFiles, service.name, "serviceRestart", runtime = stack.runtime, expectedServerId = expectedServerId) }
-            },
-            onStop = {
-                confirm.ask(
-                    confirm.str(R.string.stop_2, service.name),
-                    confirm.str(R.string.stop_all_current_containers_for_this, service.total, stack.name),
-                    confirmLabel = confirm.str(R.string.stop),
-                ) { viewModel.dockerStackServiceAction(stack.name, stack.workingDir, stack.configFiles, service.name, "serviceStop", runtime = stack.runtime, expectedServerId = expectedServerId) }
-            },
-            onShell = { viewModel.openDockerExecShell(service.containerId, stack.runtime, expectedServerId = expectedServerId) },
-            onScale = onScale,
-            onRemove = {
-                confirm.ask(
-                    confirm.str(R.string.remove_2, service.name),
-                    confirm.str(R.string.stop_and_remove_all_current_containers, service.total, stack.name),
-                    confirmLabel = confirm.str(R.string.remove),
-                ) { viewModel.dockerStackServiceAction(stack.name, stack.workingDir, stack.configFiles, service.name, "serviceRemove", runtime = stack.runtime, expectedServerId = expectedServerId) }
-            },
-        )
-    }
+): StackServiceCallbacks {
+    fun run(action: String) = viewModel.dockerStackServiceAction(
+        stack.name, stack.workingDir, stack.configFiles, service.name, action, runtime = stack.runtime, expectedServerId = expectedServerId,
+    )
+    fun askForAll(titleRes: Int, messageRes: Int, labelRes: Int, action: String) = confirm.ask(
+        confirm.str(titleRes, service.name),
+        confirm.str(messageRes, service.containers.size, stack.name),
+        confirmLabel = confirm.str(labelRes),
+    ) { run(action) }
+    return StackServiceCallbacks(
+        onContainerAction = { container, action ->
+            val verb = containerConfirm.str(action.labelRes)
+            containerConfirm.ask(
+                containerConfirm.str(R.string.container_action_title, verb, container.name),
+                if (action == ContainerAction.REMOVE) containerConfirm.str(R.string.stop_and_remove_only_this_container)
+                else containerConfirm.str(R.string.only_this_container_other_containers_in, verb),
+                confirmLabel = verb,
+            ) { viewModel.dockerAction(container.id, action.verb, stack.runtime, expectedServerId = expectedServerId) }
+        },
+        onContainerLogs = { viewModel.dockerContainerLogs(it.id, it.name, stack.runtime, expectedServerId = expectedServerId) },
+        onContainerFollow = { viewModel.dockerContainerFollowLogs(it.id, it.name, stack.runtime, expectedServerId = expectedServerId) },
+        onShell = { viewModel.openDockerExecShell(it.id, stack.runtime, expectedServerId = expectedServerId) },
+        onLogs = { follow ->
+            viewModel.dockerStackServiceAction(
+                stack.name, stack.workingDir, stack.configFiles, service.name,
+                if (follow) "followLogs" else "serviceLogs",
+                runtime = stack.runtime,
+                profiles = viewModel.cachedStackProfiles(expectedServerId, stack.runtime, stack.name, stack.workingDir, stack.configFiles) ?: emptyList(),
+                expectedServerId = expectedServerId,
+            )
+        },
+        onScale = {
+            viewModel.beginStackScale(stack.name, stack.workingDir, stack.configFiles, service.name, stack.runtime, expectedServerId, service.running)
+        },
+        onRestartAll = { askForAll(R.string.restart_2, R.string.restart_all_current_containers_for_this, R.string.restart, "serviceRestart") },
+        onStopAll = { askForAll(R.string.stop_2, R.string.stop_all_current_containers_for_this, R.string.stop, "serviceStop") },
+        onRemoveAll = { askForAll(R.string.remove_2, R.string.stop_and_remove_all_current_containers, R.string.remove, "serviceRemove") },
+    )
 }
 
-@Composable
-private fun StackServiceRow(
-    service: StackService,
-    canCompose: Boolean,
-    runtime: String,
-    actionsEnabled: Boolean = true,
-    // False while an action-panel stream or a deploy runs: Logs/Follow stream to the same
-    // panel, so they wait with the mutating buttons instead of cancelling the running job.
-    streamingEnabled: Boolean = true,
-    onContainerAction: (StackContainer, String) -> Unit,
-    onContainerLogs: (StackContainer) -> Unit,
-    onContainerShell: (StackContainer) -> Unit,
-    onContainerFollow: (StackContainer) -> Unit,
-    onLogs: (Boolean) -> Unit,
-    onRestart: () -> Unit,
-    onStop: () -> Unit,
-    onShell: () -> Unit,
-    onScale: () -> Unit,
-    onRemove: () -> Unit,
-) {
-    Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            StatusDot(online = service.running > 0 && service.unhealthy == 0, size = 7.dp, contentDescription = "")
-            Spacer(Modifier.width(8.dp))
-            Column(Modifier.weight(1f)) {
-                Text(service.name, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                Text(stringResource(R.string.running_3, service.running, service.total), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
-            }
-        }
-        service.containers.forEach { c ->
-            Column(Modifier.fillMaxWidth().padding(start = 15.dp)) {
-                Text("${c.name} · ${c.status}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, fontFamily = OmniFonts.mono)
-                Text(stringResource(R.string.ports_2, c.ports), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, fontFamily = OmniFonts.mono)
-                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for ((action, label) in listOf("start" to "Start", "stop" to "Stop", "restart" to "Restart", "pause" to "Pause", "unpause" to "Unpause", "remove" to "Remove")) {
-                        OmniActionButton(label, onClick = { onContainerAction(c, action) }, small = true, enabled = actionsEnabled,
-                            modifier = Modifier.testTag("infra.container.$runtime.${c.id}.$action"),
-                            containerColor = if (action in listOf("stop", "remove")) OmniTheme.status.error else OmniTheme.status.warn)
-                    }
-                    OmniActionButton(stringResource(R.string.logs), onClick = { onContainerLogs(c) }, containerColor = OmniTheme.status.info, small = true, enabled = streamingEnabled)
-                    OmniActionButton(stringResource(R.string.follow), onClick = { onContainerFollow(c) }, containerColor = OmniTheme.status.info, small = true, enabled = streamingEnabled)
-                    OmniActionButton(stringResource(R.string.shell), onClick = { onContainerShell(c) }, containerColor = OmniTheme.status.accent, small = true)
-                }
-            }
-        }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (canCompose) {
-                OmniActionButton(stringResource(R.string.service_logs), onClick = { onLogs(false) }, containerColor = OmniTheme.status.info, small = true, enabled = streamingEnabled)
-                OmniActionButton(stringResource(R.string.follow_service), onClick = { onLogs(true) }, containerColor = OmniTheme.status.info, small = true, enabled = streamingEnabled)
-                OmniActionButton(stringResource(R.string.scale), onClick = onScale, containerColor = OmniTheme.status.ok, small = true, enabled = actionsEnabled)
-            }
-            OmniActionButton(stringResource(R.string.restart_all), onClick = onRestart, containerColor = OmniTheme.status.warn, small = true, enabled = actionsEnabled)
-            OmniActionButton(stringResource(R.string.shell_2), onClick = onShell, containerColor = OmniTheme.status.accent, small = true)
-            OmniActionButton(stringResource(R.string.stop_all), onClick = onStop, containerColor = OmniTheme.status.error, small = true, enabled = actionsEnabled)
-            OmniActionButton(stringResource(R.string.remove_all), onClick = onRemove, containerColor = OmniTheme.status.error, small = true, enabled = actionsEnabled)
-        }
-    }
-}
-
-private data class StackSummary(
-    val name: String,
-    val runtime: String,
-    val total: Int,
-    val running: Int,
-    val unhealthy: Int,
-    val restarting: Int,
-    val restartCount: Int,
-    val exposedPorts: Int,
-    val portDetails: List<ContainerPortDetail>,
-    val oldestCreatedAt: String,
-    val workingDir: String,
-    val configFiles: String,
-    val services: List<StackService>,
-)
-
-private data class StackService(
-    val name: String,
-    val total: Int,
-    val running: Int,
-    val unhealthy: Int,
-    val containerId: String,
-    val containers: List<StackContainer>,
-)
-
-private data class StackContainer(val id: String, val name: String, val status: String, val ports: String)
-private data class ContainerPortDetail(val container: String, val service: String, val ports: String)
 /**
  * The top of the images and volumes lists: multi-select, remove the picked ones, prune the unused
  * ones. Both removals ask first.
@@ -1058,16 +760,17 @@ private fun PruneListHeader(
                     colors = statusButtonColors(OmniTheme.status.error)
                 ) { Text(stringResource(R.string.delete_selected)) }
             }
-            Button(
-                enabled = mutatingEnabled,
-                onClick = {
-                    confirm.ask(confirm.str(pruneTitle), confirm.str(pruneMessage), confirmLabel = confirm.str(R.string.prune)) { onPrune() }
-                },
-                colors = statusButtonColors(OmniTheme.status.warn),
-            ) { Text(stringResource(R.string.prune_unused)) }
+            PruneButton(mutatingEnabled) {
+                confirm.ask(confirm.str(pruneTitle), confirm.str(pruneMessage), confirmLabel = confirm.str(R.string.prune)) { onPrune() }
+            }
         }
     }
 }
+
+/** Removes what nothing uses, after a question. Tinted, not filled: it is not what these lists are opened for. */
+@Composable
+private fun PruneButton(enabled: Boolean, onClick: () -> Unit) =
+    OmniActionButton(stringResource(R.string.prune_unused), onClick, enabled = enabled, role = OmniButtonRole.Tonal, containerColor = OmniTheme.status.warn)
 
 @Composable
 private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
@@ -1110,6 +813,7 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
             ImageUpdatesHeader(
                 updates,
                 checking = server?.id in viewModel.imageUpdatesChecking,
+                unreachable = server?.id in viewModel.imageUpdatesUnreachable,
                 onCheck = viewModel::checkImageUpdates,
             )
         }
@@ -1130,132 +834,78 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
         }
         if (images.isEmpty()) {
             item {
-                Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
-                    Text(stringResource(R.string.no_images_found_on_this_host), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                EmptyState(stringResource(R.string.no_images_found_on_this_host), icon = Icons.Filled.Inventory2)
             }
         }
-        uniqueItems(images, key = ::rowKey) { img ->
-            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    if (isSelectionMode) {
-                        Checkbox(checked = img in picked, onCheckedChange = { selection.toggle(server?.id, rowKey(img)) })
+        fun imageCards(rows: List<SimDockerImage>) = uniqueItems(rows, key = ::rowKey) { img ->
+            ImageCard(
+                img, updates,
+                picked = if (isSelectionMode) img in picked else null,
+                onPick = { selection.toggle(server?.id, rowKey(img)) },
+                removeEnabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
+                onRemove = {
+                    val target = RemoteCommands.dockerImageRemoveTarget(img)
+                    val message = if (target == img.id) confirm.str(R.string.remove_untagged_image, img.id)
+                    else confirm.str(R.string.remove_image_tag, target)
+                    confirm.ask(confirm.str(R.string.remove_image), message, confirmLabel = confirm.str(R.string.remove)) {
+                        viewModel.removeDockerImages(listOf(img), server, endPicking = false)
                     }
-                    Column(modifier = Modifier.weight(1f).padding(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("${img.repository}:${img.tag}", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Text(stringResource(R.string.id, img.id), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.mono)
-                            updates?.images?.firstOrNull { ImageUpdates.matches(it, img.runtime, img.repository, img.tag) }?.let { ImageUpdateLine(it, Modifier.testTag("images.update.${img.runtime}.${img.repository}:${img.tag}")) }
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(img.size, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = OmniTheme.status.info)
-                            Text(if (img.inUse) stringResource(R.string.in_use) else stringResource(R.string.unused), fontSize = 10.sp, color = if (img.inUse) OmniTheme.status.ok else MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(img.created, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.width(6.dp))
-                            RuntimeTag(img.runtime)
-                        }
-                        OmniActionButton(
-                            label = stringResource(R.string.remove),
-                            enabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
-                            onClick = {
-                                val target = RemoteCommands.dockerImageRemoveTarget(img)
-                                val message = if (target == img.id) confirm.str(R.string.remove_untagged_image, img.id)
-                                else confirm.str(R.string.remove_image_tag, target)
-                                confirm.ask(confirm.str(R.string.remove_image), message, confirmLabel = confirm.str(R.string.remove)) {
-                                    viewModel.removeDockerImages(listOf(img), server, endPicking = false)
-                                }
-                            },
-                            modifier = Modifier.testTag("images.remove.${img.runtime}.${img.repository}:${img.tag}"),
-                            containerColor = OmniTheme.status.error,
-                            small = true
-                        )
-                    }
-                }
-            }
+                },
+            )
         }
-    }
-}
-}
-
-/**
- * Containers → Images: when the host's images were last checked against their registries, how
- * many have an update, and the button that checks again now. A tap always checks afresh;
- * the button is busy while a check runs and enabled otherwise.
- */
-@Composable
-internal fun ImageUpdatesBanner(report: ImageUpdates.Report, onClick: () -> Unit) {
-    val imageUpdates = ImageUpdates.count(report).toInt()
-    if (imageUpdates > 0) {
-        Text(
-            pluralStringResource(R.plurals.image_updates_banner, imageUpdates, imageUpdates),
-            fontSize = 13.sp,
-            color = OmniTheme.status.warn,
-            modifier = Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(OmniTheme.status.warn.copy(alpha = 0.12f))
-                .heightIn(min = 48.dp)
-                .clickable(role = Role.Button, onClick = onClick)
-                .padding(12.dp)
-                .testTag("stacks.imageUpdates"),
-        )
+        val sections = imageSections(images, updates)
+        val hasUpdates = sections.updates.isNotEmpty() || sections.unlisted.isNotEmpty()
+        if (hasUpdates) {
+            item(key = "images-updates") { ImagesHeading(R.string.image_section_updates) }
+            imageCards(sections.updates)
+            uniqueItems(sections.unlisted, key = { "unlisted:$it" }) { UnlistedImageCard(it) }
+            if (sections.others.isNotEmpty()) item(key = "images-others") { ImagesHeading(R.string.image_section_other) }
+        }
+        imageCards(sections.others)
     }
 }
 
 @Composable
-internal fun ImageUpdatesHeader(report: ImageUpdates.Report?, checking: Boolean, onCheck: () -> Unit) {
-    val imageUpdates = report?.let(ImageUpdates::count)?.toInt() ?: 0
-    OmniCard(modifier = Modifier.fillMaxWidth().testTag("images.updates")) {
-        Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                val line = when {
-                    checking -> stringResource(R.string.image_updates_checking)
-                    report == null -> stringResource(R.string.image_updates_not_checked_yet)
-                    report.problem != null -> stringResource(R.string.image_not_checked, report.problem)
-                    else -> pluralStringResource(R.plurals.image_updates_found, imageUpdates, imageUpdates)
-                }
-                Text(line, fontSize = 13.sp, color = if (imageUpdates > 0) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurface)
-                if (report != null && !checking) {
-                    Text(
-                        ageText(R.string.image_updates_checked_ago, R.string.image_updates_checked_just_now, report.checkedAt),
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+private fun ImagesHeading(@StringRes title: Int) =
+    Text(stringResource(title), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp).semantics { heading() })
+
+/** One tag of an image. [picked] is null while images are not being picked. */
+@Composable
+private fun ImageCard(
+    img: SimDockerImage,
+    updates: ImageUpdates.Report?,
+    picked: Boolean?,
+    onPick: () -> Unit,
+    removeEnabled: Boolean,
+    onRemove: () -> Unit,
+) {
+    val name = "${img.repository}:${img.tag}"
+    OmniCard(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (picked != null) Checkbox(checked = picked, onCheckedChange = { onPick() })
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                if (updates != null) ImageUpdateLine(updates, img)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                        RuntimeTag(img.runtime)
+                        listOf(img.size, img.created, stringResource(if (img.inUse) R.string.in_use else R.string.unused)).forEach {
+                            Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(stringResource(R.string.id, img.id), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.mono)
+                    }
+                    OmniActionButton(
+                        label = stringResource(R.string.remove),
+                        enabled = removeEnabled,
+                        onClick = onRemove,
+                        modifier = Modifier.testTag("images.remove.${img.runtime}.$name"),
+                        containerColor = OmniTheme.status.error,
+                        small = true,
                     )
                 }
             }
-            OmniActionButton(
-                label = stringResource(R.string.image_updates_check),
-                onClick = onCheck,
-                enabled = !checking,
-                small = true,
-                modifier = Modifier.testTag("images.updates.check"),
-            )
         }
     }
-}
-
-/** What the last check found for one image: an update, up to date, or why it was not checked. */
-@Composable
-private fun ImageUpdateLine(status: ImageUpdates.Status, modifier: Modifier = Modifier) {
-    val (text, color) = when (status.state) {
-        ImageUpdates.State.UPDATE -> stringResource(R.string.image_update_available) to OmniTheme.status.warn
-        ImageUpdates.State.CURRENT -> stringResource(R.string.image_up_to_date) to OmniTheme.status.ok
-        ImageUpdates.State.NOT_CHECKED -> stringResource(R.string.image_not_checked, status.reason) to MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Text(text, fontSize = 11.sp, color = color, fontWeight = if (status.state == ImageUpdates.State.UPDATE) FontWeight.Bold else null, modifier = modifier)
 }
 
 @Composable
@@ -1288,9 +938,7 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
         }
         if (volumes.isEmpty()) {
             item {
-                Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
-                    Text(stringResource(R.string.no_volumes_found_on_this_host), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                EmptyState(stringResource(R.string.no_volumes_found_on_this_host), icon = Icons.Filled.Storage)
             }
         }
         uniqueItems(volumes, key = { volumeKey(it) }) { vol ->
@@ -1299,7 +947,7 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
                     if (isSelectionMode) {
                         Checkbox(checked = vol in picked, onCheckedChange = { selection.toggle(server?.id, volumeKey(vol)) })
                     }
-                    Column(modifier = Modifier.weight(1f).padding(12.dp)) {
+                    Column(modifier = Modifier.weight(1f)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1312,9 +960,7 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
                         if (vol.size.isNotBlank()) {
                             Text(vol.size, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(end = 8.dp))
                         }
-                        StatusDot(online = vol.inUse, size = 8.dp, contentDescription = "")
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (vol.inUse) stringResource(R.string.in_use) else stringResource(R.string.unused), fontSize = 10.sp, color = if (vol.inUse) OmniTheme.status.ok else OmniTheme.status.error, fontWeight = FontWeight.Bold)
+                        Text(if (vol.inUse) stringResource(R.string.in_use) else stringResource(R.string.unused), fontSize = 12.sp, color = if (vol.inUse) OmniTheme.status.ok else MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Medium)
                     }
                     if (vol.mountpoint.isNotBlank()) {
                         Spacer(Modifier.height(4.dp))
@@ -1356,30 +1002,24 @@ private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Button(
-                    enabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
-                    onClick = {
-                        confirm.ask(
-                            confirm.str(R.string.prune_unused_networks),
-                            confirm.str(R.string.remove_all_networks_not_used_by),
-                            confirmLabel = confirm.str(R.string.prune),
-                        ) { viewModel.dockerPruneNetworks(expectedServerId = server?.id) }
-                    },
-                    colors = statusButtonColors(OmniTheme.status.warn),
-                ) { Text(stringResource(R.string.prune_unused)) }
+                PruneButton(!viewModel.actionStreamRunning && !viewModel.composeDeployRunning) {
+                    confirm.ask(
+                        confirm.str(R.string.prune_unused_networks),
+                        confirm.str(R.string.remove_all_networks_not_used_by),
+                        confirmLabel = confirm.str(R.string.prune),
+                    ) { viewModel.dockerPruneNetworks(expectedServerId = server?.id) }
+                }
             }
         }
         if (networks.isEmpty()) {
             item {
-                Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
-                    Text(stringResource(R.string.no_networks_found_on_this_host), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                EmptyState(stringResource(R.string.no_networks_found_on_this_host), icon = Icons.Filled.Lan)
             }
         }
         uniqueItems(networks, key = { "${it.runtime}:${it.id}" }) { net ->
             val isBuiltin = net.name in setOf("bridge", "host", "none")
-            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+            OmniCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1411,7 +1051,7 @@ private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork
                     Spacer(Modifier.height(4.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(net.id.take(12), fontSize = 10.sp, color = MaterialTheme.colorScheme.outline, fontFamily = OmniFonts.mono)
+                            Text(net.id.take(12), fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, fontFamily = OmniFonts.mono)
                             Spacer(Modifier.width(6.dp))
                             RuntimeTag(net.runtime)
                         }

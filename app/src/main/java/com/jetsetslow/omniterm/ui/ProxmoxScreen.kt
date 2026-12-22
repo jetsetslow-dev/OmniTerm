@@ -121,15 +121,15 @@ private fun ProxmoxServerCard(
                     Text("${server.host}:${server.port} · ${server.tokenId}", fontSize = 11.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 OmniActionButton(stringResource(R.string.proxmox_refresh), { viewModel.refreshProxmox(server) }, small = true, enabled = view?.loading != true, loading = view?.loading == true, modifier = Modifier.testTag("proxmox.refresh.${server.id}"))
-                AutomationCardOverflowMenu(
+                ActionMenuButton(
                     testTag = "proxmox.actions.${server.id}",
                     actions = listOf(
-                        AutomationCardAction(
+                        MenuAction(
                             label = stringResource(R.string.edit),
                             testTag = "proxmox.edit.${server.id}",
                             onClick = onEdit,
                         ),
-                        AutomationCardAction(
+                        MenuAction(
                             label = stringResource(R.string.delete),
                             testTag = "proxmox.delete.${server.id}",
                             onClick = onDelete,

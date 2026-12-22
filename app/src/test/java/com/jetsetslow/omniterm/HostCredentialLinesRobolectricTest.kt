@@ -5,9 +5,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -63,22 +61,7 @@ class HostCredentialLinesRobolectricTest {
         proxyPort = 22,
     )
 
-    private fun layouts(): List<TextLayoutResult> =
-        composeTestRule.onRoot().fetchSemanticsNode().let { root ->
-            val out = mutableListOf<TextLayoutResult>()
-            fun walk(n: androidx.compose.ui.semantics.SemanticsNode) {
-                n.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.let { action ->
-                    val l = mutableListOf<TextLayoutResult>()
-                    if (action(l)) out += l
-                }
-                n.children.forEach(::walk)
-            }
-            walk(root)
-            out
-        }
-
-    /** Text really cut: a line ends in an ellipsis, or the text runs past its height. (hasVisualOverflow alone also trips on a fitting middle-ellipsis chip.) */
-    private fun TextLayoutResult.isCut() = didOverflowHeight || (0 until lineCount).any { isLineEllipsized(it) }
+    private fun layouts(): List<TextLayoutResult> = composeTestRule.onRoot().fetchSemanticsNode().textLayouts()
 
     private fun render(server: ServerEntity, fontScale: Float, widthDp: Int = 340) {
         composeTestRule.setContent {

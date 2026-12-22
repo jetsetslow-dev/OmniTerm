@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.ImageUpdates
 import com.jetsetslow.omniterm.data.KubeDeployment
 import com.jetsetslow.omniterm.data.KubeNode
 import com.jetsetslow.omniterm.data.KubePod
@@ -70,6 +71,33 @@ class ContainerHostScopeRobolectricTest {
 
         withContext(main) { model.selectedServerId = a }
         assertTrue("the lists are refetched, not kept", model.dockerVolumes.isEmpty())
+    }
+
+    /** What an image check found does not outlive an update of the stack that uses the image. */
+    @Test
+    fun anUpdateClearsTheMarkOfItsOwnImagesOnly() = withHosts { model, transport, a, _ ->
+        transport.psOutput = listOf("web" to "nginx", "db" to "redis").joinToString("\n") { (stack, image) ->
+            "docker\tc0ffee00000${stack.length}\t$stack-1\t$image\tUp 1 minute\t—\t$stack\t$stack\t/srv/$stack\tdocker-compose.yml\t2026-12-12"
+        }
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main) { model.dockerLoading || model.dockerContainers.size < 2 }
+        fun update(image: String) = ImageUpdates.Status("docker", image, "$image:latest", ImageUpdates.State.UPDATE)
+        withContext(main) {
+            // memcached has no container any more: an earlier update replaced it.
+            model.imageUpdateReports[a] = ImageUpdates.Report(1L, listOf(update("nginx"), update("redis"), update("memcached")))
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "restart", runtime = "docker", expectedServerId = a)
+        }
+        waitWhileOnMain(main) { transport.streamed.isEmpty() || model.actionStreamRunning || model.stackProfilesResolving }
+        withContext(main) {
+            assertEquals("a restart fetches nothing", 3, model.imageUpdateReports.getValue(a).updates.size)
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "update", runtime = "docker", expectedServerId = a)
+        }
+        waitWhileOnMain(main) { !model.imageUpdateReports.getValue(a).outdated }
+        withContext(main) {
+            val report = model.imageUpdateReports.getValue(a)
+            assertEquals(listOf("redis:latest"), ImageUpdates.names(report))
+            assertEquals("an update or a pull ran since the last check", report.statusOf("docker", "nginx:latest")?.reason)
+        }
     }
 
     @Test

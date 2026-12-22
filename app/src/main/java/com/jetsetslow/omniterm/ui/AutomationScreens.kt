@@ -213,38 +213,6 @@ private fun ControlHostPicker(
     }
 }
 
-/** One secondary action in a card's overflow menu (playbook/terraform, Proxmox and SNMP cards). */
-internal data class AutomationCardAction(
-    val label: String,
-    val testTag: String? = null,
-    val enabled: Boolean = true,
-    val onClick: () -> Unit,
-)
-
-/** The ⋮ menu holding a card's secondary actions, so the row keeps name/host and the primary action only. */
-@Composable
-internal fun AutomationCardOverflowMenu(actions: List<AutomationCardAction>, testTag: String) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        IconButton(onClick = { open = true }, modifier = Modifier.testTag(testTag)) {
-            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.actions))
-        }
-        OverflowDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            actions.forEach { action ->
-                DropdownMenuItem(
-                    text = { Text(action.label) },
-                    onClick = {
-                        open = false
-                        action.onClick()
-                    },
-                    enabled = action.enabled,
-                    modifier = action.testTag?.let { Modifier.testTag(it) } ?: Modifier,
-                )
-            }
-        }
-    }
-}
-
 /** Clears a stale control-host selection if that host was deleted while an editor is open. */
 @Composable
 private fun ClearStaleControlHostSelection(hosts: List<ServerEntity>, controlHostId: Int?, onClear: () -> Unit) {
@@ -416,22 +384,22 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                                 enabled = !viewModel.automationBusy,
                                 modifier = Modifier.testTag("automation.playbook.run.${playbook.id}"),
                             ) { Text(stringResource(R.string.automation_run)) }
-                            AutomationCardOverflowMenu(
+                            ActionMenuButton(
                                 testTag = "automation.playbook.actions.${playbook.id}",
                                 actions = listOf(
-                                    AutomationCardAction(
+                                    MenuAction(
                                         label = stringResource(R.string.automation_check_mode),
                                         testTag = "automation.playbook.check.${playbook.id}",
                                         enabled = !viewModel.automationBusy,
                                         onClick = { viewModel.beginAnsibleRunConfirm(playbook, true) },
                                     ),
-                                    AutomationCardAction(
+                                    MenuAction(
                                         label = stringResource(R.string.edit),
                                         testTag = "automation.playbook.edit.${playbook.id}",
                                         enabled = viewModel.runningAnsiblePlaybookId != playbook.id,
                                         onClick = { viewModel.openAnsiblePlaybookEditor(playbook) },
                                     ),
-                                    AutomationCardAction(
+                                    MenuAction(
                                         label = stringResource(R.string.delete),
                                         testTag = "automation.playbook.delete.${playbook.id}",
                                         enabled = viewModel.runningAnsiblePlaybookId != playbook.id,
@@ -1313,22 +1281,22 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                                 enabled = !viewModel.automationBusy,
                                 modifier = Modifier.testTag("automation.terraform.plan.${config.id}"),
                             ) { Text(stringResource(R.string.automation_plan)) }
-                            AutomationCardOverflowMenu(
+                            ActionMenuButton(
                                 testTag = "automation.terraform.actions.${config.id}",
                                 actions = listOf(
-                                    AutomationCardAction(
+                                    MenuAction(
                                         label = stringResource(R.string.automation_apply),
                                         testTag = "automation.terraform.apply.${config.id}",
                                         enabled = !viewModel.automationBusy,
                                         onClick = { viewModel.beginTerraformApplyConfirm(config) },
                                     ),
-                                    AutomationCardAction(
+                                    MenuAction(
                                         label = stringResource(R.string.edit),
                                         testTag = "automation.terraform.edit.${config.id}",
                                         enabled = viewModel.runningTerraformConfigId != config.id,
                                         onClick = { viewModel.openTerraformConfigEditor(config) },
                                     ),
-                                    AutomationCardAction(
+                                    MenuAction(
                                         label = stringResource(R.string.delete),
                                         testTag = "automation.terraform.delete.${config.id}",
                                         enabled = viewModel.runningTerraformConfigId != config.id,

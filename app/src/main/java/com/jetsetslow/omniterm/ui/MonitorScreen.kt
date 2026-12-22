@@ -110,14 +110,14 @@ fun MonitorScreen(viewModel: AppViewModel) {
         if (!typing) SubtabRow(
             pages,
             scrollable = true,
-            edgePadding = 12.dp,
+            edgePadding = 0.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             MonitorTab.entries.forEachIndexed { idx, tab ->
                 Tab(
                     selected = viewModel.activeMonitorTab == idx,
                     onClick = { viewModel.activeMonitorTab = idx }
-                ) { Text(tab.label, fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp), fontWeight = FontWeight.SemiBold) }
+                ) { Text(tab.label, fontSize = OmniTextSize.Dense, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), maxLines = 1, fontWeight = FontWeight.SemiBold) }
             }
         }
 

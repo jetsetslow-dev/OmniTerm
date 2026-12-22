@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.animate
@@ -419,9 +420,14 @@ fun SubtabRow(
         )
     }
     if (scrollable) {
+        // Tabs as wide as their label (Material's 90 dp minimum pushed the last of five off a
+        // phone's edge), and an arrow wherever more of them are out of sight.
+        val scroll = rememberScrollState()
         PrimaryScrollableTabRow(
             selectedTabIndex = selected,
-            modifier = modifier,
+            modifier = modifier.scrollOverflowIndicators({ scroll.canScrollBackward }, { scroll.canScrollForward }, horizontal = true),
+            scrollState = scroll,
+            minTabWidth = 0.dp,
             containerColor = containerColor,
             edgePadding = edgePadding,
             indicator = indicator,

@@ -949,6 +949,10 @@ areas = ["containers", "shares"]
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/InfraScreen.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/ImageUpdateList.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/StackActions.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/StackCards.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/StackModel.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreens.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/AutomationGen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/ComposeBuilder.kt",
