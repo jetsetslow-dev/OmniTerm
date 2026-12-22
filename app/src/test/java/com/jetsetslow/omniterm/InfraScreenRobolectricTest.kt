@@ -62,10 +62,10 @@ class InfraScreenRobolectricTest {
     fun imagesOfferPruneOnlyWhenThereAreImagesAndAskBeforePruning() {
         var images by mutableStateOf(emptyList<SimDockerImage>())
         compose.setContent { MyApplicationTheme { ImageList(model, images) } }
-        compose.onNodeWithText("Prune Unused").assertDoesNotExist()
+        compose.onNodeWithText("Prune unused").assertDoesNotExist()
         images = listOf(image("latest"))
         compose.waitForIdle()
-        compose.onNodeWithText("Prune Unused").performClick()
+        compose.onNodeWithText("Prune unused").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Prune Unused Images?").assertExists()
         compose.onNodeWithText("Cancel").performClick()
@@ -77,23 +77,23 @@ class InfraScreenRobolectricTest {
     fun volumesOfferPruneOnlyWhenThereAreVolumes() {
         var volumes by mutableStateOf(emptyList<SimDockerVolume>())
         compose.setContent { MyApplicationTheme { VolumeList(model, volumes) } }
-        compose.onNodeWithText("Prune Unused").assertDoesNotExist()
+        compose.onNodeWithText("Prune unused").assertDoesNotExist()
         volumes = listOf(SimDockerVolume(name = "data", driver = "local", mountpoint = "/var/lib/docker/volumes/data"))
         compose.waitForIdle()
-        compose.onNodeWithText("Prune Unused").assertExists()
+        compose.onNodeWithText("Prune unused").assertExists()
     }
 
     @Test
     fun networksOfferPruneOnlyWhenThereAreNetworksAndCountTheirContainers() {
         var networks by mutableStateOf(emptyList<SimDockerNetwork>())
         compose.setContent { MyApplicationTheme { NetworkList(model, networks) } }
-        compose.onNodeWithText("Prune Unused").assertDoesNotExist()
+        compose.onNodeWithText("Prune unused").assertDoesNotExist()
         networks = listOf(
             SimDockerNetwork(id = "aaaaaaaaaaaa", name = "one", driver = "bridge", containerCount = 1),
             SimDockerNetwork(id = "bbbbbbbbbbbb", name = "two", driver = "bridge", containerCount = 2),
         )
         compose.waitForIdle()
-        compose.onNodeWithText("Prune Unused").assertExists()
+        compose.onNodeWithText("Prune unused").assertExists()
         compose.onNodeWithText("1 container").assertExists()
         compose.onNodeWithText("2 containers").assertExists()
     }

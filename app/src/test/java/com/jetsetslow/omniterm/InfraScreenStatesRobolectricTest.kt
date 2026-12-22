@@ -217,7 +217,7 @@ class InfraScreenStatesRobolectricTest {
         }
         withContext(main) {
             assertEquals(INFRA_TAB_STACKS, model.activeInfraTab)
-            assertEquals("unsaved", model.composeDraft.projectName)
+            assertEquals("unsaved", model.activeComposeDraft?.projectName)
         }
     }
 
