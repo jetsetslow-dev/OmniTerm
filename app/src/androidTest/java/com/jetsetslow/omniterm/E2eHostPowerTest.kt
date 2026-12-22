@@ -192,20 +192,6 @@ class E2eHostPowerTest {
 
     private fun status(vm: AppViewModel, host: ServerEntity) = vm.servers.value.single { it.id == host.id }.status
 
-    /**
-     * Waits until both hosts have stayed online for a while: a first automatic check that began while
-     * a new host was still offline marks it as being checked again, and Monitor then shows the other.
-     */
-    private fun settle(vm: AppViewModel, vararg hosts: ServerEntity) {
-        hosts.forEach { host -> composeRule.runOnUiThread { vm.refreshServer(host.id) } }
-        var since = 0L
-        composeRule.waitUntil(90_000) {
-            val now = System.currentTimeMillis()
-            if (hosts.any { status(vm, it) != "online" }) since = 0L else if (since == 0L) since = now
-            since != 0L && now - since > 5_000
-        }
-    }
-
     private fun openMonitor(vm: AppViewModel, host: ServerEntity) {
         // A host already online is not checked again: that check would switch the buttons off mid-tap.
         if (status(vm, host) != "online") composeRule.runOnUiThread { vm.refreshServer(host.id) }
@@ -228,7 +214,9 @@ class E2eHostPowerTest {
             val target = E2eLabHosts.add(vm, TARGET, address, BASTION_PORT, user, pass).also { E2eLabHosts.connectOnce(vm, it) }
             val other = E2eLabHosts.add(vm, OTHER, address, E2eArgs.require("second_port").toInt(), user, pass).also { E2eLabHosts.connectOnce(vm, it) }
             composeRule.runOnUiThread { vm.saveDarkModeToggle(false) }
-            settle(vm, target, other)
+            // Both online once, no longer: if a later check moves Monitor to the other host, the test must fail.
+            composeRule.runOnUiThread { listOf(target, other).forEach { vm.refreshServer(it.id) } }
+            composeRule.waitUntil(60_000) { listOf(target, other).all { status(vm, it) == "online" } }
             openMonitor(vm, target)
             block(vm, repository, target, other)
         } finally {

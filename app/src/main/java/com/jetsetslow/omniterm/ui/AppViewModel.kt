@@ -1322,6 +1322,23 @@ internal fun sshFailureShouldMarkHostOffline(
 ): Boolean = !hasLiveSshSession && sshFailureProvesEndpointUnreachable(failure)
 
 /**
+ * The status and latency a cancelled probe puts back: what the host's row said when the probe
+ * started ([stored]). A row that said "connecting" was being checked, which no cancelled probe may
+ * leave behind: the host is online if it was before its refresh began ([wasOnline]), else what the
+ * caller's [copy] says, else offline. The latency then comes from [copy], since a refresh clears it.
+ */
+internal fun reachabilityAfterCancelledProbe(stored: ServerEntity, copy: ServerEntity, wasOnline: Boolean): Pair<String, Int> {
+    val status = when {
+        stored.status != "connecting" -> stored.status
+        wasOnline -> "online"
+        copy.status != "connecting" -> copy.status
+        else -> "offline"
+    }
+    val latency = if (stored.status != "connecting") stored.lastLatency else copy.lastLatency
+    return status to latency.coerceAtLeast(0)
+}
+
+/**
  * A target behind any configured proxy/jump host must not be judged by a direct socket probe. Nor
  * may one that goes through a VPN tunnel ([tunnelId]) be probed directly at all: such a host is never
  * dialled directly, and its address may be private or another machine on the phone's network.
@@ -6144,19 +6161,25 @@ class AppViewModel @JvmOverloads constructor(
      * refresh is off; what it finds still raises no alert ([evaluateAlertRules] re-reads the
      * choice under the alert lock). The sample is gated again in [recordTelemetrySample], because
      * an automatic probe already in flight when the choice flips must not land its reading either.
+     *
+     * What the host's status was before the probe is read from its row too, once the lock is held:
+     * another probe may have finished while this one waited, and [srv] still says what was true
+     * before that. Everything that is dialled comes from [srv].
      */
     private suspend fun probeServer(srv: ServerEntity, manual: Boolean = false) {
         telemetryProbeMutexes.computeIfAbsent(srv.id) { Mutex() }.withLock {
-            if (!manual) {
-                val current = repository.getServerById(srv.id) ?: return@withLock
-                if (!current.autoRefresh) return@withLock
+            // NonCancellable: a probe cancelled here would leave a row a refresh marked "connecting".
+            val (before, wasOnline) = withContext(NonCancellable) {
+                val row = repository.getServerById(srv.id)
+                row to (row?.status == "connecting" && withContext(Dispatchers.Main) { srv.id in recheckingOnlineIds })
             }
+            if (before == null || (!manual && !before.autoRefresh)) return@withLock
             var completed = false
             val revisionAtStart = sshRevision(srv.id)
             try {
                 // Make the periodic retry visible: an offline host shows "connecting" while its
                 // direct and configured-SSH routes are checked instead of silently sitting Offline.
-                if (srv.status == "offline") {
+                if (before.status == "offline") {
                     repository.updateReachability(srv.id, "connecting", 0)
                 }
                 val directRtt = if (shouldProbeSshPortDirectly(srv.proxyType, HostRoute.tunnelNow(repository, srv.tunnelId))) {
@@ -6210,9 +6233,8 @@ class AppViewModel @JvmOverloads constructor(
                 // the old `finally`) simply never ran. Restore what was known before this probe
                 // rather than inventing an Offline we never observed, and deliberately leave the
                 // host unprobed so the next polling pass checks it again.
-                withContext(NonCancellable) {
-                    repository.updateReachability(srv.id, srv.status, srv.lastLatency.coerceAtLeast(0))
-                }
+                val (status, latency) = reachabilityAfterCancelledProbe(before, srv, wasOnline)
+                withContext(NonCancellable) { repository.updateReachability(srv.id, status, latency) }
                 throw e
             } catch (e: Exception) {
                 markServerOfflineUnlessConnected(srv, revisionAtStart)
