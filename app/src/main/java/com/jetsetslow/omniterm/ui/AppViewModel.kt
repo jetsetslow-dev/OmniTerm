@@ -29,6 +29,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jetsetslow.omniterm.ui.widget.OmniTermWidgetUpdater
 import com.jetsetslow.omniterm.background.BackgroundChecks
+import com.jetsetslow.omniterm.billing.UnlockState
 import com.jetsetslow.omniterm.automation.AlertRunbooks
 import com.jetsetslow.omniterm.automation.FleetSchedules
 import com.jetsetslow.omniterm.data.*
@@ -380,6 +381,12 @@ internal const val BROADCAST_OUTPUT_MAX_CHARS = 120_000
 
 /** How often a broadcast host's buffered output is published to its card at most. */
 internal const val BROADCAST_PUBLISH_MS = 250L
+
+/**
+ * What keeping only host [keepId] for the free build's limit deletes: the other [hosts] (id to
+ * name) and [counts], what is stored for them.
+ */
+data class HostLimitRemoval(val keepId: Int, val hosts: Map<Int, String>, val counts: HostDependentCounts)
 
 /** [AppViewModel.terminalConnectError]'s key for a failed connect that is no saved host's. */
 private const val APP_WIDE_ERROR = Int.MIN_VALUE
@@ -2709,33 +2716,52 @@ class AppViewModel @JvmOverloads constructor(
     val networkShares = repository.networkSharesFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val allSettings = repository.settingsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
     private var playStoreLicenseEnabled by mutableStateOf(false)
-    private var playStoreUnlocked by mutableStateOf(true)
+    private var playStoreUnlock by mutableStateOf(UnlockState.PURCHASED)
+    // Whether Google Play confirmed the unlock since the app started: only then has it been lost.
+    private var fullUnlockSeen = false
     var hostLimitReconciliationRequired by mutableStateOf(false)
         private set
     var hostLimitReconciliationReason by mutableStateOf("")
         private set
+    /** What "Keep selected" would delete now, null while it is being read. */
+    var hostLimitRemoval by mutableStateOf<HostLimitRemoval?>(null)
+        private set
+    /** "Keep selected" was refused because [hostLimitRemoval] had changed since it was shown. */
+    var hostLimitRemovalChanged by mutableStateOf(false)
+        private set
+    var hostLimitRemovalRunning by mutableStateOf(false)
+        private set
+    /** Why "Keep selected" deleted nothing, or stopped, once Google Play's answer had changed. */
+    var hostLimitNotice by mutableStateOf<String?>(null)
+        private set
+    private var hostLimitRemovalJob: Job? = null
+    // Outlives the dialog, which closes while Google Play is asked again: the host picked in it
+    // must not go back to the first one.
+    var hostLimitKeepId by mutableStateOf<Int?>(null)
+        private set
 
     val hostLimit: Int
-        get() = if (playStoreLicenseEnabled && !playStoreUnlocked) freePlayStoreLimit else Int.MAX_VALUE
+        get() = if (playStoreLicenseEnabled && playStoreUnlock != UnlockState.PURCHASED) freePlayStoreLimit else Int.MAX_VALUE
     val credentialProfileLimit: Int
-        get() = if (playStoreLicenseEnabled && !playStoreUnlocked) freePlayStoreLimit else Int.MAX_VALUE
+        get() = if (playStoreLicenseEnabled && playStoreUnlock != UnlockState.PURCHASED) freePlayStoreLimit else Int.MAX_VALUE
     val hasHostLimit: Boolean
         get() = hostLimit != Int.MAX_VALUE
     val hasCredentialProfileLimit: Boolean
         get() = credentialProfileLimit != Int.MAX_VALUE
 
-    fun updateLicenseEntitlement(enabled: Boolean, unlocked: Boolean) {
-        val wasUnlimited = !playStoreLicenseEnabled || playStoreUnlocked
+    /**
+     * The only state in which hosts may be asked about or deleted for the free build's limit. An
+     * unknown state (offline, an error, still asking) still limits what can be added, but it never
+     * touches what is saved: a paying user whose phone is offline looks exactly like that.
+     */
+    private val hostLimitConfirmed: Boolean
+        get() = playStoreLicenseEnabled && playStoreUnlock == UnlockState.CONFIRMED_NONE
+
+    fun updateLicenseEntitlement(enabled: Boolean, unlock: UnlockState) {
         playStoreLicenseEnabled = enabled
-        playStoreUnlocked = unlocked
-        if (enabled && !unlocked && wasUnlimited) {
-            reconcileHostLimit("Your full unlock is no longer active. Choose the one saved host to keep in the free Play Store build.")
-        } else if (enabled && !unlocked) {
-            reconcileHostLimit("The free Play Store build supports one saved host.")
-        } else {
-            hostLimitReconciliationRequired = false
-            hostLimitReconciliationReason = ""
-        }
+        playStoreUnlock = unlock
+        if (enabled && unlock == UnlockState.PURCHASED) fullUnlockSeen = true
+        reconcileHostLimit(if (fullUnlockSeen) R.string.host_limit_unlock_inactive else R.string.host_limit_choose_one)
     }
 
     private fun hostLimitMessage(): String =
@@ -2749,7 +2775,7 @@ class AppViewModel @JvmOverloads constructor(
      * Deliberately keyed to the same entitlement as [hasHostLimit], which tracks the "Unlock
      * OmniTerm" product alone. Buying "Remove Ads" must NOT unlock this: that product only ever
      * sets LicenseState.adsRemoved, which is not plumbed into this ViewModel at all — only
-     * LicenseState.unlocked reaches [updateLicenseEntitlement]. Gating on anything other than the
+     * LicenseState.unlock reaches [updateLicenseEntitlement]. Gating on anything other than the
      * host-limit entitlement would let the cheaper ad-removal purchase lift the host limit.
      */
     val isQuickConnectAvailable: Boolean
@@ -2762,71 +2788,105 @@ class AppViewModel @JvmOverloads constructor(
     fun credentialProfileLimitMessage(): String =
         "The free Play Store build supports $freePlayStoreLimit authentication ${if (freePlayStoreLimit == 1) "method" else "methods"}. Unlock OmniTerm to save unlimited credentials."
 
-    fun reconcileHostLimit(reason: String = hostLimitMessage()) {
-        if (!hasHostLimit) return
+    /** Asks which host to keep when there are too many and Google Play confirmed there is no unlock. */
+    fun reconcileHostLimit(@StringRes reason: Int) {
+        if (!hostLimitConfirmed) {
+            closeHostLimitPrompt()
+            return
+        }
         safeScope.launch {
-            val all = repository.getAllServers()
-            if (all.size > hostLimit) {
-                hostLimitReconciliationReason = reason
+            val tooMany = repository.getAllServers().size > hostLimit
+            // Google Play's answer may have changed while the hosts were read.
+            if (tooMany && hostLimitConfirmed) {
+                hostLimitReconciliationReason = getApplication<Application>().getString(reason)
                 hostLimitReconciliationRequired = true
+                chooseHostToKeep()
             } else {
-                hostLimitReconciliationRequired = false
-                hostLimitReconciliationReason = ""
+                closeHostLimitPrompt()
             }
         }
     }
 
-    /**
-     * Keeps [serverId] and deletes every other host. As with [deleteServer], the removed hosts'
-     * tmux sessions keep running on their servers unless the user ticked [endTmuxSessions].
-     * Nothing but the hosts and what belongs to them goes: SSH keys, credential profiles,
-     * tunnels and shares are kept, since the free build limits hosts and nothing else.
-     */
-    fun keepOnlyHostAfterLimitChange(serverId: Int, endTmuxSessions: Boolean = false) {
-        safeScope.launch {
+    private fun closeHostLimitPrompt() {
+        hostLimitReconciliationRequired = false
+        hostLimitReconciliationReason = ""
+        hostLimitRemovalJob?.cancel()
+        hostLimitRemoval = null
+        hostLimitRemovalChanged = false
+    }
+
+    fun dismissHostLimitNotice() { hostLimitNotice = null }
+
+    /** Picks the host to keep, or reads the list again for the one picked before. */
+    fun chooseHostToKeep(serverId: Int? = hostLimitKeepId) {
+        hostLimitRemovalJob?.cancel()
+        hostLimitRemoval = null
+        if (serverId != hostLimitKeepId) hostLimitRemovalChanged = false
+        hostLimitKeepId = serverId
+        hostLimitRemovalJob = safeScope.launch {
             val all = repository.getAllServers()
             val keep = all.find { it.id == serverId } ?: all.firstOrNull() ?: return@launch
-            val remove = all.filter { it.id != keep.id }
-            var unconfirmedTmuxEnds = 0
-            remove.forEach { removed ->
-                val removedSessions = activeSessions.filter { it.serverId == removed.id }.toList()
-                val tmuxToEnd = if (endTmuxSessions) tmuxSessionsOnHosts(setOf(removed.id)) else emptyList()
-                removedSessions.forEach { session ->
-                    session.userClosed = true
-                    session.reconnectJob?.cancel()
-                }
-                val creds = runCatching { buildCredentials(removed) }.getOrNull()
-                unconfirmedTmuxEnds += endRemoteTmuxSessions(creds, tmuxToEnd)
-                // Terraform state dirs are never auto-deleted (U4-2): keepOnlyServers below
-                // takes the config rows; their state stays on the removed hosts.
-                if (creds != null) {
-                    sshTransport.forgetCredentials(creds)
-                    JschSftp.forgetCredentials(creds)
-                }
-                repository.getAllPortForwards().filter { it.serverId == removed.id }.forEach { stopTunnel(it.id) }
-                if (!keepTrustedHostKeys(removed.host, listOf(keep))) {
-                    SshHostKeyTrust.removeHost(removed.host, removed.port)
-                }
-                removedSessions.forEach { cleanupSession(it) }
-            }
-            val failures = listOfNotNull(
-                "at least one remote tmux session could not be confirmed stopped".takeIf { unconfirmedTmuxEnds > 0 },
-            )
-            if (failures.isNotEmpty()) {
-                setConnectError(null, "Hosts removed locally, but " + failures.joinToString("; ") + ".")
-            }
-            repository.keepOnlyServers(setOf(keep.id))
-            restorablePersistentSessions = restorablePersistentSessions.filter { it.serverId == keep.id }
-            // SSH keys, credential profiles, tunnels and shares all stay: the limit is on hosts
-            // only. Keys used to be deleted here unless the kept host used them, which destroyed
-            // keys that profiles, shares or the user still needed, and generated keys for good.
+            hostLimitKeepId = keep.id
+            hostLimitRemoval = hostLimitRemovalFor(keep.id)
+        }
+    }
 
-            selectedServerId = keep.id
-            currentScreen = Screen.Servers
-            backHistory.reset(emptyList())
-            hostLimitReconciliationRequired = false
-            hostLimitReconciliationReason = ""
-            refreshKnownHosts()
+    /** What keeping only [keepId] deletes, counted from the saved rows; null when that host is gone. */
+    private suspend fun hostLimitRemovalFor(keepId: Int): HostLimitRemoval? {
+        val (kept, others) = repository.getAllServers().partition { it.id == keepId }
+        if (kept.isEmpty()) return null
+        return HostLimitRemoval(keepId, others.associate { it.id to it.name }, hostDeletionCounts(others.map { it.id }.toSet()))
+    }
+
+    /**
+     * Deletes the hosts [removal] lists, each the way [deleteServer] deletes one; nothing else goes.
+     * As there, their tmux sessions keep running on their servers unless the user ticked
+     * [endTmuxSessions]. SSH keys, credential profiles, tunnels and shares are kept: the free
+     * build's credential limit only stops new ones being added.
+     *
+     * Nothing is deleted when Google Play no longer confirms that there is no purchase, or when
+     * what would go is not what the user was shown. The first is checked again before each host,
+     * as ending remote sessions takes time.
+     */
+    fun keepOnlyHostAfterLimitChange(removal: HostLimitRemoval, endTmuxSessions: Boolean = false) {
+        if (hostLimitRemovalRunning) return
+        hostLimitRemovalRunning = true
+        safeScope.launch {
+            try {
+                val now = hostLimitRemovalFor(removal.keepId)
+                if (hostLimitConfirmed && now != removal) {
+                    if (now == null) chooseHostToKeep() else hostLimitRemoval = now
+                    hostLimitRemovalChanged = true
+                    return@launch
+                }
+                val (kept, others) = repository.getAllServers().partition { it.id == removal.keepId }
+                val failures = mutableListOf<String>()
+                var deleted = 0
+                for (server in others.filter { it.id in removal.hosts }) {
+                    if (!hostLimitConfirmed) break
+                    failures += removeServer(server, endTmuxSessions, kept)
+                    deleted++
+                }
+                if (deleted < removal.hosts.size && !hostLimitConfirmed) {
+                    val app = getApplication<Application>()
+                    hostLimitNotice = if (deleted == 0) {
+                        app.getString(R.string.host_limit_nothing_deleted)
+                    } else {
+                        app.getString(R.string.host_limit_deleting_stopped, deleted, removal.hosts.size)
+                    }
+                }
+                if (failures.isNotEmpty()) {
+                    setConnectError(null, "Hosts removed locally, but " + failures.distinct().joinToString("; ") + ".")
+                }
+                if (deleted == 0 && removal.hosts.isNotEmpty()) return@launch
+                selectedServerId = removal.keepId
+                currentScreen = Screen.Servers
+                backHistory.reset(emptyList())
+                closeHostLimitPrompt()
+                refreshKnownHosts()
+            } finally {
+                hostLimitRemovalRunning = false
+            }
         }
     }
 
@@ -30785,7 +30845,7 @@ class AppViewModel @JvmOverloads constructor(
                     steps = listOf(
                         "reconciling the host limit" to {
                             if (result.first) {
-                                reconcileHostLimit("Restored data exceeds the free Play Store host limit. Choose the one host to keep.")
+                                reconcileHostLimit(R.string.host_limit_after_restore)
                             }
                         },
                         // The ping counts and Host Scan's choices are read when the app starts: read the

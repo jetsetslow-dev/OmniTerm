@@ -2,6 +2,9 @@ package com.jetsetslow.omniterm.billing
 
 import android.app.Activity
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import com.android.billingclient.api.AcknowledgePurchaseParams
 import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.BillingClientStateListener
@@ -18,9 +21,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 private const val PRODUCT_ID = "omniterm_premium_unlock"
@@ -32,7 +39,16 @@ private const val PREFS = "omniterm_license"
 private const val ACK_MAX_ATTEMPTS = 6
 private const val ACK_MAX_BACKOFF_MS = 30_000L
 
-class FlavorLicenseController(private val context: Context) : LicenseController, PurchasesUpdatedListener {
+/**
+ * [network] (online or not) and [newClient] are parameters so a test can answer for the network and
+ * for Google Play: a real purchase or account is never used there.
+ */
+class FlavorLicenseController internal constructor(
+    private val network: Flow<Boolean>,
+    newClient: (PurchasesUpdatedListener) -> BillingClient,
+) : LicenseController, PurchasesUpdatedListener {
+    constructor(context: Context) : this(networkOnline(context), { listener -> playBillingClient(context, listener) })
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var productDetails: ProductDetails? = null
     private var adRemovalDetails: ProductDetails? = null
@@ -46,22 +62,18 @@ class FlavorLicenseController(private val context: Context) : LicenseController,
         LicenseState(
             enabled = true,
             loading = true,
-            unlocked = false,
+            unlock = UnlockState.UNKNOWN,
             adsRemoved = false,
         )
     )
     override val state: StateFlow<LicenseState> = _state
 
-    private val billingClient: BillingClient by lazy {
-        BillingClient.newBuilder(context)
-            .setListener(this)
-            .enablePendingPurchases(
-                PendingPurchasesParams.newBuilder()
-                    .enableOneTimeProducts()
-                    .build()
-            )
-            .build()
-    }
+    // The latest question about owned purchases. An answer to an older one is dropped: it may have
+    // been given before a purchase that has been reported since.
+    private var latestQuery = 0
+    private var online = false
+
+    private val billingClient: BillingClient by lazy { newClient(this) }
 
     override fun start() {
         if (started) return
@@ -70,11 +82,19 @@ class FlavorLicenseController(private val context: Context) : LicenseController,
         // therefore driven from FlavorAdBanner, not here. This keeps billing setup independent of
         // the ad/consent flow.
         updateState(loading = true)
+        scope.launch {
+            network.collect {
+                online = it
+                // Offline, an earlier "no purchase" cannot be confirmed; online again, Play is asked.
+                if (!it) unlockNotConfirmed() else if (billingClient.isReady) queryPurchases()
+            }
+        }
         connect()
     }
 
     override fun refresh() {
         updateState(loading = true, message = null)
+        unlockNotConfirmed()
         connect()
     }
 
@@ -87,6 +107,7 @@ class FlavorLicenseController(private val context: Context) : LicenseController,
         // Quiet re-query: no loading flag, so the upsell buttons don't flash "Checking…" on every
         // resume. When the client is ready we just re-pull owned purchases; otherwise reconnect
         // (connect() queries purchases on a successful connection).
+        unlockNotConfirmed()
         if (billingClient.isReady) {
             queryPurchases()
         } else {
@@ -128,17 +149,33 @@ class FlavorLicenseController(private val context: Context) : LicenseController,
         val result = billingClient.launchBillingFlow(activity, billingFlowParams)
         if (result.responseCode != BillingClient.BillingResponseCode.OK) {
             updateState(message = result.debugMessage.ifBlank { failed })
+            unlockNotConfirmed()
         }
     }
 
+    /**
+     * There is no current answer from Google Play (asking again, disconnected, an error), so an
+     * earlier "no purchase" no longer counts. A purchase confirmed since the app started does:
+     * only an answer without it takes it away.
+     */
+    private fun unlockNotConfirmed() {
+        if (!_state.value.unlocked) updateState(unlock = UnlockState.UNKNOWN)
+    }
+
     override fun onPurchasesUpdated(result: BillingResult, purchases: MutableList<Purchase>?) {
+        scope.launch { purchasesUpdated(result, purchases) }
+    }
+
+    private fun purchasesUpdated(result: BillingResult, purchases: List<Purchase>?) {
         if (result.responseCode == BillingClient.BillingResponseCode.OK && purchases != null) {
+            latestQuery++
             // Incremental callback: it only carries the purchase(s) just made, so merge into the
             // existing entitlement rather than recomputing absolutely (which would drop a previously
             // owned product). The authoritative full set comes from queryPurchases().
             handlePurchases(purchases, merge = true)
         } else if (result.responseCode != BillingClient.BillingResponseCode.USER_CANCELED) {
             updateState(message = result.debugMessage.ifBlank { "Purchase did not complete." })
+            unlockNotConfirmed()
         }
     }
 
@@ -150,16 +187,22 @@ class FlavorLicenseController(private val context: Context) : LicenseController,
         }
         billingClient.startConnection(object : BillingClientStateListener {
             override fun onBillingSetupFinished(result: BillingResult) {
-                if (result.responseCode == BillingClient.BillingResponseCode.OK) {
-                    queryProductDetails()
-                    queryPurchases()
-                } else {
-                    updateState(loading = false, message = result.debugMessage.ifBlank { "Google Play Billing is unavailable." })
+                scope.launch {
+                    if (result.responseCode == BillingClient.BillingResponseCode.OK) {
+                        queryProductDetails()
+                        queryPurchases()
+                    } else {
+                        updateState(loading = false, message = result.debugMessage.ifBlank { "Google Play Billing is unavailable." })
+                        unlockNotConfirmed()
+                    }
                 }
             }
 
             override fun onBillingServiceDisconnected() {
-                updateState(loading = false, message = "Google Play Billing disconnected. Use Restore Purchase to retry.")
+                scope.launch {
+                    updateState(loading = false, message = "Google Play Billing disconnected. Use Restore Purchase to retry.")
+                    unlockNotConfirmed()
+                }
             }
         })
     }
@@ -210,12 +253,18 @@ class FlavorLicenseController(private val context: Context) : LicenseController,
         val params = QueryPurchasesParams.newBuilder()
             .setProductType(BillingClient.ProductType.INAPP)
             .build()
+        unlockNotConfirmed()
+        val query = ++latestQuery
         billingClient.queryPurchasesAsync(params) { result, purchases ->
-            if (result.responseCode == BillingClient.BillingResponseCode.OK) {
-                // Authoritative full set of owned purchases — replace state outright.
-                handlePurchases(purchases, merge = false)
-            } else {
-                updateState(loading = false, message = result.debugMessage.ifBlank { "Could not restore purchases." })
+            scope.launch {
+                if (query != latestQuery) return@launch
+                if (result.responseCode == BillingClient.BillingResponseCode.OK) {
+                    // Authoritative full set of owned purchases — replace state outright.
+                    handlePurchases(purchases, merge = false)
+                } else {
+                    updateState(loading = false, message = result.debugMessage.ifBlank { "Could not restore purchases." })
+                    unlockNotConfirmed()
+                }
             }
         }
     }
@@ -226,16 +275,23 @@ class FlavorLicenseController(private val context: Context) : LicenseController,
      * replaces state (the full, authoritative list from queryPurchases).
      */
     private fun handlePurchases(purchases: List<Purchase>, merge: Boolean) {
-        var unlocked = if (merge) _state.value.unlocked else false
+        // Play may answer from its own records with no network, so an empty answer counts only
+        // online. A pending purchase is not "no purchase", and an increment proves nothing absent.
+        val unlockPurchases = purchases.filter { PRODUCT_ID in it.products }
+        val unlock = when {
+            unlockPurchases.any { it.purchaseState == Purchase.PurchaseState.PURCHASED } -> UnlockState.PURCHASED
+            _state.value.unlocked && (merge || !online) -> UnlockState.PURCHASED
+            merge || unlockPurchases.isNotEmpty() || !online -> UnlockState.UNKNOWN
+            else -> UnlockState.CONFIRMED_NONE
+        }
         var adsRemoved = if (merge) _state.value.adsRemoved else false
         purchases.forEach { purchase ->
             val ownsUnlock = purchase.products.contains(PRODUCT_ID) && purchase.purchaseState == Purchase.PurchaseState.PURCHASED
             val ownsAdRemoval = purchase.products.contains(AD_REMOVAL_PRODUCT_ID) && purchase.purchaseState == Purchase.PurchaseState.PURCHASED
             if ((ownsUnlock || ownsAdRemoval) && !purchase.isAcknowledged) acknowledge(purchase)
-            if (ownsUnlock) unlocked = true
             if (ownsAdRemoval) adsRemoved = true
         }
-        updateState(loading = false, unlocked = unlocked, adsRemoved = adsRemoved, message = null)
+        updateState(loading = false, unlock = unlock, adsRemoved = adsRemoved, message = null)
     }
 
     /**
@@ -275,7 +331,7 @@ class FlavorLicenseController(private val context: Context) : LicenseController,
 
     private fun updateState(
         loading: Boolean = _state.value.loading,
-        unlocked: Boolean = _state.value.unlocked,
+        unlock: UnlockState = _state.value.unlock,
         adsRemoved: Boolean = _state.value.adsRemoved,
         message: String? = _state.value.message,
     ) {
@@ -285,11 +341,39 @@ class FlavorLicenseController(private val context: Context) : LicenseController,
         _state.value = _state.value.copy(
             enabled = true,
             loading = loading,
-            unlocked = unlocked,
-            adsRemoved = adsRemoved || unlocked, // If fully unlocked, ads are automatically removed
+            unlock = unlock,
+            adsRemoved = adsRemoved || unlock == UnlockState.PURCHASED, // If fully unlocked, ads are automatically removed
             productPrice = productDetails?.oneTimePurchaseOfferDetails?.formattedPrice,
             adRemovalPrice = adRemovalDetails?.oneTimePurchaseOfferDetails?.formattedPrice,
             message = message,
         )
     }
 }
+
+private fun playBillingClient(context: Context, listener: PurchasesUpdatedListener): BillingClient =
+    BillingClient.newBuilder(context)
+        .setListener(listener)
+        .enablePendingPurchases(
+            PendingPurchasesParams.newBuilder()
+                .enableOneTimeProducts()
+                .build()
+        )
+        .build()
+
+/** Whether Android has checked that the phone's network reaches the internet, now and as it changes. */
+private fun networkOnline(context: Context): Flow<Boolean> = callbackFlow {
+    val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    val callback = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            trySend(capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+        }
+
+        override fun onLost(network: Network) {
+            trySend(false)
+        }
+    }
+    // Android refuses more than a fixed number of these. Without one the phone counts as offline,
+    // which deletes nothing.
+    val watching = runCatching { connectivity.registerDefaultNetworkCallback(callback) }.isSuccess
+    awaitClose { if (watching) connectivity.unregisterNetworkCallback(callback) }
+}.distinctUntilChanged()

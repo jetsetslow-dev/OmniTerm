@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.billing.UnlockState
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
@@ -64,7 +65,7 @@ class TerminalButtonAuditRobolectricTest {
     @Test
     fun quickConnectProxyStaysCollapsedUntilItsRowIsOpened() = withTerminal { model, _, main ->
         withContext(main) {
-            model.updateLicenseEntitlement(enabled = false, unlocked = false)
+            model.updateLicenseEntitlement(enabled = false, unlock = UnlockState.UNKNOWN)
             model.quickConnectSheetOpen = true
         }
         composeRule.waitForIdle()

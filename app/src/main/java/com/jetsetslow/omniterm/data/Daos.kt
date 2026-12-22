@@ -59,9 +59,6 @@ interface ServerDao {
     )
     suspend fun detachJumpHost(id: Int, host: String, port: Int, user: String, keyAlias: String?)
 
-    @Query("DELETE FROM servers WHERE id NOT IN (:keepIds)")
-    suspend fun deleteServersExcept(keepIds: List<Int>)
-
     @Query("DELETE FROM servers WHERE id = :serverId")
     suspend fun deleteById(serverId: Int)
 }
@@ -174,9 +171,6 @@ interface MetricHistoryDao {
     @Query("DELETE FROM metric_history WHERE timestamp < :cutoffTimestamp")
     suspend fun pruneMetrics(cutoffTimestamp: Long)
 
-    @Query("DELETE FROM metric_history WHERE serverId NOT IN (:keepServerIds)")
-    suspend fun deleteExceptServers(keepServerIds: List<Int>)
-
     @Query("DELETE FROM metric_history WHERE serverId = :serverId")
     suspend fun deleteForServer(serverId: Int)
 }
@@ -237,9 +231,6 @@ interface AlertRuleDao {
     @Delete
     suspend fun deleteRule(rule: AlertRuleEntity)
 
-    @Query("DELETE FROM alert_rules WHERE serverId > 0 AND serverId NOT IN (:keepServerIds)")
-    suspend fun deleteExceptServers(keepServerIds: List<Int>)
-
     @Query("DELETE FROM alert_rules WHERE serverId = :serverId")
     suspend fun deleteForServer(serverId: Int)
 
@@ -285,9 +276,6 @@ interface ActiveAlertDao {
 
     @Query("UPDATE active_alerts SET resumedAt = :now WHERE id = :id")
     suspend fun resume(id: Int, now: Long)
-
-    @Query("DELETE FROM active_alerts WHERE serverId > 0 AND serverId NOT IN (:keepServerIds)")
-    suspend fun deleteExceptServers(keepServerIds: List<Int>)
 
     @Query("DELETE FROM active_alerts WHERE serverId = :serverId")
     suspend fun deleteForServer(serverId: Int)
@@ -342,9 +330,6 @@ interface AlertHistoryDao {
     @Query("DELETE FROM alert_history")
     suspend fun clearHistory()
 
-    @Query("DELETE FROM alert_history WHERE serverId > 0 AND serverId NOT IN (:keepServerIds)")
-    suspend fun deleteExceptServers(keepServerIds: List<Int>)
-
     @Query("DELETE FROM alert_history WHERE serverId = :serverId")
     suspend fun deleteForServer(serverId: Int)
 }
@@ -383,9 +368,6 @@ interface AnsiblePlaybookDao {
 
     @Query("DELETE FROM ansible_playbooks WHERE controlHostId = :serverId")
     suspend fun deleteForControlHost(serverId: Int)
-
-    @Query("DELETE FROM ansible_playbooks WHERE controlHostId NOT IN (:ids)")
-    suspend fun deleteExceptControlHosts(ids: List<Int>)
 }
 
 @Dao
@@ -407,9 +389,6 @@ interface TerraformConfigDao {
 
     @Query("DELETE FROM terraform_configs WHERE controlHostId = :serverId")
     suspend fun deleteForControlHost(serverId: Int)
-
-    @Query("DELETE FROM terraform_configs WHERE controlHostId NOT IN (:ids)")
-    suspend fun deleteExceptControlHosts(ids: List<Int>)
 }
 
 @Dao
@@ -431,9 +410,6 @@ interface PortForwardDao {
 
     @Query("DELETE FROM port_forwards WHERE serverId = :serverId")
     suspend fun deleteForServer(serverId: Int)
-
-    @Query("DELETE FROM port_forwards WHERE serverId NOT IN (:keepServerIds)")
-    suspend fun deleteExceptServers(keepServerIds: List<Int>)
 }
 
 @Dao
@@ -456,9 +432,6 @@ interface StackRegistryDao {
 
     @Query("DELETE FROM stack_registry WHERE serverId = :serverId")
     suspend fun deleteForServer(serverId: Int)
-
-    @Query("DELETE FROM stack_registry WHERE serverId NOT IN (:keepServerIds)")
-    suspend fun deleteExceptServers(keepServerIds: List<Int>)
 }
 
 @Dao
@@ -579,9 +552,6 @@ interface AppSettingDao {
 
     @Query("DELETE FROM app_settings WHERE `key` = :key")
     suspend fun deleteSetting(key: String)
-
-    @Query("DELETE FROM app_settings WHERE `key` LIKE 'sftp_bookmarks_%' AND `key` NOT IN (:keepKeys)")
-    suspend fun deleteSftpBookmarksExcept(keepKeys: List<String>)
 }
 
 @Dao
@@ -608,9 +578,6 @@ interface PersistentSessionDao {
     /** Re-keys one saved session after its tmux session was renamed on the host. */
     @Query("UPDATE persistent_sessions SET tmuxName = :newName WHERE serverId = :serverId AND tmuxName = :oldName")
     suspend fun rename(serverId: Int, oldName: String, newName: String)
-
-    @Query("DELETE FROM persistent_sessions WHERE serverId NOT IN (:keepServerIds)")
-    suspend fun deleteExceptServers(keepServerIds: List<Int>)
 }
 
 @Dao
@@ -884,7 +851,6 @@ interface FleetScheduleDao {
             "WHERE id = :id AND (lastOutcome IS NULL OR lastOutcome != 'running')",
     )
     suspend fun recordRunIfNotRunning(id: Int, at: Long, outcome: String, detail: String, runKey: String?): Int
-
 
     @Query("UPDATE fleet_schedules SET enabled = :enabled WHERE id = :id")
     suspend fun setEnabled(id: Int, enabled: Boolean)

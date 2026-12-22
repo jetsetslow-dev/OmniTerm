@@ -1,32 +1,18 @@
 package com.jetsetslow.omniterm
 
-import android.app.Application
-import androidx.lifecycle.ViewModelStore
-import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.billing.UnlockState
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.AnsiblePlaybookEntity
-import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.PortForwardEntity
-import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.SshKeyEntity
 import com.jetsetslow.omniterm.data.StackRegistryEntity
 import com.jetsetslow.omniterm.data.TerraformConfigEntity
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust
-import com.jetsetslow.omniterm.ui.AppViewModel
-import com.jetsetslow.omniterm.ui.Screen
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -34,7 +20,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.util.concurrent.Executors
 
 /**
  * The free build's "Choose host to keep" dialog removes every host but one. It used to delete every
@@ -44,7 +29,6 @@ import java.util.concurrent.Executors
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
-@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class HostLimitKeepsKeysRobolectricTest {
 
     @get:Rule val keyStore = TestAndroidKeyStore()
@@ -65,8 +49,8 @@ class HostLimitKeepsKeysRobolectricTest {
             NetworkShareEntity(name = "Fixture share", protocol = "SFTP", address = "share.invalid", port = 22, authProfileId = profileId, anonymous = false),
         )
         val tunnelId = repository.insertTunnel(TunnelEntity(name = "Fixture tunnel", config = "fixture-config"))
-        val keep = repository.insertServer(host("Kept", "kept.invalid")).toInt()
-        repository.insertServer(host("Removed", "removed.invalid").copy(authType = "key", authPassword = null, authKeyAlias = "removed host key", tunnelId = tunnelId))
+        val keep = repository.insertServer(HostLimitFixture.host("Kept", "kept.invalid")).toInt()
+        repository.insertServer(HostLimitFixture.host("Removed", "removed.invalid").copy(authType = "key", authPassword = null, authKeyAlias = "removed host key", tunnelId = tunnelId))
 
         keepOnly(keep)
 
@@ -84,9 +68,9 @@ class HostLimitKeepsKeysRobolectricTest {
     /** The other half: what is stored for a removed host does go, and nothing of the kept host's or of no host's. */
     @Test
     fun onlyWhatBelongsToARemovedHostGoesWithIt() = withModel { repository, keepOnly ->
-        val keep = repository.insertServer(host("Kept", "kept.invalid")).toInt()
-        val removed = repository.insertServer(host("Removed", "removed.invalid")).toInt()
-        repository.insertServer(host("Same machine", "kept.invalid").copy(port = 2222))
+        val keep = repository.insertServer(HostLimitFixture.host("Kept", "kept.invalid")).toInt()
+        val removed = repository.insertServer(HostLimitFixture.host("Removed", "removed.invalid")).toInt()
+        repository.insertServer(HostLimitFixture.host("Same machine", "kept.invalid").copy(port = 2222))
         listOf(keep to "kept", removed to "removed").forEach { (id, name) ->
             repository.insertPortForward(PortForwardEntity(serverId = id, name = name, bindPort = 18080))
             repository.insertRule(AlertRuleEntity(serverId = id, metricName = "CPU Usage", thresholdValue = 90f, severity = "WARNING"))
@@ -122,38 +106,11 @@ class HostLimitKeepsKeysRobolectricTest {
         )
     }
 
-    private fun host(name: String, address: String) =
-        ServerEntity(name = name, host = address, username = "fixture", authType = "password", authPassword = "fixture-secret")
-
     /** Runs [block] on an empty database; its second argument is the dialog's "Keep selected", waited for. */
-    private fun withModel(block: suspend (AppRepository, suspend (Int) -> Unit) -> Unit) = runBlocking {
-        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
-        Dispatchers.setMain(main)
-        val store = ViewModelStore()
-        try {
-            val application = ApplicationProvider.getApplicationContext<Application>()
-            val db = AppDatabase.getDatabase(application)
-            withContext(Dispatchers.IO) { db.clearAllTables() }
-            val repository = AppRepository(db)
-            val model = withContext(main) { AppViewModel(application, QuietHosts()) }
-            store.put("test", model)
-            block(repository) { keep ->
-                withContext(main) {
-                    model.navigateTo(Screen.Tools)
-                    model.keepOnlyHostAfterLimitChange(keep)
-                }
-                // Back to Hosts is its last step, after everything it deletes.
-                withTimeout(10_000) {
-                    while (withContext(main) { model.currentScreen } != Screen.Servers) delay(20)
-                }
-            }
-        } finally {
-            try {
-                clearViewModelsAndAwaitTerminalJobs(store, main)
-            } finally {
-                Dispatchers.resetMain()
-                main.close()
-            }
+    private fun withModel(block: suspend (AppRepository, suspend (Int) -> Unit) -> Unit) = withHostLimitFixture {
+        block(repository) { hostId ->
+            onMain { model.updateLicenseEntitlement(enabled = true, unlock = UnlockState.CONFIRMED_NONE) }
+            keep(choose(hostId))
         }
     }
 }
