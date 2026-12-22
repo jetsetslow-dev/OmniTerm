@@ -9309,11 +9309,6 @@ class AppViewModel @JvmOverloads constructor(
                 onResult(message)
                 return@launch
             }
-            // A linked jump host deleted since the editor opened, or a link that now closes a loop.
-            JumpHostLinks.linkProblem(server.id, server.name, JumpHostLinks.linkedId(server), repository.getAllServers())?.let { message ->
-                onResult(message)
-                return@launch
-            }
             val previous = repository.getServerById(server.id)
             // The editor built [server] by copy(), which resets the @Ignore unreadable flag:
             // re-carry it from the stored row so credential building names the unreadable
@@ -9324,7 +9319,13 @@ class AppViewModel @JvmOverloads constructor(
             val throughThis = JumpHostLinks.dependentsOf(repository.getAllServers(), setOf(server.id))
                 .mapNotNull { host -> runCatching { buildCredentials(host) }.getOrNull()?.let { host to it } }
             try {
-                repository.saveUniqueServer(server, update = true)
+                repository.inTransaction {
+                    // A linked jump host deleted since the editor opened, or a link that now closes a loop:
+                    // checked in the transaction, so neither can happen between this and the save.
+                    JumpHostLinks.linkProblem(server.id, server.name, JumpHostLinks.linkedId(server), repository.getAllServers())
+                        ?.let { throw IllegalArgumentException(it) }
+                    repository.saveUniqueServer(server, update = true)
+                }
                 onSavedCommit?.invoke()
             } catch (error: Exception) {
                 if (error is CancellationException) throw error

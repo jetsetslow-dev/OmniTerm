@@ -97,6 +97,38 @@ class JumpHostWiringRobolectricTest {
     }
 
     @Test
+    fun aBackupFromBeforeLinksRestoresItsTypedJumpAsItWas() = withModel { model, main, repo, _ ->
+        // Its bastion is in the backup too: the typed jump, password included, is kept, not linked.
+        fun host(id: Int, name: String, address: String, port: Int) = JSONObject()
+            .put("id", id).put("name", name).put("host", address).put("port", port).put("username", "jump-user").put("authType", "password")
+        val inner = host(41, "inner", "inner.invalid", 2222)
+            .put("proxyType", "ssh").put("proxyHost", "bastion.invalid").put("proxyPort", 2203)
+            .put("proxyUser", "jump-user").put("proxyPassword", "typed-secret").put("proxyKeyAlias", "")
+        val servers = JSONArray().put(inner).put(host(42, "bastion", "bastion.invalid", 2203))
+        restore(model, main, JSONObject().put("format", "omniterm-backup").put("schema", 1).put("servers", servers).toString())
+        assertEquals(2, repo.getAllServers().size)
+        val restored = repo.getAllServers().single { it.name == "inner" }
+        assertNull(restored.jumpHostId)
+        assertEquals(
+            listOf("ssh", "bastion.invalid", 2203, "jump-user", "typed-secret"),
+            listOf(restored.proxyType, restored.proxyHost, restored.proxyPort, restored.proxyUser, restored.proxyPassword),
+        )
+    }
+
+    @Test
+    fun anEditThatClosesALoopIsRefusedAndNothingIsSaved() = withModel { model, main, repo, _ ->
+        val outer = repo.insertServer(bastion()).toInt()
+        val inner = repo.insertServer(linked("inner", 0, outer)).toInt()
+        val answer = CompletableDeferred<String?>()
+        withContext(main) {
+            model.updateServer(repo.getServerById(outer)!!.copy(proxyType = "ssh", jumpHostId = inner)) { answer.complete(it) }
+        }
+        val refusal = withTimeout(10_000) { answer.await() }.orEmpty()
+        assertTrue(refusal, "loop" in refusal)
+        assertNull(repo.getServerById(outer)!!.jumpHostId)
+    }
+
+    @Test
     fun aRestoreWithoutTheJumpHostKeepsItsAddressAsAManualJump() = withModel { model, main, repo, _ ->
         // Another host here has the id the backup used for the absent jump host.
         repo.insertServer(ServerEntity(id = 77, name = "unrelated", host = "unrelated.invalid", port = 22, username = "u", authType = "password"))

@@ -2777,6 +2777,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                         modifier = Modifier.padding(bottom = 4.dp),
                                         leading = { TunnelRouteBadge(server.id, nameMaxWidth = Dp.Infinity) },
                                         trailing = { HostGroupAndTagBadges(server) },
+                                        jumpHost = linkedJumpHost(viewModel, server),
                                     )
 
                                     // Latency, health score and the quick actions, on their own

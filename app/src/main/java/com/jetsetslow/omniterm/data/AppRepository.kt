@@ -171,9 +171,8 @@ class AppRepository(private val db: AppDatabase) {
 
     /**
      * Hosts that jump through one of [removedIds] get a manual jump to that host's current address,
-     * port, user and key alias ([JumpHostLinks.detached]) before it goes: Room reuses a freed id, so a
-     * link left behind could later point at a host the user never chose. The jump host's password is
-     * not copied. Callers run this inside their delete transaction.
+     * port, user and key alias ([JumpHostLinks.detached]) before it goes, so none is left with a link
+     * to a host that no longer exists. The jump host's password is not copied. Callers run this inside their delete transaction.
      */
     private suspend fun detachJumpDependents(removedIds: Set<Int>) {
         if (removedIds.isEmpty()) return

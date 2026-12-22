@@ -1,12 +1,16 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import androidx.room.Room
+import androidx.room.testing.MigrationTestHelper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.HostCredentials
+import com.jetsetslow.omniterm.data.SecretStore
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.ssh.JschSshTransport
 import com.jetsetslow.omniterm.ui.AppViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -14,7 +18,9 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -30,6 +36,9 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class E2eJumpHostLinkTest {
+    @get:Rule
+    val helper = MigrationTestHelper(InstrumentationRegistry.getInstrumentation(), AppDatabase::class.java)
+
     @Test
     fun aLinkedHostFollowsEditsToItsJumpHost() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -82,9 +91,55 @@ class E2eJumpHostLinkTest {
             await("$DEPENDENT unlinked") { vm.servers.value.single { it.name == DEPENDENT }.jumpHostId == null }
             val manual = repository.getServerById(dependent.id)!!
             assertEquals(listOf("ssh", network, BASTION_PORT.toString(), user, ""), listOf(manual.proxyType, manual.proxyHost, manual.proxyPort.toString(), manual.proxyUser, manual.proxyPassword))
+            // With the password typed there it connects again, still through the bastion.
+            update(vm, manual.copy(proxyPassword = pass))
+            E2eLabHosts.connectOnce(vm, repository.getServerById(dependent.id)!!)
         } finally {
             E2eLabHosts.remove(vm, DEPENDENT)
             E2eLabHosts.remove(vm, BASTION)
+        }
+    }
+
+    /**
+     * Hosts saved by the release before links (database 37), with their passwords encrypted as it
+     * stored them, still reach internal-a through the bastion after the upgrade: one with its own
+     * jump password stays typed, one that named the saved bastion without a password is linked.
+     */
+    @Test
+    fun hostsTypedBeforeTheUpgradeStillConnectThroughTheirBastion() = runBlocking {
+        assumeTrue(E2eArgs.on("omniterm_e2e_jump_link"))
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+        val network = E2eArgs.require("network_host")
+        val user = E2eArgs.require("user")
+        val secret = SecretStore.encrypt(E2eArgs.require("pass"))!!
+        app.deleteDatabase(UPGRADED)
+        helper.createDatabase(UPGRADED, 37).use { db ->
+            fun insert(id: Int, host: String, port: Int, type: String, jump: String, jumpPort: Int, jumpUser: String, jumpPassword: String) = db.execSQL(
+                "INSERT INTO servers (id, name, host, port, username, serverColor, authType, authPassword, sudoPassword, notes, keepAlive, " +
+                    "sshCompression, persistentSession, proxyCommand, proxyType, proxyHost, proxyPort, proxyUser, proxyPassword, " +
+                    "agentForwarding, healthScore, lastLatency, status, authStatus, tunnelHost, tags, autoRefresh, inFleet) VALUES " +
+                    "(?, ?, ?, ?, ?, 'Default', 'password', ?, '', '', 0, 0, 0, '', ?, ?, ?, ?, ?, 0, -1, 0, 'offline', 'unknown', '', '', 1, 1)",
+                arrayOf<Any>(id, "host $id", host, port, user, secret, type, jump, jumpPort, jumpUser, jumpPassword),
+            )
+            insert(1, network, BASTION_PORT, "none", "", 0, "", "")
+            insert(2, INTERNAL, INTERNAL_PORT, "ssh", network, BASTION_PORT, user, secret)
+            insert(3, INTERNAL, INTERNAL_PORT, "ssh", network, BASTION_PORT, user, "")
+        }
+        val upgraded = Room.databaseBuilder(app, AppDatabase::class.java, UPGRADED).addMigrations(*AppDatabase.ALL_MIGRATIONS).build()
+        try {
+            val repository = AppRepository(upgraded)
+            val vm = AppViewModel(app)
+            for ((id, link) in listOf(2 to null, 3 to 1)) {
+                val host = repository.getServerById(id)!!
+                assertEquals("host $id's link", link, host.jumpHostId)
+                val creds = HostCredentials.build(repository, host, posixShell = false)
+                assertEquals(listOf("ssh", network, BASTION_PORT, user), listOf(creds.proxyType, creds.proxyHost, creds.proxyPort, creds.proxyUser))
+                val out = E2eLabHosts.approvingHostKeys(vm, listOf(INTERNAL, network)) { JschSshTransport().exec(creds, "printf 'OT-%s' READY") }
+                assertTrue("host $id did not answer: ${out.take(200)}", "OT-READY" in out)
+            }
+        } finally {
+            upgraded.close()
+            app.deleteDatabase(UPGRADED)
         }
     }
 
@@ -106,6 +161,7 @@ class E2eJumpHostLinkTest {
     private companion object {
         const val BASTION = "E2E jump link bastion"
         const val DEPENDENT = "E2E jump link inner"
+        const val UPGRADED = "e2e-jump-link-upgrade"
         const val NOTE = "E2E jump host link"
         const val BASTION_PORT = 2203
         // Nothing listens here on the computer the emulator reaches as network_host.

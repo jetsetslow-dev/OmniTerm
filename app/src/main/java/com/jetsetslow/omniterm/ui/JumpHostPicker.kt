@@ -20,7 +20,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.data.JumpHostLinks
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 
@@ -67,6 +69,15 @@ internal fun SavedJumpHostPicker(
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    // One hop: the linked host is dialled at its address, as a typed jump host is.
+                    if (linked.proxyType != "none" || linked.tunnelId != null) {
+                        Text(
+                            stringResource(R.string.jump_via_host_own_route_unused),
+                            fontSize = 11.sp,
+                            color = OmniTheme.status.warn,
+                            modifier = Modifier.testTag("$tagPrefix.jump.ownRoute"),
+                        )
+                    }
                 }
             }
             if (candidates.isNotEmpty()) {
@@ -103,4 +114,12 @@ internal fun SavedJumpHostPicker(
             onDismiss = { showPicker = false },
         )
     }
+}
+
+/** The saved host [server]'s SSH jump is linked to, as it is now, or null when it has none. */
+@Composable
+internal fun linkedJumpHost(viewModel: AppViewModel, server: ServerEntity): ServerEntity? {
+    val id = JumpHostLinks.linkedId(server) ?: return null
+    val servers by viewModel.servers.collectAsStateWithLifecycle()
+    return servers.firstOrNull { it.id == id }
 }

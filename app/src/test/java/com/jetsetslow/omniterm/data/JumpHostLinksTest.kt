@@ -88,7 +88,7 @@ class JumpHostLinksTest {
     @Test
     fun migrationLinksTheSameKeyAndAProfileUser() {
         val keyed = bastion.copy(authType = "key", authKeyAlias = "bastion-key")
-        assertEquals(mapOf(2 to 1), JumpHostLinks.migrationLinks(listOf(keyed, inner.manualJump("bastion.example.test", 2203, "jump", key = "bastion-key")), emptyList()))
+        assertEquals(mapOf(2 to 1), JumpHostLinks.migrationLinks(listOf(keyed, inner.manualJump("bastion.example.test", 2203, "jump", key = "bastion-key")), emptyList(), listOf(key("bastion-key"))))
         val profile = CredentialProfileEntity(id = 7, profileName = "p", username = "from-profile", authType = "password")
         val viaProfile = bastion.copy(authType = "profile", authProfileId = 7, username = "")
         assertEquals(mapOf(2 to 1), JumpHostLinks.migrationLinks(listOf(viaProfile, inner.manualJump("bastion.example.test", 2203, "from-profile")), listOf(profile)))
@@ -152,5 +152,23 @@ class JumpHostLinksTest {
         val dependent = inner.via(bastion)
         val manual = host(3, "manual", "m.example.test").manualJump("bastion.example.test", 2203, "jump")
         assertEquals(listOf(dependent), JumpHostLinks.dependentsOf(listOf(bastion, dependent, manual), setOf(bastion.id)))
+    }
+
+    private fun key(alias: String) = SshKeyEntity(alias = alias, keyType = "ED25519", privateKey = "", publicKey = "", fingerprint = "")
+
+    @Test
+    fun migrationNeverLinksASavedHostThatCannotSignIn() {
+        // The saved host's key or profile is gone: linked, the jump would fail where a typed one asks.
+        val typed = inner.manualJump("bastion.example.test", 2203, "jump")
+        assertEquals(emptyMap<Int, Int>(), JumpHostLinks.migrationLinks(listOf(bastion.copy(authType = "key", authKeyAlias = "deleted"), typed), emptyList()))
+        assertEquals(emptyMap<Int, Int>(), JumpHostLinks.migrationLinks(listOf(bastion.copy(authType = "profile", authProfileId = 9), typed), emptyList()))
+    }
+
+    @Test
+    fun oneAddressOnAnotherTunnelIsAnotherMachine() {
+        val typed = inner.manualJump("bastion.example.test", 2203, "jump")
+        assertEquals(emptyMap<Int, Int>(), JumpHostLinks.migrationLinks(listOf(bastion.copy(tunnelId = 1), typed), emptyList()))
+        assertEquals(emptyMap<Int, Int>(), JumpHostLinks.migrationLinks(listOf(bastion, typed.copy(tunnelId = 2)), emptyList()))
+        assertEquals(mapOf(2 to 1), JumpHostLinks.migrationLinks(listOf(bastion.copy(tunnelId = 2), typed.copy(tunnelId = 2)), emptyList()))
     }
 }

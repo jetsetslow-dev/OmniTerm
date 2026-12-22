@@ -60,7 +60,8 @@ object JumpHostLinks {
      * The one saved host among [candidates] a jump to [host]:[port] as [user] names, or null when
      * none or more than one does (ambiguous: the jump stays manual). The address is compared as the
      * identity rules compare it (trimmed, case-insensitive), the user as the candidate signs in
-     * (its credential profile's user, when it uses one).
+     * (its credential profile's user, when it uses one). A candidate must use the same VPN tunnel
+     * ([tunnelId], null = none) too: one private address can be a different machine on another network.
      */
     fun uniqueMatch(
         candidates: List<ServerEntity>,
@@ -68,6 +69,7 @@ object JumpHostLinks {
         host: String,
         port: Int,
         user: String,
+        tunnelId: Int? = null,
     ): ServerEntity? {
         val wantedHost = host.trim().lowercase(Locale.ROOT)
         if (wantedHost.isEmpty() || user.isBlank()) return null
@@ -75,16 +77,22 @@ object JumpHostLinks {
             c.host.trim().lowercase(Locale.ROOT) == wantedHost && c.port == port &&
                 jumpHostFields(c, profiles).username == user
         }
-        return matches.singleOrNull()
+        return matches.singleOrNull()?.takeIf { it.tunnelId == tunnelId }
     }
 
     /**
      * The links the one-time migration sets, host id to jump host id. A host is linked only when
      * its manual SSH jump names exactly one saved host by address, port and user, it has no jump
      * password of its own (linking would stop using it) and no jump key other than the one that
-     * host signs in with. Any other host, and one whose link would close a loop, stays manual.
+     * host signs in with. The saved host's own key and profile must still exist among [keys] and
+     * [profiles], or a jump that worked would stop working. Any other host, and one whose link would
+     * close a loop, stays manual.
      */
-    fun migrationLinks(rows: List<ServerEntity>, profiles: List<CredentialProfileEntity>): Map<Int, Int> {
+    fun migrationLinks(
+        rows: List<ServerEntity>,
+        profiles: List<CredentialProfileEntity>,
+        keys: List<SshKeyEntity> = emptyList(),
+    ): Map<Int, Int> {
         val links = mutableMapOf<Int, Int>()
         val byId = rows.associateBy { it.id }
         for (row in rows.sortedBy { it.id }) {
@@ -92,7 +100,8 @@ object JumpHostLinks {
             if (row.proxyPassword.isNotEmpty()) continue
             val profile = profiles.firstOrNull { row.authType == "profile" && it.id == row.authProfileId }
             val user = row.proxyUser.ifBlank { HostCredentials.loginName(row, profile) }
-            val match = uniqueMatch(rows.filter { it.id != row.id }, profiles, row.proxyHost, row.proxyPort, user) ?: continue
+            val match = uniqueMatch(rows.filter { it.id != row.id }, profiles, row.proxyHost, row.proxyPort, user, row.tunnelId) ?: continue
+            if (missingCredentialMessage(match.authType, match.authKeyAlias, match.authProfileId, keys, profiles) != null) continue
             val ownKey = row.proxyKeyAlias?.takeIf { it.isNotBlank() }
             if (ownKey != null && ownKey != jumpHostFields(match, profiles).keyAlias) continue
             val loop = loopProblem(row.id, row.name, match.id) { id ->
@@ -104,7 +113,7 @@ object JumpHostLinks {
     }
 
     /**
-     * Runs [migrationLinks] on the `servers` and `credential_profiles` tables of [db] and writes
+     * Runs [migrationLinks] on the `servers`, `credential_profiles` and `ssh_keys` tables of [db] and writes
      * the links, clearing the linked hosts' copied jump key (the linked host's own is used).
      * Returns how many hosts were linked. Encrypted columns are only tested for emptiness.
      */
@@ -112,7 +121,7 @@ object JumpHostLinks {
         val rows = mutableListOf<ServerEntity>()
         db.query(
             "SELECT id, name, host, port, username, authType, authKeyAlias, authProfileId, proxyType, proxyHost, " +
-                "proxyPort, proxyUser, proxyPassword, proxyKeyAlias, jumpHostId FROM servers",
+                "proxyPort, proxyUser, proxyPassword, proxyKeyAlias, jumpHostId, tunnelId FROM servers",
         ).use { c ->
             while (c.moveToNext()) {
                 rows += ServerEntity(
@@ -125,6 +134,7 @@ object JumpHostLinks {
                     proxyPassword = c.getString(12).orEmpty(),
                     proxyKeyAlias = if (c.isNull(13)) null else c.getString(13),
                     jumpHostId = if (c.isNull(14)) null else c.getInt(14),
+                    tunnelId = if (c.isNull(15)) null else c.getInt(15),
                 )
             }
         }
@@ -137,7 +147,13 @@ object JumpHostLinks {
                 )
             }
         }
-        val links = migrationLinks(rows, profiles)
+        val keys = mutableListOf<SshKeyEntity>()
+        db.query("SELECT alias FROM ssh_keys").use { c ->
+            while (c.moveToNext()) {
+                keys += SshKeyEntity(alias = c.getString(0).orEmpty(), keyType = "", privateKey = "", publicKey = "", fingerprint = "")
+            }
+        }
+        val links = migrationLinks(rows, profiles, keys)
         links.forEach { (id, jumpId) ->
             db.execSQL("UPDATE servers SET jumpHostId = ?, proxyKeyAlias = NULL WHERE id = ?", arrayOf<Any>(jumpId, id))
         }

@@ -103,6 +103,17 @@ class HostCredentialLinesRobolectricTest {
 
     @Test fun longValuesWrapAtLargestSystemScale() = assertNothingCut(longHost, 2.0f)
 
+    /** The address kept beside a link is not updated when the jump host is edited: the card names the host. */
+    @Test fun aLinkedJumpIsShownByItsHostsName() {
+        val bastion = longHost.copy(id = 7, name = "Fixture bastion", proxyType = "none")
+        composeTestRule.setContent {
+            MyApplicationTheme { HostCredentialLines(longHost.copy(jumpHostId = 7), null, jumpHost = bastion) }
+        }
+        composeTestRule.waitForIdle()
+        val texts = layouts().map { it.layoutInput.text.text }
+        assertTrue(texts.toString(), texts.any { "Fixture bastion" in it } && texts.none { "bastion-eu-west-1" in it })
+    }
+
     @Test fun ipv6EndpointIsBracketedAndNotCut() {
         val v6 = longHost.copy(host = "2001:0db8:85a3:0000:0000:8a2e:0370:7334", authType = "password", proxyType = "none")
         assertEquals("a@[2001:db8::1]:22", hostEndpoint("a", "2001:db8::1", 22))
