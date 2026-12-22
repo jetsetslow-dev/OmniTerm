@@ -561,17 +561,9 @@ private fun CronLineCard(line: CronLine, onEdit: () -> Unit, onDelete: () -> Uni
             IconButton(onClick = onEdit, enabled = line.editable, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit_cron_entry), modifier = Modifier.size(18.dp))
             }
-            ActionMenuButton(
-                testTag = "monitor.cron.${line.index}.menu",
-                actions = listOf(
-                    MenuAction(
-                        label = stringResource(R.string.delete),
-                        testTag = "monitor.cron.${line.index}.delete",
-                        destructive = true,
-                        onClick = onDelete,
-                    ),
-                ),
-            )
+            IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_cron_entry), tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
+            }
         }
     }
 }
@@ -1349,7 +1341,21 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
                         ) {
+                            // Anything not running may still be restarted: "dead" is also an active one-shot.
+                            val restart = {
+                                confirm.ask(
+                                    confirm.str(R.string.restart_3, svc.name),
+                                    confirm.str(R.string.service_restart_explained, svc.name),
+                                    confirmLabel = confirm.str(R.string.restart),
+                                ) { viewModel.runServiceCommand(svc.name, "restart") }
+                            }
                             if (svc.status == "running") {
+                                OmniActionButton(
+                                    label = stringResource(R.string.restart),
+                                    onClick = restart,
+                                    small = true,
+                                    modifier = Modifier.testTag("monitor.service.${svc.name}.restart"),
+                                )
                                 OmniActionButton(
                                     label = stringResource(R.string.stop),
                                     onClick = {
@@ -1375,16 +1381,10 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                             ActionMenuButton(
                                 testTag = "monitor.service.${svc.name}.menu",
                                 actions = listOfNotNull(
-                                    if (svc.status == "running") MenuAction(
+                                    if (svc.status != "running") MenuAction(
                                         label = stringResource(R.string.restart),
                                         testTag = "monitor.service.${svc.name}.restart",
-                                        onClick = {
-                                            confirm.ask(
-                                                confirm.str(R.string.restart_3, svc.name),
-                                                confirm.str(R.string.service_restart_explained, svc.name),
-                                                confirmLabel = confirm.str(R.string.restart),
-                                            ) { viewModel.runServiceCommand(svc.name, "restart") }
-                                        },
+                                        onClick = restart,
                                     ) else null,
                                     if (svc.enabled) MenuAction(
                                         label = stringResource(R.string.disable),
@@ -1442,6 +1442,7 @@ fun LogsTab(viewModel: AppViewModel) {
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 val filters = listOf(
+                    "ALL" to R.string.all,
                     "INFO" to R.string.log_level_info,
                     "WARN" to R.string.log_level_warn,
                     "ERROR" to R.string.log_level_error,
@@ -1449,7 +1450,7 @@ fun LogsTab(viewModel: AppViewModel) {
                 filters.forEach { (flt, label) ->
                     FilterChip(
                         selected = viewModel.logFilterType == flt,
-                        onClick = { viewModel.logFilterType = if (viewModel.logFilterType == flt) "ALL" else flt },
+                        onClick = { viewModel.logFilterType = flt },
                         label = { Text(stringResource(label), fontSize = 11.sp) },
                         modifier = Modifier.testTag("monitor.logs.filter.$flt"),
                     )
