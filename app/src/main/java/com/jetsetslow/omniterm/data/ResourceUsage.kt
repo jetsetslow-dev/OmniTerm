@@ -11,9 +11,10 @@ sealed interface SharedResource {
 }
 
 /**
- * One saved thing that uses a [SharedResource]. [via] is the credential profile it uses a key
- * through, null when it uses the resource itself: only those ([direct]) stop a delete, since
- * changing the profile, not them, is what frees the key.
+ * One saved thing that uses a [SharedResource]. [via] is what it uses the resource through, a
+ * credential profile or the saved host it jumps through, and null when it uses the resource itself:
+ * only those ([direct]) stop a delete, since changing the profile or the jump host, not them, is
+ * what frees the resource.
  */
 data class ResourceUser(val kind: Kind, val id: Int, val name: String, val via: String? = null) {
     enum class Kind { HOST, PROFILE, SHARE, SNMP_DEVICE, PROXMOX_SERVER }
@@ -52,15 +53,15 @@ data class UsageRows(
 object ResourceUsage {
 
     fun usageOf(resource: SharedResource, rows: UsageRows): List<ResourceUser> = when (resource) {
-        is SharedResource.Key -> keyUsers(resource.alias, rows)
-        is SharedResource.Profile -> profileUsers(resource.id, rows, via = null)
+        is SharedResource.Key -> keyUsers(resource.alias, rows).withLinkedHosts(rows)
+        is SharedResource.Profile -> profileUsers(resource.id, rows, via = null).withLinkedHosts(rows)
         is SharedResource.Tunnel -> tunnelUsers(resource.id, rows)
     }.sortedWith(compareBy<ResourceUser> { !it.direct }.thenBy { it.kind }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
 
     /** The users that stop [resource]'s delete: the ones using it themselves. */
     fun blockers(resource: SharedResource, rows: UsageRows): List<ResourceUser> = usageOf(resource, rows).filter { it.direct }
 
-    /** How many saved hosts sign in with [resource], themselves or through a profile, for a list's "Used by N hosts". */
+    /** How many saved hosts sign in with [resource], themselves, through a profile or at their jump host, for a list's "Used by N hosts". */
     fun hostCount(resource: SharedResource, rows: UsageRows): Int =
         usageOf(resource, rows).filter { it.kind == ResourceUser.Kind.HOST }.distinctBy { it.id }.size
 
@@ -68,8 +69,6 @@ object ResourceUsage {
         if (alias.isBlank()) return emptyList()
         // A host's own sign-in key counts only while it signs in by key; its jump key counts
         // whenever it is set, since HostCredentials requires that key to exist whatever the proxy.
-        // TODO(fix-jump-host-link): a host linked to a saved jump host (jumpHostId) signs its jump
-        // hop in with that host's key; count it here, via the jump host, once that column exists.
         val hosts = rows.servers.filter { srv ->
             (srv.authType == "key" && srv.authKeyAlias == alias) || srv.proxyKeyAlias == alias
         }.map { ResourceUser(ResourceUser.Kind.HOST, it.id, it.name) }
@@ -77,6 +76,17 @@ object ResourceUsage {
         return hosts +
             keyProfiles.map { ResourceUser(ResourceUser.Kind.PROFILE, it.id, it.profileName) } +
             keyProfiles.flatMap { profileUsers(it.id, rows, via = it.profileName) }
+    }
+
+    /**
+     * These users and the hosts linked to one of them as their jump host ([JumpHostLinks.linkedId]):
+     * such a host signs its jump hop in as the jump host itself does. One hop, as connecting does.
+     */
+    private fun List<ResourceUser>.withLinkedHosts(rows: UsageRows): List<ResourceUser> {
+        val hosts = filter { it.kind == ResourceUser.Kind.HOST }.associateBy { it.id }
+        return this + rows.servers.filter { it.id !in hosts }.mapNotNull { srv ->
+            hosts[JumpHostLinks.linkedId(srv)]?.let { jump -> ResourceUser(ResourceUser.Kind.HOST, srv.id, srv.name, via = jump.name) }
+        }
     }
 
     private fun profileUsers(id: Int, rows: UsageRows, via: String?): List<ResourceUser> =

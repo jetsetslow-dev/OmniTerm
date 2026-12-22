@@ -82,6 +82,32 @@ class ResourceUsageTest {
     }
 
     @Test
+    fun aHostLinkedToAJumpHostUsesTheJumpHostsKeyAndProfileButDoesNotStopTheirDelete() {
+        fun linked(id: Int, to: Int) = server(id).copy(proxyType = "ssh", jumpHostId = to)
+        val linkedRows = rows.copy(
+            servers = rows.servers + listOf(
+                linked(11, to = 1),
+                linked(12, to = 3),
+                // One hop only: host 11's own jump host is not used by a host that jumps through 11.
+                linked(13, to = 11),
+                // A link left on a host that does not jump over SSH is not a use.
+                linked(14, to = 1).copy(proxyType = "none"),
+                // A host that uses the key itself is listed once, as itself.
+                server(15, authType = "key", authKeyAlias = "fixturekey").copy(proxyType = "ssh", jumpHostId = 1),
+            ),
+        )
+        val key = SharedResource.Key("fixturekey")
+        val added = ResourceUsage.usageOf(key, linkedRows).keys() - ResourceUsage.usageOf(key, rows).keys()
+        assertEquals(setOf(Triple(Kind.HOST, 11, "Host 1"), Triple(Kind.HOST, 12, "Host 3"), Triple(Kind.HOST, 15, null)), added)
+        assertEquals(setOf(1, 5, 15), ResourceUsage.blockers(key, linkedRows).filter { it.kind == Kind.HOST }.map { it.id }.toSet())
+        assertEquals(6, ResourceUsage.hostCount(key, linkedRows))
+        assertEquals(
+            setOf(Triple(Kind.HOST, 3, null), Triple(Kind.SHARE, 20, null), Triple(Kind.HOST, 12, "Host 3")),
+            ResourceUsage.usageOf(SharedResource.Profile(7), linkedRows).keys(),
+        )
+    }
+
+    @Test
     fun aBlankAliasIsUsedByNothing() {
         val rowsWithBlank = UsageRows(servers = listOf(server(1, authType = "key", authKeyAlias = "")))
         assertTrue(ResourceUsage.usageOf(SharedResource.Key(""), rowsWithBlank).isEmpty())
