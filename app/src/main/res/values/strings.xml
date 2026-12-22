@@ -95,6 +95,18 @@
     <string name="pod_project">"pod_&lt;project&gt;"</string>
     <string name="blank_uses_podman_compose_s_default">"Blank uses Podman Compose's default pod_&lt;project&gt;."</string>
     <string name="comment_out">"Comment out"</string>
+    <string name="compose_service_name">"Service name"</string>
+    <string name="compose_image">"Image"</string>
+    <string name="compose_container_name">"Container name"</string>
+    <string name="compose_restart_policy">"Restart policy"</string>
+    <string name="compose_ports">"Ports (host:container)"</string>
+    <string name="compose_environment">"Environment (KEY=VALUE)"</string>
+    <string name="compose_volumes">"Volumes (host:container)"</string>
+    <string name="compose_depends_on">"Depends on"</string>
+    <string name="compose_remove_volume">"Remove volume"</string>
+    <string name="compose_remove_network">"Remove network"</string>
+    <string name="compose_section_has_errors">"This section has errors"</string>
+    <string name="compose_delete_service_message">"The service is removed from this stack. Its containers are removed on the next deploy."</string>
     <string name="top_level_volumes">"Top-level volumes"</string>
     <string name="named_volumes_referenced_by_services_must">"Named volumes referenced by services must be declared here. Set external: true to use a pre-existing volume Docker manages outside this stack."</string>
     <string name="volume_name">"Volume name"</string>

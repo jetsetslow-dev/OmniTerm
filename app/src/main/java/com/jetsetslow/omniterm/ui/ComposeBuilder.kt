@@ -2014,7 +2014,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     colors = omniTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                    VisualEditor(draft) { if (!deploying) draft = it }
+                    VisualEditor(draft, confirm) { if (!deploying) draft = it }
                     if (validationIssues.isNotEmpty()) {
                         Column(
                             Modifier.fillMaxWidth()
@@ -2331,7 +2331,7 @@ internal fun reconcileTopLevelVolumes(draft: ComposeStackDraft): ComposeStackDra
 }
 
 @Composable
-fun VisualEditor(draft: ComposeStackDraft, onChange: (ComposeStackDraft) -> Unit) {
+fun VisualEditor(draft: ComposeStackDraft, confirm: ConfirmController, onChange: (ComposeStackDraft) -> Unit) {
     fun updateSvc(index: Int, transform: (ComposeServiceDraft) -> ComposeServiceDraft) {
         val list = draft.services.toMutableList()
         list[index] = transform(list[index])
@@ -2368,6 +2368,7 @@ fun VisualEditor(draft: ComposeStackDraft, onChange: (ComposeStackDraft) -> Unit
                         svc = svc,
                         onUpdate = { transform -> updateSvc(index, transform) },
                         onRemove = { removeSvc(index) },
+                        confirm = confirm,
                     )
                 }
                 item(key = "add-service") {
@@ -2386,6 +2387,7 @@ fun VisualEditor(draft: ComposeStackDraft, onChange: (ComposeStackDraft) -> Unit
                     svc = svc,
                     onUpdate = { transform -> updateSvc(index, transform) },
                     onRemove = { removeSvc(index) },
+                    confirm = confirm,
                 )
             }
             OmniActionButton(
@@ -2499,8 +2501,10 @@ private fun ComposeServiceEditorCard(
     svc: ComposeServiceDraft,
     onUpdate: ((ComposeServiceDraft) -> ComposeServiceDraft) -> Unit,
     onRemove: () -> Unit,
+    confirm: ConfirmController,
     modifier: Modifier = Modifier,
 ) {
+    val label = svc.serviceName.ifBlank { "Service ${index + 1}" }
     OmniCard(
         modifier = modifier.fillMaxWidth(),
 
@@ -2518,7 +2522,7 @@ private fun ComposeServiceEditorCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        svc.serviceName.ifBlank { "Service ${index + 1}" },
+                        label,
                         fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono,
                         color = if (svc.isCommentedOut) OmniTheme.status.muted else MaterialTheme.colorScheme.onSurface,
                     )
@@ -2535,20 +2539,34 @@ private fun ComposeServiceEditorCard(
                         Text(stringResource(R.string.comment_out), fontSize = 12.sp, color = OmniTheme.status.muted)
                         Switch(checked = svc.isCommentedOut, onCheckedChange = { v -> onUpdate { it.copy(isCommentedOut = v) } })
                     }
-                    IconButton(onClick = onRemove) {
-                        Icon(Icons.Filled.Delete, stringResource(R.string.delete_service_cd), tint = OmniTheme.status.error)
-                    }
+                    ActionMenuButton(
+                        testTag = "compose-service-${svc.id}-more",
+                        actions = listOf(
+                            MenuAction(
+                                label = stringResource(R.string.delete_service_cd),
+                                testTag = "compose-service-${svc.id}-delete",
+                                destructive = true,
+                                onClick = {
+                                    confirm.ask(
+                                        confirm.str(R.string.delete_2, label),
+                                        confirm.str(R.string.compose_delete_service_message),
+                                        confirmLabel = confirm.str(R.string.delete),
+                                    ) { onRemove() }
+                                },
+                            ),
+                        ),
+                    )
                 }
-                Field("Service name", svc.serviceName, "web, db, api") { v -> onUpdate { it.copy(serviceName = v) } }
-                Field("Image", svc.image, "nginx:latest") { v -> onUpdate { it.copy(image = v) } }
-                Field("Container name", svc.containerName, "my-nginx") { v -> onUpdate { it.copy(containerName = v) } }
-                Field("Restart policy", svc.restart, "unless-stopped / always / no") { v -> onUpdate { it.copy(restart = v) } }
-                Field("Command", svc.command, "optional override") { v -> onUpdate { it.copy(command = v) } }
-                ListEditor("Ports (host:container)", svc.ports, "8080:80") { n -> onUpdate { it.copy(ports = n) } }
-                ListEditor("Environment (KEY=VALUE)", svc.environment, "NODE_ENV=production") { n -> onUpdate { it.copy(environment = n) } }
-                ListEditor("Volumes (host:container)", svc.volumes, "./data:/var/lib/data") { n -> onUpdate { it.copy(volumes = n) } }
-                ListEditor("Networks", svc.networks, "frontend") { n -> onUpdate { it.copy(networks = n) } }
-                ListEditor("Depends on", svc.dependsOn, "db") { n -> onUpdate { it.copy(dependsOn = n) } }
+                Field(stringResource(R.string.compose_service_name), svc.serviceName, "web, db, api") { v -> onUpdate { it.copy(serviceName = v) } }
+                Field(stringResource(R.string.compose_image), svc.image, "nginx:latest") { v -> onUpdate { it.copy(image = v) } }
+                Field(stringResource(R.string.compose_container_name), svc.containerName, "my-nginx") { v -> onUpdate { it.copy(containerName = v) } }
+                Field(stringResource(R.string.compose_restart_policy), svc.restart, "unless-stopped / always / no") { v -> onUpdate { it.copy(restart = v) } }
+                Field(stringResource(R.string.command), svc.command, "optional override") { v -> onUpdate { it.copy(command = v) } }
+                ListEditor(stringResource(R.string.compose_ports), svc.ports, "8080:80", itemError = { !isValidPortMapping(it) }) { n -> onUpdate { it.copy(ports = n) } }
+                ListEditor(stringResource(R.string.compose_environment), svc.environment, "NODE_ENV=production") { n -> onUpdate { it.copy(environment = n) } }
+                ListEditor(stringResource(R.string.compose_volumes), svc.volumes, "./data:/var/lib/data") { n -> onUpdate { it.copy(volumes = n) } }
+                ListEditor(stringResource(R.string.networks), svc.networks, "frontend") { n -> onUpdate { it.copy(networks = n) } }
+                ListEditor(stringResource(R.string.compose_depends_on), svc.dependsOn, "db") { n -> onUpdate { it.copy(dependsOn = n) } }
             }
         }
     }
@@ -2580,7 +2598,7 @@ private fun TopLevelSectionsEditor(draft: ComposeStackDraft, onChange: (ComposeS
                 external = vol.external,
                 onExternal = { v -> volumes { this[i] = vol.copy(external = v) } },
                 commentedOut = vol.isCommentedOut,
-                removeDescription = "Remove volume",
+                removeDescription = stringResource(R.string.compose_remove_volume),
                 onRemove = { volumes { removeAt(i) } },
             )
         }
@@ -2604,7 +2622,7 @@ private fun TopLevelSectionsEditor(draft: ComposeStackDraft, onChange: (ComposeS
                     external = net.external,
                     onExternal = { v -> networks { this[i] = net.copy(external = v) } },
                     commentedOut = net.isCommentedOut,
-                    removeDescription = "Remove network",
+                    removeDescription = stringResource(R.string.compose_remove_network),
                     onRemove = { networks { removeAt(i) } },
                 )
                 OutlinedTextField(
@@ -2713,42 +2731,76 @@ private fun Field(label: String, value: String, placeholder: String, modifier: M
 }
 
 @Composable
-fun ListEditor(title: String, items: List<String>, placeholderText: String, modifier: Modifier = Modifier, onChange: (MutableList<String>) -> Unit) {
+fun ListEditor(
+    title: String,
+    items: List<String>,
+    placeholderText: String,
+    modifier: Modifier = Modifier,
+    itemError: (String) -> Boolean = { false },
+    onChange: (MutableList<String>) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val names = items.map { it.trim() }.filter { it.isNotBlank() }
+    val hasError = items.any { it.isBlank() || itemError(it) } || names.size != names.distinct().size
     Column(modifier.fillMaxWidth().padding(top = 12.dp).testTag("compose-list-$title")) {
-        Text(title, fontSize = 13.sp, color = OmniTheme.status.info, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 6.dp))
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
-                .padding(12.dp)
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { expanded = !expanded }.testTag("compose-list-$title-header"),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            items.forEachIndexed { i, item ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = item,
-                        onValueChange = {
-                            val n = items.toMutableList(); n[i] = it; onChange(n)
-                        },
-                        placeholder = { Text(placeholderText) },
-                        singleLine = true,
-                        colors = omniTextFieldColors(),
-                        modifier = Modifier.weight(1f).testTag("compose-list-$title-item-$i"),
-                    )
-                    IconButton(onClick = {
-                        val n = items.toMutableList(); n.removeAt(i); onChange(n)
-                    }) { Icon(Icons.Filled.Delete, stringResource(R.string.remove), tint = OmniTheme.status.error, modifier = Modifier.size(20.dp)) }
-                }
-            }
-            val addTitleDescription = stringResource(R.string.add_item, title)
-            TextButton(
-                onClick = { val n = items.toMutableList(); n.add(""); onChange(n) },
-                modifier = Modifier.semantics { contentDescription = addTitleDescription },
-            ) {
-                Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp))
+            Icon(
+                if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                contentDescription = null, tint = OmniTheme.status.info,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(title, fontSize = 13.sp, color = OmniTheme.status.info, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (hasError) {
+                Icon(
+                    Icons.Filled.Error,
+                    contentDescription = stringResource(R.string.compose_section_has_errors),
+                    tint = OmniTheme.status.error,
+                    modifier = Modifier.size(16.dp),
+                )
                 Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.add), fontSize = 12.sp)
+            }
+            if (items.isNotEmpty()) {
+                OmniBadge("${items.size}", color = if (hasError) OmniTheme.status.error else OmniTheme.status.info)
+            }
+        }
+        if (expanded) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                    .padding(12.dp)
+            ) {
+                items.forEachIndexed { i, item ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = item,
+                            onValueChange = {
+                                val n = items.toMutableList(); n[i] = it; onChange(n)
+                            },
+                            placeholder = { Text(placeholderText) },
+                            singleLine = true,
+                            colors = omniTextFieldColors(),
+                            modifier = Modifier.weight(1f).testTag("compose-list-$title-item-$i"),
+                        )
+                        IconButton(onClick = {
+                            val n = items.toMutableList(); n.removeAt(i); onChange(n)
+                        }) { Icon(Icons.Filled.Delete, stringResource(R.string.remove), tint = OmniTheme.status.error, modifier = Modifier.size(20.dp)) }
+                    }
+                }
+                val addTitleDescription = stringResource(R.string.add_item, title)
+                TextButton(
+                    onClick = { val n = items.toMutableList(); n.add(""); onChange(n) },
+                    modifier = Modifier.semantics { contentDescription = addTitleDescription },
+                ) {
+                    Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(stringResource(R.string.add), fontSize = 12.sp)
+                }
             }
         }
     }
