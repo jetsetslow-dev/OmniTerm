@@ -144,7 +144,7 @@ class TermHostViewRobolectricTest {
      * second Retry (item 10b).
      */
     @Test
-    fun aFailedConnectShowsOneRetryAndCanBeDismissed() = withTerm(savedOnB = false) { model, main, _, b ->
+    fun aFailedConnectShowsOneRetryAndCanBeDismissed() = withTerm(savedOnB = false, savedOnA = false) { model, main, _, b ->
         failOn(model, main, b)
         show(model, main, b)
         composeTestRule.onNodeWithText(FAILURE).assertExists()
@@ -282,6 +282,7 @@ class TermHostViewRobolectricTest {
 
     private fun withTerm(
         savedOnB: Boolean,
+        savedOnA: Boolean = true,
         offlineB: Boolean = false,
         scope: TermSessionScope = TermSessionScope.All,
         body: suspend (AppViewModel, CoroutineDispatcher, Int, Int) -> Unit,
@@ -297,7 +298,9 @@ class TermHostViewRobolectricTest {
             withContext(Dispatchers.IO) { db.clearAllTables() }
             val a = repo.insertServer(tmuxHost(HOST_A)).toInt()
             val b = repo.insertServer(tmuxHost(HOST_B)).toInt()
-            repo.upsertPersistentSession(PersistentSessionEntity(tmuxName = tmuxName(A_SESSION), serverId = a, serverName = HOST_A))
+            if (savedOnA) {
+                repo.upsertPersistentSession(PersistentSessionEntity(tmuxName = tmuxName(A_SESSION), serverId = a, serverName = HOST_A))
+            }
             if (savedOnB) {
                 repo.upsertPersistentSession(PersistentSessionEntity(tmuxName = tmuxName(B_SESSION), serverId = b, serverName = HOST_B))
             }
@@ -305,7 +308,8 @@ class TermHostViewRobolectricTest {
             val model = withContext(main) { AppViewModel(application, TmuxFixtureHost(unreachable = down)) }
             store.put("term", model)
             waitWhileOnMain(main, 10_000) {
-                model.servers.value.size < 2 || model.resumableSavedSessions.size < if (savedOnB) 2 else 1
+                model.servers.value.size < 2 ||
+                    model.resumableSavedSessions.size < (if (savedOnA) 1 else 0) + (if (savedOnB) 1 else 0)
             }
             // The model marks every host offline as it starts and its first check brings each back
             // online in turn. Term shows, and selects, an online host in place of a selected one that
