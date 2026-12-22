@@ -5,6 +5,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -36,6 +37,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -163,10 +165,20 @@ internal fun Modifier.scrollOverflowIndicators(
     val afterLabel = stringResource(if (horizontal) R.string.scroll_more_right else R.string.scroll_more_below)
     val above = measurer.measure(beforeLabel, style)
     val below = measurer.measure(afterLabel, style)
+    // A label gets a strip of its own at the edge it points from, so it never covers the content
+    // under it; the strip is there exactly while the label is.
+    val aboveShown = aboveVisible()
+    val belowShown = belowVisible()
+    val density = LocalDensity.current
+    val padPx = with(density) { 4.dp.toPx() }
+    val aboveWidth = with(density) { (above.size.width + padPx * 2).toDp() }
+    val aboveHeight = with(density) { (above.size.height + padPx * 2).toDp() }
+    val belowWidth = with(density) { (below.size.width + padPx * 2).toDp() }
+    val belowHeight = with(density) { (below.size.height + padPx * 2).toDp() }
     this.semantics {
         stateDescription = listOfNotNull(
-            beforeLabel.drop(2).takeIf { aboveVisible() },
-            afterLabel.drop(2).takeIf { belowVisible() },
+            beforeLabel.drop(2).takeIf { aboveShown },
+            afterLabel.drop(2).takeIf { belowShown },
         ).joinToString(", ")
     }.drawWithContent {
         drawContent()
@@ -180,9 +192,14 @@ internal fun Modifier.scrollOverflowIndicators(
             drawRect(colors.secondaryContainer, Offset(x, y), Size(width, height))
             drawText(text, topLeft = Offset(x + pad, y + pad))
         }
-        if (aboveVisible()) hint(true)
-        if (belowVisible()) hint(false)
-    }
+        if (aboveShown) hint(true)
+        if (belowShown) hint(false)
+    }.padding(
+        start = if (horizontal && aboveShown) aboveWidth else 0.dp,
+        top = if (!horizontal && aboveShown) aboveHeight else 0.dp,
+        end = if (horizontal && belowShown) belowWidth else 0.dp,
+        bottom = if (!horizontal && belowShown) belowHeight else 0.dp,
+    )
 }
 
 @Composable
