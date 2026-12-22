@@ -1,8 +1,10 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.data.HostMetrics
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.RemoteParsers
 import com.jetsetslow.omniterm.data.UsageShare
+import com.jetsetslow.omniterm.data.historyRow
 import com.jetsetslow.omniterm.ui.ProcessSort
 import com.jetsetslow.omniterm.ui.sortProcesses
 import org.junit.Assert.assertEquals
@@ -123,5 +125,15 @@ class MonitorPercentTest {
     fun dockerStatsErrorPassesThrough() {
         val err = "Error response from daemon: No such container: abc"
         assertEquals(err, RemoteParsers.formatContainerStats("$err\n$cores\n4\n"))
+    }
+
+    /** The Monitor poller and the background check both store this row. */
+    @Test
+    fun storedSampleIsHeldToOneHundred() {
+        val row = HostMetrics(
+            cpuPercent = 365f, memUsedBytes = 9, memTotalBytes = 8, diskUsedBytes = 13, diskTotalBytes = 10,
+            load1 = 0f, load5 = 0f, load15 = 0f, uptimeSeconds = 1, procCount = 1,
+        ).historyRow(serverId = 1, timestamp = 2L, latency = 3)
+        assertEquals(listOf(100f, 100f, 100f), listOf(row.cpuUsage, row.ramUsage, row.diskUsage))
     }
 }
