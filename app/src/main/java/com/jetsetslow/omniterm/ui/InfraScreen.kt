@@ -1050,7 +1050,8 @@ internal fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwor
             }
         }
         uniqueItems(networks, key = { "${it.runtime}:${it.id}" }) { net ->
-            val isBuiltin = net.name in setOf("bridge", "host", "none")
+            val builtinNames = if (net.runtime == "podman") setOf("podman", "host", "none") else setOf("bridge", "host", "none")
+            val isBuiltin = net.name in builtinNames
             OmniCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(

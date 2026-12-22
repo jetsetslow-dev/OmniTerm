@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -128,6 +129,25 @@ class InfraScreenRobolectricTest {
         compose.onNodeWithText("Prune Unused").assertExists()
         compose.onNodeWithText("1 container").assertExists()
         compose.onNodeWithText("2 containers").assertExists()
+    }
+
+    /** Each runtime's default network is not removable; a custom network on either runtime is. */
+    @Test
+    fun networksHideRemoveForTheDefaultNetworkOfTheirRuntime() {
+        compose.setContent {
+            MyApplicationTheme {
+                NetworkList(
+                    model,
+                    listOf(
+                        SimDockerNetwork(id = "aaaaaaaaaaaa", name = "podman", driver = "bridge", runtime = "podman"),
+                        SimDockerNetwork(id = "bbbbbbbbbbbb", name = "bridge", driver = "bridge", runtime = "docker"),
+                        SimDockerNetwork(id = "cccccccccccc", name = "custom", driver = "bridge", runtime = "podman"),
+                    ),
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Remove").assertCountEquals(1)
     }
 
     /** The in-use badge stays, Remove is not blocked for it (the runtime refuses), and Remove asks first. */
