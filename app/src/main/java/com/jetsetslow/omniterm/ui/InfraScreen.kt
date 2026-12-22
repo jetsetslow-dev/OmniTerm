@@ -324,10 +324,11 @@ internal fun runStackAction(viewModel: AppViewModel, confirm: ConfirmController,
 @Composable
 private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) {
     val scope = rememberSafeCoroutineScope("InfraScreen")
+    val host = viewModel.selectedServer?.id
     // The DOWN/Scale/Ports dialog targets are VM-held with their host captured at open
     // (viewModel.pendingStackDown & friends): rotation keeps them, and a host switch
     // mid-dialog confirms against the captured host, whose guard then refuses.
-    var editBuilderError by remember { mutableStateOf<String?>(null) }
+    var editBuilderError by remember(host) { mutableStateOf<String?>(null) }
     val hostChangedMessage = stringResource(R.string.action_skipped_host_changed)
     val copyToClipboard = rememberClipboardCopy()
     val confirm = rememberVmConfirm(viewModel, "infra.stacks")
@@ -368,7 +369,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                 editBuilderError = hostChangedMessage
                 return
             }
-            if (yaml != null && yaml.isNotBlank()) {
+            if (yaml != null) {
                 val seeded = viewModel.beginComposeDraft(parseDockerComposeYaml(
                     yaml, project,
                     workingDir = workingDir,
@@ -394,7 +395,6 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
     // above the rows for the same reason as the container list: per-item `remember` dies when the
     // row scrolls out of the LazyColumn viewport, so an expanded stack collapsed itself as soon as
     // the user scrolled past it.
-    val host = viewModel.selectedServer?.id
     val imageUpdateReport = host?.let { viewModel.imageUpdateReports[it] }
     // An open stack's services: problems first as they were when it was opened, so a row does not
     // move under the finger while a container flaps between states; and what they are narrowed to.
@@ -443,6 +443,9 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                     }
                     IconButton(onClick = { copyToClipboard(msg) }) {
                         Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy_error), modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = { editBuilderError = null }) {
+                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.dismiss), modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -574,7 +577,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
         )
     }
     viewModel.pendingStackScale?.let { target ->
-        var replicas by remember(target) { mutableStateOf(target.running.coerceAtLeast(1).toString()) }
+        var replicas by remember(target) { mutableStateOf(target.running.coerceAtLeast(0).toString()) }
         // Scaling to 0 is a legitimate way to stop a service, so the floor is 0. An empty field used
         // to silently re-send the current count, making Scale look like it did nothing.
         val replicasError = countError(replicas, min = 0, max = 999)
