@@ -6,6 +6,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
@@ -69,13 +70,13 @@ class TerminalButtonAuditRobolectricTest {
         composeRule.onNodeWithText("Proxy / jump host: None").assertExists()
         assertTrue("proxy chips start collapsed", texts("SOCKS5").isEmpty())
         assertTrue("proxy fields start collapsed", texts("Proxy host").isEmpty())
-        composeRule.onNodeWithTag("quickConnect.proxy.toggle").performClick()
+        composeRule.onNodeWithTag("quickConnect.proxy.toggle").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("SOCKS5").assertExists()
+        composeRule.onNodeWithText("SOCKS5").performScrollTo().assertExists()
         composeRule.onNodeWithText("SOCKS5").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Proxy host").assertExists()
-        composeRule.onNodeWithTag("quickConnect.proxy.toggle").performClick()
+        composeRule.onNodeWithTag("quickConnect.proxy.toggle").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Proxy / jump host: SOCKS5").assertExists()
         assertTrue("proxy chips collapse again", texts("SOCKS5").isEmpty())
