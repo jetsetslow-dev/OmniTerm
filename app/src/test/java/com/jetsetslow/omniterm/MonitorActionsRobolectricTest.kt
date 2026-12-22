@@ -339,12 +339,12 @@ class MonitorActionsRobolectricTest {
 
     @Test
     fun anEmptyJournalSaysSoInsteadOfABlankPane() {
+        runBlocking { withContext(main) { model.isLogsLive = false } }
         setContent { LogsTab(model) }
         // An empty answer has landed, so this is the empty state, not the first-load one.
-        runBlocking {
-            waitWhileOnMain(main, 10_000) {
-                transport.commands.none { it.contains("journalctl") } || model.logsLoading
-            }
+        // (Compose's own wait: the screen's effect needs the main looper, which runBlocking would hold.)
+        composeTestRule.waitUntil(10_000) {
+            transport.commands.any { it.contains("journalctl") } && !model.logsLoading
         }
         composeTestRule.onNodeWithText("No log entries.").assertExists()
     }
