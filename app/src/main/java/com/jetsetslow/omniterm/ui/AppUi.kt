@@ -391,7 +391,12 @@ fun ActionStreamDialog(viewModel: AppViewModel) {
                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
                 }
-                Text(viewModel.actionStreamTitle.ifBlank { "Output" }, fontFamily = OmniFonts.mono, fontSize = 14.sp)
+                Text(viewModel.actionStreamTitle.ifBlank { "Output" }, fontFamily = OmniFonts.mono, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                if (viewModel.actionStreamOutput.isNotBlank()) {
+                    IconButton(onClick = { copyToClipboard(viewModel.actionStreamOutput) }, modifier = Modifier.testTag("stream.copy")) {
+                        Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy), modifier = Modifier.size(16.dp))
+                    }
+                }
             }
         },
         text = {
@@ -402,21 +407,10 @@ fun ActionStreamDialog(viewModel: AppViewModel) {
                 look = StreamOutputLook.Terminal,
             )
         },
-        dismissButton = {
-            TextButton(
-                enabled = viewModel.actionStreamOutput.isNotBlank(),
-                onClick = {
-                    copyToClipboard(viewModel.actionStreamOutput)
-                },
-            ) {
-                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.copy))
-            }
-        },
         confirmButton = {
             TextButton(onClick = { viewModel.closeActionStream() }) {
-                Text(if (viewModel.actionStreamRunning) stringResource(R.string.cancel) else stringResource(R.string.close))
+                // Closing stops a command that is still running, so the button says so.
+                Text(stringResource(if (viewModel.actionStreamRunning) R.string.cancel else R.string.close))
             }
         },
     )
@@ -1751,10 +1745,10 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                             title = {
                                 Text(
                                     when {
-                                        count > 1 -> "$count active SSH sessions"
-                                        allPersistent -> "Persistent SSH session"
-                                        connecting && count == 0 -> "SSH connection in progress"
-                                        else -> "Active SSH session"
+                                        count > 1 -> stringResource(R.string.terminal_disconnect_title_multiple, count)
+                                        allPersistent -> stringResource(R.string.terminal_disconnect_title_persistent)
+                                        connecting && count == 0 -> stringResource(R.string.terminal_disconnect_title_connecting)
+                                        else -> stringResource(R.string.terminal_disconnect_title_active)
                                     }
                                 )
                             },
@@ -1763,20 +1757,19 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                                 Text(
                                     when {
                                         count == 1 && allPersistent ->
-                                            "Leave ${sessions.first().serverName} resumable, or terminate its tmux session and stop anything running there?"
+                                            stringResource(R.string.terminal_disconnect_body_persistent, sessions.first().serverName)
                                         count > 1 && hasPersistent && hasNormal ->
-                                            "Choose what to do with the terminal sessions in both panes. Persistent sessions can be left resumable; other SSH sessions stay connected in the background."
+                                            stringResource(R.string.terminal_disconnect_body_mixed)
                                         count > 1 && allPersistent ->
-                                            "Leave both persistent sessions resumable, or terminate them and stop anything running there?"
+                                            stringResource(R.string.terminal_disconnect_body_both_persistent)
                                         count > 1 ->
-                                            "Choose what to do with the active SSH sessions in both panes. Sending them to the background keeps OmniTerm active and may increase battery consumption."
+                                            stringResource(R.string.terminal_disconnect_body_multiple)
                                         connecting && count == 0 ->
-                                            "Cancel the connection attempt, or let it finish in the background?"
+                                            stringResource(R.string.terminal_disconnect_body_cancel_connecting)
                                         connecting ->
-                                            "Choose what to do with the active terminal session and connection attempt."
+                                            stringResource(R.string.terminal_disconnect_body_connecting)
                                         else ->
-                                            "Choose what to do with the active SSH terminal session.\n\n" +
-                                                "Sending sessions to the background keeps OmniTerm active and may increase battery consumption."
+                                            stringResource(R.string.terminal_disconnect_body_single)
                                     }
                                 )
                                     if (viewModel.isLeavingTerminalSessions) {
@@ -1793,9 +1786,9 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                                 ) {
                                     Text(
                                         when {
-                                            connecting && count == 0 -> "Cancel connection"
-                                            count > 1 -> "Disconnect all"
-                                            else -> "Disconnect"
+                                            connecting && count == 0 -> stringResource(R.string.terminal_disconnect_cancel_connection)
+                                            count > 1 -> stringResource(R.string.disconnect_all)
+                                            else -> stringResource(R.string.disconnect)
                                         },
                                         color = OmniTheme.status.error,
                                     )
@@ -1809,10 +1802,10 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                                     ) {
                                         Text(
                                             when {
-                                                connecting && count == 0 -> "Continue in background"
-                                                allPersistent -> "Leave resumable"
-                                                hasPersistent && hasNormal -> "Keep sessions"
-                                                else -> "Send to background"
+                                                connecting && count == 0 -> stringResource(R.string.terminal_continue_in_background)
+                                                allPersistent -> stringResource(R.string.terminal_leave_resumable)
+                                                hasPersistent && hasNormal -> stringResource(R.string.terminal_keep_sessions)
+                                                else -> stringResource(R.string.terminal_send_to_background)
                                             }
                                         )
                                     }
@@ -2032,18 +2025,18 @@ private fun SavedSessionRemovalDialog(viewModel: AppViewModel, saved: Persistent
             }
         },
         confirmButton = {
+            TextButton(enabled = !ending, onClick = { viewModel.endSavedSession(saved.serverId, saved.tmuxName) }) {
+                Text(stringResource(R.string.end_session), color = if (ending) Color.Unspecified else OmniTheme.status.error)
+            }
+        },
+        dismissButton = {
             Row {
                 TextButton(enabled = !ending, onClick = { viewModel.forgetSavedSession(saved.serverId, saved.tmuxName) }) {
                     Text(stringResource(R.string.forget))
                 }
-                TextButton(enabled = !ending, onClick = { viewModel.endSavedSession(saved.serverId, saved.tmuxName) }) {
-                    Text(stringResource(R.string.end_session), color = if (ending) Color.Unspecified else OmniTheme.status.error)
+                TextButton(enabled = !ending, onClick = { viewModel.cancelSavedSessionRemoval() }) {
+                    Text(stringResource(R.string.cancel))
                 }
-            }
-        },
-        dismissButton = {
-            TextButton(enabled = !ending, onClick = { viewModel.cancelSavedSessionRemoval() }) {
-                Text(stringResource(R.string.cancel))
             }
         },
     )
@@ -2133,7 +2126,7 @@ private fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
 }
 
 @Composable
-private fun FreePlanBanner(state: LicenseState, controller: LicenseController) {
+internal fun FreePlanBanner(state: LicenseState, controller: LicenseController) {
     val context = LocalContext.current
     Column(
         modifier = Modifier
@@ -2159,8 +2152,26 @@ private fun FreePlanBanner(state: LicenseState, controller: LicenseController) {
                     modifier = Modifier.weight(1f),
                 )
             }
-            // FlowRow so the three upsell buttons (Restore / Remove ads / Unlock unlimited) wrap to a
-            // second line on narrow screens instead of clipping when prices make them too wide.
+            // Unlock is the one primary offer; Restore and Remove ads are secondary and sit on their
+            // own line below it instead of competing with it at the same weight.
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(
+                    onClick = { context.getActivity()?.let(controller::launchPurchase) },
+                    enabled = !state.loading,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Text(
+                        when {
+                            state.loading -> stringResource(R.string.billing_checking_dots)
+                            state.productPrice != null -> stringResource(R.string.unlock_unlimited_format, state.productPrice)
+                            else -> stringResource(R.string.unlock_unlimited)
+                        },
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+            // FlowRow so the two secondary buttons wrap on narrow screens instead of clipping when
+            // prices make them too wide.
             @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
             androidx.compose.foundation.layout.FlowRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -2195,20 +2206,6 @@ private fun FreePlanBanner(state: LicenseState, controller: LicenseController) {
                         color = OmniTheme.status.ok,
                     )
                 }
-            }
-            TextButton(
-                onClick = { context.getActivity()?.let(controller::launchPurchase) },
-                enabled = !state.loading,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-            ) {
-                Text(
-                    when {
-                        state.loading -> stringResource(R.string.billing_checking_dots)
-                        state.productPrice != null -> stringResource(R.string.unlock_unlimited_format, state.productPrice)
-                        else -> stringResource(R.string.unlock_unlimited)
-                    },
-                    fontSize = 11.sp,
-                )
             }
             }
         }
@@ -2542,6 +2539,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, bottom = 4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { viewModel.clearBulkSelect() }) { Icon(Icons.Filled.Close, stringResource(R.string.cancel)) }
                             Text(
                                 text = stringResource(R.string.servers_selected, viewModel.selectedServerIdsForBulk.size),
                                 fontWeight = FontWeight.Medium,
@@ -2558,7 +2556,8 @@ fun ServersMainView(viewModel: AppViewModel) {
                                         tmuxOne = R.string.also_end_the_tmux_session_on_the_removed_hosts,
                                         tmuxMany = R.string.also_end_the_tmux_sessions_on_the_removed_hosts,
                                     ) { endTmux -> viewModel.deleteSelectedServers(endTmuxSessions = endTmux) }
-                                }
+                                },
+                                modifier = Modifier.testTag("bulk.delete"),
                             ) {
                                 Icon(
                                     Icons.Filled.Delete,
@@ -2566,9 +2565,8 @@ fun ServersMainView(viewModel: AppViewModel) {
                                     tint = if (viewModel.selectedServerIdsForBulk.isNotEmpty()) OmniTheme.status.error else OmniTheme.status.muted,
                                 )
                             }
-                            IconButton(onClick = { viewModel.clearBulkSelect() }) { Icon(Icons.Filled.Close, stringResource(R.string.cancel)) }
                         }
-                        // Its own line, and it wraps: beside the count these squeezed Group into a sliver.
+                        // Its own line, and it wraps, so no action is squeezed beside the count.
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             itemVerticalAlignment = Alignment.CenterVertically,
@@ -3082,222 +3080,143 @@ fun ServersMainView(viewModel: AppViewModel) {
         historyFor?.let { srv -> MetricHistoryDialog(viewModel, srv, getServerColor(srv)) { historyFor = null } }
         // Host ellipsis parameters selector actions drawer drawer
         selectedForActionSheet?.let { srv ->
+            val close = { selectedForActionSheet = null }
+            val unixShell = RemoteCommands.hasUnixShell(viewModel.knownOs(srv))
+            val wolAction = hostWolMenuAction(srv, wolTargets)
             AlertDialog(
-                onDismissRequest = { selectedForActionSheet = null },
+                onDismissRequest = close,
                 title = { Text(srv.name, fontWeight = FontWeight.Bold) },
                 text = {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.heightIn(max = 420.dp).verticalScrollWithIndicators(rememberScrollState()),
-                    ) {
-                        TextButton(
-                            onClick = {
-                                selectedForActionSheet = null
-                                editingServerId = srv.id
-                            }
-                        ) {
-                            Icon(Icons.Filled.Edit, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.edit_server_configuration))
-                        }
-                        // Off: OmniTerm leaves this host alone (no polling, alert checks, schedules or
-                        // reconnects) until the user reaches it; for a host known to be off.
-                        TextButton(
-                            onClick = {
-                                selectedForActionSheet = null
-                                viewModel.setAutoRefresh(srv.id, !srv.autoRefresh)
-                            },
-                            modifier = Modifier.testTag("hosts.auto_refresh"),
-                        ) {
-                            Icon(if (srv.autoRefresh) Icons.Filled.SyncDisabled else Icons.Filled.Sync, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(if (srv.autoRefresh) R.string.auto_refresh_turn_off else R.string.auto_refresh_turn_on))
-                        }
-                        TextButton(
-                            onClick = {
-                                selectedForActionSheet = null
-                                // Open a NEW-host draft pre-filled (non-secret fields only; never
-                                // the source's passwords) from this host. Nothing is saved until
-                                // the user confirms, so the copy is fully independent and still
-                                // passes the first-connect host-key trust gate.
-                                duplicatingFromId = srv.id
-                            }
-                        ) {
-                            Icon(Icons.Filled.ContentCopy, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.duplicate_host_reuse_credentials))
-                        }
-                        TextButton(
-                            onClick = {
-                                selectedForActionSheet = null
-                                ShortcutHelper.pinServerShortcut(context, srv)
-                            }
-                        ) {
-                            Icon(Icons.Filled.PushPin, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.pin_to_home_screen))
-                        }
-                        TextButton(
-                            onClick = {
-                                selectedForActionSheet = null
-                                viewModel.copySshCommand(srv, copyWithConfirmation)
-                            }
-                        ) {
-                            Icon(Icons.Filled.ContentPaste, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.copy_ssh_command))
-                        }
-                        TextButton(
-                            onClick = {
-                                selectedForActionSheet = null
-                                viewModel.selectedServerId = srv.id
-                                viewModel.connectTerminal()
-                                // If the offline warning gate fired, stay here — confirming it
-                                // navigates to the terminal itself.
-                                if (viewModel.offlineConnectPromptServer == null) {
-                                    viewModel.navigateTo(Screen.Shell)
-                                }
-                            }
-                        ) {
-                            Icon(Icons.Filled.Terminal, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.open_terminal_console))
-                        }
-                        // A Windows host has no tmux: absent rather than shown and refused.
-                        if (RemoteCommands.hasUnixShell(viewModel.knownOs(srv))) {
-                            TextButton(
+                    val groups = listOf(
+                        MenuGroup(null, listOf(
+                            MenuAction(
+                                label = stringResource(R.string.open_terminal_console),
+                                testTag = "hosts.open_terminal",
                                 onClick = {
-                                    selectedForActionSheet = null
-                                    viewModel.openAttachTmux(srv)
+                                    viewModel.selectedServerId = srv.id
+                                    viewModel.connectTerminal()
+                                    // If the offline warning gate fired, stay here: confirming it
+                                    // navigates to the terminal itself.
+                                    if (viewModel.offlineConnectPromptServer == null) viewModel.navigateTo(Screen.Shell)
                                 },
+                            ),
+                            MenuAction(
+                                label = stringResource(R.string.edit_server_configuration),
+                                testTag = "hosts.edit",
+                                onClick = { editingServerId = srv.id },
+                            ),
+                        )),
+                        MenuGroup(R.string.action_group_view, listOf(
+                            MenuAction(
+                                label = stringResource(R.string.monitor_live_metrics),
+                                onClick = {
+                                    viewModel.selectedServerId = srv.id
+                                    viewModel.navigateTo(Screen.Monitor)
+                                },
+                            ),
+                            MenuAction(
+                                label = stringResource(R.string.history),
+                                testTag = "hosts.history",
+                                onClick = { historyFor = srv },
+                            ),
+                            MenuAction(
+                                label = stringResource(R.string.infrastructure_containers),
+                                onClick = {
+                                    viewModel.selectedServerId = srv.id
+                                    viewModel.navigateTo(Screen.Infra)
+                                },
+                            ),
+                            MenuAction(
+                                label = stringResource(R.string.system_specs),
                                 enabled = viewModel.isPickableHost(srv),
-                                modifier = Modifier.testTag("hosts.attach_tmux"),
-                            ) {
-                                Icon(Icons.Filled.Terminal, null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.attach_existing_tmux))
-                            }
-                        }
-                        // ssh-copy-id for this host: a Windows host keeps its keys elsewhere, so it is not offered.
-                        if (RemoteCommands.hasUnixShell(viewModel.knownOs(srv))) {
-                            TextButton(
+                                onClick = { viewModel.openSystemSpecs(srv) },
+                            ),
+                        )),
+                        MenuGroup(R.string.connect, listOfNotNull(
+                            if (unixShell) MenuAction(
+                                label = stringResource(R.string.attach_existing_tmux),
+                                testTag = "hosts.attach_tmux",
+                                enabled = viewModel.isPickableHost(srv),
+                                onClick = { viewModel.openAttachTmux(srv) },
+                            ) else null,
+                            MenuAction(
+                                label = stringResource(if (wolAction is HostWolMenuAction.Wake) R.string.wake_wake_on_lan else R.string.set_up_wake_on_lan),
+                                testTag = "hosts.wake_on_lan",
                                 onClick = {
-                                    selectedForActionSheet = null
-                                    viewModel.openKeyInstall(serverId = srv.id)
+                                    when (wolAction) {
+                                        is HostWolMenuAction.Wake -> confirmAndWake(confirm, viewModel, wolAction.target, context)
+                                        HostWolMenuAction.SetUp -> viewModel.beginWolSetupForHost(srv)
+                                    }
                                 },
-                                modifier = Modifier.testTag("hosts.install_key"),
-                            ) {
-                                Icon(Icons.Filled.VpnKey, null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.key_install_on_this_host))
-                            }
-                        }
-                        TextButton(
-                            onClick = {
-                                selectedForActionSheet = null
-                                dismissKeyboard()
-                                viewModel.runHostCheck(srv, HostCheck.Ping)
-                            }
-                        ) {
-                            Icon(Icons.Filled.NetworkCheck, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.ping_from_this_device))
-                        }
-                        TextButton(
-                            onClick = {
-                                selectedForActionSheet = null
-                                dismissKeyboard()
-                                viewModel.runHostCheck(srv, HostCheck.Traceroute)
-                            }
-                        ) {
-                            Icon(Icons.Filled.Route, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.traceroute_from_this_device))
-                        }
-                        val wolAction = hostWolMenuAction(srv, wolTargets)
-                        TextButton(
-                            onClick = {
-                                selectedForActionSheet = null
-                                when (wolAction) {
-                                    is HostWolMenuAction.Wake -> confirmAndWake(confirm, viewModel, wolAction.target, context)
-                                    HostWolMenuAction.SetUp -> viewModel.beginWolSetupForHost(srv)
-                                }
-                            },
-                            modifier = Modifier.testTag("hosts.wake_on_lan"),
-                        ) {
-                            Icon(Icons.Filled.PowerSettingsNew, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                stringResource(
-                                    if (wolAction is HostWolMenuAction.Wake) R.string.wake_wake_on_lan else R.string.set_up_wake_on_lan,
-                                ),
-                            )
-                        }
-                        // Read over SSH, so only while the host answers.
-                        TextButton(
-                            onClick = {
-                                selectedForActionSheet = null
-                                viewModel.openSystemSpecs(srv)
-                            },
-                            enabled = viewModel.isPickableHost(srv),
-                        ) {
-                            Icon(Icons.Filled.DeveloperBoard, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.system_specs))
-                        }
-                        TextButton(
-                            onClick = {
-                                selectedForActionSheet = null
-                                viewModel.selectedServerId = srv.id
-                                viewModel.navigateTo(Screen.Monitor)
-                            }
-                        ) {
-                            Icon(Icons.Filled.Speed, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.monitor_live_metrics))
-                        }
-                        TextButton(
-                            onClick = {
-                                selectedForActionSheet = null
-                                historyFor = srv
-                            },
-                            modifier = Modifier.testTag("hosts.history"),
-                        ) {
-                            Icon(Icons.Filled.Timeline, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.history))
-                        }
-                        TextButton(
-                            onClick = {
-                                selectedForActionSheet = null
-                                viewModel.selectedServerId = srv.id
-                                viewModel.navigateTo(Screen.Infra)
-                            }
-                        ) {
-                            Icon(Icons.Filled.Layers, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.infrastructure_containers))
-                        }
-                        TextButton(
-                            onClick = {
-                                selectedForActionSheet = null
-                                askToDeleteHosts(
-                                    setOf(srv.id),
-                                    title = confirm.str(R.string.delete_2, srv.name),
-                                    lead = confirm.str(R.string.remove_this_host_connection_and_its),
-                                    tmuxOne = R.string.also_end_its_tmux_session_on_the_server,
-                                    tmuxMany = R.string.also_end_its_tmux_sessions_on_the_server,
-                                ) { endTmux -> viewModel.deleteServer(srv, endTmuxSessions = endTmux) }
-                            }
-                        ) {
-                            Icon(Icons.Filled.Delete, null, tint = OmniTheme.status.error)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.delete_server_host_connection), color = OmniTheme.status.error)
-                        }
+                            ),
+                            if (unixShell) MenuAction(
+                                label = stringResource(R.string.key_install_on_this_host),
+                                testTag = "hosts.install_key",
+                                onClick = { viewModel.openKeyInstall(serverId = srv.id) },
+                            ) else null,
+                        )),
+                        MenuGroup(R.string.diagnose, listOf(
+                            MenuAction(
+                                label = stringResource(R.string.ping_from_this_device),
+                                onClick = {
+                                    dismissKeyboard()
+                                    viewModel.runHostCheck(srv, HostCheck.Ping)
+                                },
+                            ),
+                            MenuAction(
+                                label = stringResource(R.string.traceroute_from_this_device),
+                                onClick = {
+                                    dismissKeyboard()
+                                    viewModel.runHostCheck(srv, HostCheck.Traceroute)
+                                },
+                            ),
+                        )),
+                        MenuGroup(R.string.action_group_manage, listOf(
+                            // Off: OmniTerm leaves this host alone (no polling, alert checks, schedules or
+                            // reconnects) until the user reaches it; for a host known to be off.
+                            MenuAction(
+                                label = stringResource(if (srv.autoRefresh) R.string.auto_refresh_turn_off else R.string.auto_refresh_turn_on),
+                                testTag = "hosts.auto_refresh",
+                                onClick = { viewModel.setAutoRefresh(srv.id, !srv.autoRefresh) },
+                            ),
+                            MenuAction(
+                                label = stringResource(R.string.copy_ssh_command),
+                                onClick = { viewModel.copySshCommand(srv, copyWithConfirmation) },
+                            ),
+                            MenuAction(
+                                label = stringResource(R.string.pin_to_home_screen),
+                                onClick = { ShortcutHelper.pinServerShortcut(context, srv) },
+                            ),
+                            MenuAction(
+                                label = stringResource(R.string.duplicate_host_reuse_credentials),
+                                // Opens a new-host draft from this host's non-secret fields, never its passwords.
+                                // Nothing is saved until the user confirms.
+                                onClick = { duplicatingFromId = srv.id },
+                            ),
+                        )),
+                        MenuGroup(R.string.action_group_remove, listOf(
+                            MenuAction(
+                                label = stringResource(R.string.delete_server_host_connection),
+                                testTag = "hosts.delete",
+                                destructive = true,
+                                onClick = {
+                                    askToDeleteHosts(
+                                        setOf(srv.id),
+                                        title = confirm.str(R.string.delete_2, srv.name),
+                                        lead = confirm.str(R.string.remove_this_host_connection_and_its),
+                                        tmuxOne = R.string.also_end_its_tmux_session_on_the_server,
+                                        tmuxMany = R.string.also_end_its_tmux_sessions_on_the_server,
+                                    ) { endTmux -> viewModel.deleteServer(srv, endTmuxSessions = endTmux) }
+                                },
+                            ),
+                        )),
+                    )
+                    Column(Modifier.heightIn(max = 480.dp).verticalScrollWithIndicators(rememberScrollState())) {
+                        ActionMenuItems(groups, close)
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { selectedForActionSheet = null }) { Text(stringResource(R.string.dismiss)) }
+                    TextButton(onClick = close) { Text(stringResource(R.string.dismiss)) }
                 }
             )
         }
@@ -4040,7 +3959,7 @@ fun AddServerSheet(
         mutableStateOf(if (serverToEdit != null) connectionSignature() else null)
     }
 
-    // Every problem in the draft, by tab: Save, Next and the tabs run this one check. A tab's problems
+    // Every problem in the draft, by tab: Save and the tabs run this one check. A tab's problems
     // show once the user has left it, and every tab's once Save was pressed.
     val problems = hostDraftProblems(name, host, port, user, authType, selectedProfileId, selectedKey, proxyType, proxyHost, proxyPort)
     var checkedTabs by remember { mutableStateOf(emptySet<Int>()) }

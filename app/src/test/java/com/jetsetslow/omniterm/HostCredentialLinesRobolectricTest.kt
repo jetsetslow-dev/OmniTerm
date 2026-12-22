@@ -229,8 +229,7 @@ class HostCredentialLinesRobolectricTest {
                             choice = com.jetsetslow.omniterm.ui.SortChoice(com.jetsetslow.omniterm.ui.HostSort.Name, com.jetsetslow.omniterm.ui.SortDirection.Natural),
                             naturalUp = { true }, label = { "x" }, onChoose = {}, tag = { "t" },
                         ),
-                        sorted = false, sortName = "Name", density = com.jetsetslow.omniterm.ui.HostListDensity.Compact,
-                        multiSelect = false, addEnabled = true, onFilter = {}, onAdd = {}, onDensity = {}, onMultiSelect = {},
+                        sorted = false, sortName = "Name", multiSelect = false, addEnabled = true, onFilter = {}, onAdd = {}, onMultiSelect = {},
                     )
                 }
             }

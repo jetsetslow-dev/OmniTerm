@@ -94,33 +94,39 @@ internal fun ActionMenu(
             Column(Modifier.widthIn(max = 280.dp).padding(horizontal = 12.dp, vertical = 8.dp)) { details() }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
-        groups.filter { it.actions.isNotEmpty() }.forEach { group ->
-            if (group.titleRes != null) {
-                Text(
-                    stringResource(group.titleRes),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp).semantics { heading() },
-                )
-            }
-            group.actions.forEach { action ->
-                DropdownMenuItem(
-                    text = { Text(action.label, color = if (action.destructive && action.enabled) OmniTheme.status.error else androidx.compose.ui.graphics.Color.Unspecified) },
-                    onClick = {
-                        onDismiss()
-                        action.onClick()
-                    },
-                    enabled = action.enabled,
-                    trailingIcon = if (action.selected == true) {
-                        { Icon(Icons.Filled.Check, contentDescription = null) }
-                    } else {
-                        null
-                    },
-                    modifier = (action.testTag?.let { Modifier.testTag(it) } ?: Modifier)
-                        .then(action.selected?.let { chosen -> Modifier.semantics { selected = chosen } } ?: Modifier),
-                )
-            }
+        ActionMenuItems(groups, onDismiss)
+    }
+}
+
+/** The entries of an [ActionMenu]; also used by itself where the list is a sheet and not a menu. */
+@Composable
+internal fun ActionMenuItems(groups: List<MenuGroup>, onDismiss: () -> Unit) {
+    groups.filter { it.actions.isNotEmpty() }.forEach { group ->
+        if (group.titleRes != null) {
+            Text(
+                stringResource(group.titleRes),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp).semantics { heading() },
+            )
+        }
+        group.actions.forEach { action ->
+            DropdownMenuItem(
+                text = { Text(action.label, color = if (action.destructive && action.enabled) OmniTheme.status.error else androidx.compose.ui.graphics.Color.Unspecified) },
+                onClick = {
+                    onDismiss()
+                    action.onClick()
+                },
+                enabled = action.enabled,
+                trailingIcon = if (action.selected == true) {
+                    { Icon(Icons.Filled.Check, contentDescription = null) }
+                } else {
+                    null
+                },
+                modifier = (action.testTag?.let { Modifier.testTag(it) } ?: Modifier)
+                    .then(action.selected?.let { chosen -> Modifier.semantics { selected = chosen } } ?: Modifier),
+            )
         }
     }
 }

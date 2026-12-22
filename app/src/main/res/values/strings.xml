@@ -289,7 +289,6 @@
     <string name="hosts_filter_label">Filter</string>
     <string name="hosts_filter_active">Filter · %1$d</string>
     <string name="hosts_sort_label">Sort: %1$s</string>
-    <string name="host_density_toggle">Switch to %1$s cards</string>
     <string name="host_density_comfortable">Comfortable</string>
     <string name="host_density_compact">Compact</string>
     <string name="host_density_title">Host list density</string>
@@ -2844,6 +2843,7 @@
     <string name="action_group_update">"Update"</string>
     <string name="action_group_run">"Run"</string>
     <string name="action_group_remove">"Remove"</string>
+    <string name="action_group_manage">"Manage"</string>
     <string name="action_group_command">"Command"</string>
     <string name="action_group_targets">"Targets"</string>
     <string name="container_pause">"Pause"</string>
@@ -2932,4 +2932,20 @@
     <string name="text_size_default">"Default"</string>
     <string name="text_size_large">"Large"</string>
     <string name="amoled_needs_dark_mode">"Only applies when the app uses the dark theme."</string>
+    <string name="terminal_disconnect_title_multiple">"%1$d active SSH sessions"</string>
+    <string name="terminal_disconnect_title_persistent">"Persistent SSH session"</string>
+    <string name="terminal_disconnect_title_connecting">"SSH connection in progress"</string>
+    <string name="terminal_disconnect_title_active">"Active SSH session"</string>
+    <string name="terminal_disconnect_body_persistent">"Leave %1$s resumable, or terminate its tmux session and stop anything running there?"</string>
+    <string name="terminal_disconnect_body_mixed">"Choose what to do with the terminal sessions in both panes. Persistent sessions can be left resumable; other SSH sessions stay connected in the background."</string>
+    <string name="terminal_disconnect_body_both_persistent">"Leave both persistent sessions resumable, or terminate them and stop anything running there?"</string>
+    <string name="terminal_disconnect_body_multiple">"Choose what to do with the active SSH sessions in both panes. Sending them to the background keeps OmniTerm active and may increase battery consumption."</string>
+    <string name="terminal_disconnect_body_cancel_connecting">"Cancel the connection attempt, or let it finish in the background?"</string>
+    <string name="terminal_disconnect_body_connecting">"Choose what to do with the active terminal session and connection attempt."</string>
+    <string name="terminal_disconnect_body_single">"Choose what to do with the active SSH terminal session.\n\nSending sessions to the background keeps OmniTerm active and may increase battery consumption."</string>
+    <string name="terminal_disconnect_cancel_connection">"Cancel connection"</string>
+    <string name="terminal_continue_in_background">"Continue in background"</string>
+    <string name="terminal_leave_resumable">"Leave resumable"</string>
+    <string name="terminal_keep_sessions">"Keep sessions"</string>
+    <string name="terminal_send_to_background">"Send to background"</string>
 </resources>
