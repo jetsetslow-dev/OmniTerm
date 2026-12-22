@@ -6,6 +6,7 @@ import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.RemoteParsers
 import com.jetsetslow.omniterm.data.SimProcess
 import com.jetsetslow.omniterm.ui.ProcessSort
+import com.jetsetslow.omniterm.ui.SortDirection
 import com.jetsetslow.omniterm.ui.sortProcesses
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -189,6 +190,32 @@ class ProcessUsageParserTest {
         val usage = RemoteParsers.parseProcessUsage(older)
         assertFalse(usage.gpuReported)
         assertEquals(DiskRate(1_048_576, 2048), usage.disk[4120])
+    }
+
+    @Test
+    fun `busybox ps has no cpu reading`() {
+        // BusyBox's ps w has no CPU column (PID USER TIME COMMAND); a filled 0 read as idle.
+        val busybox = """
+            PID USER TIME COMMAND
+            201 root 00:00:05 sshd
+            202 root 00:00:01 init
+        """.trimIndent()
+        assertTrue("no CPU was reported", RemoteParsers.parseProcesses(busybox).all { it.cpu.isNaN() })
+    }
+
+    @Test
+    fun `a cpu sort puts an unreported process last both ways`() {
+        // The old 0 put it first when the sort was turned round, claiming it was idler than all.
+        val mixed = """
+            PID USER %CPU %MEM VSZ ELAPSED STAT COMMAND
+            201 root 50.0 1.0 2048 01:00 S normal
+            202 root 00:00:05 busybox-ps
+            ${RemoteCommands.PROCESS_CORES_MARKER}
+            4
+        """.trimIndent()
+        val procs = RemoteParsers.parseProcesses(mixed)
+        assertEquals(listOf(201, 202), sortProcesses(procs, ProcessSort.Cpu).map { it.pid })
+        assertEquals(listOf(201, 202), sortProcesses(procs, ProcessSort.Cpu, SortDirection.Reversed).map { it.pid })
     }
 
     @Test
