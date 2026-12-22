@@ -164,9 +164,7 @@ class MonitorActionsRobolectricTest {
         val gate = CompletableDeferred<Unit>()
         transport.streamGate = gate
         setContent { ServicesTab(model, server) }
-        composeTestRule.waitUntil(10_000) {
-            composeTestRule.onAllNodesWithText("monitor-web.service").fetchSemanticsNodes().isNotEmpty()
-        }
+        runBlocking { waitWhileOnMain(main, 10_000) { model.services.isEmpty() } }
 
         composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.stop", useUnmergedTree = true).performClick()
         composeTestRule.onNodeWithText("Stop monitor-web.service?").assertExists()
@@ -193,9 +191,7 @@ class MonitorActionsRobolectricTest {
             if (command == RemoteCommands.CRON_READ_COMMAND) "crontab: permission denied\n${RemoteCommands.CRON_EXIT_MARKER}1\n" else null
         }
         setContent { CronMonitorTab(model, server) }
-        composeTestRule.waitUntil(10_000) {
-            composeTestRule.onAllNodesWithText("permission denied", substring = true).fetchSemanticsNodes().isNotEmpty()
-        }
+        runBlocking { waitWhileOnMain(main, 10_000) { !model.cronStatus.contains("permission denied") } }
         // A crontab that could not be read is not an empty one.
         composeTestRule.onNodeWithText("No crontab entries for", substring = true).assertDoesNotExist()
     }
@@ -242,28 +238,25 @@ class MonitorActionsRobolectricTest {
     fun aFailedProcessReadSaysSoAndRetryRecovers() {
         transport.execHook = { command -> if (command == RemoteCommands.PROCESSES) "SSH Error: connect timed out" else null }
         setContent { ProcessesTab(model, server) }
-        composeTestRule.waitUntil(10_000) {
-            composeTestRule.onAllNodesWithText("Could not load processes").fetchSemanticsNodes().isNotEmpty()
-        }
+        runBlocking { waitWhileOnMain(main, 10_000) { model.processesError == null } }
         // The SSH error is shown, not the old "the list came back empty" guess.
+        composeTestRule.onNodeWithText("Could not load processes").assertExists()
         composeTestRule.onNodeWithText("The process list came back empty", substring = true).assertDoesNotExist()
 
         // A read that throws is the same failed state, not the previous screen left as it was.
         transport.execHook = null
         transport.execFailure = { command -> if (command == RemoteCommands.PROCESSES) IllegalStateException("socket closed") else null }
         composeTestRule.onNodeWithText("Retry").performClick()
-        composeTestRule.waitUntil(10_000) {
-            composeTestRule.onAllNodesWithText("socket closed", substring = true).fetchSemanticsNodes().isNotEmpty()
-        }
+        runBlocking { waitWhileOnMain(main, 10_000) { model.processesError != "socket closed" } }
+        composeTestRule.onNodeWithText("socket closed", substring = true).assertExists()
 
         transport.execFailure = null
         transport.execHook = { command ->
             if (command == RemoteCommands.PROCESSES) "PID USER %CPU %MEM VSZ ELAPSED STAT COMMAND\n101 root 12.0 1.5 2048 01:00 S rsync" else null
         }
         composeTestRule.onNodeWithText("Retry").performClick()
-        composeTestRule.waitUntil(10_000) {
-            composeTestRule.onAllNodesWithText("rsync").fetchSemanticsNodes().isNotEmpty()
-        }
+        runBlocking { waitWhileOnMain(main, 10_000) { model.processes.isEmpty() } }
+        composeTestRule.onNodeWithText("rsync").assertExists()
         composeTestRule.onNodeWithText("Could not load processes").assertDoesNotExist()
     }
 
@@ -279,9 +272,7 @@ class MonitorActionsRobolectricTest {
             """.trimIndent() else null
         }
         setContent { ProcessesTab(model, server) }
-        composeTestRule.waitUntil(10_000) {
-            composeTestRule.onAllNodesWithText("idle").fetchSemanticsNodes().isNotEmpty()
-        }
+        runBlocking { waitWhileOnMain(main, 10_000) { model.processes.isEmpty() } }
 
         // Zero cores' worth rounds to none: the label is "CPU", not "CPU · 0 core".
         composeTestRule.onAllNodesWithText("CPU · 0 core").assertCountEquals(0)
@@ -324,9 +315,13 @@ class MonitorActionsRobolectricTest {
     @Test
     fun anEmptyJournalSaysSoInsteadOfABlankPane() {
         setContent { LogsTab(model) }
-        composeTestRule.waitUntil(10_000) {
-            composeTestRule.onAllNodesWithText("No log entries.").fetchSemanticsNodes().isNotEmpty()
+        // An empty answer has landed, so this is the empty state, not the first-load one.
+        runBlocking {
+            waitWhileOnMain(main, 10_000) {
+                transport.commands.none { it.contains("journalctl") } || model.logsLoading
+            }
         }
+        composeTestRule.onNodeWithText("No log entries.").assertExists()
     }
 
     @Test
