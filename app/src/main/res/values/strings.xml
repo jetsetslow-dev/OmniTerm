@@ -2474,7 +2474,7 @@
         <item quantity="one">"%d connection"</item>
         <item quantity="other">"%d connections"</item>
     </plurals>
-    <string name="vpn_used_by_none">"No host or share uses it yet. Pick it in a host's or a share's settings."</string>
+    <string name="vpn_used_by_none">"Nothing uses it yet. Pick it in the settings of a host, share, SNMP device or Proxmox server."</string>
     <string name="vpn_used_by">"Used by %1$s"</string>
     <string name="vpn_edit">"Edit"</string>
     <string name="vpn_stop">"Stop"</string>

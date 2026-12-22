@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.data.ResourceUsage
 import com.jetsetslow.omniterm.data.SharedResource
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
@@ -192,8 +193,8 @@ class AccessEditDraft(override val initial: TunnelEntity?) : VpnEditorDraft {
 fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
     val tunnels by viewModel.tunnels.collectAsStateWithLifecycle()
     val statuses by viewModel.tunnelStatuses.collectAsStateWithLifecycle()
-    val servers by viewModel.servers.collectAsStateWithLifecycle()
-    val shares by viewModel.networkShares.collectAsStateWithLifecycle()
+    // The same count a delete is refused by. Null until read, so no card says "nothing" too early.
+    val usageRows by viewModel.usageRows.collectAsStateWithLifecycle()
     val problems by viewModel.tunnelProblems.collectAsStateWithLifecycle()
     val wifi by CurrentWifi.state.collectAsStateWithLifecycle()
     val knownWifiNames = remember(tunnels) {
@@ -221,8 +222,9 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
                 Text(stringResource(R.string.vpn_none_yet), fontSize = 13.sp, modifier = Modifier.padding(4.dp))
             }
             tunnels.forEach { tunnel ->
-                val users = servers.filter { it.tunnelId == tunnel.id }.map { it.name } +
-                    shares.filter { it.tunnelId == tunnel.id }.map { it.name }
+                val users = usageRows?.let { rows ->
+                    ResourceUsage.usageOf(SharedResource.Tunnel(tunnel.id), rows).map { it.name }
+                }
                 TunnelCard(
                     tunnel = tunnel,
                     status = statuses[tunnel.id],
@@ -294,7 +296,7 @@ internal fun TunnelCard(
     tunnel: TunnelEntity,
     status: TunnelStatus?,
     problem: String?,
-    users: List<String>,
+    users: List<String>?,
     wifi: String?,
     onConnect: () -> Unit,
     onEdit: () -> Unit,
@@ -335,11 +337,14 @@ internal fun TunnelCard(
             status?.advice?.takeIf { it.isNotEmpty() }?.let {
                 Text(it, fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("vpn.advice.${tunnel.id}"))
             }
-            Text(
-                if (users.isEmpty()) stringResource(R.string.vpn_used_by_none) else stringResource(R.string.vpn_used_by, users.joinToString(", ")),
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            users?.let {
+                Text(
+                    if (it.isEmpty()) stringResource(R.string.vpn_used_by_none) else stringResource(R.string.vpn_used_by, it.joinToString(", ")),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("vpn.users.${tunnel.id}"),
+                )
+            }
             val directOn = TunnelNetworks.names(tunnel.directWifi)
             if (directOn.isNotEmpty()) {
                 Text(
