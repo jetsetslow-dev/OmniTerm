@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.HostCredentials
 import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.TunnelEntity
@@ -58,6 +59,86 @@ class CloudflareAccessRobolectricTest {
     @Test fun aTokenPastedWithItsHeaderNamesIsKeptWithoutThem() {
         val pasted = CloudflareAccessSettings("ssh.example.com", "CF-Access-Client-Id: fixture-id", " cf-access-client-secret:fixture-secret\n")
         assertEquals(CloudflareAccessSettings("ssh.example.com", "fixture-id", "fixture-secret"), CloudflareAccessSettings.parse(pasted.toConfig()))
+    }
+
+    /** An Access tunnel "Edge" for ssh.example.com and nas.example.com, and the hosts a test puts on it. */
+    private inner class Edge(private val repo: AppRepository, val id: Int) {
+        suspend fun change(vararg hostnames: String, renames: Map<String, String> = emptyMap()): Map<String, List<String>> =
+            repo.updateAccessTunnel(id, "Edge", settings(*hostnames), "", renames)
+
+        suspend fun hostnames() = CloudflareAccessSettings.parse(repo.getTunnel(id)!!.config)!!.hostnames
+
+        suspend fun add(name: String, through: String = "", jump: String? = null, jumpId: Int? = null, address: String = "$name.lan", tunnel: Int? = id): Int =
+            repo.insertServer(
+                ServerEntity(
+                    name = name, host = address, username = "u", authType = "password", tunnelId = tunnel, tunnelHost = through,
+                    proxyType = if (jump == null) "none" else "ssh", proxyHost = jump.orEmpty(), proxyPort = 22, jumpHostId = jumpId,
+                ),
+            ).toInt()
+
+        suspend fun host(id: Int) = repo.getServerById(id)!!
+        suspend fun credentials(id: Int) = HostCredentials.build(repo, host(id), posixShell = false)
+    }
+
+    private fun settings(vararg hostnames: String) = CloudflareAccessSettings(hostnames.toList(), "fixture-id", "fixture-secret")
+
+    private fun onEdge(block: suspend Edge.() -> Unit) = runBlocking {
+        val db = AppDatabase.getDatabase(ApplicationProvider.getApplicationContext())
+        val repo = AppRepository(db)
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        try {
+            val config = settings("ssh.example.com", "nas.example.com").toConfig()
+            Edge(repo, repo.insertTunnel(TunnelEntity(name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = config))).block()
+        } finally {
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+        }
+    }
+
+    private val none = emptyMap<String, List<String>>()
+
+    /** A host's connection starts at its jump host, so a hostname only its own field names can go. */
+    @Test fun aHostBehindAJumpHostDoesNotKeepAHostnameItDoesNotUse() = onEdge {
+        add("typed", through = "nas.example.com", jump = "ssh.example.com")
+        val bastion = add("bastion", through = "ssh.example.com")
+        add("linked", through = "nas.example.com", jump = "bastion.lan", jumpId = bastion)
+        assertEquals(none, change("ssh.example.com"))
+        assertEquals(listOf("ssh.example.com"), hostnames())
+    }
+
+    @Test fun removingAHostnameAJumpHostIsReachedAtNamesTheHostsBehindIt() = onEdge {
+        add("typed", jump = "SSH.example.com")
+        val bastion = add("bastion", through = "ssh.example.com")
+        add("linked", jump = "bastion.lan", jumpId = bastion)
+        assertEquals(mapOf("ssh.example.com" to listOf("bastion", "linked", "typed")), change("nas.example.com"))
+        assertEquals("nothing is saved", listOf("ssh.example.com", "nas.example.com"), hostnames())
+    }
+
+    @Test fun aRetypedHostnameIsFollowedInATypedJumpHost() = onEdge {
+        val typed = add("typed", through = "nas.example.com", jump = "SSH.example.com")
+        assertEquals(none, change("box.example.com", "nas.example.com", renames = mapOf("ssh.example.com" to "box.example.com")))
+        assertEquals(listOf("box.example.com", "nas.example.com"), host(typed).run { listOf(proxyHost, tunnelHost) })
+        assertEquals("box.example.com", credentials(typed).proxyHost)
+    }
+
+    /** The linked jump host's own row moves, and the hosts behind it follow without a change of their own. */
+    @Test fun aRetypedHostnameIsFollowedThroughALinkedJumpHost() = onEdge {
+        val bastion = add("bastion", through = "ssh.example.com")
+        val linked = add("linked", jump = "bastion.lan", jumpId = bastion)
+        val before = host(linked)
+        assertEquals(none, change("box.example.com", "nas.example.com", renames = mapOf("ssh.example.com" to "box.example.com")))
+        assertEquals(listOf("bastion.lan", "box.example.com"), host(bastion).run { listOf(host, tunnelHost) })
+        assertEquals(before, host(linked))
+        assertEquals(listOf("bastion.lan", "box.example.com"), credentials(linked).run { listOf(proxyHost, jumpTunnelHost) })
+    }
+
+    /** The jump host's own address is the hostname, and it is not on this tunnel: nothing here can follow. */
+    @Test fun aRetypedHostnameNothingCanFollowIsRefusedNamingTheHosts() = onEdge {
+        val outside = add("outside", address = "ssh.example.com", tunnel = null)
+        add("behind", jump = "ssh.example.com", jumpId = outside)
+        val typed = add("typed", jump = "ssh.example.com")
+        assertEquals(mapOf("ssh.example.com" to listOf("behind")), change("box.example.com", renames = mapOf("ssh.example.com" to "box.example.com")))
+        assertEquals("nothing is saved", listOf("ssh.example.com", "nas.example.com"), hostnames())
+        assertEquals(listOf("ssh.example.com", "ssh.example.com"), listOf(host(typed).proxyHost, host(outside).host))
     }
 
     @Test fun saveEditAndTestKeepSecretsEncryptedAndOffTheEditor() = runBlocking {

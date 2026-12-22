@@ -30,8 +30,8 @@ class HostDraftCheckTest {
     @Test
     fun `a host on an Access tunnel must name one of its hostnames`() {
         val one = listOf("ssh.example.com")
-        fun access(own: String, picked: String, hostnames: List<String>? = one, firstHop: String = own, text: TunnelPickerText = TunnelPickerText.HOST) =
-            accessProblem(hostnames, own, picked, text, firstHop)
+        fun access(own: String, picked: String, hostnames: List<String>? = one, viaHop: Boolean = false, text: TunnelPickerText = TunnelPickerText.HOST) =
+            accessProblem(hostnames, own, picked, text, viaHop)
         val unchosen = UiText.Res(R.string.vpn_access_host_choose)
         assertEquals(unchosen, access("nas.lan", ""))
         assertEquals(UiText.Res(R.string.vpn_access_share_choose), access("nas.lan", "", text = TunnelPickerText.SHARE))
@@ -40,7 +40,7 @@ class HostDraftCheckTest {
         assertEquals(null, access("nas.lan", "ssh.example.com"))
         assertEquals(null, access("SSH.example.com", ""))
         assertEquals("another kind of tunnel, or not read yet", null, access("nas.lan", "", hostnames = null))
-        assertEquals("a jump host's own name goes through Access", null, access("nas.lan", "", firstHop = "bastion.lan"))
+        assertEquals("a jump host's own name goes through Access", null, access("nas.lan", "", viaHop = true))
 
         val problem = problems(accessProblem = unchosen).single()
         assertEquals(HostEditorTab.Advanced, problem.tab)

@@ -179,6 +179,30 @@ class TunnelRoutingTest {
     }
 
     /**
+     * A linked jump host on the same tunnel is dialled at its own address through it. The session asks
+     * for the jump host's own address, which its host key is checked under, and only the dial is renamed.
+     */
+    @Test
+    fun aLinkedJumpHostIsDialledAtItsOwnAddressThroughTheTunnel() {
+        accessTunnel("ssh.example.com", "nas.example.com")
+        val inner = SshCredentials(
+            "inner.lan", 22, "u", tunnelId = 1, tunnelHost = "nas.example.com",
+            proxyType = "ssh", proxyHost = "bastion.lan", proxyPort = 2203, jumpTunnelHost = "ssh.example.com",
+        )
+        fun dial(creds: SshCredentials) = socketFactoryFor(creds).createSocket(creds.proxyHost, creds.proxyPort).close()
+        dial(inner)
+        assertThat(engine.dials.map { it.substringBefore('/') }).containsExactly("ssh.example.com:2203")
+
+        // Not on this tunnel: its own address, which the token must not go to. Neither may a
+        // hostname the tunnel does not list, nor the host's own choice for a typed jump host.
+        fun refused(creds: SshCredentials) = assertThrows(JSchException::class.java) { dial(creds) }.message
+        assertThat(refused(inner.copy(jumpTunnelHost = ""))).contains("jump host \"bastion.lan\" is not one of them")
+        assertThat(refused(inner.copy(jumpTunnelHost = "evil.example.org"))).contains("jump host \"evil.example.org\" is not one of them")
+        assertThat(refused(inner.copy(jumpTunnelHost = null))).contains("jump host \"bastion.lan\" is not one of them")
+        assertWithMessage("nothing was dialled for them").that(engine.dials).hasSize(1)
+    }
+
+    /**
      * A tunnel with one Access hostname put on two hosts at once: that hostname is one server, so
      * neither may be sent to it for want of a choice, where one host's login and commands would reach
      * the other's machine.
@@ -543,11 +567,11 @@ class TunnelRoutingTest {
             "data/shares/ShareTunnelSockets.kt: TunnelHttpSocketFactory(tunnelId, rename, route.connectTimeoutMs, route.owner)",
             "data/shares/ShareTunnelSockets.kt: javaSocket(tunnelId, use, route.owner, route.address(own)) }",
             // The SSH session, SFTP, jump hosts and proxies, through JSch.
-            "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(it, TunnelAddress(host, tunnelHost), owner = owner) }",
+            "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(it, TunnelAddress(host, tunnelHost), owner = owner, jumpHost = jumpHost) }",
             "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(",
-            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId, TunnelUse.SSH, owner, address)",
-            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId: Int, use: TunnelUse, owner: TunnelOwner = TunnelOwner.HOST, address: TunnelAddress? = null): Socket =",
-            "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, host, port, timeout, use, owner, address ?: TunnelAddress(host, \"\")) }",
+            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId, TunnelUse.SSH, owner, address, jumpHost)",
+            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId: Int, use: TunnelUse, owner: TunnelOwner = TunnelOwner.HOST, address: TunnelAddress? = null, jumpHost: Boolean = false): Socket =",
+            "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, host, port, timeout, use, owner, address ?: TunnelAddress(host, \"\"), jumpHost) }",
             "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, rename(host), port, timeout, TunnelUse.OTHER, owner) }",
             "data/tunnel/TunnelSocketFactory.kt: TunnelHttpSocketFactory(",
             // A Nebula configuration's Test, through the tunnel already running it.
@@ -652,8 +676,8 @@ class TunnelRoutingTest {
         val pool = com.jetsetslow.omniterm.data.ssh.SshSessionPool(connectTimeoutMs = 1_000)
         val direct = SshCredentials("nas.lan", 22, "u")
         val viaHome = direct.copy(tunnelId = 1)
-        val keys = listOf(direct, viaHome, direct.copy(tunnelId = 2), viaHome.copy(tunnelHost = "10.9.0.7")).map(pool::key)
-        assertWithMessage("a direct session, and each tunnel and address inside it, are separate").that(keys.toSet()).hasSize(4)
+        val keys = listOf(direct, viaHome, direct.copy(tunnelId = 2), viaHome.copy(tunnelHost = "10.9.0.7"), viaHome.copy(jumpTunnelHost = "10.9.0.7")).map(pool::key)
+        assertWithMessage("a direct session, and each tunnel and address inside it, are separate").that(keys.toSet()).hasSize(5)
         assertThat(pool.key(viaHome.copy())).isEqualTo(pool.key(viaHome))
     }
 

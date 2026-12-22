@@ -6,7 +6,9 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.HostCredentials
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
+import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.tunnel.TunnelCannotCarry
 import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import kotlinx.coroutines.Dispatchers
@@ -110,11 +112,33 @@ class JumpHostResolutionRobolectricTest {
         val creds = build(inner)
         assertEquals("ssh.example.com", creds.proxyHost)
         fun dialled(vararg accessHosts: String) = TunnelRules.dialHost(
-            TunnelKinds.CLOUDFLARE_ACCESS, creds.proxyHost, creds.host, creds.tunnelHost, accessHosts.toList(), "Edge",
+            TunnelKinds.CLOUDFLARE_ACCESS, creds.proxyHost, creds.proxyHost, creds.jumpTunnelHost.orEmpty(), accessHosts.toList(), "Edge", jumpHost = true,
         )
         assertEquals("ssh.example.com", dialled("ssh.example.com"))
         val refused = assertThrows(TunnelCannotCarry::class.java) { dialled("bastion.invalid") }
         assertTrue(refused.message, refused.message.orEmpty().contains("jump host \"ssh.example.com\" is not one of them"))
+    }
+
+    /**
+     * On the same tunnel the jump host is dialled at its own address through it, else at its plain
+     * one. [SshCredentials.proxyHost], which its saved host key is looked up by, is the same either way.
+     */
+    @Test
+    fun aJumpHostOnTheSameTunnelIsDialledAtItsAddressThroughIt() {
+        val (one, other) = runBlocking { listOf("One", "Other").map { repository.insertTunnel(TunnelEntity(name = it, config = "[Interface]")) } }
+        val jump = bastion()
+        val inner = dependentOf(jump)
+        fun route(mine: Int?, jumps: Int?): List<Any?> = runBlocking {
+            repository.updateServer(repository.getServerById(jump.id)!!.copy(tunnelId = jumps, tunnelHost = "10.9.0.7"))
+            repository.updateServer(repository.getServerById(inner.id)!!.copy(tunnelId = mine, tunnelHost = "10.9.0.8"))
+            build(inner).run { listOf(tunnelId, jumpTunnelHost, proxyHost) }
+        }
+        assertEquals("same tunnel", listOf(one, "10.9.0.7", "bastion.invalid"), route(one, one))
+        assertEquals("different tunnels are not chained", listOf(one, "", "bastion.invalid"), route(one, other))
+        assertEquals("the jump host has no tunnel", listOf(one, "", "bastion.invalid"), route(one, null))
+        assertEquals("the host has no tunnel", listOf(null, "", "bastion.invalid"), route(null, one))
+        runBlocking { repository.updateServer(repository.getServerById(inner.id)!!.copy(tunnelId = one, jumpHostId = null)) }
+        assertNull("a typed jump host is dialled as typed", build(inner).jumpTunnelHost)
     }
 
     @Test

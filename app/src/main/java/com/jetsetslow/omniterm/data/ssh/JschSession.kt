@@ -202,10 +202,17 @@ internal fun buildJschSession(
     return session
 }
 
-/** How the phone dials [creds]'s first hop: through its tunnel when it has one, else directly. */
-internal fun socketFactoryFor(creds: SshCredentials): com.jcraft.jsch.SocketFactory =
-    com.jetsetslow.omniterm.data.tunnel.HostRoute.socketFactory(creds.host, creds.tunnelId, creds.tunnelHost, creds.tunnelOwner)
-        ?: EveryAddressSocketFactory()
+/**
+ * How the phone dials [creds]'s first hop: through its tunnel when it has one, else directly. A
+ * linked jump host goes at its own address through that tunnel. Only the dial is renamed: the
+ * session keeps the host's or jump host's own address, which its saved key is checked under.
+ */
+internal fun socketFactoryFor(creds: SshCredentials): com.jcraft.jsch.SocketFactory {
+    val jumpHost = creds.jumpTunnelHost?.takeIf { creds.proxyType == "ssh" }
+    return com.jetsetslow.omniterm.data.tunnel.HostRoute.socketFactory(
+        if (jumpHost != null) creds.proxyHost else creds.host, creds.tunnelId, jumpHost ?: creds.tunnelHost, creds.tunnelOwner, jumpHost != null,
+    ) ?: EveryAddressSocketFactory()
+}
 
 /**
  * Apply an HTTP or SOCKS5 proxy to [session] before it connects. This is transparent to the

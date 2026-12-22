@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm.data.tunnel
 
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import com.jetsetslow.omniterm.data.TunnelKinds
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -68,10 +69,26 @@ class TunnelRulesTest {
 
     @Test
     fun whatAFormSaysIsWhatIsDialledBehindAJumpHostToo() {
-        val hop = TunnelRules.firstHop("ssh", " SSH.example.com ", "10.0.0.5")
-        assertThat(TunnelRules.accessDialled(several, hop, "10.0.0.5", "nas.example.com")).isEqualTo("ssh.example.com")
-        assertThat(TunnelRules.accessDialled(several, TunnelRules.firstHop("ssh", "bastion.lan", "nas.example.com"), "nas.example.com", "")).isNull()
-        assertThat(TunnelRules.accessDialled(several, TunnelRules.firstHop("none", "bastion.lan", "nas.example.com"), "nas.example.com", "")).isEqualTo("nas.example.com")
+        fun says(type: String, hop: String, own: String, through: String = "", linked: TunnelAddress? = null) =
+            TunnelRules.accessDialled(several, TunnelRules.firstHop(type, hop, own, through, linked))
+        assertThat(says("ssh", " SSH.example.com ", "10.0.0.5", "nas.example.com")).isEqualTo("ssh.example.com")
+        assertThat(says("ssh", "bastion.lan", "nas.example.com")).isNull()
+        assertThat(says("none", "bastion.lan", "nas.example.com")).isEqualTo("nas.example.com")
+        // A linked jump host counts at the hostname it names itself, never at the host's.
+        assertThat(says("ssh", "old.lan", "10.0.0.5", linked = TunnelAddress("bastion.lan", "ssh.example.com"))).isEqualTo("ssh.example.com")
+        assertThat(says("ssh", "ssh.example.com", "10.0.0.5", "nas.example.com", TunnelAddress("bastion.lan", ""))).isNull()
+        assertThat(says("socks5", "bastion.lan", "10.0.0.5", linked = TunnelAddress("bastion.lan", "ssh.example.com"))).isNull()
+    }
+
+    @Test
+    fun aLinkedJumpHostsTunnelAddressCountsOnlyOnTheSameTunnel() {
+        fun through(tunnel: Int?, jumpTunnel: Int?) = TunnelRules.linkedJumpAddress(tunnel, " bastion.lan ", jumpTunnel, " 10.9.0.7 ")
+        assertThat(through(1, 1)).isEqualTo(TunnelAddress("bastion.lan", "10.9.0.7"))
+        val plain = TunnelAddress("bastion.lan", "")
+        assertWithMessage("another tunnel").that(through(1, 2)).isEqualTo(plain)
+        assertWithMessage("the jump host has none").that(through(1, null)).isEqualTo(plain)
+        assertWithMessage("the host goes directly").that(through(null, 1)).isEqualTo(plain)
+        assertWithMessage("neither has one").that(through(null, null)).isEqualTo(plain)
     }
 
     // The token's destinations are the tunnel's alone: a typo or an imported host adds none.

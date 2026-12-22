@@ -217,7 +217,8 @@ object TunnelManager {
      * up. Blocks; call it from the thread that dials. Throws [TunnelCannotCarry] for a use the
      * tunnel cannot carry, decided here for every caller ([TunnelRules]). [host] is dialled where
      * [address] says the host's own name goes inside this tunnel ([TunnelRules.dialHost]); by
-     * default it is the host's own name with no tunnel address. A tunnel that no longer exists is
+     * default it is the host's own name with no tunnel address; [jumpHost] says it is a linked jump
+     * host's. A tunnel that no longer exists is
      * named as [owner]'s.
      */
     fun dial(
@@ -228,6 +229,7 @@ object TunnelManager {
         use: TunnelUse,
         owner: TunnelOwner = TunnelOwner.HOST,
         address: TunnelAddress = TunnelAddress(host, ""),
+        jumpHost: Boolean = false,
     ): TunnelLink {
         val run = runningFor(tunnelId, owner, claimFlight = true)
         val flight = inFlight.computeIfAbsent(tunnelId) { java.util.concurrent.atomic.AtomicInteger() }
@@ -235,7 +237,7 @@ object TunnelManager {
             // Cloudflare Access opens a WebSocket to the one SSH service its hostname publishes, whatever
             // port is asked for: a port check through it would find "open" because the WebSocket opened.
             TunnelRules.cannotCarry(run.kind, use, run.name, "this connection")?.let { throw TunnelCannotCarry(it) }
-            val target = TunnelRules.dialHost(run.kind, host, address.own, address.through, run.accessHosts, run.name)
+            val target = TunnelRules.dialHost(run.kind, host, address.own, address.through, run.accessHosts, run.name, jumpHost)
             // A tunnel that is up but not signed in fails closed here, whatever its kind.
             notRunning(run)?.let { throw IOException(it) }
             return try {

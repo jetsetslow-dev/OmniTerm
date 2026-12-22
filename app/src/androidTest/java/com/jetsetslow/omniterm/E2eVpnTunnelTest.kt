@@ -47,12 +47,61 @@ import org.junit.Test
  * - a tunnel a host still uses cannot be deleted;
  * - the host list's badge names the tunnel only while a host's connection goes through it, and a
  *   host's own Ping is refused while the host is reached only through its tunnel, but runs on the
- *   Wi-Fi the tunnel is not needed on (screenshots `vpn-*` in the app's files folder).
+ *   Wi-Fi the tunnel is not needed on (screenshots `vpn-*` in the app's files folder);
+ * - a host behind a linked jump host on the same tunnel is reached through the jump host's address
+ *   inside the tunnel, with the host key already saved for that jump host.
  * Run with `./scripts/test-hosts.sh suite E2eVpnTunnelTest omniterm_e2e_vpn=yes wg_client_key
  * wg_server_pub user pass`. Everything it adds is removed again.
  */
 class E2eVpnTunnelTest {
     @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
+
+    /**
+     * The bastion is 10.0.2.2:2203 outside the tunnel, which the tunnel refuses to carry (it is
+     * outside AllowedIPs), and 10.77.0.1:2203 inside it. internal-a, linked to it as its jump host and
+     * on the same tunnel, connects only by the address inside; off the tunnel, by the one outside.
+     */
+    @Test fun aHostBehindALinkedJumpHostOnTheSameTunnelIsReachedThroughIt() = runBlocking {
+        assumeTrue(E2eArgs.on("omniterm_e2e_vpn"))
+        val conf = wireGuardTestConf(E2eArgs.require("wg_client_key"), E2eArgs.require("wg_server_pub"), endpoint = "10.0.2.2:51820", dns = "10.77.0.1")
+        val user = E2eArgs.require("user")
+        val pass = E2eArgs.require("pass")
+        val repository = AppRepository(AppDatabase.getDatabase(InstrumentationRegistry.getInstrumentation().targetContext))
+        val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
+        composeRule.runOnUiThread { vm.isAppLocked = false }
+        val outside = "10.0.2.2"
+        val internal = "omniterm-test-internal-a"
+        val names = listOf("E2E VPN inner", "E2E VPN bastion")
+        val tunnel = repository.insertTunnel(TunnelEntity(name = "E2E WireGuard jump", config = conf))
+        try {
+            val bastion = E2eLabHosts.save(
+                vm,
+                ServerEntity(name = names[1], host = outside, port = 2203, username = user, authType = "password", authPassword = pass, tunnelId = tunnel, tunnelHost = "10.77.0.1"),
+            )
+            E2eLabHosts.connectOnce(vm, bastion)
+            val inner = E2eLabHosts.save(
+                vm,
+                ServerEntity(
+                    name = names[0], host = internal, port = 2222, username = user, authType = "password", authPassword = pass, tunnelId = tunnel,
+                    proxyType = "ssh", proxyHost = outside, proxyPort = 2203, proxyUser = user, jumpHostId = bastion.id,
+                ),
+            )
+            // Only internal-a's own key may be asked about: a question about the bastion's stays
+            // unanswered here and fails the connection.
+            suspend fun reached(host: ServerEntity) = E2eLabHosts.approvingHostKeys(vm, listOf(internal)) { vm.executeSshCommand(host, "printf 'OT-%s' READY") }
+            val through = reached(inner)
+            assertTrue(through, "OT-READY" in through)
+            assertEquals("its connection is the tunnel's", tunnel, liveTunnelOf(inner.id)?.tunnelId)
+
+            repository.updateServer(repository.getServerById(inner.id)!!.copy(tunnelId = null))
+            val direct = reached(repository.getServerById(inner.id)!!)
+            assertTrue("off the tunnel, at the address outside: $direct", "OT-READY" in direct)
+        } finally {
+            names.forEach { E2eLabHosts.remove(vm, it) }
+            repository.deleteTunnel(tunnel)
+            TunnelManager.stopAll()
+        }
+    }
 
     @Test fun hostsBehindATunnelAreReachedThroughItAndNeverDirectly() {
         val args = InstrumentationRegistry.getArguments()

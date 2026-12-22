@@ -87,6 +87,7 @@ import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.JumpHostLinks
 import com.jetsetslow.omniterm.data.jumpHostFields
 import com.jetsetslow.omniterm.data.missingCredentialMessage
 import com.jetsetslow.omniterm.data.SshConfigFile
@@ -4044,14 +4045,14 @@ fun AddServerSheet(
     // Every problem in the draft, by tab: Save and the tabs run this one check. A tab's problems
     // show once the user has left it, and every tab's once Save was pressed.
     // A linked jump host is dialled, so checked and shown, at its own saved address, not the copy
-    // kept beside the link.
+    // kept beside the link, or at its address through the tunnel when it is on the one picked here.
     val linkedJumpRow = linkedJump()?.let { id -> allServers.firstOrNull { it.id == id } }
     val jumpAddress = linkedJumpRow?.host ?: proxyHost
-    val firstHop = TunnelRules.firstHop(proxyType, jumpAddress, host)
+    val firstHop = TunnelRules.firstHop(proxyType, proxyHost, host, tunnelHost, linkedJumpRow?.let { JumpHostLinks.addressFrom(it, tunnelId) })
     val problems = hostDraftProblems(
         name, host, port, user, authType, selectedProfileId, selectedKey, proxyType,
         jumpAddress, linkedJumpRow?.port?.toString() ?: proxyPort,
-        accessProblem = accessProblem(accessHostnames?.get(tunnelId), host, tunnelHost, TunnelPickerText.HOST, firstHop),
+        accessProblem = accessProblem(accessHostnames?.get(tunnelId), host, tunnelHost, TunnelPickerText.HOST, firstHop.viaHop),
     )
     var checkedTabs by remember { mutableStateOf(emptySet<Int>()) }
     // Why Test could not run; it goes once the problem is fixed.

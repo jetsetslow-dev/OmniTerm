@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineScope
 import com.jetsetslow.omniterm.data.tunnel.AccessHostInUse
 import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
+import com.jetsetslow.omniterm.data.tunnel.TunnelAddress
 import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -362,7 +363,10 @@ class AppRepository(private val db: AppDatabase) {
     /**
      * [updateTunnel] for a Cloudflare Access tunnel: each host and share through it keeps the Access
      * application it uses when hostnames were added or retyped ([renames], [TunnelRules.rehomed]).
-     * Nothing is saved when a hostname still in use was removed: returns which, with who uses it.
+     * A host uses the one its connection starts at: a typed proxy or jump host is renamed with it, a
+     * linked jump host on this tunnel moves on its own row, for every host behind it. Nothing is
+     * saved when a hostname still in use was removed, or retyped where a linked jump host that is not
+     * on this tunnel has it as its own address: returns which, with who uses it.
      */
     suspend fun updateAccessTunnel(
         id: Int, name: String, settings: CloudflareAccessSettings, directWifi: String, renames: Map<String, String>,
@@ -371,13 +375,33 @@ class AppRepository(private val db: AppDatabase) {
         val after = CloudflareAccessSettings.cleanHostnames(settings.hostnames)
         val inUse = linkedMapOf<String, MutableList<String>>()
         val moves = mutableListOf<suspend () -> Unit>()
-        fun rehome(user: TunnelUserRow, set: suspend (Int, String) -> Unit) = try {
-            TunnelRules.rehomed(before, after, renames, user.address, user.tunnelHost)?.let { moves += { set(user.id, it) } }
+        val dao = db.tunnelDao()
+        // [set] is null where no saved field of this tunnel's holds the name, so nothing can follow a rename.
+        fun rehome(user: String, address: TunnelAddress, set: (suspend (String) -> Unit)?) = try {
+            TunnelRules.rehomed(before, after, renames, address.own, address.through)?.let { now ->
+                val follow = set ?: throw AccessHostInUse(TunnelRules.hostname(address.own))
+                moves += { follow(now) }
+            }
         } catch (e: AccessHostInUse) {
-            inUse.getOrPut(e.hostname) { mutableListOf() } += user.name
+            inUse.getOrPut(e.hostname) { mutableListOf() } += user
         }
-        db.tunnelDao().serversThrough(id).forEach { rehome(it, db.tunnelDao()::setServerTunnelHost) }
-        db.tunnelDao().sharesThrough(id).forEach { rehome(it, db.tunnelDao()::setShareTunnelHost) }
+        fun tunnelHostOf(server: Int): suspend (String) -> Unit = { dao.setServerTunnelHost(server, it) }
+        fun proxyHostOf(server: Int): suspend (String) -> Unit = { dao.setServerProxyHost(server, it) }
+        for (host in dao.serversThrough(id)) {
+            val linked = host.jumpHostId?.takeIf { host.proxyType == "ssh" }
+            // Its linked jump host is gone: it connects nowhere until it is edited, so it uses no hostname.
+            if (linked != null && host.jumpAddress == null) continue
+            val jump = linked?.let { TunnelRules.linkedJumpAddress(id, host.jumpAddress.orEmpty(), host.jumpTunnelId, host.jumpTunnelHost.orEmpty()) }
+            val start = TunnelRules.firstHop(host.proxyType, host.proxyHost, host.address, host.tunnelHost, jump)
+            val follow: (suspend (String) -> Unit)? = when {
+                !start.viaHop -> tunnelHostOf(host.id)
+                linked == null -> proxyHostOf(host.id)
+                host.jumpTunnelId == id -> tunnelHostOf(linked)
+                else -> null
+            }
+            rehome(host.name, start.address, follow)
+        }
+        dao.sharesThrough(id).forEach { share -> rehome(share.name, TunnelAddress(share.address, share.tunnelHost)) { dao.setShareTunnelHost(share.id, it) } }
         if (inUse.isEmpty()) {
             updateTunnel(id, name, settings.toConfig(), directWifi)
             moves.forEach { it() }

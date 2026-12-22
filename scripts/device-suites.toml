@@ -233,9 +233,9 @@ seconds = 30
 [suite.vpn]
 run = "E2eVpnTunnelTest"
 args = ["omniterm_e2e_vpn=yes", "wg_client_key", "wg_server_pub", "user", "pass"]
-fixtures = ["omniterm-test-wireguard", "omniterm-test-internal-a"]
+fixtures = ["omniterm-test-wireguard", "omniterm-test-internal-a", "omniterm-test-bastion"]
 lab_host = true
-seconds = 130
+seconds = 160
 
 [suite.tailscale]
 run = "E2eTailscaleTunnelTest"
@@ -747,7 +747,7 @@ suites = ["proxmox", "proxmox-tailnet", "discovery", "crash-smoke"]
 suites = ["terminal", "paste-confirm", "terminal-copy-links", "term-hosts", "app-surfaces", "crash-smoke", "term-scope", "terminal-lifecycle-stress", "terminal-navigation-matrix", "terminal-network-recovery-stress", "terminal-options", "terminal-paste-ownership", "terminal-repaint", "terminal-scroll-history-repro", "terminal-typing", "tmux-recovery-retention"]
 
 [area.jump-host]
-suites = ["jump-host-link", "terminal-network-recovery-stress", "app-surfaces", "crash-smoke"]
+suites = ["jump-host-link", "vpn", "terminal-network-recovery-stress", "app-surfaces", "crash-smoke"]
 
 [area.ping]
 suites = ["ping", "crash-smoke"]
