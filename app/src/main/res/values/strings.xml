@@ -66,6 +66,9 @@
     <string name="cpu">"CPU"</string>
     <string name="mem">"MEM"</string>
     <string name="cpu_2">"CPU"</string>
+    <string name="process_cpu_cores">%1$s core</string>
+    <string name="process_cpu_cores_many">%1$s cores</string>
+    <string name="process_cpu_of_one_core">%1$d%% of one core</string>
     <string name="mem_2">"MEM"</string>
     <string name="live">"LIVE"</string>
     <string name="dismiss">"Dismiss"</string>

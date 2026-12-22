@@ -60,6 +60,7 @@ data class SimProcess(
     val pid: Int,
     val name: String,
     val owner: String,
+    /** CPU use: share of the whole machine, 0-100, when [cpuNormalised]; else the raw per-core figure. */
     var cpu: Float,
     var mem: Float,
     var state: String,    // "R", "S", ...
@@ -69,6 +70,10 @@ data class SimProcess(
     val disk: DiskRate? = null,
     /** Busiest GPU engine's use over the sampled second, 0–100; null when not reported. */
     val gpu: Float? = null,
+    /** How many cores' worth of CPU the process uses (0.5 = half a core), whatever the machine's size. */
+    val cpuCores: Float = cpu / 100f,
+    /** False when the host's core count is unknown: [cpu] is then per core ("of one core"), not a machine share. */
+    val cpuNormalised: Boolean = true,
 )
 
 data class DiskRate(val readBytesPerSecond: Long, val writeBytesPerSecond: Long) {
@@ -182,7 +187,7 @@ data class DiskUsage(
     val usedBytes: Long,
     val health: String = "",   // SMART health, e.g. "PASSED" / "FAILED"; "" when unknown/unavailable
 ) {
-    val percent: Float get() = if (totalBytes > 0) usedBytes * 100f / totalBytes else 0f
+    val percent: Float get() = UsageShare.ratio(usedBytes, totalBytes)
 }
 
 /** Per-block-device cumulative I/O counters (bytes), from /proc/diskstats; used to derive rates. */
@@ -239,8 +244,8 @@ data class HostMetrics(
     // quick scripts to relevant hosts. In-memory only (not persisted).
     val platforms: Set<String> = emptySet(),
 ) {
-    val memPercent: Float get() = if (memTotalBytes > 0) memUsedBytes * 100f / memTotalBytes else 0f
-    val diskPercent: Float get() = if (diskTotalBytes > 0) diskUsedBytes * 100f / diskTotalBytes else 0f
+    val memPercent: Float get() = UsageShare.ratio(memUsedBytes, memTotalBytes)
+    val diskPercent: Float get() = UsageShare.ratio(diskUsedBytes, diskTotalBytes)
 
     /** Aggregate network rates across all interfaces (sum), for a headline figure. */
     val netRxPerSec: Long get() = netInterfaces.sumOf { it.rxPerSec }

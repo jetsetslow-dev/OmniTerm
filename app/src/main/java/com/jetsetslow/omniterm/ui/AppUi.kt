@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import com.jetsetslow.omniterm.data.UsageShare
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.annotation.StringRes
@@ -2927,9 +2928,9 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
-                                            val cpuPct = liveMetrics?.cpuPercent ?: 0f
-                                            val ramPct = liveMetrics?.memPercent ?: 0f
-                                            val diskPct = liveMetrics?.diskPercent ?: 0f
+                                            val cpuPct = UsageShare.clamp(liveMetrics?.cpuPercent ?: 0f)
+                                            val ramPct = UsageShare.clamp(liveMetrics?.memPercent ?: 0f)
+                                            val diskPct = UsageShare.clamp(liveMetrics?.diskPercent ?: 0f)
                                             MetricBar(
                                                 value = "${cpuPct.toInt()}%",
                                                 label = "CPU",

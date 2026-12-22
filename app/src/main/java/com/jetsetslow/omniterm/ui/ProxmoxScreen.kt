@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import com.jetsetslow.omniterm.data.UsageShare
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -169,7 +170,7 @@ private fun ProxmoxOverviewView(id: Int, overview: Proxmox.Overview, onGuest: (P
     for (n in overview.nodes) {
         val parts = listOfNotNull(
             stringResource(if (n.online) R.string.proxmox_online else R.string.proxmox_offline),
-            n.cpu?.let { stringResource(R.string.proxmox_cpu, (it * 100).toInt()) },
+            n.cpu?.let { stringResource(R.string.proxmox_cpu, UsageShare.fraction(it).toInt()) },
             if (n.memUsed != null && n.memTotal != null) stringResource(R.string.proxmox_mem, formatBytes(n.memUsed), formatBytes(n.memTotal)) else null,
             n.uptime?.takeIf { it > 0 }?.let { stringResource(R.string.proxmox_up, formatUptime(it)) },
         )
@@ -219,7 +220,7 @@ private fun guestLine(g: Proxmox.Guest): String {
     val parts = listOfNotNull(
         g.label,
         if (g.template) stringResource(R.string.proxmox_template) else g.status,
-        g.cpu?.takeIf { g.running }?.let { stringResource(R.string.proxmox_cpu, (it * 100).toInt()) },
+        g.cpu?.takeIf { g.running }?.let { stringResource(R.string.proxmox_cpu, UsageShare.fraction(it).toInt()) },
         if (g.running && g.memUsed != null && g.memTotal != null) stringResource(R.string.proxmox_mem, formatBytes(g.memUsed), formatBytes(g.memTotal)) else null,
         g.uptime?.takeIf { g.running && it > 0 }?.let { stringResource(R.string.proxmox_up, formatUptime(it)) },
         g.node,

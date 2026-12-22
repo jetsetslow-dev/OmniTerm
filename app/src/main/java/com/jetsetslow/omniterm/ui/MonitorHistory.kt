@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm.ui
 
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
+import com.jetsetslow.omniterm.data.UsageShare
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -33,10 +34,10 @@ internal fun buildHourlyMetricSeries(
     val buckets = history.groupBy { localHourStart(it.timestamp, timeZone) }.toSortedMap()
     return HourlyMetricSeries(
         cpu = buckets.map { (hour, rows) ->
-            TimedMetricPoint(hour, rows.map { it.cpuUsage }.average().toFloat())
+            TimedMetricPoint(hour, UsageShare.clamp(rows.map { it.cpuUsage }.average().toFloat()))
         },
         ram = buckets.map { (hour, rows) ->
-            TimedMetricPoint(hour, rows.map { it.ramUsage }.average().toFloat())
+            TimedMetricPoint(hour, UsageShare.clamp(rows.map { it.ramUsage }.average().toFloat()))
         },
         temperature = buckets.mapNotNull { (hour, rows) ->
             val readings = rows.mapNotNull { it.cpuTemperatureC }
