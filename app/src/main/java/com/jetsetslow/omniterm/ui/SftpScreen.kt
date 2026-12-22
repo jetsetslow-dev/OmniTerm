@@ -1575,7 +1575,7 @@ internal fun NetworkShareDialog(
     val fieldErrorShown = addressMissing || portInvalid || smbShareMissing || usernameMissing
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = { Text(if (initial == null) stringResource(R.string.add_network_share) else stringResource(R.string.edit_network_share)) },
         text = {
             Column(
@@ -1787,7 +1787,7 @@ internal fun NetworkShareDialog(
                 )
             }) { Text(if (saving) "Saving…" else stringResource(R.string.save)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text(stringResource(R.string.cancel)) } },
     )
 }
 

@@ -19864,8 +19864,12 @@ class AppViewModel @JvmOverloads constructor(
         shareDialogDraft = draft
     }
 
-    /** Forget the editor draft (Cancel/dismiss, or after it saved): its password goes with it. */
+    /**
+     * Forget the editor draft (Cancel/dismiss): its password goes with it. Not while it is being
+     * saved: a failed save must find the draft and the open dialog to report in.
+     */
     fun dismissShareDialogDraft() {
+        if (shareDialogSaving) return
         shareDialogDraft = null
         shareDialogSaveError = null
     }
