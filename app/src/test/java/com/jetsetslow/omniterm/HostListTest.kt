@@ -369,6 +369,21 @@ class HostListTest {
         assertEquals("it moves to another Access hostname", emptyList<String>(), cut(jump.copy(tunnelHost = "nas.example.com")))
         assertEquals("only its name changes", emptyList<String>(), cut(jump.copy(name = "renamed")))
         assertEquals("another kind of tunnel cannot be judged", emptyList<String>(), cut(jump.copy(tunnelId = null, tunnelHost = ""), access = emptyMap()))
+        assertEquals("it could not connect before either", emptyList<String>(), cut(jump.copy(tunnelId = null, tunnelHost = ""), access = mapOf(1 to listOf("other.example.com"))))
+    }
+
+    // A bulk edit can move the hosts behind a jump host along with it.
+    @Test
+    fun `hosts that leave the tunnel together with their jump host are not cut off`() {
+        val names = mapOf(1 to listOf("ssh.example.com"))
+        val jump = host(1, "bastion").copy(tunnelId = 1, tunnelHost = "ssh.example.com")
+        fun behind(id: Int, name: String) = host(id, name).copy(
+            host = "$name.lan", proxyType = "ssh", proxyHost = "bastion.lan", jumpHostId = 1, tunnelId = 1,
+        )
+        val servers = listOf(jump, behind(2, "moved"), behind(3, "left"))
+        fun direct(host: ServerEntity) = host.copy(tunnelId = null, tunnelHost = "")
+        assertEquals(listOf("left"), cutOffHosts(listOf(direct(servers[0]), direct(servers[1])), servers, names).map { it.name })
+        assertEquals(emptyList<String>(), cutOffHosts(servers.map(::direct), servers, names).map { it.name })
     }
 
     // Already on that tunnel, the jump host is dialled at the hostname it names there.

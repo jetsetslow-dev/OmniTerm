@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -301,30 +302,44 @@ class HostEditorActionsRobolectricTest {
         }
     }
 
-    /** Unlinking says the host keeps the jump host's plain address, so a tunnel address it was reached at may stop working. */
+    /** Unlinking copies the jump host's plain address; a host that connects to that address already loses nothing by it. */
     @Test
-    fun unlinkingSaysTheHostKeepsItsJumpHostsPlainAddress() {
+    fun unlinkingADirectHostSaysWhichAddressItKeeps() = assertUnlinkNote(onItsTunnel = false)
+
+    /** A host dialled at its jump host's tunnel address is told that it may stop connecting. */
+    @Test
+    fun unlinkingAHostOnItsJumpHostsTunnelSaysItMayStopConnecting() = assertUnlinkNote(onItsTunnel = true)
+
+    private fun assertUnlinkNote(onItsTunnel: Boolean) {
         val linked = runBlocking {
             val repo = repository()
+            val tunnel = repo.insertTunnel(TunnelEntity(name = "Home", kind = TunnelKinds.WIREGUARD, config = ""))
             val jumpId = repo.insertServer(
-                ServerEntity(name = "Unlink bastion", host = "bastion.invalid", port = 2203, username = "fixture-user"),
+                ServerEntity(
+                    name = "Unlink bastion", host = "bastion.invalid", port = 2203, username = "fixture-user",
+                    tunnelId = tunnel, tunnelHost = "bastion.tunnel.invalid",
+                ),
             ).toInt()
             val id = repo.insertServer(
                 ServerEntity(
-                    name = "Unlink inner", host = "inner.invalid", username = "fixture-user",
+                    name = "Unlink inner", host = "inner.invalid", username = "fixture-user", tunnelId = tunnel.takeIf { onItsTunnel },
                     proxyType = "ssh", proxyHost = "bastion.invalid", proxyPort = 2203, jumpHostId = jumpId,
                 ),
             ).toInt()
             repo.getServerById(id)!!
         }
-        withEditor(serverToEdit = linked) { _, _ ->
+        withEditor(serverToEdit = linked) { model, _ ->
+            composeTestRule.waitUntil(10_000) { model.servers.value.any { it.id == linked.id } }
             composeTestRule.onNodeWithText("Advanced").performClick()
-            composeTestRule.onNodeWithTag("serverForm.jump.unlinkNote").performScrollTo().assertExists()
+            val note = composeTestRule.onNodeWithTag("serverForm.jump.unlinkNote").performScrollTo()
+            note.assertTextContains("bastion.invalid", substring = true)
+            note.assertTextContains("password is not copied", substring = true)
+            val warns = composeTestRule.onAllNodesWithText("may no longer connect", substring = true).fetchSemanticsNodes().isNotEmpty()
+            check(warns == onItsTunnel) { "the tunnel address warning is ${if (warns) "shown" else "missing"}" }
             composeTestRule.onNodeWithTag("serverForm.jump.unlink").performScrollTo().performClick()
             composeTestRule.waitUntil(10_000) {
                 composeTestRule.onAllNodes(hasTestTag("serverForm.jump.unlinkNote")).fetchSemanticsNodes().isEmpty()
             }
-            composeTestRule.onNodeWithTag("serverForm.proxyHost.pick").performScrollTo().assertExists()
         }
     }
 

@@ -937,19 +937,21 @@ internal fun ServerEntity.accessDialled(accessHosts: List<String>, servers: List
 
 /**
  * The hosts that go through one of [edited] and can no longer connect once the edit replaces
- * their saved rows: each one that started at one of its tunnel's Cloudflare Access hostnames
- * before and names none of them after ([accessDialled]). [accessHosts] maps a tunnel id to its
- * Access hostnames. A host on another kind of tunnel is not judged: any name is dialled through it.
+ * their saved rows: each one that is on a Cloudflare Access tunnel after the edit and starts at none
+ * of its hostnames ([accessDialled]), though before it could connect. A bulk edit can change such a
+ * host too: one that leaves the tunnel with its jump host is not cut off. [accessHosts] maps each
+ * Access tunnel's id to its hostnames. Direct or on another kind of tunnel a host is not judged: any
+ * name is dialled there.
  */
 internal fun cutOffHosts(edited: Collection<ServerEntity>, servers: List<ServerEntity>, accessHosts: Map<Int, List<String>>): List<ServerEntity> {
     val byId = edited.associateBy { it.id }
     if (byId.isEmpty()) return emptyList()
     val after = servers.map { byId[it.id] ?: it }
-    return servers.filter { host ->
-        val hostnames = accessHosts[host.tunnelId].orEmpty()
-        JumpHostLinks.linkedId(host) in byId.keys &&
-            host.accessDialled(hostnames, servers) != null && host.accessDialled(hostnames, after) == null
-    }
+    fun refused(host: ServerEntity, among: List<ServerEntity>) =
+        accessHosts[host.tunnelId]?.let { host.accessDialled(it, among) == null } ?: false
+    return servers.zip(after).filter { (was, now) ->
+        JumpHostLinks.linkedId(now) in byId.keys && refused(now, after) && !refused(was, servers)
+    }.map { it.second }
 }
 
 /** One host's outcome in a bulk connection test: [error] null means it authenticated. */

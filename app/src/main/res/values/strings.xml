@@ -1898,9 +1898,10 @@
     <string name="jump_host_missing">"Its jump host no longer exists. Choose another one or unlink it."</string>
     <string name="jump_change">"Change"</string>
     <string name="jump_unlink">"Unlink"</string>
-    <string name="jump_unlink_keeps_plain_address">"Unlinking uses the jump host’s current plain address for this host. If it was reached through the jump host’s VPN tunnel address, it may no longer connect; the jump password is not copied."</string>
-    <string name="jump_host_change_cut_off_title">"Hosts behind this jump host"</string>
-    <string name="jump_host_change_cut_off_message">"These hosts go through it and can no longer be reached through their VPN tunnel after this change: %1$s."</string>
+    <string name="jump_unlink_keeps_plain_address">"Unlinking keeps the jump host’s current address, %1$s, for this host. The jump password is not copied."</string>
+    <string name="jump_unlink_loses_tunnel_address">"Unlinking keeps the jump host’s plain address, %1$s, not its VPN tunnel address, so this host may no longer connect. The jump password is not copied."</string>
+    <string name="jump_host_change_cut_off_title">"Hosts behind a jump host"</string>
+    <string name="jump_host_change_cut_off_message">"No longer reachable through their VPN tunnel after this change, because they go through a host you edited: %1$s."</string>
     <string name="monitoring_and_alert_history_and_launcher_shortcuts">"Monitoring and alert history, and launcher shortcuts"</string>
     <string name="ping_2">"PING"</string>
     <string name="ping_host">"Ping %1$s"</string>

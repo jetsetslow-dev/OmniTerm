@@ -4752,9 +4752,14 @@ fun AddServerSheet(
                                 tagPrefix = "serverForm",
                                 ownTunnelId = tunnelId,
                             )
-                            if (linkedJump() != null) {
+                            if (linkedJumpRow != null) {
+                                // Only a host on its jump host's own tunnel is dialled at that tunnel address now.
+                                val tunnelAddressLost = JumpHostLinks.addressFrom(linkedJumpRow, tunnelId).through.isNotEmpty()
                                 Text(
-                                    stringResource(R.string.jump_unlink_keeps_plain_address),
+                                    stringResource(
+                                        if (tunnelAddressLost) R.string.jump_unlink_loses_tunnel_address else R.string.jump_unlink_keeps_plain_address,
+                                        linkedJumpRow.host,
+                                    ),
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.testTag("serverForm.jump.unlinkNote"),
