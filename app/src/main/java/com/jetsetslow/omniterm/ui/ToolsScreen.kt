@@ -1288,63 +1288,59 @@ fun AlertsToolView(viewModel: AppViewModel) {
                             }
                         },
                     )
-                    Text(stringResource(R.string.select_metric_key))
-                    val metricsOptions = listOf(
-                        "CPU Usage", "Memory Usage", "Disk Usage", "Latency", "Temperature",
-                        EndpointChecks.TLS_EXPIRY, EndpointChecks.URL_CHECK,
-                        EndpointChecks.PING, EndpointChecks.TCP_PORT, EndpointChecks.DNS_CHECK,
-                    ) + HostChecks.ALL +
-                        // Device checks once there is a device to check (or the rule is one already).
-                        (if (snmpDevices.isNotEmpty() || DeviceChecks.isSnmp(existing?.metricName.orEmpty())) DeviceChecks.SNMP else emptyList()) +
-                        (if (proxmoxServers.isNotEmpty() || DeviceChecks.isProxmox(existing?.metricName.orEmpty())) DeviceChecks.PROXMOX else emptyList())
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        metricsOptions.forEach { opt ->
-                            FilterChip(
-                                selected = metricSelect == opt,
-                                onClick = {
-                                    if (metricSelect != opt) {
-                                        metricSelect = opt
-                                        threshInput = when (opt) {
-                                            "Latency" -> "250"
-                                            "Temperature" ->
-                                                celsiusToDisplay(80f, measurementSystem).toString()
-                                            EndpointChecks.TLS_EXPIRY -> "14"
-                                            EndpointChecks.URL_CHECK -> "2000"
-                                            EndpointChecks.PING -> "200"
-                                            EndpointChecks.TCP_PORT -> "1000"
-                                            EndpointChecks.DNS_CHECK -> "500"
-                                            in HostChecks.ALL -> HostChecks.defaultThreshold(opt).roundToInt().toString()
-                                            in DeviceChecks.ALL -> DeviceChecks.defaultThreshold(opt).roundToInt().toString()
-                                            else -> "90"
-                                        }
-                                        // A device of the other kind, and its items, do not carry over.
-                                        if (DeviceChecks.isSnmp(opt) != (deviceSubject?.let { AlertSubjects.kind(it) } == AlertSubjects.Kind.SNMP)) {
-                                            deviceSubject = null
-                                        }
-                                        if (deviceSubject == null) {
-                                            deviceSubject = when {
-                                                DeviceChecks.isSnmp(opt) -> snmpDevices.singleOrNull()?.let { AlertSubjects.snmp(it.id) }
-                                                DeviceChecks.isDeviceCheck(opt) -> proxmoxServers.singleOrNull()?.let { AlertSubjects.proxmox(it.id) }
-                                                else -> null
-                                            }
-                                        }
-                                        pickedItems.clear()
-                                        // A certificate's expiry needs no sustained window; host
-                                        // checks have their own; the others start from five minutes.
-                                        windowSelect = when {
-                                            HostChecks.isHostCheck(opt) -> HostChecks.defaultWindow(opt)
-                                            DeviceChecks.isDeviceCheck(opt) -> DeviceChecks.defaultWindow(opt)
-                                            opt == EndpointChecks.TLS_EXPIRY -> "0m"
-                                            windowSelect == "0m" -> "5m"
-                                            else -> windowSelect
-                                        }
-                                    }
-                                },
-                                label = { Text(opt) },
-                            )
+                    fun selectMetric(opt: String) {
+                        if (metricSelect == opt) return
+                        metricSelect = opt
+                        threshInput = when (opt) {
+                            "Latency" -> "250"
+                            "Temperature" ->
+                                celsiusToDisplay(80f, measurementSystem).toString()
+                            EndpointChecks.TLS_EXPIRY -> "14"
+                            EndpointChecks.URL_CHECK -> "2000"
+                            EndpointChecks.PING -> "200"
+                            EndpointChecks.TCP_PORT -> "1000"
+                            EndpointChecks.DNS_CHECK -> "500"
+                            in HostChecks.ALL -> HostChecks.defaultThreshold(opt).roundToInt().toString()
+                            in DeviceChecks.ALL -> DeviceChecks.defaultThreshold(opt).roundToInt().toString()
+                            else -> "90"
+                        }
+                        // A device of the other kind, and its items, do not carry over.
+                        if (DeviceChecks.isSnmp(opt) != (deviceSubject?.let { AlertSubjects.kind(it) } == AlertSubjects.Kind.SNMP)) {
+                            deviceSubject = null
+                        }
+                        if (deviceSubject == null) {
+                            deviceSubject = when {
+                                DeviceChecks.isSnmp(opt) -> snmpDevices.singleOrNull()?.let { AlertSubjects.snmp(it.id) }
+                                DeviceChecks.isDeviceCheck(opt) -> proxmoxServers.singleOrNull()?.let { AlertSubjects.proxmox(it.id) }
+                                else -> null
+                            }
+                        }
+                        pickedItems.clear()
+                        // A certificate's expiry needs no sustained window; host
+                        // checks have their own; the others start from five minutes.
+                        windowSelect = when {
+                            HostChecks.isHostCheck(opt) -> HostChecks.defaultWindow(opt)
+                            DeviceChecks.isDeviceCheck(opt) -> DeviceChecks.defaultWindow(opt)
+                            opt == EndpointChecks.TLS_EXPIRY -> "0m"
+                            windowSelect == "0m" -> "5m"
+                            else -> windowSelect
                         }
                     }
+                    AlertMetricPicker(
+                        selected = metricSelect,
+                        hostMetrics = listOf(
+                            "CPU Usage", "Memory Usage", "Disk Usage", "Latency", "Temperature",
+                        ) + HostChecks.ALL,
+                        endpointMetrics = listOf(
+                            EndpointChecks.TLS_EXPIRY, EndpointChecks.URL_CHECK,
+                            EndpointChecks.PING, EndpointChecks.TCP_PORT, EndpointChecks.DNS_CHECK,
+                        ),
+                        // Device checks once there is a device to check (or the rule is one already).
+                        deviceMetrics =
+                            (if (snmpDevices.isNotEmpty() || DeviceChecks.isSnmp(existing?.metricName.orEmpty())) DeviceChecks.SNMP else emptyList()) +
+                                (if (proxmoxServers.isNotEmpty() || DeviceChecks.isProxmox(existing?.metricName.orEmpty())) DeviceChecks.PROXMOX else emptyList()),
+                        onSelect = ::selectMetric,
+                    )
                     // CPU temperature comes from the host's thermal sensors, which plenty of hosts
                     // (most VMs and containers) simply don't expose. The rule is harmless there, it
                     // just never evaluates — say so rather than let it look silently broken.
@@ -1427,13 +1423,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                     if (metricSelect != EndpointChecks.TLS_EXPIRY && !(HostChecks.isHostCheck(metricSelect) && HostChecks.defaultWindow(metricSelect) == "0m") &&
                         !(deviceMetric && DeviceChecks.defaultWindow(metricSelect) == "0m")
                     ) {
-                        Text(stringResource(R.string.trigger_window_label))
-                        @OptIn(ExperimentalLayoutApi::class)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("2m", "5m", "10m", "15m").forEach { opt ->
-                                FilterChip(selected = windowSelect == opt, onClick = { windowSelect = opt }, label = { Text(opt) })
-                            }
-                        }
+                        AlertWindowPicker(selected = windowSelect, onSelect = { windowSelect = it })
                     }
                     Text(stringResource(R.string.alert_severity))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1591,6 +1581,58 @@ internal fun ScriptChoiceField(
 }
 
 
+
+/**
+ * The alert rule's metric choice, grouped by where the metric comes from: the host's own
+ * figures and checks, the phone-side endpoint checks, and the SNMP/Proxmox device checks.
+ */
+@Composable
+internal fun AlertMetricPicker(
+    selected: String,
+    hostMetrics: List<String>,
+    endpointMetrics: List<String>,
+    deviceMetrics: List<String>,
+    onSelect: (String) -> Unit,
+) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.select_metric_key), modifier = Modifier.weight(1f))
+        var open by remember { mutableStateOf(false) }
+        Box {
+            OutlinedButton(onClick = { open = true }, modifier = Modifier.testTag("alertRule.metric")) {
+                Text(selected, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            ActionMenu(
+                open,
+                listOf(
+                    MenuGroup(R.string.host, hostMetrics.map { metricOption(it, onSelect) }),
+                    MenuGroup(R.string.alert_metric_group_endpoint, endpointMetrics.map { metricOption(it, onSelect) }),
+                    MenuGroup(R.string.alert_rule_device, deviceMetrics.map { metricOption(it, onSelect) }),
+                ),
+            ) { open = false }
+        }
+    }
+}
+
+private fun metricOption(metric: String, onSelect: (String) -> Unit) =
+    MenuAction(label = metric, testTag = "alertRule.metric.option.$metric") { onSelect(metric) }
+
+/** How long a reading must hold before the rule alerts. */
+@Composable
+internal fun AlertWindowPicker(selected: String, onSelect: (String) -> Unit) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.trigger_window_label), modifier = Modifier.weight(1f))
+        var open by remember { mutableStateOf(false) }
+        Box {
+            TextButton(onClick = { open = true }, modifier = Modifier.testTag("alertRule.window")) { Text(selected) }
+            ActionMenu(
+                open,
+                listOf(MenuGroup(null, listOf("2m", "5m", "10m", "15m").map { opt ->
+                    MenuAction(opt) { onSelect(opt) }
+                })),
+            ) { open = false }
+        }
+    }
+}
 
 /**
  * The target field of a phone-side check: its [label], an example as [placeholder], and a [hint]
