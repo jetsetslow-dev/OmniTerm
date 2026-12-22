@@ -5953,6 +5953,37 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /** What an export was asked to write, while the system file picker is open for it. */
+    class PendingBackupExport(val passphrase: String, val selection: BackupSelection, val authenticated: Boolean)
+
+    /**
+     * The export waiting on the file picker. In memory only, never in saved state or on disk: it
+     * survives a rotation, and when Android drops the screen or the process it is gone, so the
+     * picker's answer then writes nothing instead of guessing.
+     */
+    private var pendingBackupExport: PendingBackupExport? = null
+
+    fun stageBackupExport(request: PendingBackupExport) {
+        pendingBackupExport = request
+    }
+
+    fun clearPendingBackupExport() {
+        pendingBackupExport = null
+    }
+
+    /** The picker answered with [uri]: writes the staged export once, or says to start again. */
+    fun exportStagedBackup(uri: android.net.Uri, context: android.content.Context) {
+        val request = pendingBackupExport
+        pendingBackupExport = null
+        if (request == null) {
+            reportBackupFeedback(getApplication<Application>().getString(R.string.backup_export_start_again), false)
+            return
+        }
+        exportBackup(uri, request.passphrase, context, request.selection, request.authenticated) { ok, message ->
+            reportBackupFeedback(message, ok)
+        }
+    }
+
     fun reportBackupFeedback(message: String, success: Boolean? = null) {
         backupFeedback = message
         backupFeedbackSuccess = success
