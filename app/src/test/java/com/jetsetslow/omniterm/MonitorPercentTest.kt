@@ -52,7 +52,8 @@ class MonitorPercentTest {
     fun processCommandsAskTheHostForItsCoreCount() {
         assertTrue(RemoteCommands.PROCESSES.contains(cores) && RemoteCommands.PROCESSES.contains("nproc"))
         assertTrue(RemoteCommands.PROCESSES_BSD.contains(cores) && RemoteCommands.PROCESSES_BSD.contains("hw.ncpu"))
-        assertTrue(RemoteCommands.PROCESSES_WINDOWS.contains(cores) && RemoteCommands.PROCESSES_WINDOWS.contains("NUMBER_OF_PROCESSORS"))
+        val win = RemoteCommands.PROCESSES_WINDOWS.substringAfter("-EncodedCommand ").let { String(java.util.Base64.getDecoder().decode(it), Charsets.UTF_16LE) }
+        assertTrue(win.contains(cores) && win.contains("NUMBER_OF_PROCESSORS"))
         assertTrue(RemoteCommands.dockerStats("abc").contains(cores) && RemoteCommands.dockerStats("abc", "podman").contains("nproc"))
     }
 
