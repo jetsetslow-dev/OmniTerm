@@ -1865,6 +1865,7 @@ private fun presetOffMessage(confirm: ConfirmController, base: String, tokens: I
 @Composable
 fun QuickScriptsToolView(viewModel: AppViewModel) {
     val confirm = rememberConfirm()
+    val deleteScope = rememberSafeCoroutineScope("ScriptDelete")
     ConfirmHost(confirm)
     val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
     var showCreateScriptSheet by rememberSaveable { mutableStateOf(false) }
@@ -2052,9 +2053,7 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                                     }
                                                     IconButton(
                                                         onClick = {
-                                                            confirm.ask(confirm.str(R.string.delete_script), confirm.str(R.string.delete_quick_script, s.name), confirmLabel = confirm.str(R.string.delete)) {
-                                                                viewModel.deleteQuickScript(s)
-                                                            }
+                                                            deleteScope.launch { confirm.askDeleteScript(viewModel, s) }
                                                         },
                                                         modifier = Modifier.size(48.dp)
                                                     ) {
@@ -6777,4 +6776,16 @@ private fun TunnelEditorDialog(
         },
     )
     ConfirmHost(confirm)
+}
+
+/** Asks before deleting [script], naming the tokens, check rules and schedules that go with it. */
+private suspend fun ConfirmController.askDeleteScript(viewModel: AppViewModel, script: QuickScriptEntity) {
+    val impact = viewModel.scriptDeleteImpact(script.id)
+    val message = listOfNotNull(
+        str(R.string.delete_quick_script, script.name),
+        impact.tokens.takeIf { it > 0 }?.let { str(R.string.script_delete_tokens, it) },
+        impact.checkRules.takeIf { it > 0 }?.let { str(R.string.script_delete_checks, it) },
+        impact.schedules.takeIf { it > 0 }?.let { str(R.string.script_delete_schedules, it) },
+    ).joinToString("\n")
+    ask(str(R.string.delete_script), message, confirmLabel = str(R.string.delete)) { viewModel.deleteQuickScript(script) }
 }

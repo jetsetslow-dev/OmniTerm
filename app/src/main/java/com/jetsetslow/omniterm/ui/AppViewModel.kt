@@ -10283,6 +10283,16 @@ class AppViewModel @JvmOverloads constructor(
         pendingPresetOffConfirm = null
     }
 
+    /** What goes with a deleted script: tokens revoked, check rules deleted, enabled schedules switched off. */
+    data class ScriptDeleteImpact(val tokens: Int, val checkRules: Int, val schedules: Int)
+
+    suspend fun scriptDeleteImpact(scriptId: Int) = ScriptDeleteImpact(
+        tokens = repository.getAutomationGrants().count { it.scriptId == scriptId },
+        checkRules = repository.getAllRules()
+            .count { it.metricName == HostChecks.SCRIPT_CHECK && ScriptChecks.scriptId(it) == scriptId },
+        schedules = repository.fleetSchedules().count { it.scriptId == scriptId && it.enabled },
+    )
+
     private suspend fun presetOffCounts(presets: List<QuickScriptEntity>): Pair<Int, Int> {
         val keys = presets.mapNotNull { it.presetKey }.toSet()
         val ids = repository.getAllScripts().filter { it.presetKey in keys }.map { it.id }.toSet()
