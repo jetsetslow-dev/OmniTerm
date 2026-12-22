@@ -4527,6 +4527,38 @@ private fun BackupHostSelectionList(
     }
 }
 
+/** One settings option group: its name and current value, with the choices in a menu. */
+@Composable
+private fun SettingsChoiceRow(
+    label: String,
+    current: String,
+    actions: List<MenuAction>,
+    modifier: Modifier = Modifier,
+    detail: String? = null,
+    valueTag: String? = null,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(label)
+            if (detail != null) {
+                Text(detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        var open by remember { mutableStateOf(false) }
+        Box {
+            TextButton(
+                onClick = { open = true },
+                modifier = valueTag?.let { Modifier.testTag(it) } ?: Modifier,
+            ) { Text(current, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            ActionMenu(open, listOf(MenuGroup(null, actions))) { open = false }
+        }
+    }
+}
+
 @Composable
 fun SettingsToolView(viewModel: AppViewModel) {
     var pinSetupInput by remember { mutableStateOf("") }
@@ -4830,38 +4862,30 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             }
 
                             Spacer(Modifier.height(8.dp))
-                            Text(stringResource(R.string.lock_when_returning_after), fontSize = 13.sp)
-                            Text(
-                                stringResource(R.string.the_countdown_starts_once_omniterm_is),
-                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            @OptIn(ExperimentalLayoutApi::class)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                APP_LOCK_TIMEOUT_PRESETS.forEach { (label, timeoutMs) ->
-                                    FilterChip(
-                                        selected = !draftCustomLockSelected &&
-                                            draftAppLockTimeout == timeoutMs,
-                                        onClick = {
-                                            val updated = appLockTimeoutDraft.selectPreset(timeoutMs)
-                                            draftAppLockTimeout = updated.timeoutMs
-                                            draftCustomLockSelected = updated.customSelected
-                                        },
-                                        label = { Text(label, fontSize = 12.sp) },
-                                    )
-                                }
-                                FilterChip(
-                                    selected = draftCustomLockSelected,
-                                    onClick = {
-                                        val updated = appLockTimeoutDraft.selectCustom()
+                            SettingsChoiceRow(
+                                label = stringResource(R.string.lock_when_returning_after),
+                                detail = stringResource(R.string.the_countdown_starts_once_omniterm_is),
+                                current = if (draftCustomLockSelected) {
+                                    stringResource(R.string.custom)
+                                } else {
+                                    APP_LOCK_TIMEOUT_PRESETS.firstOrNull { it.second == draftAppLockTimeout }?.first
+                                        ?: stringResource(R.string.custom)
+                                },
+                                valueTag = "settings.appLockTimeout",
+                                actions = APP_LOCK_TIMEOUT_PRESETS.map { (label, timeoutMs) ->
+                                    MenuAction(label) {
+                                        val updated = appLockTimeoutDraft.selectPreset(timeoutMs)
                                         draftAppLockTimeout = updated.timeoutMs
-                                        draftCustomLockValue = updated.customValue
-                                        draftCustomLockUnit = updated.customUnit
                                         draftCustomLockSelected = updated.customSelected
-                                    },
-                                    label = { Text(stringResource(R.string.custom), fontSize = 12.sp) },
-                                )
-                            }
+                                    }
+                                } + MenuAction(stringResource(R.string.custom)) {
+                                    val updated = appLockTimeoutDraft.selectCustom()
+                                    draftAppLockTimeout = updated.timeoutMs
+                                    draftCustomLockValue = updated.customValue
+                                    draftCustomLockUnit = updated.customUnit
+                                    draftCustomLockSelected = updated.customSelected
+                                },
+                            )
                             if (draftCustomLockSelected) {
                                 Spacer(Modifier.height(6.dp))
                                 Row(
@@ -4962,36 +4986,22 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             OmniTheme.status.ok,
                         )
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(stringResource(R.string.measurement_system))
-                                Text(
-                                    stringResource(R.string.applies_to_temperatures_and_other_physical),
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(
-                                    selected = draftMeasurementSystem == MeasurementSystem.Metric.settingValue,
-                                    onClick = {
-                                        draftMeasurementSystem = MeasurementSystem.Metric.settingValue
-                                    },
-                                    label = { Text(stringResource(R.string.metric)) },
-                                )
-                                FilterChip(
-                                    selected = draftMeasurementSystem == MeasurementSystem.Imperial.settingValue,
-                                    onClick = {
-                                        draftMeasurementSystem = MeasurementSystem.Imperial.settingValue
-                                    },
-                                    label = { Text(stringResource(R.string.imperial)) },
-                                )
-                            }
-                        }
+                        SettingsChoiceRow(
+                            label = stringResource(R.string.measurement_system),
+                            detail = stringResource(R.string.applies_to_temperatures_and_other_physical),
+                            current = stringResource(
+                                if (draftMeasurementSystem == MeasurementSystem.Metric.settingValue) R.string.metric else R.string.imperial,
+                            ),
+                            valueTag = "settings.measurementSystem",
+                            actions = listOf(
+                                MenuAction(stringResource(R.string.metric)) {
+                                    draftMeasurementSystem = MeasurementSystem.Metric.settingValue
+                                },
+                                MenuAction(stringResource(R.string.imperial)) {
+                                    draftMeasurementSystem = MeasurementSystem.Imperial.settingValue
+                                },
+                            ),
+                        )
 
                         Spacer(modifier = Modifier.height(10.dp))
 
@@ -5021,17 +5031,14 @@ fun SettingsToolView(viewModel: AppViewModel) {
                         }
                         if (draftBatterySaver) {
                             Spacer(modifier = Modifier.height(6.dp))
-                            Text(stringResource(R.string.engage_below, draftBatterySaverPct), fontSize = 12.sp)
-                            @OptIn(ExperimentalLayoutApi::class)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(10, 15, 20, 30).forEach { pct ->
-                                    FilterChip(
-                                        selected = draftBatterySaverPct == pct,
-                                        onClick = { draftBatterySaverPct = pct },
-                                        label = { Text("$pct%", fontSize = 12.sp) },
-                                    )
-                                }
-                            }
+                            SettingsChoiceRow(
+                                label = stringResource(R.string.low_battery_saver_threshold),
+                                current = "$draftBatterySaverPct%",
+                                valueTag = "settings.batterySaverPct",
+                                actions = listOf(10, 15, 20, 30).map { pct ->
+                                    MenuAction("$pct%") { draftBatterySaverPct = pct }
+                                },
+                            )
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -5063,26 +5070,18 @@ fun SettingsToolView(viewModel: AppViewModel) {
                         Spacer(modifier = Modifier.height(10.dp))
 
                         // Applies at once, like the Hosts sort: it is a view choice, not a setting to save.
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(stringResource(R.string.host_density_title))
-                                Text(stringResource(R.string.host_density_detail), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                HostListDensity.entries.forEach { density ->
-                                    FilterChip(
-                                        selected = viewModel.hostDensity == density,
-                                        onClick = { viewModel.updateHostDensity(density) },
-                                        label = { Text(stringResource(density.label)) },
-                                        modifier = Modifier.testTag("settings.hostDensity.${density.settingValue}"),
-                                    )
-                                }
-                            }
-                        }
+                        SettingsChoiceRow(
+                            label = stringResource(R.string.host_density_title),
+                            detail = stringResource(R.string.host_density_detail),
+                            current = stringResource(viewModel.hostDensity.label),
+                            valueTag = "settings.hostDensity",
+                            actions = HostListDensity.entries.map { density ->
+                                MenuAction(
+                                    label = stringResource(density.label),
+                                    testTag = "settings.hostDensity.${density.settingValue}",
+                                ) { viewModel.updateHostDensity(density) }
+                            },
+                        )
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -5126,24 +5125,30 @@ fun SettingsToolView(viewModel: AppViewModel) {
                                 enabled = draftDark != false,
                             )
                         }
+                        if (draftDark == false) {
+                            Text(
+                                stringResource(R.string.amoled_needs_dark_mode),
+                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
 
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text(stringResource(R.string.editor_syntax_highlighting), fontWeight = FontWeight.Bold)
-                        Text(
-                            stringResource(R.string.max_file_size_to_colourise_in),
-                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val highlightOptions = listOf(
                             // 0 = off; the largest option is the enforced cap (users can only lower it).
-                            listOf(0 to "Off", 50_000 to "50 KB", 100_000 to "100 KB", HIGHLIGHT_MAX_CHARS_CAP to "Max").forEach { (value, label) ->
-                                FilterChip(
-                                    selected = draftHighlightLimit == value,
-                                    onClick = { draftHighlightLimit = value },
-                                    label = { Text(label) },
-                                )
-                            }
-                        }
+                            0 to stringResource(R.string.settings_choice_off),
+                            50_000 to stringResource(R.string.settings_choice_kb, 50),
+                            100_000 to stringResource(R.string.settings_choice_kb, 100),
+                            HIGHLIGHT_MAX_CHARS_CAP to stringResource(R.string.settings_choice_max),
+                        )
+                        SettingsChoiceRow(
+                            label = stringResource(R.string.editor_syntax_highlighting),
+                            detail = stringResource(R.string.max_file_size_to_colourise_in),
+                            current = highlightOptions.first { it.first == draftHighlightLimit }.second,
+                            valueTag = "settings.highlightLimit",
+                            actions = highlightOptions.map { (value, label) ->
+                                MenuAction(label) { draftHighlightLimit = value }
+                            },
+                        )
 
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(
@@ -5161,18 +5166,20 @@ fun SettingsToolView(viewModel: AppViewModel) {
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text(stringResource(R.string.text_size), fontWeight = FontWeight.Bold)
-                        Text(stringResource(R.string.scales_text_across_all_screens), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("small" to "Small", "normal" to "Default", "large" to "Large").forEach { (key, label) ->
-                                FilterChip(
-                                    selected = draftTextScale == key,
-                                    onClick = { draftTextScale = key },
-                                    label = { Text(label) }
-                                )
-                            }
-                        }
+                        val textScaleOptions = listOf(
+                            "small" to stringResource(R.string.text_size_small),
+                            "normal" to stringResource(R.string.text_size_default),
+                            "large" to stringResource(R.string.text_size_large),
+                        )
+                        SettingsChoiceRow(
+                            label = stringResource(R.string.text_size),
+                            detail = stringResource(R.string.scales_text_across_all_screens),
+                            current = textScaleOptions.firstOrNull { it.first == draftTextScale }?.second ?: draftTextScale,
+                            valueTag = "settings.textScale",
+                            actions = textScaleOptions.map { (key, label) ->
+                                MenuAction(label) { draftTextScale = key }
+                            },
+                        )
 
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(
@@ -5265,19 +5272,14 @@ fun SettingsToolView(viewModel: AppViewModel) {
                         )
                         Text(stringResource(R.string.font_size_sp, draftTerminalFontSize), fontSize = 12.sp)
                         IntSlider(draftTerminalFontSize, { draftTerminalFontSize = it }, 8..28, steps = 19)
-                        Text(stringResource(R.string.theme), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        @OptIn(ExperimentalLayoutApi::class)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            TERMINAL_SCHEMES.forEach { scheme ->
-                                val key = scheme.key
-                                val label = scheme.label
-                                FilterChip(
-                                    selected = draftTerminalTheme == key,
-                                    onClick = { draftTerminalTheme = key },
-                                    label = { Text(label, fontSize = 11.sp, maxLines = 1) },
-                                )
-                            }
-                        }
+                        SettingsChoiceRow(
+                            label = stringResource(R.string.theme),
+                            current = TERMINAL_SCHEMES.firstOrNull { it.key == draftTerminalTheme }?.label ?: draftTerminalTheme,
+                            valueTag = "settings.terminalTheme",
+                            actions = TERMINAL_SCHEMES.map { scheme ->
+                                MenuAction(scheme.label) { draftTerminalTheme = scheme.key }
+                            },
+                        )
                         Text(stringResource(R.string.scrollback_k_lines, draftTerminalScrollbackLimit / 1000), fontSize = 12.sp)
                         IntSlider(draftTerminalScrollbackLimit, { draftTerminalScrollbackLimit = it }, 1_000..50_000, steps = 48)
                         Text(stringResource(R.string.applies_to_new_terminal_sessions_existing),
