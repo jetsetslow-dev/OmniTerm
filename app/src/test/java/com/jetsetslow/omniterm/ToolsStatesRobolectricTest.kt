@@ -1,0 +1,174 @@
+package com.jetsetslow.omniterm
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.jetsetslow.omniterm.data.AlertSubjects
+import com.jetsetslow.omniterm.data.DeviceChecks
+import com.jetsetslow.omniterm.data.ProxmoxServerEntity
+import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.DeviceRuleFields
+import com.jetsetslow.omniterm.ui.DnsRecord
+import com.jetsetslow.omniterm.ui.NetworkToolView
+import com.jetsetslow.omniterm.ui.QuickScriptsToolView
+import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assume.assumeFalse
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * The Tools screens' states (audit rows ST-TO-7, ST-TO-8, ST-TO-10, ST-TO-11, ST-TO-12): a
+ * device list that failed to read says so and can be retried, a refused LAN scan says why, and
+ * the script and network-tool tabs say what an empty area means.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w411dp-h891dp")
+class ToolsStatesRobolectricTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Before
+    fun skipOnAarch64() {
+        assumeFalse(
+            "Robolectric native runtime is not available on Linux aarch64 hosts.",
+            System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
+                System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
+        )
+    }
+
+    private fun show(content: @Composable () -> Unit) {
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) { content() }
+            }
+        }
+    }
+
+    private fun model(): AppViewModel = mockk(relaxed = true) {
+        every { servers } returns MutableStateFlow(emptyList())
+        every { activeAlerts } returns MutableStateFlow(emptyList())
+    }
+
+    private class NetworkState(tab: Int) {
+        var activeTab by mutableStateOf(tab)
+        val results = mutableStateListOf<Pair<Int, String>>()
+        val dnsResults = mutableStateListOf<DnsRecord>()
+        var dnsError by mutableStateOf<String?>(null)
+        var lanOutcome by mutableStateOf<AppViewModel.LanScanOutcome?>(null)
+    }
+
+    private fun networkModel(state: NetworkState): AppViewModel = model().apply {
+        every { activeNetworkTab } answers { state.activeTab }
+        every { activeNetworkTab = any() } answers { state.activeTab = firstArg() }
+        every { portScannerTarget } returns ""
+        every { portScannerRange } returns "22"
+        every { isPortScannerScanning } returns false
+        every { portScannerError } returns null
+        every { portScannerResults } returns state.results
+        every { dnsLookupTarget } returns ""
+        every { dnsLookupType } returns "A"
+        every { isDnsLookupRunning } returns false
+        every { dnsLookupError } answers { state.dnsError }
+        every { dnsLookupResults } returns state.dnsResults
+        every { hostScanResults } returns emptyList()
+        every { isLanScanInProgress } returns false
+        every { lanScanOutcome } answers { state.lanOutcome }
+    }
+
+    /** ST-TO-7: a failed device read keeps saying "Reading the device…", with no retry. */
+    @Test
+    fun aFailedDeviceReadShowsItsReasonAndARetry() {
+        val server = ProxmoxServerEntity(id = 3, name = "Lab", host = "127.0.0.1", port = 8006, tokenId = "u@pve!t", tokenSecret = "s")
+        val views = mutableStateMapOf(3 to AppViewModel.ProxmoxView(error = "boom"))
+        val picked = mutableStateListOf<String>()
+        var refreshes = 0
+        val model = model().apply {
+            every { proxmoxServers } returns MutableStateFlow(listOf(server))
+            every { snmpDevices } returns MutableStateFlow(emptyList())
+            every { proxmoxViews } returns views
+            every { refreshProxmox(any()) } answers { refreshes++ }
+        }
+        show {
+            DeviceRuleFields(
+                viewModel = model,
+                metricName = DeviceChecks.PROXMOX_GUEST_STOPPED,
+                subject = AlertSubjects.proxmox(3),
+                onSubject = {},
+                picked = picked,
+                error = null,
+            )
+        }
+        compose.onNodeWithText("Not checked: boom").assertExists()
+        compose.onNodeWithTag("alertRule.device.retry").performClick()
+        compose.waitUntil(5_000) { refreshes == 2 }
+    }
+
+    /** ST-TO-8: a refused LAN scan is silent in the picker. */
+    @Test
+    fun aRefusedLanScanSaysWhyInThePicker() {
+        val reason = "Join a Wi-Fi or Ethernet network to scan it: a scan never covers mobile data or a VPN."
+        val state = NetworkState(tab = 2).apply { lanOutcome = AppViewModel.LanScanOutcome.Refused(reason) }
+        show { NetworkToolView(networkModel(state)) }
+        compose.onNodeWithText("Pick LAN host").performClick()
+        compose.onNodeWithText(reason).assertExists()
+    }
+
+    /** ST-TO-10: an empty Quick scripts or Fleet commands tab is blank under its explanation. */
+    @Test
+    fun emptyScriptTabsSaySo() {
+        val tab = mutableStateOf(0)
+        val model = model().apply {
+            every { quickScripts } returns MutableStateFlow(emptyList())
+            every { activeScriptsTab } answers { tab.value }
+            every { activeScriptsTab = any() } answers { tab.value = firstArg() }
+            every { pendingScriptText } returns null
+            every { takePendingScriptText() } returns null
+            every { homelabPresetsEnabled } returns false
+            every { fleetPresetsEnabled } returns false
+            every { pendingPresetOffConfirm } returns null
+        }
+        show { QuickScriptsToolView(model) }
+        compose.onNodeWithText("No quick scripts yet", substring = true).assertExists()
+        compose.onNodeWithText("Fleet commands").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("No fleet commands yet", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    /** ST-TO-11: the port scan results area is blank before a scan and when nothing is open. */
+    @Test
+    fun thePortScanAreaSaysWhatItMeans() {
+        val state = NetworkState(tab = 4)
+        show { NetworkToolView(networkModel(state)) }
+        compose.onNodeWithText("Enter a target and start a scan", substring = true).assertExists()
+        compose.runOnIdle { state.results.add(22 to "Closed") }
+        compose.onNodeWithText("No open ports found.", substring = true).assertExists()
+    }
+
+    /** ST-TO-12: the DNS lookup results area is blank before a query. */
+    @Test
+    fun theDnsLookupAreaSaysWhatItMeans() {
+        val state = NetworkState(tab = 5)
+        show { NetworkToolView(networkModel(state)) }
+        compose.onNodeWithText("Enter a host name and run a query", substring = true).assertExists()
+        compose.runOnIdle { state.dnsError = "No records found." }
+        compose.onNodeWithText("Enter a host name and run a query", substring = true).assertDoesNotExist()
+    }
+}
