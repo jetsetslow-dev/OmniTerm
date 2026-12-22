@@ -106,6 +106,7 @@ class ContainerHostScopeRobolectricTest {
     @Test
     fun aBulkRemovalIsOneCommandOnTheHostItWasConfirmedFor() = withHosts { model, transport, a, b ->
         val hostA = model.servers.value.single { it.id == a }
+        transport.imageUsers = "${RemoteCommands.IMAGE_LEFT_MARK}0\n\n${RemoteCommands.IMAGE_LEFT_MARK}1\n"
         withContext(main) {
             model.volumeSelection.toggleSelecting(a)
             model.volumeSelection.toggle(a, "docker:data")

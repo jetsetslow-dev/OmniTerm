@@ -9650,6 +9650,7 @@ class AppViewModel @JvmOverloads constructor(
         // A deleted host, or one now pointing at another machine, keeps nothing picked.
         imageSelection.clear(serverId)
         if (imagesInUse?.server?.id == serverId) imagesInUse = null
+        if (volumesInUse?.server?.id == serverId) volumesInUse = null
         volumeSelection.clear(serverId)
         expandedStacks.clear(serverId)
         // A re-added host may reuse this row id: its stacks' resolved profiles must not carry over.
@@ -17369,9 +17370,44 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** [removeDockerImages] for volumes, where a shared name (`data`, `db`) is the common case. */
-    fun removeDockerVolumes(volumes: List<SimDockerVolume>, server: ServerEntity? = selectedServer) {
+    /**
+     * Volumes that were not removed because containers use them, with those containers; null when
+     * the host could not say who uses them. Nothing is offered but Close: a volume in use cannot
+     * be removed until its containers are.
+     */
+    data class VolumesInUse(val server: ServerEntity, val users: Map<String, List<String>>?)
+
+    var volumesInUse by mutableStateOf<VolumesInUse?>(null); private set
+
+    fun clearVolumesInUse() {
+        volumesInUse = null
+    }
+
+    /**
+     * Removes [volumes] on [server], unless a container uses one of them: then nothing is removed
+     * and [volumesInUse] names the containers. Asked on the host at that moment, as the list may
+     * be old or, where the runtime reports no use counts, not know. With [knownInUse] the list
+     * already said so, and only the names are fetched.
+     */
+    fun removeDockerVolumes(volumes: List<SimDockerVolume>, server: ServerEntity? = selectedServer, knownInUse: Boolean = false) {
         if (volumes.isEmpty() || server == null) return
+        safeScope.launch {
+            val answer = try {
+                RemoteParsers.parseImageUsers(executeSshCommand(server, RemoteCommands.dockerVolumeUsers(volumes)))
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                emptyMap()
+            }
+            val used = answer.filterValues { it.isNotEmpty() }
+            when {
+                used.isNotEmpty() -> volumesInUse = VolumesInUse(server, used.entries.associate { (index, names) -> volumes[index].name to names })
+                knownInUse || answer.size < volumes.size -> volumesInUse = VolumesInUse(server, null)
+                else -> removeUnusedDockerVolumes(volumes, server)
+            }
+        }
+    }
+
+    private fun removeUnusedDockerVolumes(volumes: List<SimDockerVolume>, server: ServerEntity) {
         volumeSelection.clear(server.id)
         val command = volumes.joinToString("; ") { RemoteCommands.dockerVolumeAction(it.name, "remove", it.runtime) }
         runStreamingAction("volume remove", command, server = server) { loadDocker() }

@@ -1266,6 +1266,28 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
     // The picks belong to the host shown: see AppViewModel.volumeSelection.
     val server = viewModel.selectedServer
     val selection = viewModel.volumeSelection
+    viewModel.volumesInUse?.takeIf { it.server.id == server?.id }?.let { blocked ->
+        AlertDialog(
+            onDismissRequest = viewModel::clearVolumesInUse,
+            title = { Text(stringResource(R.string.volume_in_use)) },
+            text = {
+                Column(modifier = Modifier.heightIn(max = 420.dp).verticalScrollWithIndicators(rememberScrollState())) {
+                    val users = blocked.users
+                    if (users == null) {
+                        Text(stringResource(R.string.volume_users_unknown))
+                    } else {
+                        users.forEach { (volume, containers) ->
+                            Text(stringResource(R.string.volume_used_by, volume, containers.joinToString(", ")))
+                        }
+                        Text(stringResource(R.string.volume_in_use_hint))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::clearVolumesInUse, modifier = Modifier.testTag("volumes.in_use.close")) { Text(stringResource(R.string.close)) }
+            },
+        )
+    }
     fun volumeKey(vol: SimDockerVolume) = "${vol.runtime}:${vol.name}"
     val isSelectionMode = selection.isSelecting(server?.id)
     val picked = volumes.filter { selection.isPicked(server?.id, volumeKey(it)) }
@@ -1331,8 +1353,9 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
                             label = stringResource(R.string.remove),
                             enabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
                             onClick = {
-                                confirm.ask(confirm.str(R.string.remove_volume), confirm.str(R.string.permanently_remove_volume, vol.name), confirmLabel = confirm.str(R.string.remove)) {
-                                    viewModel.dockerVolumeAction(vol.name, "remove", vol.runtime, expectedServerId = server?.id)
+                                if (vol.inUse) viewModel.removeDockerVolumes(listOf(vol), server, knownInUse = true)
+                                else confirm.ask(confirm.str(R.string.remove_volume), confirm.str(R.string.permanently_remove_volume, vol.name), confirmLabel = confirm.str(R.string.remove)) {
+                                    viewModel.removeDockerVolumes(listOf(vol), server)
                                 }
                             },
                             containerColor = OmniTheme.status.error,

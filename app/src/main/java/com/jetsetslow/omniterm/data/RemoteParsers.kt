@@ -1291,6 +1291,16 @@ object RemoteCommands {
         return rows.joinToString("; ") { "${runtimeCommand(it.runtime)} $verb ${shellQuote(dockerImageRemoveTarget(it))} 2>&1" }
     }
 
+    /**
+     * For each of [volumes], [IMAGE_LEFT_MARK] with its index, then each container that uses it, as
+     * `name (state)`; read by [RemoteParsers.parseImageUsers]. No mark: the runtime could not say.
+     */
+    fun dockerVolumeUsers(volumes: List<SimDockerVolume>): String = volumes.mapIndexed { index, volume ->
+        "if ot_users=\$(${runtimeCommand(volume.runtime)} ps -a --filter ${shellQuote("volume=${volume.name}")} " +
+            "--format '{{.Names}} ({{.State}})' 2>/dev/null); then " +
+            "printf '%s\\n' '$IMAGE_LEFT_MARK$index' \"\$ot_users\"; fi"
+    }.joinToString("; ")
+
     /** Marks each of [dockerImageUsers]'s rows still on the host; see [RemoteParsers.parseImageUsers]. */
     const val IMAGE_LEFT_MARK = "---OMNITERM-IMAGE-LEFT---"
 
