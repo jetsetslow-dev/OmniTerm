@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
+import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AlertSubjects
 import com.jetsetslow.omniterm.data.Proxmox
@@ -378,7 +379,7 @@ internal fun ProxmoxServerDialog(viewModel: AppViewModel, draft: ProxmoxServerDr
         )
         OutlinedTextField(s.tokenId, { s = s.copy(tokenId = it.trim()) }, label = { Text(stringResource(R.string.proxmox_token_id)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("proxmox.field.tokenId"))
         OmniPasswordField(s.tokenSecret, { s = s.copy(tokenSecret = it.trim()) }, stringResource(R.string.proxmox_token_secret), Modifier.fillMaxWidth().testTag("proxmox.field.tokenSecret"))
-        TunnelChoice(viewModel, s.tunnelId, { s = s.copy(tunnelId = it) }, stringResource(R.string.proxmox_tunnel_note), "proxmox", excludeSshOnly = true)
+        TunnelChoice(viewModel, s.tunnelId, { s = s.copy(tunnelId = it) }, stringResource(R.string.proxmox_tunnel_note), "proxmox", use = TunnelUse.OTHER)
         if (s.tunnelId != null) {
             OutlinedTextField(s.tunnelHost, { s = s.copy(tunnelHost = it.trim()) }, label = { Text(stringResource(R.string.proxmox_tunnel_host)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("proxmox.field.tunnelHost"))
         }

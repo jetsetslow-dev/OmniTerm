@@ -68,6 +68,7 @@ import com.jetsetslow.omniterm.data.shares.MAX_ENTRY_NAME_BYTES
 import com.jetsetslow.omniterm.data.shares.decodeWebDavPathForDisplay
 import com.jetsetslow.omniterm.data.shares.ShareRoute
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
+import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -197,6 +198,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
     val credentialProfiles by viewModel.profiles.collectAsStateWithLifecycle()
     val credentialProfilesById = credentialProfiles.associateBy { it.id }
     val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
+    val accessHostnames by viewModel.accessHostnames.collectAsStateWithLifecycle()
     var showScanDialog by remember { mutableStateOf(false) }
     // The share editor's visibility derives from the ViewModel draft (shareDialogDraft):
     // a rotation recomposes this tab around the same draft — password and save error
@@ -315,6 +317,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
             protocols = protocols,
             credentialProfiles = credentialProfiles,
             tunnels = savedTunnels,
+            accessHostnames = accessHostnames,
             defaultPort = { viewModel.defaultNetworkSharePort(it) },
             onDismiss = {
                 // Dismissing forgets the ViewModel draft (password included); a rotation is
@@ -1488,6 +1491,8 @@ internal fun NetworkShareDialog(
     saving: Boolean = false,
     saveError: String? = null,
     onSaveRequest: (() -> Unit)? = null,
+    // Each Cloudflare Access tunnel's hostnames, null until read (AppViewModel.accessHostnames).
+    accessHostnames: Map<Int, List<String>>? = null,
 ) {
     val seedProtocol = draft?.protocol ?: initial?.protocol ?: "SMB"
     var name by remember { mutableStateOf(draft?.name ?: initial?.name.orEmpty()) }
@@ -1539,6 +1544,9 @@ internal fun NetworkShareDialog(
     // Why the tunnel picked cannot carry this protocol (a Cloudflare Access tunnel and an SMB share).
     val tunnelProblem = tunnelId?.let { id -> tunnels.firstOrNull { it.id == id } }
         ?.let { ShareRoute.cannotCarry(protocol, it.kind, it.name) }
+    // One of an Access tunnel's several hostnames must be picked; the tunnel picker shows them.
+    val accessUnchosen = tunnelId?.let { accessHostnames?.get(it) }?.let { TunnelRules.accessHostFor(it, address, tunnelHost) == null } == true
+    val accessChoose = stringResource(TunnelPickerText.SHARE.accessChoose)
 
     fun validateDraft(): String? {
         val normalizedProtocol = protocol.uppercase(Locale.ROOT)
@@ -1556,6 +1564,7 @@ internal fun NetworkShareDialog(
             !anonymous && authProfileId == null && username.isBlank() ->
                 "Username is required when anonymous login is off and no profile is selected."
             tunnelProblem != null -> tunnelProblem
+            accessUnchosen -> accessChoose
             else -> null
         }
     }
@@ -1742,6 +1751,9 @@ internal fun NetworkShareDialog(
                     text = TunnelPickerText.SHARE,
                     tagPrefix = "share",
                     problem = tunnelProblem,
+                    accessHostnames = accessHostnames,
+                    ownAddress = address,
+                    onOwnAddress = { address = it },
                 )
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2, colors = omniTextFieldColors())
                 (errorText ?: saveError ?: draftError?.takeIf { !fieldErrorShown })?.let {

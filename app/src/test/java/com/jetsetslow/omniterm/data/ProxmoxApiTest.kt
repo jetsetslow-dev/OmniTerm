@@ -251,7 +251,7 @@ class ProxmoxApiTest {
         // Access reaches one published SSH service, so the API is never asked through it.
         val dials = tunnelToServer("Edge", TunnelKinds.CLOUDFLARE_ACCESS)
         val e = assertThrows(ProxmoxException::class.java) { runBlocking { api(server(host = "pve.home.invalid"), 7).overview() } }
-        assertThat(e.message).contains("Tunnel \"Edge\" is Cloudflare Access: it reaches only the SSH service its hostname publishes")
+        assertThat(e.message).contains("\"Edge\" is a Cloudflare Access tunnel: it carries SSH only")
         assertThat(dials).isEmpty()
     }
 

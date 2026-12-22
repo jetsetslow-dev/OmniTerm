@@ -57,6 +57,7 @@ import com.jetsetslow.omniterm.data.tunnel.TailscaleSettings
 import com.jetsetslow.omniterm.data.tunnel.TunnelCannotCarry
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
 import com.jetsetslow.omniterm.data.tunnel.TunnelNetworks
+import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import com.jetsetslow.omniterm.mcp.McpApprovals
 import com.jetsetslow.omniterm.mcp.McpConfig
 import com.jetsetslow.omniterm.mcp.McpServerState
@@ -10830,8 +10831,8 @@ class AppViewModel @JvmOverloads constructor(
         val clean = server.copy(name = server.name.trim(), host = server.host.trim(), tokenId = server.tokenId.trim(), tokenSecret = server.tokenSecret.trim(), tunnelHost = server.tunnelHost.trim())
         Proxmox.problem(clean)?.let { onResult(Result.failure(IllegalArgumentException(it))); return }
         val tunnel = clean.tunnelId?.let { id -> tunnels.value.firstOrNull { it.id == id } }
-        if (tunnel?.kind == TunnelKinds.CLOUDFLARE_ACCESS) {
-            onResult(Result.failure(IllegalArgumentException("Cloudflare Access tunnels reach only SSH, so they cannot carry Proxmox. Choose a different tunnel or Direct.")))
+        com.jetsetslow.omniterm.data.tunnel.TunnelRules.cannotCarry(tunnel?.kind, com.jetsetslow.omniterm.data.tunnel.TunnelUse.OTHER, tunnel?.name.orEmpty(), "Proxmox VE")?.let {
+            onResult(Result.failure(IllegalArgumentException(it)))
             return
         }
         safeScope.launch {
@@ -11256,7 +11257,15 @@ class AppViewModel @JvmOverloads constructor(
      * (credentials, group), so nothing is written until the user saves and the first-connect
      * host-key trust gate applies exactly as for any new host.
      */
-    data class NewServerPrefill(val host: String, val suggestedName: String, val port: Int = 22, val username: String? = null)
+    data class NewServerPrefill(
+        val host: String,
+        val suggestedName: String,
+        val port: Int = 22,
+        val username: String? = null,
+        /** The tunnel picked, and the address through it: from a tunnel card's "Add host through it". */
+        val tunnelId: Int? = null,
+        val tunnelHost: String = "",
+    )
 
     var pendingNewServerPrefill by mutableStateOf<NewServerPrefill?>(null)
         private set
@@ -20071,7 +20080,7 @@ class AppViewModel @JvmOverloads constructor(
                     null
                 } else {
                     try {
-                        withContext(Dispatchers.IO) { ShareTunnelSockets.reach(route, share.protocol, dialled, share.port, ShareRoute.TUNNEL_CHECK_MS) }
+                        withContext(Dispatchers.IO) { ShareTunnelSockets.reach(route, share.protocol, share.address, share.port, ShareRoute.TUNNEL_CHECK_MS) }
                     } catch (e: TunnelCannotCarry) {
                         e.message ?: "This tunnel cannot carry this share."
                     }
@@ -20097,7 +20106,7 @@ class AppViewModel @JvmOverloads constructor(
                     if (canConnect(share.address, share.port, timeoutMs = 1200)) null else "no answer"
                 } else {
                     try {
-                        withContext(Dispatchers.IO) { ShareTunnelSockets.reach(route, share.protocol, dialled, share.port, ShareRoute.TUNNEL_CHECK_MS) }
+                        withContext(Dispatchers.IO) { ShareTunnelSockets.reach(route, share.protocol, share.address, share.port, ShareRoute.TUNNEL_CHECK_MS) }
                     } catch (e: TunnelCannotCarry) {
                         e.message ?: "This tunnel cannot carry this share."
                     }
@@ -26985,6 +26994,9 @@ class AppViewModel @JvmOverloads constructor(
     // ── TUNNELS ──
     /** The tunnels hosts can go through, without their configurations. */
     val tunnels = repository.tunnelsFlow.stateIn(safeScope, SharingStarted.Eagerly, emptyList())
+    /** Each Cloudflare Access tunnel's hostnames by id, for the host and share forms; null until read. */
+    val accessHostnames: StateFlow<Map<Int, List<String>>?> =
+        repository.accessHostnamesFlow.stateIn(safeScope, SharingStarted.Eagerly, null)
     val tunnelStatuses = TunnelManager.statuses
     /** Why a tunnel that last failed to start did, by id. */
     val tunnelProblems = TunnelManager.problems
@@ -27032,7 +27044,22 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** The saved hostname only; both service-token fields remain off the screen. */
+    /**
+     * Opens Add host with [tunnel] picked. For Cloudflare Access the new host's address is filled
+     * in too: the first of the tunnel's hostnames no host uses yet ([TunnelRules.nextAccessHost]).
+     */
+    fun addHostThroughTunnel(tunnel: TunnelEntity) {
+        val hostnames = accessHostnames.value?.get(tunnel.id).orEmpty()
+        val used = servers.value.filter { it.tunnelId == tunnel.id }
+            .mapNotNull { TunnelRules.accessHostFor(hostnames, it.host, it.tunnelHost) }
+        val next = TunnelRules.nextAccessHost(hostnames, used)
+        pendingNewServerPrefill = NewServerPrefill(
+            host = next, suggestedName = next, tunnelId = tunnel.id, tunnelHost = next.takeIf { hostnames.size > 1 }.orEmpty(),
+        )
+        requestAddServerFromShortcut()
+    }
+
+    /** The saved hostnames only; both service-token fields remain off the screen. */
     fun loadAccessSettings(id: Int, onResult: (CloudflareAccessSettings?) -> Unit) {
         safeScope.launch {
             val settings = withContext(Dispatchers.IO) { repository.getTunnel(id) }
@@ -27042,15 +27069,29 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Used by both Save and Test; empty token fields retain the encrypted saved token. */
-    suspend fun accessConfig(id: Int?, settings: CloudflareAccessSettings): String {
+    suspend fun accessSettings(id: Int?, settings: CloudflareAccessSettings): CloudflareAccessSettings {
         val before = id?.let { withContext(Dispatchers.IO) { repository.getTunnel(it) } }
             ?.let { CloudflareAccessSettings.parse(it.config) }
-        return settings.keepingToken(before).toConfig()
+        return settings.keepingToken(before)
     }
 
-    fun saveAccessTunnel(id: Int?, name: String, settings: CloudflareAccessSettings, directWifi: List<String>, onResult: (String?) -> Unit) {
+    /** Saves the editor's work; a new tunnel left without a name is called after its first hostname. */
+    fun saveAccessTunnel(
+        id: Int?, name: String, settings: CloudflareAccessSettings, renames: Map<String, String>, directWifi: List<String>, onResult: (String?) -> Unit,
+    ) {
         safeScope.launch {
-            onResult(storeTunnel(id, name, accessConfig(id, settings), directWifi, TunnelKinds.CLOUDFLARE_ACCESS, newNode = false))
+            val full = accessSettings(id, settings)
+            val shownName = name.ifBlank { CloudflareAccessSettings.cleanHostnames(settings.hostnames).firstOrNull().orEmpty() }
+            onResult(
+                storeTunnel(id, shownName, full.toConfig(), directWifi, TunnelKinds.CLOUDFLARE_ACCESS, newNode = false) { tunnel, trimmed, direct ->
+                    val inUse = repository.updateAccessTunnel(tunnel, trimmed, full, direct, renames)
+                    require(inUse.isEmpty()) {
+                        inUse.entries.joinToString(" ") { (host, users) ->
+                            "$host is still used by ${users.joinToString(", ")}. Choose another hostname or tunnel there first."
+                        }
+                    }
+                },
+            )
         }
     }
 
@@ -27067,7 +27108,7 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    private suspend fun storeTunnel(id: Int?, name: String, config: String?, directWifi: List<String>?, kind: String, newNode: Boolean): String? {
+    private suspend fun storeTunnel(id: Int?, name: String, config: String?, directWifi: List<String>?, kind: String, newNode: Boolean, update: (suspend (id: Int, name: String, directWifi: String) -> Unit)? = null): String? {
         val trimmedName = name.trim()
         val problem = when {
             trimmedName.isEmpty() -> "Give the tunnel a name."
@@ -27087,7 +27128,8 @@ class AppViewModel @JvmOverloads constructor(
                 val before = repository.tunnelDirectWifi(id).orEmpty()
                 val direct = directWifi?.let(TunnelNetworks::stored) ?: before
                 val oldName = repository.getTunnel(id)?.name
-                repository.updateTunnel(id, trimmedName, config?.takeIf { it.isNotBlank() }, direct, newNode)
+                if (update != null) update(id, trimmedName, direct)
+                else repository.updateTunnel(id, trimmedName, config?.takeIf { it.isNotBlank() }, direct, newNode)
                 if (!config.isNullOrBlank()) withContext(Dispatchers.IO) { TunnelManager.stop(id) }
                 if (newNode) TailscaleNetwork.forget(id)
                 // Naming, or no longer naming, the Wi-Fi the phone is on moves its hosts now.

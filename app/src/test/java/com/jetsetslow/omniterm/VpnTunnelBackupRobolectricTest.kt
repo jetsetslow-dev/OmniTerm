@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
@@ -133,7 +134,15 @@ class VpnTunnelBackupRobolectricTest {
     fun accessBackupsRestoreTheEncryptedServiceTokenAndKind() =
         identityBackup(TunnelKinds.CLOUDFLARE_ACCESS, "{\"hostname\":\"ssh.example.com\",\"clientId\":\"fixture-id\",\"clientSecret\":\"fixture-secret\"}")
 
-    private fun identityBackup(kind: String, config: String, node: String = "") = runBlocking {
+    // One token for several Access applications: each host and SFTP share keeps the one it picked.
+    @Test
+    fun anAccessTunnelWithSeveralHostnamesRestoresWithEachHostsAndSharesOwn() = identityBackup(
+        TunnelKinds.CLOUDFLARE_ACCESS,
+        "{\"hostname\":\"pi.example.com\",\"clientId\":\"fixture-id\",\"clientSecret\":\"fixture-secret\",\"hostnames\":[\"files.example.com\"]}",
+        through = "pi.example.com",
+    )
+
+    private fun identityBackup(kind: String, config: String, node: String = "", through: String = "") = runBlocking {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
@@ -150,7 +159,11 @@ class VpnTunnelBackupRobolectricTest {
             if (node.isNotEmpty()) assertTrue("and stored encrypted", node !in db.tunnelDao().nodeState(tailnet).orEmpty())
             assertTrue("identity material is encrypted at rest", config !in db.tunnelDao().get(tailnet)!!.config)
             assertEquals("nothing but the tunnel reads it", "", repo.getTunnel(tailnet)!!.nodeState)
-            repo.insertServer(host("pi", tunnelId = tailnet))
+            repo.insertServer(host("pi", tunnelId = tailnet, tunnelHost = through))
+            if (through.isNotEmpty()) repo.insertNetworkShare(NetworkShareEntity(
+                name = "files", protocol = "SFTP", address = "files.lan", port = 22, sharePath = "/srv",
+                tunnelId = tailnet, tunnelHost = "files.example.com",
+            ))
 
             val uri = Uri.parse("content://backup-fixture/tailnet.json")
             val bytes = ByteArrayOutputStream()
@@ -178,6 +191,11 @@ class VpnTunnelBackupRobolectricTest {
             assertEquals("its settings, auth key included, come back", config, tunnel.config)
             assertEquals("its device keys do not: it signs in again as a new device", "", repo.tunnelNodeState(tunnel.id))
             assertEquals(tunnel.id, repo.getAllServers().single().tunnelId)
+            assertEquals("the host's own address through the tunnel", through, repo.getAllServers().single().tunnelHost)
+            if (through.isNotEmpty()) repo.getAllNetworkShares().single().let { share ->
+                assertEquals(tunnel.id, share.tunnelId)
+                assertEquals("files.example.com", share.tunnelHost)
+            }
         } finally {
             try {
                 clearViewModelsAndAwaitTerminalJobs(store, main)
@@ -200,6 +218,6 @@ class VpnTunnelBackupRobolectricTest {
         const val LAB = "[Interface]\nPrivateKey = lab-private-key-for-the-test\n"
         const val TAILNET = "{\"controlUrl\":\"https://headscale.example.com\",\"authKey\":\"tskey-" + "auth-test\",\"hostname\":\"phone\"}"
         const val NODE = "{\"_machinekey\":\"bWFjaGluZS1rZXktZm9yLXRoZS10ZXN0\"}"
-        val SELECTION = BackupSelection.NONE.copy(servers = true)
+        val SELECTION = BackupSelection.NONE.copy(servers = true, networkShares = true)
     }
 }
