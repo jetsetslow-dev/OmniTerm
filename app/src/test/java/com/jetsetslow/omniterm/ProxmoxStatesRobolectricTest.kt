@@ -101,18 +101,20 @@ class ProxmoxStatesRobolectricTest {
         compose.onNodeWithText("No snapshots.").assertExists()
     }
 
-    /** ST-TO-6: a failed refresh leaves the previous overview on screen as if it were current. */
+    /** ST-TO-6: a failed refresh left the previous overview on screen as if it were current. */
     @Test
-    fun aFailedRefreshDoesNotShowTheOldOverviewAsCurrent() {
+    fun aFailedRefreshKeepsTheOldOverviewAndDatesIt() {
         val fixture = Fixture(server, overview(listOf(guest())))
         show(fixture.model)
+        compose.onNodeWithTag("proxmox.stale.3").assertDoesNotExist()
+        val current = fixture.views.getValue(server.id)
         compose.runOnIdle {
-            fixture.views[fixture.server.id] = fixture.views.getValue(fixture.server.id).copy(error = "Connection refused")
+            fixture.views[server.id] = current.copy(error = "Connection refused", readAt = 1_700_000_000_000)
         }
-        compose.onNodeWithTag("proxmox.guest.3.100").assertDoesNotExist()
-        compose.runOnIdle {
-            fixture.views[fixture.server.id] = fixture.views.getValue(fixture.server.id).copy(error = null)
-        }
+        compose.onNodeWithTag("proxmox.stale.3").assertExists()
+        compose.onNodeWithText("Below is the last good read, from", substring = true).assertExists()
         compose.onNodeWithTag("proxmox.guest.3.100").assertExists()
+        compose.runOnIdle { fixture.views[server.id] = current.copy(readAt = 1_700_000_060_000) }
+        compose.onNodeWithTag("proxmox.stale.3").assertDoesNotExist()
     }
 }

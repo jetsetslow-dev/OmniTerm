@@ -2046,7 +2046,7 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp)
                         ) {
-                            if (grouped.isEmpty()) {
+                            if (grouped.isEmpty() && viewModel.quickScriptsRead) {
                                 item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                                     EmptyState(stringResource(if (activeScriptTab == 0) R.string.no_quick_scripts_yet else R.string.no_fleet_commands_yet))
                                 }
@@ -2971,7 +2971,7 @@ private fun PortScanTab(viewModel: AppViewModel) {
                 when {
                     results.isEmpty() && !viewModel.isPortScannerScanning && viewModel.portScannerError == null ->
                         item { EmptyState(stringResource(R.string.port_scan_prompt)) }
-                    results.isNotEmpty() && !viewModel.isPortScannerScanning && results.none { it.second.contains("Open") } ->
+                    viewModel.portScanFinished && results.isNotEmpty() && results.none { it.second.contains("Open") } ->
                         item { EmptyState(stringResource(R.string.no_open_ports_found)) }
                 }
                 items(results) { (port, status) ->

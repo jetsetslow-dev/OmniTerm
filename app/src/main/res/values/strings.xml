@@ -1189,8 +1189,10 @@
     <string name="script_check_no_script">"none, so it is not checked"</string>
     <string name="alert_rule_runbook">"Runbook: %1$s"</string>
     <string name="open_ports">"Open ports: %1$s"</string>
+    <string name="proxmox_last_good_read">"Below is the last good read, from %1$s. It may have changed since."</string>
+    <string name="proxmox_last_good_read_undated">"Below is the last good read. It may have changed since."</string>
     <string name="port_scan_prompt">"Enter a target and start a scan to see its open ports."</string>
-    <string name="no_open_ports_found">"No open ports found."</string>
+    <string name="no_open_ports_found">"None of the scanned ports is open."</string>
     <string name="dns_lookup_prompt">"Enter a host name and run a query to see its records."</string>
     <string name="already_saved_as">"Already saved as \"%1$s\"."</string>
     <string name="port_2">"Port %1$s"</string>

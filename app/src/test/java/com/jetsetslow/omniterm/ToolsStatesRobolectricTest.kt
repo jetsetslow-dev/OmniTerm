@@ -69,6 +69,7 @@ class ToolsStatesRobolectricTest {
     private class NetworkState(tab: Int) {
         var activeTab by mutableStateOf(tab)
         val results = mutableStateListOf<Pair<Int, String>>()
+        var scanFinished by mutableStateOf(false)
         val dnsResults = mutableStateListOf<DnsRecord>()
         var dnsError by mutableStateOf<String?>(null)
         var lanOutcome by mutableStateOf<AppViewModel.LanScanOutcome?>(null)
@@ -82,6 +83,7 @@ class ToolsStatesRobolectricTest {
         every { isPortScannerScanning } returns false
         every { portScannerError } returns null
         every { portScannerResults } returns state.results
+        every { portScanFinished } answers { state.scanFinished }
         every { dnsLookupTarget } returns ""
         every { dnsLookupType } returns "A"
         every { isDnsLookupRunning } returns false
@@ -134,8 +136,10 @@ class ToolsStatesRobolectricTest {
     @Test
     fun emptyScriptTabsSaySo() {
         val tab = mutableStateOf(0)
+        val read = mutableStateOf(false)
         val model = model().apply {
             every { quickScripts } returns MutableStateFlow(emptyList())
+            every { quickScriptsRead } answers { read.value }
             every { activeScriptsTab } answers { tab.value }
             every { activeScriptsTab = any() } answers { tab.value = firstArg() }
             every { pendingScriptText } returns null
@@ -145,6 +149,8 @@ class ToolsStatesRobolectricTest {
             every { pendingPresetOffConfirm } returns null
         }
         show { QuickScriptsToolView(model) }
+        compose.onNodeWithText("No quick scripts yet", substring = true).assertDoesNotExist()
+        compose.runOnIdle { read.value = true }
         compose.onNodeWithText("No quick scripts yet", substring = true).assertExists()
         compose.onNodeWithText("Fleet commands").performClick()
         compose.waitUntil(5_000) {
@@ -159,7 +165,10 @@ class ToolsStatesRobolectricTest {
         show { NetworkToolView(networkModel(state)) }
         compose.onNodeWithText("Enter a target and start a scan", substring = true).assertExists()
         compose.runOnIdle { state.results.add(22 to "Closed") }
-        compose.onNodeWithText("No open ports found.", substring = true).assertExists()
+        // A scan stopped halfway checked only some ports: it must not say that none is open.
+        compose.onNodeWithText("None of the scanned ports is open.").assertDoesNotExist()
+        compose.runOnIdle { state.scanFinished = true }
+        compose.onNodeWithText("None of the scanned ports is open.").assertExists()
     }
 
     /** ST-TO-12: the DNS lookup results area is blank before a query. */

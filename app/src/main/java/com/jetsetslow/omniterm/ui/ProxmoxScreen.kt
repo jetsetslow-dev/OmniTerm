@@ -159,7 +159,17 @@ private fun ProxmoxServerCard(
                 view?.error != null -> Text(view.error, fontSize = 12.sp, color = OmniTheme.status.error, modifier = Modifier.testTag("proxmox.status.${server.id}"))
                 view?.overview == null -> Text(stringResource(R.string.proxmox_loading), fontSize = 12.sp, modifier = Modifier.testTag("proxmox.status.${server.id}"))
             }
-            if (view?.error == null) view?.overview?.let { ProxmoxOverviewView(server.id, it, onGuest) }
+            view?.overview?.let {
+                // One failed refresh must not take the guests away, but they are no longer current.
+                if (view.error != null) {
+                    val at = view.readAt?.let { ms -> DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(ms)) }
+                    Text(
+                        if (at != null) stringResource(R.string.proxmox_last_good_read, at) else stringResource(R.string.proxmox_last_good_read_undated),
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("proxmox.stale.${server.id}"),
+                    )
+                }
+                ProxmoxOverviewView(server.id, it, onGuest)
+            }
         }
     }
 }
@@ -241,7 +251,7 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
     SafeLaunchedEffect(guest.key, reload) {
         snapshotsError = null
         viewModel.proxmoxSnapshots(server, guest) { r ->
-            r.onSuccess { snapshots = it; snapshotsError = null }.onFailure { snapshotsError = it.message ?: it.javaClass.simpleName }
+            r.onSuccess { snapshots = it; snapshotsError = null }.onFailure { snapshots = null; snapshotsError = it.message ?: it.javaClass.simpleName }
         }
     }
     val busy = viewModel.proxmoxBusy
@@ -313,7 +323,7 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
                 } else if (list.isEmpty()) {
                     Text(stringResource(R.string.proxmox_no_snapshots), fontSize = 12.sp)
                 }
-                if (snapshotError == null) list?.forEach { s ->
+                list?.forEach { s ->
                     val at = s.time?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it * 1000)) }.orEmpty()
                     Column(Modifier.fillMaxWidth().testTag("proxmox.snap.${s.name}")) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
