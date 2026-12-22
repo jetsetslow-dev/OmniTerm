@@ -3273,16 +3273,16 @@ private fun PaneTerminalContent(
                         // A message longer than the row wraps rather than pushing Retry off screen.
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (endedExitStatus != null) {
-                        // The shell exited on the server, so there is nothing to retry; the
-                        // scrollback stays until this dismisses it.
+                    if (endedExitStatus != null || (currentSession.tmuxSessionMissing && !reconnecting)) {
+                        // The shell exited on the server, or its tmux session is gone, so there is
+                        // nothing to retry; the scrollback stays until this dismisses it.
                         TextButton(
                             onClick = { viewModel.requestDisconnectSession(currentSession.id) },
                             modifier = Modifier.testTag("shell.dismiss"),
                         ) {
                             Text(stringResource(R.string.dismiss), color = OmniTheme.status.info, fontSize = 11.sp)
                         }
-                    } else if (!reconnecting && !currentSession.isConnected && !currentSession.tmuxSessionMissing) {
+                    } else if (!reconnecting && !currentSession.isConnected) {
                         TextButton(onClick = { viewModel.retrySession(currentSession.id) }) {
                             Text(stringResource(R.string.retry), color = OmniTheme.status.info, fontSize = 11.sp)
                         }

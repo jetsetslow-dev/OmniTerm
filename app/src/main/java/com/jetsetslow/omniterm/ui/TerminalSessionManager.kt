@@ -138,17 +138,29 @@ object TerminalSessionManager {
 
     /**
      * Android refused the keep-alive foreground service: the sessions stay open, but nothing
-     * protects them from being stopped in the background. The terminal screen says so once,
-     * until it is dismissed or a later start succeeds.
+     * protects them from being stopped in the background. The terminal screen says so until it is
+     * dismissed, the service runs after all, or it is no longer wanted.
      */
     var keepAliveServiceFailed by mutableStateOf(false)
         private set
 
+    /** The service is asked for again on every session change, so a dismissal outlasts the next refusal. */
+    private var keepAliveFailureDismissed = false
+
     fun noteKeepAliveServiceFailure() {
-        keepAliveServiceFailed = true
+        // A refused start that only stops the service leaves no session unprotected.
+        if (activeSessions.none { it.keepAliveEligible }) return
+        keepAliveServiceFailed = !keepAliveFailureDismissed
     }
 
     fun dismissKeepAliveServiceFailure() {
+        keepAliveFailureDismissed = true
+        keepAliveServiceFailed = false
+    }
+
+    /** The service runs, or is not wanted any more: nothing to say, and a later refusal is news again. */
+    fun clearKeepAliveServiceFailure() {
+        keepAliveFailureDismissed = false
         keepAliveServiceFailed = false
     }
 
@@ -168,15 +180,16 @@ object TerminalSessionManager {
         val sessionData = encodeSessionNotificationPayload(eligible)
         if (sessionData.isEmpty()) return
         try {
+            // Only asked for here: the service itself reports whether it could go into the foreground.
             SessionService.update(context, sessionData)
-            keepAliveServiceFailed = false
         } catch (e: Exception) {
-            keepAliveServiceFailed = true
+            noteKeepAliveServiceFailure()
             android.util.Log.w("TerminalSessions", "Unable to start keep-alive session service", e)
         }
     }
 
     fun stopKeepAliveService() {
+        clearKeepAliveServiceFailure()
         SessionService.stop(app ?: return)
     }
 

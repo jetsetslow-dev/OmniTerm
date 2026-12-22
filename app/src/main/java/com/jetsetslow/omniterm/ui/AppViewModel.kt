@@ -4656,7 +4656,7 @@ class AppViewModel @JvmOverloads constructor(
         if (pane != 1 && pane != 2) return
         // A connect targeting this pane would overwrite the assignment when it lands.
         if (sessionId != null && isTerminalConnecting && multiSshConnectingPane == pane) {
-            showTerminalNoticeToast("A connection is already in progress for this pane.")
+            showTerminalNoticeToast(getApplication<Application>().getString(R.string.pane_already_connecting))
             return
         }
         val otherSessionId = if (pane == 1) multiSshSessionId2 else multiSshSessionId1
@@ -4761,6 +4761,10 @@ class AppViewModel @JvmOverloads constructor(
         val key = serverId?.takeIf { it > 0 } ?: APP_WIDE_ERROR
         if (message == null) connectErrors.remove(key) else connectErrors[key] = message
     }
+
+    /** Whether a failed connect to [serverId] is kept, under the key [setConnectError] gives it. */
+    private fun connectErrorKept(serverId: Int): Boolean =
+        (serverId.takeIf { it > 0 } ?: APP_WIDE_ERROR) in connectErrors
 
     /** Whether host [serverId] has its own failed connect kept. */
     fun hasOwnConnectError(serverId: Int): Boolean = serverId in connectErrors
@@ -12875,7 +12879,7 @@ class AppViewModel @JvmOverloads constructor(
                     terminalConnectJob = null
                     terminalConnectionPhase = R.string.ssh_phase_connecting
                     // The pane keeps the target only while its failure is still shown there.
-                    if (multiSshConnectingPane != null && (setupComplete || connectErrors[srv.id] == null)) {
+                    if (multiSshConnectingPane != null && (setupComplete || !connectErrorKept(srv.id))) {
                         multiSshConnectingPane = null
                     }
                 }
@@ -13586,7 +13590,7 @@ class AppViewModel @JvmOverloads constructor(
                     isTerminalConnecting = false
                     terminalConnectJob = null
                     terminalConnectionPhase = R.string.ssh_phase_connecting
-                    if (multiSshConnectingPane != null && (setupComplete || connectErrors[srv.id] == null)) {
+                    if (multiSshConnectingPane != null && (setupComplete || !connectErrorKept(srv.id))) {
                         multiSshConnectingPane = null
                     }
                 }
@@ -16403,8 +16407,11 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun requestDisconnectSession(sessionId: String) {
-        // An ended terminal has nothing left to disconnect or terminate: closing it dismisses it.
-        activeSessions.find { it.id == sessionId && it.endedExitStatus != null }?.let { ended ->
+        // An ended terminal, or one whose tmux session the host said is gone, has nothing left to
+        // disconnect or terminate: closing it dismisses it.
+        activeSessions.find {
+            it.id == sessionId && (it.endedExitStatus != null || (it.tmuxSessionMissing && !it.isConnected))
+        }?.let { ended ->
             cleanupSession(ended)
             return
         }

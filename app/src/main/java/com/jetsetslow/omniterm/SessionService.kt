@@ -181,9 +181,10 @@ class SessionService : Service() {
     /** Shows the service's notification and makes it a foreground service; false when Android refused. */
     private fun enterForeground(): Boolean = try {
         startMainForeground()
+        TerminalSessionManager.clearKeepAliveServiceFailure()
         true
     } catch (t: Throwable) {
-        // The sessions stay open, but nothing protects them in the background: say so once.
+        // The sessions stay open, but nothing protects them in the background: say so.
         TerminalSessionManager.noteKeepAliveServiceFailure()
         android.util.Log.w("SessionService", "Unable to start foreground session service", t)
         false

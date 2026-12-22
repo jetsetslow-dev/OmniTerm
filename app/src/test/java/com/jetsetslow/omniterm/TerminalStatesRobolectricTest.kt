@@ -194,7 +194,7 @@ class TerminalStatesRobolectricTest {
         }
         transport.shellGate?.complete(Unit)
         assertNull("the connect keeps the pane; the assignment must not fill it", assigned)
-        assertTrue("the refusal is explained: $toast", toast?.contains("already in progress") == true)
+        assertTrue("the refusal is explained: $toast", toast?.contains("already connecting") == true)
     }
 
     /**
@@ -224,6 +224,8 @@ class TerminalStatesRobolectricTest {
             "no Retry in the banner",
             compose.onAllNodesWithText("Retry").fetchSemanticsNodes().isEmpty(),
         )
+        // The banner is not a dead end: with nothing left to end on the host, Dismiss asks nothing.
+        compose.onNodeWithTag("shell.dismiss").assertExists()
         assertTrue(
             "no quick Reconnect",
             compose.onAllNodesWithContentDescription("Reconnect current session").fetchSemanticsNodes().isEmpty(),
@@ -235,6 +237,9 @@ class TerminalStatesRobolectricTest {
             "no Reconnect on the session row",
             compose.onAllNodesWithContentDescription("Reconnect").fetchSemanticsNodes().isEmpty(),
         )
+        withContext(main) { model.requestDisconnectSession(model.activeSessions.single().id) }
+        assertTrue("dismissed", withContext(main) { model.activeSessions.isEmpty() })
+        assertNull("without asking to end it", withContext(main) { model.pendingDisconnectSessionId })
     }
 
     /**
@@ -263,15 +268,18 @@ class TerminalStatesRobolectricTest {
         shadowOf(service).setThrowInStartForeground(
             android.app.ForegroundServiceStartNotAllowedException("fixture refusal"),
         )
-        service.onStartCommand(
-            Intent(application, SessionService::class.java)
-                .setAction(SessionService.ACTION_UPDATE_SESSIONS)
-                .putStringArrayListExtra(SessionService.EXTRA_SESSIONS, arrayListOf("fixture-id\nStates A")),
-            0,
-            1,
-        )
+        fun update() {
+            service.onStartCommand(
+                Intent(application, SessionService::class.java)
+                    .setAction(SessionService.ACTION_UPDATE_SESSIONS)
+                    .putStringArrayListExtra(SessionService.EXTRA_SESSIONS, arrayListOf("fixture-id\nStates A")),
+                0,
+                1,
+            )
+            compose.waitForIdle()
+        }
+        update()
 
-        compose.waitForIdle()
         assertEquals(
             "the refusal is said once",
             1,
@@ -281,6 +289,12 @@ class TerminalStatesRobolectricTest {
         compose.waitForIdle()
         assertTrue(
             "dismissed",
+            compose.onAllNodesWithText(KEEP_ALIVE_REFUSED).fetchSemanticsNodes().isEmpty(),
+        )
+        // Every session change asks for the service again: the same refusal is not news.
+        update()
+        assertTrue(
+            "still dismissed after the next refusal",
             compose.onAllNodesWithText(KEEP_ALIVE_REFUSED).fetchSemanticsNodes().isEmpty(),
         )
     }
