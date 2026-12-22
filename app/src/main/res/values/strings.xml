@@ -239,6 +239,9 @@
     <string name="no_online_hosts_available_fleet_details">"No online hosts available. Fleet details appear when hosts come back online."</string>
     <string name="broadcast_controls">"Broadcast controls"</string>
     <string name="fleet_broadcast_no_command">"no command"</string>
+    <string name="fleet_quick_check_disk">"Disk space"</string>
+    <string name="fleet_quick_check_processes">"Processes"</string>
+    <string name="fleet_uptime_no_data">"24H uptime · no data"</string>
     <string name="presets">"Presets"</string>
     <string name="enter_bash_command_script_here">"Enter bash command script here..."</string>
     <string name="execution_outputs">"Execution outputs"</string>

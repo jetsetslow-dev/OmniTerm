@@ -214,21 +214,7 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                         )
 
                         // Single-host diagnostics have their own visible output; never overwrite Broadcast.
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            RemoteCommands.QuickCheck.entries.forEach { check ->
-                                OmniActionButton(
-                                    label = check.label,
-                                    modifier = Modifier.testTag("fleet.host.${s.id}.${check.label.lowercase()}"),
-                                    onClick = { viewModel.runQuickCheck(s, check) },
-                                    small = true
-                                )
-                            }
-                        }
+                        FleetHostQuickChecks(viewModel, s)
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -239,8 +225,8 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                     // place the boot/reboot within the window; earlier than that is genuinely unknown
                     // (we weren't observing). No fabricated 24/7 history, no always-on app needed.
                     Text(
-                        uptime ?: "24H UPTIME · no data",
-                        fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        uptime ?: stringResource(R.string.fleet_uptime_no_data),
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Row(
                         modifier = Modifier
@@ -271,6 +257,44 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
     }
     scoreDialogServer?.let { s ->
         HealthBreakdownDialog(viewModel, s) { scoreDialogServer = null }
+    }
+}
+
+/** One host's quick checks: Uptime on the card, Disk space and Processes in its menu. */
+@Composable
+private fun FleetHostQuickChecks(viewModel: AppViewModel, s: ServerEntity) {
+    var open by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        OmniActionButton(
+            label = stringResource(R.string.uptime_label),
+            modifier = Modifier.testTag("fleet.host.${s.id}.uptime"),
+            onClick = { viewModel.runQuickCheck(s, RemoteCommands.QuickCheck.Uptime) },
+            small = true
+        )
+        Box {
+            MoreIconButton("fleet.host.${s.id}.more", stringResource(R.string.more_actions_for, s.name)) { open = true }
+            ActionMenu(
+                open,
+                listOf(
+                    MenuGroup(
+                        R.string.action_group_view,
+                        listOf(
+                            MenuAction(stringResource(R.string.fleet_quick_check_disk), "fleet.host.${s.id}.df") {
+                                viewModel.runQuickCheck(s, RemoteCommands.QuickCheck.Disk)
+                            },
+                            MenuAction(stringResource(R.string.fleet_quick_check_processes), "fleet.host.${s.id}.ps") {
+                                viewModel.runQuickCheck(s, RemoteCommands.QuickCheck.Processes)
+                            },
+                        ),
+                    ),
+                ),
+            ) { open = false }
+        }
     }
 }
 
@@ -2054,6 +2078,16 @@ internal fun FleetRunHistoryDialog(
             if (runs.isEmpty()) {
                 Text(stringResource(R.string.fleet_history_empty), modifier = Modifier.testTag("fleet.history.empty"))
             } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    ActionMenuButton(
+                        actions = listOf(
+                            MenuAction(stringResource(R.string.fleet_history_clear), "fleet.history.clear", destructive = true) {
+                                viewModel.beginFleetHistoryClear()
+                            },
+                        ),
+                        testTag = "fleet.history.more",
+                    )
+                }
                 if (groups.size > 1) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
@@ -2112,13 +2146,6 @@ internal fun FleetRunHistoryDialog(
             }
         },
         confirmButton = { TextButton(onClick = dismissHistory) { Text(stringResource(R.string.close)) } },
-        dismissButton = {
-            if (runs.isNotEmpty()) {
-                TextButton(onClick = { viewModel.beginFleetHistoryClear() }, modifier = Modifier.testTag("fleet.history.clear")) {
-                    Text(stringResource(R.string.fleet_history_clear), color = OmniTheme.status.error)
-                }
-            }
-        },
     )
     if (viewModel.pendingFleetHistoryClear) {
         AlertDialog(
@@ -2160,6 +2187,7 @@ private fun FleetRunDetailsDialog(
     val retryProblem = if (viewModel.isOnBroadcastCards(run.runKey)) null else FleetRetry.problem(run)
     val canRetry = onRetry != null && !running && !viewModel.isBroadcastExecuting && retryProblem == null
     var filter by remember(run.id) { mutableStateOf(FleetOutputFilter()) }
+    var detailsMenuOpen by remember(run.id) { mutableStateOf(false) }
     // The delete confirm is VM-held (pendingFleetRunDeleteId, keyed by this run's id).
     AlertDialog(
         onDismissRequest = onBack,
@@ -2202,6 +2230,11 @@ private fun FleetRunDetailsDialog(
                         )
                     }
                     val retryable = hosts?.let(FleetRetry::retryable).orEmpty()
+                    val retryCards = hosts?.let { loaded ->
+                        FleetOutputGroups.group(loaded).count { card ->
+                            card.any { it.didNotSucceed && FleetRetry.isLatest(it, loaded) }
+                        }
+                    } ?: 0
                     if (onRetry == null && retryable.isNotEmpty() && !running) {
                         // Opened over the alerts: a retry needs Fleet's Run confirmation.
                         Text(
@@ -2219,7 +2252,7 @@ private fun FleetRunDetailsDialog(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 4.dp).testTag("fleet.history.retry.problem"),
                             )
-                        } else {
+                        } else if (retryCards > 1) {
                             Row(Modifier.padding(top = 6.dp)) {
                                 OmniActionButton(
                                     label = stringResource(R.string.broadcast_retry_failed, retryable.size),
@@ -2265,30 +2298,54 @@ private fun FleetRunDetailsDialog(
             }
         },
         confirmButton = {
-            Row {
-                TextButton(
-                    onClick = { hosts?.let { loaded -> shareFleetReport(context, viewModel.fleetRunReport(run, loaded)) } },
-                    enabled = hosts != null,
-                    modifier = Modifier.testTag("fleet.history.share"),
-                ) { Text(stringResource(R.string.share)) }
-                // A push's file is not kept, so only a command can be used again.
-                if (run.pushedFile == null) {
-                    TextButton(
-                        onClick = {
-                            viewModel.loadFleetRunIntoBroadcast(run, hosts.orEmpty().map { it.serverId })
-                            onDone()
-                        },
-                        enabled = hosts != null && !viewModel.isBroadcastExecuting,
-                        modifier = Modifier.testTag("fleet.history.load"),
-                    ) { Text(stringResource(R.string.fleet_history_load)) }
-                }
-            }
+            TextButton(
+                onClick = { hosts?.let { loaded -> shareFleetReport(context, viewModel.fleetRunReport(run, loaded)) } },
+                enabled = hosts != null,
+                modifier = Modifier.testTag("fleet.history.share"),
+            ) { Text(stringResource(R.string.share)) }
         },
         dismissButton = {
             Row {
-                // A run still going would only save itself again; it can go once it ends.
-                TextButton(onClick = { viewModel.beginFleetRunDelete(run.id) }, enabled = !running, modifier = Modifier.testTag("fleet.history.delete")) {
-                    Text(stringResource(R.string.delete), color = if (running) Color.Unspecified else OmniTheme.status.error)
+                Box {
+                    MoreIconButton(
+                        "fleet.history.details.more",
+                        stringResource(R.string.more_actions_for, run.scriptName ?: stringResource(R.string.fleet_history_run_title)),
+                    ) { detailsMenuOpen = true }
+                    ActionMenu(
+                        detailsMenuOpen,
+                        listOf(
+                            MenuGroup(
+                                R.string.action_group_run,
+                                buildList {
+                                    // A push's file is not kept, so only a command can be used again.
+                                    if (run.pushedFile == null) {
+                                        add(
+                                            MenuAction(
+                                                stringResource(R.string.fleet_history_load),
+                                                "fleet.history.load",
+                                                enabled = hosts != null && !viewModel.isBroadcastExecuting,
+                                            ) {
+                                                viewModel.loadFleetRunIntoBroadcast(run, hosts.orEmpty().map { it.serverId })
+                                                onDone()
+                                            },
+                                        )
+                                    }
+                                },
+                            ),
+                            MenuGroup(
+                                R.string.action_group_remove,
+                                listOf(
+                                    // A run still going would only save itself again; it can go once it ends.
+                                    MenuAction(
+                                        stringResource(R.string.delete),
+                                        "fleet.history.delete",
+                                        enabled = !running,
+                                        destructive = true,
+                                    ) { viewModel.beginFleetRunDelete(run.id) },
+                                ),
+                            ),
+                        ),
+                    ) { detailsMenuOpen = false }
                 }
                 TextButton(onClick = onBack) { Text(stringResource(R.string.back)) }
             }
