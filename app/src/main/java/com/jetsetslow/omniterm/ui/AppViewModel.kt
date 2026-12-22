@@ -1105,39 +1105,35 @@ enum class Screen {
 }
 
 /**
- * The back stack after moving to [screen] from [history], [tabs] being the bottom bar's screens.
- * Hosts is the root. Another tab replaces whatever was open above Hosts, as Android's bottom
- * navigation does: Back from a tab returns to Hosts, never through every tab a swipe passed. A
- * screen already on the stack is returned to (what was above it closes); anything else opens on
- * top of the current screen, so Back returns there.
+ * The places Back would return to and the subtabs shown, kept in the activity's saved state so
+ * Android closing OmniTerm in the background (or "Don't keep activities") reopens it where it was
+ * instead of on Hosts. Only bottom-bar tabs are kept: a screen opened from one may need what died
+ * with the process (an open file, a connection), so it reopens on the tab it was opened from.
  */
-internal fun historyAfterNavigatingTo(history: List<Screen>, screen: Screen, tabs: List<Screen>): List<Screen> {
-    if (screen == Screen.Servers) return listOf(Screen.Servers)
-    val index = history.indexOf(screen)
-    if (index >= 0) return history.subList(0, index + 1).toList()
-    if (screen in tabs) return listOf(Screen.Servers, screen)
-    return history + screen
-}
-
-/**
- * Which bottom-bar tab and subtabs were shown, kept in the activity's saved state so Android
- * closing OmniTerm in the background (or "Don't keep activities") reopens it where it was instead
- * of on Hosts. Only the tab is kept: a screen opened from one may need what died with the process
- * (an open file, a connection), so it reopens on the tab it was opened from.
- */
-internal data class NavSnapshot(val tab: Screen, val subtabs: List<Int>) {
-    fun encode(): String = (listOf(tab.name) + subtabs.map { it.toString() }).joinToString(",")
+internal data class NavSnapshot(val places: List<NavLocation>, val subtabs: List<Int>, val hostId: Int? = null) {
+    fun encode(): String =
+        places.joinToString("|") { "${it.screen.name}:${it.subtab}" } + "/" + subtabs.joinToString(",") + "/" + (hostId ?: "")
 
     companion object {
         fun decode(saved: String?): NavSnapshot? {
-            val parts = saved?.split(",") ?: return null
-            val tab = Screen.entries.firstOrNull { it.name == parts.first() } ?: return null
-            val subtabs = parts.drop(1).map { it.toIntOrNull() ?: return null }
-            return NavSnapshot(tab, subtabs)
+            val parts = saved?.split("/") ?: return null
+            if (parts.size != 3 || parts[0].isEmpty()) return null
+            val places = parts[0].split("|").map { place ->
+                val pair = place.split(":")
+                if (pair.size != 2) return null
+                val screen = Screen.entries.firstOrNull { it.name == pair[0] } ?: return null
+                NavLocation(screen, pair[1].toIntOrNull() ?: return null)
+            }
+            val subtabs = if (parts[1].isEmpty()) emptyList() else parts[1].split(",").map { it.toIntOrNull() ?: return null }
+            val hostId = if (parts[2].isEmpty()) null else parts[2].toIntOrNull() ?: return null
+            return NavSnapshot(places, subtabs, hostId)
         }
 
-        /** The tab [history] was last on: the shown screen, or the tab it was opened from. */
-        fun tabOf(history: List<Screen>, tabs: List<Screen>): Screen = history.lastOrNull { it in tabs } ?: Screen.Servers
+        /** [history] as it survives a restart: bottom-bar tabs only, the tab a screen was opened from standing in for it. */
+        fun placesToKeep(history: List<NavLocation>, tabs: List<Screen>): List<NavLocation> {
+            val kept = history.filter { it.screen in tabs }
+            return kept.ifEmpty { listOf(NavLocation(Screen.Servers)) }
+        }
     }
 }
 
@@ -2221,7 +2217,10 @@ class AppViewModel @JvmOverloads constructor(
     private val freePlayStoreLimit = 1
 
     // NAVIGATION SYSTEM with full backstack history
-    val screenHistory = mutableStateListOf<Screen>(Screen.Servers)
+    // One list answers Back: see BackHistory.
+    private val backHistory = BackHistory()
+    /** The screens Back would return through, oldest first, ending with the current one. */
+    val screenHistory: List<Screen> get() = backHistory.entries.map { it.screen }
     var currentScreen by mutableStateOf(Screen.Servers)
         private set
 
@@ -2454,6 +2453,9 @@ class AppViewModel @JvmOverloads constructor(
     // the servers query runs from ViewModel creation even if no screen ever collects it, one
     // indexed table scan per emission, in exchange for never showing a wrong empty state.
     val servers = repository.serversFlow.stateIn(safeScope, SharingStarted.Eagerly, emptyList())
+
+    /** Asks the database, for the moment after a start when [servers] is empty because it is not read yet. */
+    suspend fun hasSavedHosts(): Boolean = repository.getAllServers().isNotEmpty()
 
     /** Whether any server is configured, for gates that must not subscribe the scaffold to list churn. */
     val hasConfiguredServers = servers.map { it.isNotEmpty() }.distinctUntilChanged()
@@ -2786,6 +2788,7 @@ class AppViewModel @JvmOverloads constructor(
 
             selectedServerId = keep.id
             currentScreen = Screen.Servers
+            backHistory.reset(emptyList())
             hostLimitReconciliationRequired = false
             hostLimitReconciliationReason = ""
             refreshKnownHosts()
@@ -8089,9 +8092,7 @@ class AppViewModel @JvmOverloads constructor(
     fun navigateTo(screen: Screen) {
         // Unsaved Settings changes must be saved or explicitly discarded before leaving.
         if (currentScreen == Screen.Settings && settingsDirty && screen != Screen.Settings) {
-            pendingSettingsNavTarget = screen
-            pendingSettingsBack = false
-            showSettingsDiscardDialog = true
+            askToDiscardSettings { navigateTo(screen) }
             return
         }
         // Leaving Shell is a single transaction across every foreground pane. The old dialog
@@ -8105,10 +8106,45 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     private fun commitNavigation(screen: Screen) {
-        val next = historyAfterNavigatingTo(screenHistory, screen, swipeNavOrder)
-        screenHistory.clear()
-        screenHistory.addAll(next)
+        noteLocation() // the place being left, with any sub-tab change the user made on it
         currentScreen = screen
+        noteLocation()
+    }
+
+    /** Where the user is now: the screen and the sub-tab it shows. */
+    internal fun shownLocation(): NavLocation = location()
+
+    // Containers' sections (Ansible, Kubernetes...) are pages like its sub-tabs, so each pair is a place.
+    private fun location(): NavLocation = NavLocation(
+        currentScreen,
+        if (currentScreen == Screen.Infra) infraSection * INFRA_TAB_COUNT + activeInfraTab else currentSubtab(currentScreen),
+    )
+
+    /**
+     * Adds where the user is to the Back history unless it is already the last place. Called
+     * before and after every navigation, and by [MainAppScreen] whenever a sub-tab changes (those
+     * are assigned in many places), so Back never misses a place.
+     */
+    fun noteLocation() {
+        backHistory.visit(location())
+    }
+
+    /** Shows another subtab of [screen] because the one shown cannot work (not something the user did): no step for Back. */
+    fun redirectSubtab(screen: Screen, index: Int) {
+        noteLocation()
+        setSubtab(screen, index)
+        if (screen == currentScreen) backHistory.replaceCurrent(location())
+    }
+
+    /** Puts the screen and sub-tab of [place] on show without adding to the history (Back's way back). */
+    private fun showLocation(place: NavLocation) {
+        if (place.screen == Screen.Infra) {
+            infraSection = place.subtab / INFRA_TAB_COUNT
+            activeInfraTab = place.subtab % INFRA_TAB_COUNT
+        } else {
+            setSubtab(place.screen, place.subtab)
+        }
+        currentScreen = place.screen
     }
 
     /** Returns true when navigation was intercepted for one terminal decision dialog. */
@@ -8152,11 +8188,13 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         val sessionIds = pendingTerminalNavigationSessionIds
-        val stayOnTerm = pendingTerminalNavigationFromBack && !disconnect
+        val fromBack = pendingTerminalNavigationFromBack
+        val stayOnTerm = fromBack && !disconnect
+        val leave = { if (fromBack) goBack() else commitNavigation(target) }
         if (!disconnect && pendingTerminalNavigationSessions.any { it.persistent }) {
             persistAndLeaveSessions(sessionIds) {
                 cancelTerminalNavigation()
-                if (!stayOnTerm) commitNavigation(target)
+                if (!stayOnTerm) leave()
             }
             return
         }
@@ -8172,7 +8210,7 @@ class AppViewModel @JvmOverloads constructor(
                 TerminalLeaveAction.SEND_TO_BACKGROUND -> sendSessionToBackground(sessionId)
             }
         }
-        if (!stayOnTerm) commitNavigation(target)
+        if (!stayOnTerm) leave()
     }
 
     // ── Swipe-to-switch tabs ──────────────────────────────────────────────────────
@@ -8257,45 +8295,52 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // ── Settings staged-save / unsaved-changes guard ──
-    private var pendingSettingsNavTarget: Screen? = null
-    private var pendingSettingsBack = false
+    private var pendingSettingsLeave: (() -> Unit)? = null
+
+    private fun askToDiscardSettings(leave: () -> Unit) {
+        pendingSettingsLeave = leave
+        showSettingsDiscardDialog = true
+    }
 
     /** Discard unsaved Settings changes and continue the navigation that was intercepted. */
     fun discardSettingsAndLeave() {
         settingsDirty = false
         showSettingsDiscardDialog = false
-        val target = pendingSettingsNavTarget
-        val back = pendingSettingsBack
-        pendingSettingsNavTarget = null
-        pendingSettingsBack = false
-        if (back) navigateBack() else if (target != null) navigateTo(target)
+        val leave = pendingSettingsLeave
+        pendingSettingsLeave = null
+        leave?.invoke()
     }
 
     fun cancelSettingsDiscard() {
         showSettingsDiscardDialog = false
-        pendingSettingsNavTarget = null
-        pendingSettingsBack = false
+        pendingSettingsLeave = null
     }
 
-    /** What [restoreNav] needs to reopen this tab and its subtabs after the process is restarted. */
-    fun navSnapshot(): String = NavSnapshot(
-        NavSnapshot.tabOf(screenHistory, swipeNavOrder),
-        listOf(fleetTabIndex, activeMonitorTab, activeSftpTab, activeInfraTab, activeNetworkTab, activeAlertsTab, activeScriptsTab),
-    ).encode()
+    /** What [restoreNav] needs to reopen the tabs Back would return through, and their subtabs, after the process is restarted. */
+    fun navSnapshot(): String {
+        noteLocation()
+        return NavSnapshot(
+            NavSnapshot.placesToKeep(backHistory.entries, swipeNavOrder),
+            listOf(fleetTabIndex, activeMonitorTab, activeSftpTab, activeInfraTab, activeNetworkTab, activeAlertsTab, activeScriptsTab, infraSection),
+            selectedServerId?.takeIf { it > 0 }, // not a Quick connect's, which is no saved host
+        ).encode()
+    }
 
     private var navRestoreOffered = false
 
     /**
-     * Reopens the tab and subtabs [saved] by [navSnapshot] when this view model is new and still
+     * Reopens the tabs and subtabs [saved] by [navSnapshot] when this view model is new and still
      * on Hosts: after a process restart, never over a rotation, and never over a notification or
-     * shortcut that already opened something.
+     * shortcut that already opened something. A restore is not something the user did, so it
+     * replaces the history instead of adding to it.
      */
     fun restoreNav(saved: String?) {
         if (navRestoreOffered) return
         navRestoreOffered = true
-        if (currentScreen != Screen.Servers || screenHistory.toList() != listOf(Screen.Servers)) return
+        if (backHistory.entries != listOf(NavLocation(Screen.Servers))) return
         val snapshot = NavSnapshot.decode(saved) ?: return
-        if (snapshot.tab !in swipeNavOrder) return
+        val places = snapshot.places.filter { it.screen in swipeNavOrder }
+        if (places.isEmpty()) return
         snapshot.subtabs.getOrNull(0)?.let { fleetTabIndex = it }
         snapshot.subtabs.getOrNull(1)?.let { activeMonitorTab = it }
         snapshot.subtabs.getOrNull(2)?.let { activeSftpTab = it }
@@ -8303,29 +8348,43 @@ class AppViewModel @JvmOverloads constructor(
         snapshot.subtabs.getOrNull(4)?.let { activeNetworkTab = it }
         snapshot.subtabs.getOrNull(5)?.let { activeAlertsTab = it }
         snapshot.subtabs.getOrNull(6)?.let { activeScriptsTab = it }
-        commitNavigation(snapshot.tab)
+        snapshot.subtabs.getOrNull(7)?.let { infraSection = it }
+        // The host too: Monitor of one host must not come back as Monitor of the first one.
+        snapshot.hostId?.let { selectedServerId = it }
+        backHistory.reset(places)
+        showLocation(backHistory.current)
     }
 
+    /**
+     * Back, once dialogs, menus and selections have taken theirs: returns to the screen (and
+     * sub-tab) the user was on before. False when there is nowhere to return to: the caller then
+     * offers to exit.
+     */
     fun navigateBack(): Boolean {
+        noteLocation() // a sub-tab change the history has not seen yet is one step back too
         if (currentScreen == Screen.Settings && settingsDirty) {
-            pendingSettingsBack = true
-            pendingSettingsNavTarget = null
-            showSettingsDiscardDialog = true
+            askToDiscardSettings { navigateBack() }
             return true
         }
-        if (screenHistory.size > 1) {
-            // Check terminal safety if on Shell currently
-            if (currentScreen == Screen.Shell &&
-                beginTerminalNavigation(screenHistory[screenHistory.size - 2], fromBack = true)
-            ) {
-                return true
-            }
+        val previous = backHistory.previous ?: return false // On Hosts with nothing before it
+        // Check terminal safety if on Shell currently
+        if (currentScreen == Screen.Shell && beginTerminalNavigation(previous.screen, fromBack = true)) return true
+        goBack()
+        return true
+    }
 
-            screenHistory.removeAt(screenHistory.size - 1)
-            currentScreen = screenHistory.last()
-            return true
+    private fun goBack() {
+        backHistory.back()?.let { showLocation(it) }
+    }
+
+    /** A tool's own back arrow: closes the tool and shows Tools, also when it was opened from elsewhere. */
+    fun closeTool() {
+        if (currentScreen == Screen.Settings && settingsDirty) {
+            askToDiscardSettings { closeTool() }
+            return
         }
-        return false // Exits app or no custom route remaining
+        backHistory.closeTo(NavLocation(Screen.Tools))
+        showLocation(backHistory.current)
     }
 
     // PULL TO REFRESH INITIATION
@@ -16180,10 +16239,7 @@ class AppViewModel @JvmOverloads constructor(
             val context = getApplication<android.app.Application>()
             (context.getSystemService(android.app.NotificationManager::class.java))
                 ?.cancel(sessionId.hashCode())
-            screenHistory.clear()
-            screenHistory.add(Screen.Servers)
-            screenHistory.add(Screen.Shell)
-            currentScreen = Screen.Shell
+            commitNavigation(Screen.Shell)
             return
         }
         selectedServerId = session.serverId
@@ -16191,10 +16247,7 @@ class AppViewModel @JvmOverloads constructor(
         // Back in the foreground: the backgrounded clock restarts from the next background.
         session.backgroundedAtMs = null
         TerminalSessionManager.publishTerminalSnapshot(session)
-        screenHistory.clear()
-        screenHistory.add(Screen.Servers)
-        screenHistory.add(Screen.Shell)
-        currentScreen = Screen.Shell
+        commitNavigation(Screen.Shell)
     }
 
     fun disconnectSession(sessionId: String) {
@@ -20574,6 +20627,7 @@ class AppViewModel @JvmOverloads constructor(
         closeShareBrowserClient()
         browsingShare = share
         sharePath = ""
+        shareBackFloor = null
         shareEntries = emptyList()
         shareError = null
         shareStatus = null
@@ -20619,6 +20673,7 @@ class AppViewModel @JvmOverloads constructor(
                 // Sorting a big listing is CPU work with per-entry allocations; it must not run on Main.
                 shareEntries = withContext(Dispatchers.IO) { sortEntriesBy(knownSwept, shareSortOption) }
                 sharePath = target
+                shareBackFloor = folderBackFloor(shareBackFloor, target)
                 // A directory change ends any active selection — the names no longer apply here.
                 shareSelected.clear()
                 // Janitor: staging files a dead process left here are swept in the background.
@@ -20666,6 +20721,11 @@ class AppViewModel @JvmOverloads constructor(
         val entry = shareEntries.firstOrNull { it.name == name }
         loadShareDir(if (entry != null) shareEntryPath(entry) else joinPath(sharePath, plainBrowsedShareSegment(name)))
     }
+
+    private var shareBackFloor by mutableStateOf<String?>(null)
+
+    /** Whether Back goes up a folder in the open share; else it closes the share's browser. */
+    val shareBackGoesUp: Boolean get() = isBelowFolder(shareBackFloor, sharePath)
 
     fun shareNavigateUp() {
         val parent = sharePath.trimEnd('/').substringBeforeLast('/', "")
@@ -22547,6 +22607,7 @@ class AppViewModel @JvmOverloads constructor(
         val srv = selectedServer ?: return
         if (sftpLoadedServerId == srv.id && (sftpPath.isNotBlank() || sftpEntries.isNotEmpty() || sftpLoading)) return
         sftpLoadedServerId = srv.id
+        sftpBackFloor = null
         sftpPath = ""
         sftpEntries = emptyList()
         sftpSelected.clear()
@@ -22586,6 +22647,7 @@ class AppViewModel @JvmOverloads constructor(
                 // on a slow host it used to hold the spinner for its whole deadline.
                 sftpEntries = withContext(Dispatchers.IO) { sortSftpEntries(knownSwept) }
                 sftpPath = target
+                sftpBackFloor = folderBackFloor(sftpBackFloor, target)
                 sftpLoadedServerId = srv.id
                 sftpSessionPaths[srv.id] = target
                 // Drop any selection that no longer refers to entries in the new listing.
@@ -22673,6 +22735,7 @@ class AppViewModel @JvmOverloads constructor(
     /** Reset to the home directory (used when the selected server changes). */
     fun sftpReset() {
         sftpLoadedServerId = null
+        sftpBackFloor = null
         sftpPath = ""
         sftpEntries = emptyList()
         sftpSelected.clear()
@@ -22992,6 +23055,11 @@ class AppViewModel @JvmOverloads constructor(
         sftpPath = ""
         loadSftp(null)
     }
+
+    private var sftpBackFloor by mutableStateOf<String?>(null)
+
+    /** Whether Back goes up a folder in Files; else it returns to the screen before. */
+    val sftpBackGoesUp: Boolean get() = isBelowFolder(sftpBackFloor, sftpPath)
 
     fun sftpUp() {
         if (sftpPath.isNotEmpty() && sftpPath != "/") {

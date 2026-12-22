@@ -68,6 +68,15 @@ fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 17
 
+[suite.back-navigation]
+# The system Back over the real screens, and what must never move the user. It uses the gesture or
+# the button, whichever navigation mode the device is in.
+run = "E2eBackNavigationTest"
+args = ["omniterm_e2e_back=yes"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
 [suite.ansible-playbook]
 run = "E2eAnsiblePlaybookTest"
 args = ["omniterm_e2e_ansible=yes", "host", "port", "user", "pass"]
@@ -735,7 +744,7 @@ suites = ["alert-pause", "crash-smoke", "alert-forwarding", "alert-lifecycle-str
 suites = ["auto-refresh", "host-sort", "bulk-host-edit", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
 
 [area.smoke]
-suites = ["app-surfaces", "crash-smoke", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
+suites = ["app-surfaces", "back-navigation", "crash-smoke", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
 
 [area.containers]
 suites = ["compose-builder-ui-stress", "compose-builder-back-navigation", "compose-builder-state-sync", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke", "ansible-playbook", "terraform-plan", "automation-editors"]

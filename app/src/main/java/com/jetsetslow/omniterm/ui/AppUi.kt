@@ -9,6 +9,7 @@ import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniMotion
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
@@ -868,6 +869,10 @@ fun MainAppScreen(viewModel: AppViewModel) {
     rememberSaveable(
         saver = Saver<AppViewModel, String>(save = { it.navSnapshot() }, restore = { viewModel.also { vm -> vm.restoreNav(it) } }),
     ) { viewModel }
+    // Sub-tabs are assigned from many places; one observer gives each change its step in the Back history.
+    SafeLaunchedEffect(viewModel) {
+        snapshotFlow { viewModel.shownLocation() }.collect { viewModel.noteLocation() }
+    }
     if (!viewModel.securitySettingsLoaded) {
         Box(
             modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
@@ -887,8 +892,11 @@ fun MainAppScreen(viewModel: AppViewModel) {
         context.getActivity()?.finish()
     }
 
+    val locked = viewModel.isAppLocked && viewModel.isAppLockEnabled
+    // On the lock screen Back only leaves, as Home does: nothing behind the lock moves or closes.
+    BackHandler(enabled = locked) { context.getActivity()?.moveTaskToBack(true) }
     BackHandler(
-        enabled = fullScreenEditorHost.content == null &&
+        enabled = !locked && fullScreenEditorHost.content == null &&
             viewModel.edittingSftpFile == null && viewModel.edittingShareFile == null &&
             viewModel.imagePreview == null,
     ) {
@@ -907,7 +915,7 @@ fun MainAppScreen(viewModel: AppViewModel) {
         }
     }
 
-    if (showExitDialog) {
+    if (showExitDialog && !locked) {
         AlertDialog(
             onDismissRequest = { showExitDialog = false },
             title = { Text(stringResource(R.string.exit_omniterm)) },
@@ -931,7 +939,9 @@ fun MainAppScreen(viewModel: AppViewModel) {
         )
     }
 
-    if (viewModel.isAppLocked && viewModel.isAppLockEnabled) {
+    // Scroll positions, filters and open forms wait behind the lock, as they do behind another tab.
+    val unlockedState = rememberSaveableStateHolder()
+    if (locked) {
         PinLockGateway(viewModel)
     } else {
         SafeLaunchedEffect(viewModel.terminalLeaveNotice) {
@@ -951,7 +961,7 @@ fun MainAppScreen(viewModel: AppViewModel) {
             }
         }
         CompositionLocalProvider(LocalFullScreenEditorHost provides fullScreenEditorHost) {
-            AppCoreScaffold(viewModel)
+            unlockedState.SaveableStateProvider("app") { AppCoreScaffold(viewModel) }
         }
 
         // Global first-connect host key approval: must overlay every screen AND every dialog
@@ -4780,10 +4790,10 @@ internal fun ManualRefreshErrorBanner(viewModel: AppViewModel, modifier: Modifie
 
 /**
  * The host a host-scoped screen works on: the selected host, even while it is offline, else the
- * first online one, which then becomes the selection. With [onlineOnly] the selection counts only
- * while it is online, for a screen whose host bar lists online hosts only: otherwise the bar shows
- * an online host while the screen keeps working on the offline one it no longer lists. [onHostChange]
- * runs each time that host changes, with null while there is none.
+ * first online one, which then becomes the selection. With [onlineOnly] a screen does not open on
+ * an offline host, but the one it already shows stays when it goes offline; the screen's host bar
+ * must offer that host too. [onHostChange] runs each time that host changes, with null while there
+ * is none.
  */
 @Composable
 internal fun screenHost(
@@ -4792,12 +4802,20 @@ internal fun screenHost(
     onHostChange: (ServerEntity?) -> Unit = {},
 ): ServerEntity? {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
-    val explicitlySelected = servers.find { it.id == viewModel.selectedServerId && (!onlineOnly || viewModel.isPickableHost(it)) }
+    // The host shown here stays when a check finds it offline, also after a rotation or a restart:
+    // a status change must never move the user to another host.
+    var shownHostId by rememberSaveable { mutableStateOf<Int?>(null) }
+    val explicitlySelected = servers.find {
+        it.id == viewModel.selectedServerId && (!onlineOnly || viewModel.isPickableHost(it) || it.id == shownHostId)
+    }
     val srv = explicitlySelected ?: servers.firstOrNull { viewModel.isPickableHost(it) }
-    SafeLaunchedEffect(srv?.id) {
+    SafeLaunchedEffect(srv?.id, servers.isEmpty()) {
+        // An empty list right after a start is one still being read, not "no hosts".
+        if (servers.isEmpty() && viewModel.hasSavedHosts()) return@SafeLaunchedEffect
         if (srv != null && explicitlySelected == null && viewModel.selectedServerId != srv.id) {
             viewModel.selectedServerId = srv.id
         }
+        if (srv != null) shownHostId = srv.id
         onHostChange(srv)
     }
     return srv

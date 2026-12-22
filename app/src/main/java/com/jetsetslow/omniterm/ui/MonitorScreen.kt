@@ -41,11 +41,9 @@ import com.jetsetslow.omniterm.ui.theme.OmniBlackPane
 
 @Composable
 fun MonitorScreen(viewModel: AppViewModel) {
-    // The explicit selection wins only while it is still online. The selector bar directly below is
-    // built with onlineOnly = true, so matching on id alone left the body rendering a host the bar
-    // no longer listed: the header and the content disagreed about which machine was on screen, the
-    // tabs kept issuing SSH commands at a host that was down, and there was no way to switch away
-    // except via the Hosts tab.
+    // Opens on online hosts only, and stays on the host it shows when that one goes offline. The
+    // bar below offers that same host too, marked offline, so the header and the body always name
+    // one machine and the user can switch away.
     val srv = screenHost(viewModel, onlineOnly = true)
     if (srv == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -62,6 +60,7 @@ fun MonitorScreen(viewModel: AppViewModel) {
         if (!typing) ServerSelectorBar(
             viewModel = viewModel,
             onlineOnly = true,
+            alsoOffer = { it.id == srv.id },
             leadingContent = {
                 // Sized to the score, not to a 48 dp floor: the bar's width goes to the host's name.
                 // Compose still gives this clickable a 48 dp touch target without the layout space.

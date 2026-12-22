@@ -1811,7 +1811,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
     // BackHandler below.
     fun clearDraft(exitBuilder: Boolean) {
         viewModel.clearActiveComposeDraft()
-        if (exitBuilder) viewModel.activeInfraTab = INFRA_TAB_STACKS
+        if (exitBuilder) viewModel.navigateBack()
     }
 
     fun attemptClearOrExit(exitBuilder: Boolean) {
@@ -1832,9 +1832,9 @@ fun ComposeBuilder(viewModel: AppViewModel) {
     // it sees `activeComposeDraft == null` (the mirror LaunchedEffect above, which exists so edits
     // survive a tab switch). A handler that only cleared therefore made the tab inescapable: every
     // press cleared the draft, immediately rebuilt it, and left the user exactly where they were
-    // with no visible change at all. Returning to the Stacks tab breaks that loop and also
-    // unregisters this handler, since the builder only composes on tab 1 -- so a second Back
-    // reaches the app-level handler and leaves the screen as the user expects.
+    // with no visible change at all. Returning to the place before the builder breaks that loop and
+    // also unregisters this handler, since the builder only composes on tab 1. Setting another tab
+    // here instead would be a new step in the history, whose Back reopened the builder.
     //
     // The full-screen code editor installs its own BackHandler. Disable the builder-level handler
     // while that overlay is visible so Android Back closes only the editor instead of racing both
