@@ -16611,8 +16611,11 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun confirmTerraformDeleteChoice(destroyFirst: Boolean) {
         val config = pendingTerraformDelete ?: return
-        if (destroyingTerraformId != null) return
-        if (destroyFirst) destroyingTerraformId = config.id
+        // Only this config waits for its destroy: another can still be deleted meanwhile, and
+        // destroying another is refused by the one-run lock, which says so.
+        if (destroyingTerraformId == config.id) return
+        val marksDestroy = destroyFirst && destroyingTerraformId == null
+        if (marksDestroy) destroyingTerraformId = config.id
         terraformDeleteError = null
         safeScope.launch {
             try {
@@ -16629,7 +16632,7 @@ class AppViewModel @JvmOverloads constructor(
                         ?: getApplication<Application>().getString(R.string.automation_delete_failed)
                 }
             } finally {
-                if (destroyFirst) destroyingTerraformId = null
+                if (marksDestroy) destroyingTerraformId = null
             }
         }
     }
