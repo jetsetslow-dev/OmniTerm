@@ -1412,7 +1412,7 @@ private fun SavedTargetsDialog(viewModel: AppViewModel, onDismiss: () -> Unit) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     var name by remember { mutableStateOf("") }
     val canSave = name.isNotBlank() && !viewModel.broadcastTargets.isEmpty
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "fleet.saved_targets")
     ConfirmHost(confirm)
     AlertDialog(
         onDismissRequest = onDismiss,
