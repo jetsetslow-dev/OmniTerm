@@ -2113,6 +2113,7 @@
     <string name="broadcast_attempt">"Attempt %1$d"</string>
     <string name="fleet_retry_push_not_kept">"Retry is not offered: the file this run pushed is not kept on the phone."</string>
     <string name="fleet_retry_values_not_kept">"Retry is not offered: the values for this command's placeholders are not kept. Use again puts the command back into Broadcast."</string>
+    <string name="fleet_retry_no_hosts">"Retry is not offered: none of its failed hosts is available."</string>
     <string name="broadcast_retry_title">"Run again on %1$d host%2$s?"</string>
     <string name="broadcast_retry_keeps_others">"Only these hosts, as the run's next attempt on each, run as the run ran. The other results stay."</string>
     <string name="broadcast_share_output">"Share output"</string>

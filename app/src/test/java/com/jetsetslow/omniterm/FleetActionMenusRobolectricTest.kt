@@ -226,6 +226,30 @@ class FleetActionMenusRobolectricTest {
         awaitTag("fleet.broadcast.share.error")
     }
 
+    /** Retry on a run whose hosts were deleted closes nothing and says why: it used to close the history and do nothing. */
+    @Test
+    fun retryWithNoHostLeftSaysWhyInsteadOfClosingTheHistory() = withModel { model, main ->
+        val nas = addHost()
+        val pi = addHost("pi", "pi.invalid")
+        val run = runBlocking {
+            repository.recordFleetRun(
+                FleetRunEntity(runKey = "gone-run", startedAt = 1_000, finishedAt = 2_000, command = "uptime", source = FleetRunHistory.SOURCE_FLEET),
+                listOf(
+                    FleetRunHistory.host(nas.id, nas.name, BroadcastStatus.Failure.name, "Exited with status 1.", "", truncated = false),
+                    FleetRunHistory.host(pi.id, pi.name, BroadcastStatus.Failure.name, "Exited with status 1.", "", truncated = false),
+                ),
+            )
+            repository.fleetRunsFlow.first().single().run
+        }
+        runBlocking { listOf(nas.id, pi.id).forEach { repository.deleteServerAndDependents(it) } }
+        onMain(main) { model.openFleetHistoryRun(run.id) }
+        show { FleetRunHistoryDialog(model, emptyList(), onDismiss = {}, onRetry = { _, _ -> }) }
+        awaitTag("fleet.history.retry.gone")
+        assertNotShown("fleet.history.retry")
+        onMain(main) { model.openFleetHistoryRun(null) }
+        compose.waitForIdle()
+    }
+
     // ---- BT-30 and BT-31: schedules ----
 
     @Test

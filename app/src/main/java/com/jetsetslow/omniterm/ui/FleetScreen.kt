@@ -2208,6 +2208,7 @@ private fun FleetRunDetailsDialog(
     val expanded = remember(run.id) { mutableStateMapOf<String, Boolean>() }
     val retryProblem = if (viewModel.isOnBroadcastCards(run.runKey)) null else FleetRetry.problem(run)
     val canRetry = onRetry != null && !running && !viewModel.isBroadcastExecuting && retryProblem == null
+    val hostIds = remember(allHosts) { allHosts.mapTo(HashSet()) { it.id } }
     var filter by remember(run.id) { mutableStateOf(FleetOutputFilter()) }
     // Why the last Share failed, kept in the dialog it was tapped in.
     var shareFailure by remember(run.id) { mutableStateOf<String?>(null) }
@@ -2252,10 +2253,12 @@ private fun FleetRunDetailsDialog(
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
-                    val retryable = hosts?.let(FleetRetry::retryable).orEmpty()
+                    val retryableAll = hosts?.let(FleetRetry::retryable).orEmpty()
+                    // A run's host may have been deleted or left out of Fleet since: only the ones here can run.
+                    val retryable = retryableAll.filter { it.serverId in hostIds }
                     val retryCards = hosts?.let { loaded ->
                         FleetOutputGroups.group(loaded).count { card ->
-                            card.any { it.didNotSucceed && FleetRetry.isLatest(it, loaded) }
+                            card.any { it.didNotSucceed && FleetRetry.isLatest(it, loaded) && it.serverId in hostIds }
                         }
                     } ?: 0
                     if (onRetry == null && retryable.isNotEmpty() && !running) {
@@ -2267,13 +2270,20 @@ private fun FleetRunDetailsDialog(
                             modifier = Modifier.padding(top = 4.dp).testTag("fleet.history.retry.inFleet"),
                         )
                     }
-                    if (onRetry != null && retryable.isNotEmpty() && !running) {
+                    if (onRetry != null && retryableAll.isNotEmpty() && !running) {
                         if (retryProblem != null) {
                             Text(
                                 stringResource(retryProblem),
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 4.dp).testTag("fleet.history.retry.problem"),
+                            )
+                        } else if (retryCards == 0) {
+                            Text(
+                                stringResource(R.string.fleet_retry_no_hosts),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp).testTag("fleet.history.retry.gone"),
                             )
                         } else if (retryCards > 1) {
                             Row(Modifier.padding(top = 6.dp)) {
@@ -2308,8 +2318,8 @@ private fun FleetRunDetailsDialog(
                             keptChars = FleetRunHistory.OUTPUT_CHARS,
                         ) { accent ->
                             item.note?.let { Text(it, fontSize = 11.sp, color = accent, modifier = Modifier.padding(top = 6.dp)) }
-                            // Only a host's last attempt is retried.
-                            val again = same.filter { it.didNotSucceed && FleetRetry.isLatest(it, loaded) }
+                            // Only a host's last attempt is retried, and only on a host that is still here.
+                            val again = same.filter { it.didNotSucceed && FleetRetry.isLatest(it, loaded) && it.serverId in hostIds }
                             if (canRetry && again.isNotEmpty()) {
                                 FleetRetryButton(again.size, accent, Modifier.testTag("fleet.history.output.${item.serverId}.retry")) {
                                     onRetry?.invoke(run, again.map { it.serverId })
