@@ -307,11 +307,17 @@ fun ServerSelectorBar(
         ) {
             selectableServers.forEach { s ->
                 val checkedForSplit = s.id in splitSelection
+                // The bar's own state: merely unchecked (auto refresh off, never probed) is unknown, not offline.
+                val pausedUnchecked = !s.autoRefresh && s.status != "online" && !viewModel.probedServerIds.containsKey(s.id)
                 DropdownMenuItem(
                     text = { Text("${HostDisplay.name(s)} — ${HostDisplay.userAtHost(s)}", fontFamily = OmniFonts.mono) },
-                    leadingIcon = { HostStatusMark(identity = getServerColor(s), state = if (s.status == "online") DotState.Online else DotState.Offline) },
+                    leadingIcon = { HostStatusMark(identity = getServerColor(s), state = when {
+                        s.status == "online" -> DotState.Online
+                        pausedUnchecked -> DotState.Unknown
+                        else -> DotState.Offline
+                    }) },
                     trailingIcon = if (!allowSplitSelection && !viewModel.isPickableHost(s)) {
-                        { Text(stringResource(R.string.host_picker_offline), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        { Text(stringResource(if (pausedUnchecked) R.string.auto_refresh_off else R.string.host_picker_offline), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     } else if (allowSplitSelection) {
                         {
                             Row(verticalAlignment = Alignment.CenterVertically) {
