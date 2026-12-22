@@ -6,11 +6,15 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.HostCredentials
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.TunnelKinds
+import com.jetsetslow.omniterm.data.tunnel.TunnelCannotCarry
+import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -93,6 +97,24 @@ class JumpHostResolutionRobolectricTest {
         assertEquals("fixture-bastion-secret", after.proxyPassword)
         // The dependent's own row never holds the jump host's password.
         assertEquals("", runBlocking { repository.getServerById(inner.id)!! }.proxyPassword)
+    }
+
+    /** Which hostname gets the Access token is decided on the jump host's address now, never on the kept copy. */
+    @Test
+    fun aLinkedHostIsDialledAtItsJumpHostsAddressNow() {
+        val jump = bastion()
+        val inner = dependentOf(jump)
+        runBlocking { repository.updateServer(repository.getServerById(jump.id)!!.copy(host = "ssh.example.com")) }
+        assertEquals("the copy beside the link is old", "bastion.invalid", runBlocking { repository.getServerById(inner.id)!! }.proxyHost)
+
+        val creds = build(inner)
+        assertEquals("ssh.example.com", creds.proxyHost)
+        fun dialled(vararg accessHosts: String) = TunnelRules.dialHost(
+            TunnelKinds.CLOUDFLARE_ACCESS, creds.proxyHost, creds.host, creds.tunnelHost, accessHosts.toList(), "Edge",
+        )
+        assertEquals("ssh.example.com", dialled("ssh.example.com"))
+        val refused = assertThrows(TunnelCannotCarry::class.java) { dialled("bastion.invalid") }
+        assertTrue(refused.message, refused.message.orEmpty().contains("jump host \"ssh.example.com\" is not one of them"))
     }
 
     @Test

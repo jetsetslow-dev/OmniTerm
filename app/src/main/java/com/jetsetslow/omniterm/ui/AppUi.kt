@@ -3329,7 +3329,7 @@ fun ServersMainView(viewModel: AppViewModel) {
             val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
             val accessHostnames by viewModel.accessHostnames.collectAsStateWithLifecycle()
             val bulkHosts by viewModel.servers.collectAsStateWithLifecycle()
-            val withheldTunnels = tunnelsNotForAll(savedTunnels, accessHostnames, bulkHosts.filter { it.id in viewModel.selectedServerIdsForBulk })
+            val withheldTunnels = tunnelsNotForAll(savedTunnels, accessHostnames, bulkHosts.filter { it.id in viewModel.selectedServerIdsForBulk }, bulkHosts)
             val bulkTunnels = savedTunnels - withheldTunnels.toSet()
             val draft = checkNotNull(viewModel.bulkEditDrafts.current) { "the bulk-edit dialog is open without its draft" }
             var groupText by draft.groupTextState
@@ -4043,12 +4043,14 @@ fun AddServerSheet(
 
     // Every problem in the draft, by tab: Save and the tabs run this one check. A tab's problems
     // show once the user has left it, and every tab's once Save was pressed.
-    // A linked jump host is checked on its own saved address, not the copy kept beside the link.
+    // A linked jump host is dialled, so checked and shown, at its own saved address, not the copy
+    // kept beside the link.
     val linkedJumpRow = linkedJump()?.let { id -> allServers.firstOrNull { it.id == id } }
-    val firstHop = TunnelRules.firstHop(proxyType, proxyHost, host)
+    val jumpAddress = linkedJumpRow?.host ?: proxyHost
+    val firstHop = TunnelRules.firstHop(proxyType, jumpAddress, host)
     val problems = hostDraftProblems(
         name, host, port, user, authType, selectedProfileId, selectedKey, proxyType,
-        linkedJumpRow?.host ?: proxyHost, linkedJumpRow?.port?.toString() ?: proxyPort,
+        jumpAddress, linkedJumpRow?.port?.toString() ?: proxyPort,
         accessProblem = accessProblem(accessHostnames?.get(tunnelId), host, tunnelHost, TunnelPickerText.HOST, firstHop),
     )
     var checkedTabs by remember { mutableStateOf(emptySet<Int>()) }

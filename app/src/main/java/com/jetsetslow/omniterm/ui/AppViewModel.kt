@@ -916,17 +916,24 @@ internal data class BulkHostEdit(
 /**
  * The Cloudflare Access tunnels a bulk edit cannot put all of [hosts] on. It picks no hostname, and one
  * of the tunnel's [accessHostnames] is one server, so each host must already start at one of them by
- * its own address (or its jump host's); any other would be left unable to connect.
+ * its own address (or its jump host's, as it is now among [servers]); any other would be left unable
+ * to connect.
  */
 internal fun tunnelsNotForAll(
-    tunnels: List<TunnelEntity>, accessHostnames: Map<Int, List<String>>?, hosts: List<ServerEntity>,
+    tunnels: List<TunnelEntity>, accessHostnames: Map<Int, List<String>>?, hosts: List<ServerEntity>, servers: List<ServerEntity>,
 ): List<TunnelEntity> = tunnels.filter { tunnel ->
-    TunnelRules.sshOnly(tunnel.kind) && hosts.any { it.copy(tunnelHost = "").accessDialled(accessHostnames?.get(tunnel.id).orEmpty()) == null }
+    TunnelRules.sshOnly(tunnel.kind) && hosts.any { it.copy(tunnelHost = "").accessDialled(accessHostnames?.get(tunnel.id).orEmpty(), servers) == null }
 }
 
-/** The one of [accessHosts] this host is dialled at through that tunnel, or null when it would be refused. */
-internal fun ServerEntity.accessDialled(accessHosts: List<String>): String? =
-    TunnelRules.accessDialled(accessHosts, TunnelRules.firstHop(proxyType, proxyHost, host), host, tunnelHost)
+/**
+ * The one of [accessHosts] this host is dialled at through that tunnel, or null when it would be
+ * refused. A linked jump host counts at its address now, looked up among all saved hosts ([servers]):
+ * the address kept beside the link is the one it had when it was picked, and is not dialled.
+ */
+internal fun ServerEntity.accessDialled(accessHosts: List<String>, servers: List<ServerEntity>): String? {
+    val jumpAddress = JumpHostLinks.shownJump(this, servers, emptyList()).host
+    return TunnelRules.accessDialled(accessHosts, TunnelRules.firstHop(proxyType, jumpAddress, host), host, tunnelHost)
+}
 
 /** One host's outcome in a bulk connection test: [error] null means it authenticated. */
 data class BulkTestResult(val serverName: String, val error: String?)
@@ -27461,8 +27468,9 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun addHostThroughTunnel(tunnel: TunnelEntity) {
         val hostnames = accessHostnames.value?.get(tunnel.id).orEmpty()
-        val used = servers.value.filter { it.tunnelId == tunnel.id }
-            .mapNotNull { it.accessDialled(hostnames) }
+        val saved = servers.value
+        val used = saved.filter { it.tunnelId == tunnel.id }
+            .mapNotNull { it.accessDialled(hostnames, saved) }
         val next = TunnelRules.nextAccessHost(hostnames, used)
         pendingNewServerPrefill = NewServerPrefill(
             host = next, suggestedName = next, tunnelId = tunnel.id, tunnelHost = next,
