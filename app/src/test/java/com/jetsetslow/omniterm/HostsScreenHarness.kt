@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import android.os.Looper
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
@@ -48,6 +49,8 @@ internal fun withHostsScreen(
 ) = runBlocking {
     val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     Dispatchers.setMain(main)
+    // As on a phone: without a looper the app's toasts throw and end the work that shows them.
+    withContext(main) { Looper.prepare() }
     val store = ViewModelStore()
     val application = ApplicationProvider.getApplicationContext<Application>()
     val db = AppDatabase.getDatabase(application)
