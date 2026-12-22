@@ -2365,11 +2365,12 @@ object RemoteParsers {
                         name = t[7],
                     ) }
                     // BusyBox: no per-process cpu/mem/vsz; TIME stands in for uptime and the
-                    // command may itself contain spaces (re-join the split tail).
+                    // command may itself contain spaces (re-join the split tail). NaN, not 0:
+                    // the host reported no CPU, so the row shows "—" and sorts as unread.
                     t.size >= 4 -> SimProcess(
                         pid = pid,
                         owner = t[1],
-                        cpu = 0f,
+                        cpu = Float.NaN,
                         mem = 0f,
                         vms = "—",
                         uptime = t[2],

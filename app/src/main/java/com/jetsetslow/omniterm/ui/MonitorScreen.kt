@@ -1107,8 +1107,12 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
                                 // is the second line ("12% · 0.5 core"). Without a core count the raw
                                 // per-core figure says so ("350% of one core") rather than pass for a share.
                                 ProcessStat(
-                                    if (proc.cpuNormalised) "${UsageShare.formatTenths(proc.cpu)}%" else stringResource(R.string.process_cpu_of_one_core, proc.cpu.roundToInt()),
-                                    if (proc.cpuNormalised) {
+                                    when {
+                                        proc.cpu.isNaN() -> "—"
+                                        proc.cpuNormalised -> "${UsageShare.formatTenths(proc.cpu)}%"
+                                        else -> stringResource(R.string.process_cpu_of_one_core, proc.cpu.roundToInt())
+                                    },
+                                    if (proc.cpuNormalised && !proc.cpu.isNaN() && proc.cpuCores.roundToInt() != 0) {
                                         val cores = UsageShare.formatTenths(proc.cpuCores)
                                         stringResource(R.string.cpu_2) + " · " + stringResource(
                                             if (proc.cpuCores > 1f) R.string.process_cpu_cores_many else R.string.process_cpu_cores,

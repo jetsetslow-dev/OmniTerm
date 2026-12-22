@@ -3,8 +3,11 @@ package com.jetsetslow.omniterm
 import android.app.Application
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -33,6 +36,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Rule
@@ -187,6 +191,36 @@ class MonitorActionsRobolectricTest {
         composeTestRule.onNodeWithTag("monitor.process.101.force", useUnmergedTree = true).performClick()
         composeTestRule.onNodeWithText("Force kill (SIGKILL)?").assertExists()
         composeTestRule.onNodeWithTag("confirm.cancel").performClick()
+    }
+
+    @Test
+    fun anIdleProcessLeavesOutTheCoresPartAndBusyBoxShowsNoCpuReading() {
+        transport.execHook = { command ->
+            if (command == RemoteCommands.PROCESSES) """
+                PID USER %CPU %MEM VSZ ELAPSED STAT COMMAND
+                101 root 0.0 1.5 2048 01:00 S idle
+                102 root 00:00:05 busybox-ps
+                ${RemoteCommands.PROCESS_CORES_MARKER}
+                4
+            """.trimIndent() else null
+        }
+        setContent { ProcessesTab(model, server) }
+        composeTestRule.waitUntil(10_000) {
+            composeTestRule.onAllNodesWithText("idle").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Zero cores' worth rounds to none: the label is "CPU", not "CPU · 0 core".
+        composeTestRule.onAllNodesWithText("CPU · 0 core").assertCountEquals(0)
+
+        // Each card's text in composition order: the CPU figure sits right before its label.
+        fun textBeforeCpuLabel(name: String): String {
+            val texts = composeTestRule.onNode(hasText(name, substring = true))
+                .fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text }
+            return texts[texts.indexOf("CPU") - 1]
+        }
+        // The idle process still shows its real 0%; BusyBox's missing CPU reading is a dash.
+        assertEquals("0%", textBeforeCpuLabel("idle"))
+        assertEquals("—", textBeforeCpuLabel("busybox-ps"))
     }
 
     @Test
