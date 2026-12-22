@@ -4547,6 +4547,14 @@ class AppViewModel @JvmOverloads constructor(
         set(value) { TerminalSessionManager.multiSshFocusedPane = value }
     private val pendingMultiSshConnections = ArrayDeque<Pair<Int, Int>>()
 
+    /**
+     * The split pane a connect in flight (or the failure it kept) belongs to, so that pane keeps
+     * showing its progress and Cancel even after focus moves to the other one. Null outside split
+     * view, once the attempt landed, or once it was cancelled.
+     */
+    var multiSshConnectingPane by mutableStateOf<Int?>(null)
+        private set
+
     val isMultiSsh: Boolean get() = activeSshTab == 1
     val focusedTerminalSession: ShellSession?
         get() = if (isMultiSsh) multiSshPaneSession(multiSshFocusedPane) else currentSession
@@ -4646,6 +4654,11 @@ class AppViewModel @JvmOverloads constructor(
     /** Assign an existing active session into a pane (used by the split-view session picker). */
     fun assignMultiSshPane(pane: Int, sessionId: String?) {
         if (pane != 1 && pane != 2) return
+        // A connect targeting this pane would overwrite the assignment when it lands.
+        if (sessionId != null && isTerminalConnecting && multiSshConnectingPane == pane) {
+            showTerminalNoticeToast("A connection is already in progress for this pane.")
+            return
+        }
         val otherSessionId = if (pane == 1) multiSshSessionId2 else multiSshSessionId1
         // One PTY cannot own two independently sized/rendered panes. Keep the invariant in the
         // model as well as the picker so stale UI events cannot duplicate a session.
@@ -12153,6 +12166,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun cancelConnect() {
         pendingMultiSshConnections.clear()
+        multiSshConnectingPane = null
         terminalConnectGeneration++
         terminalConnectJob?.cancel()
         terminalConnectJob = null
@@ -12648,6 +12662,7 @@ class AppViewModel @JvmOverloads constructor(
         // in flight; reading it only after SSH completes lets a harmless focus tap redirect the new
         // session into the wrong pane.
         val targetMultiSshPane = multiSshFocusedPane.takeIf { activeSshTab == 1 }
+        multiSshConnectingPane = targetMultiSshPane
         isTerminalConnecting = true
         setConnectError(srv.id, null)
         terminalConnectionFailure = null
@@ -12859,6 +12874,10 @@ class AppViewModel @JvmOverloads constructor(
                     isTerminalConnecting = false
                     terminalConnectJob = null
                     terminalConnectionPhase = R.string.ssh_phase_connecting
+                    // The pane keeps the target only while its failure is still shown there.
+                    if (multiSshConnectingPane != null && (setupComplete || connectErrors[srv.id] == null)) {
+                        multiSshConnectingPane = null
+                    }
                 }
                 // Fire even when superseded: onFinished is the split-view queue's advance, and
                 // skipping it here strands pending panes that no later attempt will start (the
@@ -13435,6 +13454,7 @@ class AppViewModel @JvmOverloads constructor(
         // its fingerprint, as a new connection asks (security fix, 2026-11-22).
         allowHostKeyPromptAgain(srv)
         val targetMultiSshPane = multiSshFocusedPane.takeIf { activeSshTab == 1 }
+        multiSshConnectingPane = targetMultiSshPane
         isTerminalConnecting = true
         setConnectError(srv.id, null)
         terminalConnectionFailure = null
@@ -13566,6 +13586,9 @@ class AppViewModel @JvmOverloads constructor(
                     isTerminalConnecting = false
                     terminalConnectJob = null
                     terminalConnectionPhase = R.string.ssh_phase_connecting
+                    if (multiSshConnectingPane != null && (setupComplete || connectErrors[srv.id] == null)) {
+                        multiSshConnectingPane = null
+                    }
                 }
             }
         }

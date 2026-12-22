@@ -2310,7 +2310,7 @@ private fun MultiSshPanePicker(
 @Composable
 private fun MultiSshEmptyPane(viewModel: AppViewModel, paneIndex: Int) {
     val chrome = shellChromePalette()
-    if (viewModel.isTerminalConnecting && viewModel.multiSshFocusedPane == paneIndex) {
+    if (viewModel.isTerminalConnecting && viewModel.multiSshConnectingPane == paneIndex) {
         Column(
             Modifier.fillMaxSize().padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -2336,8 +2336,9 @@ private fun MultiSshEmptyPane(viewModel: AppViewModel, paneIndex: Int) {
     ) {
         Text(stringResource(R.string.empty_pane), color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         // A failed connect into this pane must not vanish with the connecting state — the single
-        // view surfaces it on ConnectPrompt; this is the split-view equivalent.
-        if (viewModel.multiSshFocusedPane == paneIndex) {
+        // view surfaces it on ConnectPrompt; this is the split-view equivalent. The pane that
+        // started the connect keeps it even when focus is on the other one.
+        if ((viewModel.multiSshConnectingPane ?: viewModel.multiSshFocusedPane) == paneIndex) {
             viewModel.terminalConnectError?.let {
                 Spacer(Modifier.height(8.dp))
                 Text(it, color = OmniTheme.status.error, fontSize = 11.sp, fontFamily = OmniFonts.mono, textAlign = TextAlign.Center)

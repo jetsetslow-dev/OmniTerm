@@ -3,6 +3,9 @@ package com.jetsetslow.omniterm
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -19,8 +22,10 @@ import com.jetsetslow.omniterm.data.ssh.InteractiveAuth
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
+import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ShellScreen
+import com.jetsetslow.omniterm.ui.ShellSession
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.CompletableDeferred
@@ -30,12 +35,14 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -43,6 +50,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowToast
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 
@@ -122,6 +130,68 @@ class TerminalStatesRobolectricTest {
         )
     }
 
+    /**
+     * ST-TE-3: the connecting spinner, phase and Cancel, and the connect error, were drawn only
+     * in the focused pane; tapping the other pane moved focus and the connecting pane fell back
+     * to "Empty pane", losing its Cancel.
+     */
+    @Test
+    fun theConnectingPaneKeepsItsProgressWhenFocusMoves() = withShell { model, transport, hosts ->
+        show(model)
+        withContext(main) { model.enterMultiSsh() }
+        compose.waitForIdle()
+        transport.shellGate = CompletableDeferred()
+        withContext(main) {
+            model.setMultiSshFocus(1)
+            model.selectedServerId = hosts.first()
+            model.connectTerminal()
+        }
+        withTimeout(10_000) { transport.shellRequests.receive() }
+
+        withContext(main) { model.setMultiSshFocus(2) }
+        compose.waitForIdle()
+        fun cancelsInPane(pane: Int) = compose.onAllNodes(
+            hasText("Cancel") and hasAnyAncestor(hasContentDescription("Terminal pane $pane", substring = true)),
+        ).fetchSemanticsNodes().size
+        val cancelsInPane1 = cancelsInPane(1)
+        val cancelsInPane2 = cancelsInPane(2)
+        transport.shellGate?.complete(Unit)
+        assertEquals("the connecting pane keeps its Cancel", 1, cancelsInPane1)
+        assertEquals("the other pane does not show it", 0, cancelsInPane2)
+    }
+
+    /**
+     * ST-TE-5: assigning a session to a pane while a connect targets it was silently overwritten
+     * when the connect landed; the picker had no connecting guard.
+     */
+    @Test
+    fun assigningASessionToAConnectingPaneIsRefused() = withShell { model, transport, hosts ->
+        show(model)
+        withContext(main) { model.enterMultiSsh() }
+        compose.waitForIdle()
+        transport.shellGate = CompletableDeferred()
+        withContext(main) {
+            model.setMultiSshFocus(1)
+            model.selectedServerId = hosts.first()
+            model.connectTerminal()
+        }
+        withTimeout(10_000) { transport.shellRequests.receive() }
+
+        val background = withContext(main) {
+            ShellSession(99, "Background", IdleShell(), TerminalEmulator()).also { TerminalSessionManager.addSession(it) }
+        }
+        withContext(main) { model.assignMultiSshPane(1, background.id) }
+        compose.waitForIdle()
+        val assigned = withContext(main) { model.multiSshSessionId1 }
+        val toast = withTimeoutOrNull(5_000) {
+            while (ShadowToast.getTextOfLatestToast() == null) kotlinx.coroutines.delay(10)
+            ShadowToast.getTextOfLatestToast()
+        }
+        transport.shellGate?.complete(Unit)
+        assertNull("the connect keeps the pane; the assignment must not fill it", assigned)
+        assertTrue("the refusal is explained: $toast", toast?.contains("already in progress") == true)
+    }
+
     private fun openNewSessionPicker() {
         compose.onNodeWithContentDescription("Open or switch terminal session").performClick()
         compose.onNodeWithText("New session…").performClick()
@@ -139,7 +209,13 @@ class TerminalStatesRobolectricTest {
     private fun withShell(
         block: suspend (AppViewModel, TerminalStatesTransport, List<Int>) -> Unit,
     ) = runBlocking {
-        main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        // A Looper on the test Main thread: notices posted there (Toast) need one, as on a phone.
+        main = Executors.newSingleThreadExecutor { runnable ->
+            Thread {
+                android.os.Looper.prepare()
+                runnable.run()
+            }
+        }.asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
         val application = ApplicationProvider.getApplicationContext<Application>()
