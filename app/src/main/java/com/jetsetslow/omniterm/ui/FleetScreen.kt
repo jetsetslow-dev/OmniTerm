@@ -1406,6 +1406,7 @@ private fun SavedTargetsDialog(viewModel: AppViewModel, onDismiss: () -> Unit) {
     val sets by viewModel.fleetTargetSets.collectAsStateWithLifecycle()
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     var name by remember { mutableStateOf("") }
+    val confirm = rememberConfirm()
     val canSave = name.isNotBlank() && !viewModel.broadcastTargets.isEmpty
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1435,7 +1436,16 @@ private fun SavedTargetsDialog(viewModel: AppViewModel, onDismiss: () -> Unit) {
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            IconButton(onClick = { viewModel.deleteFleetTargetSet(set.id) }, modifier = Modifier.testTag("saved_targets.${set.id}.delete")) {
+                            IconButton(
+                                onClick = {
+                                    confirm.ask(
+                                        confirm.str(R.string.delete_3, set.name),
+                                        confirm.str(R.string.saved_targets_delete_text),
+                                        confirmLabel = confirm.str(R.string.delete),
+                                    ) { viewModel.deleteFleetTargetSet(set.id) }
+                                },
+                                modifier = Modifier.testTag("saved_targets.${set.id}.delete"),
+                            ) {
                                 Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.saved_targets_delete, set.name))
                             }
                         }
@@ -1463,6 +1473,7 @@ private fun SavedTargetsDialog(viewModel: AppViewModel, onDismiss: () -> Unit) {
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } },
     )
+    ConfirmHost(confirm)
 }
 
 /** What a saved set picks, in a line: its hosts by name, its groups, or its tags and how they combine. */
