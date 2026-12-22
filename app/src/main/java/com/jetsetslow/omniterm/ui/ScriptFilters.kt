@@ -15,6 +15,19 @@ val quickScriptSystemOptions = listOf(
 fun quickScriptMatchesHost(script: QuickScriptEntity, metrics: HostMetrics?): Boolean =
     script.availableForQuick && scriptTargetsHost(script, metrics)
 
+/**
+ * [metrics] as the quick-script list reads them: the live reading, or else the OS the last probe
+ * knew ([knownOs]), so a host between probes keeps the scripts that fit it.
+ */
+fun quickScriptFilterMetrics(metrics: HostMetrics?, knownOs: String): HostMetrics? =
+    metrics ?: knownOs.takeIf { it.isNotBlank() }?.let { HostMetrics.EMPTY.copy(os = it) }
+
+/** True when an OS-targeted quick script of [scripts] cannot show because the host's OS is unknown. */
+fun quickScriptsHiddenByUnknownOs(scripts: List<QuickScriptEntity>, knownOs: String): Boolean =
+    knownOs.isBlank() && scripts.any {
+        it.availableForQuick && !it.targetOs.isBlank() && !it.targetOs.equals("Any", ignoreCase = true)
+    }
+
 /** True when [script] has no target OS or system at all, so it suits every host. */
 fun scriptTargetsAnyHost(script: QuickScriptEntity): Boolean =
     (script.targetOs.isBlank() || script.targetOs.equals("Any", ignoreCase = true)) &&

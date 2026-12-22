@@ -37,6 +37,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -208,7 +209,7 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
         tunnels.flatMap { TunnelNetworks.names(it.directWifi) }.distinct().sorted()
     }
     var choosingKind by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<TunnelEntity?>(null) }
+    var deletingTunnelId by rememberSaveable { mutableStateOf<Int?>(null) }
     val editorDraft = viewModel.vpnEditorDrafts.current
 
     ToolScaffold(viewModel, stringResource(R.string.vpn_title), header = !inPopup) {
@@ -241,7 +242,7 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
                     onConnect = { viewModel.connectTunnel(tunnel.id) },
                     onEdit = { viewModel.openVpnEditor(tunnel, tunnel.kind) },
                     onStop = { viewModel.stopTunnelNow(tunnel.id) },
-                    onDelete = { deleting = tunnel },
+                    onDelete = { deletingTunnelId = tunnel.id },
                     onAddHost = { viewModel.addHostThroughTunnel(tunnel) },
                 )
             }
@@ -285,7 +286,7 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
         is TunnelEditDraft -> TunnelEditDialog(viewModel, editorDraft, knownWifiNames) { viewModel.closeVpnEditor(editorDraft) }
         null -> {}
     }
-    deleting?.let { tunnel ->
+    deletingTunnelId?.let { id -> tunnels.firstOrNull { it.id == id } }?.let { tunnel ->
         // Refused while a host, share, SNMP device or Proxmox server goes through it, listing them.
         DeleteSharedResourceDialog(
             viewModel = viewModel,
@@ -293,8 +294,8 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
             name = tunnel.name,
             title = stringResource(R.string.vpn_delete_title, tunnel.name),
             body = stringResource(if (tunnel.kind == TunnelKinds.TAILSCALE) R.string.vpn_ts_delete_body else R.string.vpn_delete_body),
-            onDismiss = { deleting = null },
-            onDeleted = { deleting = null },
+            onDismiss = { deletingTunnelId = null },
+            onDeleted = { deletingTunnelId = null },
         )
     }
 }

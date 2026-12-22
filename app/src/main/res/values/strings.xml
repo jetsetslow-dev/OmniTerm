@@ -52,6 +52,7 @@
     <string name="save">"Save"</string>
     <string name="run">"Run"</string>
     <string name="host_os_and_system_details_will">"Host OS and system details will appear after the next monitor refresh."</string>
+    <string name="some_scripts_are_hidden_until_host_os_known">"Some scripts are hidden until this host\'s OS is known."</string>
     <string name="no_quick_scripts_match_this_host">"No quick scripts match this host."</string>
     <string name="reload">"Reload"</string>
     <string name="add">"Add"</string>
