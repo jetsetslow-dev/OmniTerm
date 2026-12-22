@@ -18,6 +18,9 @@ import org.junit.After
 import org.junit.Assert.assertThrows
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
@@ -28,7 +31,12 @@ import java.net.SocketException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
-/** Which way a host is dialled, and the tunnels' lifecycle, with a stand-in for the Go library. */
+/**
+ * Which way a host is dialled, and the tunnels' lifecycle, with a stand-in for the Go library.
+ * Robolectric for Android's JSON: an Access tunnel's hostnames are read from it at each start.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class TunnelRoutingTest {
     /** A TCP echo on loopback: "inside the tunnel" for the fake engine, or the host's direct address. */
     private class Echo : AutoCloseable {
@@ -155,7 +163,9 @@ class TunnelRoutingTest {
     fun aNebulaHostNeverUsesItsDirectAddress() = assertTunnelOnly(TunnelKinds.NEBULA)
 
     @Test fun anAccessHostNeverUsesItsDirectAddress() = assertTunnelOnly(TunnelKinds.CLOUDFLARE_ACCESS, tunnelHost = "ssh.example.com")
-    @Test fun anAccessCarrierUsesTheSharedIdleLifecycle() = assertLifecycle(TunnelKinds.CLOUDFLARE_ACCESS)
+    @Test fun anAccessCarrierUsesTheSharedIdleLifecycle() = assertLifecycle(
+        TunnelKinds.CLOUDFLARE_ACCESS, "ssh.example.com", accessConfig("ssh.example.com"), accessConfig("ssh.example.com", "nas.example.com"),
+    )
 
     /**
      * One Access tunnel (one service token), several hosts: each is dialled at the hostname of the
@@ -197,9 +207,10 @@ class TunnelRoutingTest {
     }
 
     private fun accessTunnel(vararg hostnames: String) {
-        val config = CloudflareAccessSettings(hostnames.toList(), "fixture-id", "fixture-secret").toConfig()
-        tunnels[1] = tunnels.getValue(1).copy(name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = config)
+        tunnels[1] = tunnels.getValue(1).copy(name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = accessConfig(*hostnames))
     }
+
+    private fun accessConfig(vararg hostnames: String) = CloudflareAccessSettings(hostnames.toList(), "fixture-id", "fixture-secret").toConfig()
 
     private fun assertTunnelOnly(kind: String, tunnelHost: String = "") {
         if (kind == TunnelKinds.CLOUDFLARE_ACCESS) accessTunnel(tunnelHost) else tunnels[1] = tunnels.getValue(1).copy(kind = kind)
@@ -348,11 +359,11 @@ class TunnelRoutingTest {
     @Test
     fun aNebulaTunnelStartsOnUseAndStopsWhenIdle() = assertLifecycle(TunnelKinds.NEBULA)
 
-    private fun assertLifecycle(kind: String) {
-        tunnels[1] = tunnels.getValue(1).copy(kind = kind)
-        val link = TunnelManager.dial(1, "10.0.0.5", 22, 1_000, TunnelUse.SSH)
-        TunnelManager.dial(1, "10.0.0.5", 22, 1_000, TunnelUse.SSH).close()
-        assertThat(engine.starts).containsExactly("conf-1")
+    private fun assertLifecycle(kind: String, host: String = "10.0.0.5", first: String = "conf-1", changed: String = "conf-2") {
+        tunnels[1] = tunnels.getValue(1).copy(kind = kind, config = first)
+        val link = TunnelManager.dial(1, host, 22, 1_000, TunnelUse.SSH)
+        TunnelManager.dial(1, host, 22, 1_000, TunnelUse.SSH).close()
+        assertThat(engine.starts).containsExactly(first)
         TunnelManager.refresh()
         assertThat(TunnelManager.statuses.value[1]?.connections).isEqualTo(1)
 
@@ -365,10 +376,10 @@ class TunnelRoutingTest {
         assertWithMessage("idle for long enough").that(TunnelManager.statuses.value).doesNotContainKey(1)
         assertThat(engine.closed).isEqualTo(1)
 
-        TunnelManager.dial(1, "10.0.0.5", 22, 1_000, TunnelUse.SSH).close()
-        tunnels[1] = tunnels[1]!!.copy(config = "conf-2")
-        TunnelManager.dial(1, "10.0.0.5", 22, 1_000, TunnelUse.SSH).close()
-        assertThat(engine.starts).containsExactly("conf-1", "conf-1", "conf-2").inOrder()
+        TunnelManager.dial(1, host, 22, 1_000, TunnelUse.SSH).close()
+        tunnels[1] = tunnels[1]!!.copy(config = changed)
+        TunnelManager.dial(1, host, 22, 1_000, TunnelUse.SSH).close()
+        assertThat(engine.starts).containsExactly(first, first, changed).inOrder()
         assertThat(engine.closed).isEqualTo(2)
         now += TunnelManager.IDLE_STOP_MS - 1
         TunnelManager.stopIdle()
