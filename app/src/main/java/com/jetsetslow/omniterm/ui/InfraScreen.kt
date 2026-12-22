@@ -92,7 +92,7 @@ fun InfraScreen(viewModel: AppViewModel) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(stringResource(R.string.infra_title, srv.name), fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
+            Text(stringResource(R.string.infra_title), fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
             val refreshing = if (viewModel.infraSection == INFRA_SECTION_KUBERNETES) {
                 viewModel.isKubernetesLoading(srv)
             } else {
@@ -959,7 +959,7 @@ private fun ImagesHeading(@StringRes title: Int) =
 
 /** One tag of an image. [picked] is null while images are not being picked. */
 @Composable
-private fun ImageCard(
+internal fun ImageCard(
     img: SimDockerImage,
     updates: ImageUpdates.Report?,
     picked: Boolean?,
@@ -968,11 +968,15 @@ private fun ImageCard(
     onRemove: () -> Unit,
 ) {
     val name = "${img.repository}:${img.tag}"
+    // An image with no tag is listed as "<none>:<none>", or "nginx:<none>" when its repository is still
+    // known: name it by what it is, and that repository or its short ID.
+    val shownName = if (img.tag != "<none>") name
+    else stringResource(R.string.untagged_image, img.repository.takeIf { it != "<none>" } ?: img.id.take(12))
     OmniCard(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (picked != null) Checkbox(checked = picked, onCheckedChange = { onPick() })
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(shownName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 if (updates != null) ImageUpdateLine(updates, img)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {

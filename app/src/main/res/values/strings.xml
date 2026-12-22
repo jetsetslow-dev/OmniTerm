@@ -175,7 +175,7 @@
     <string name="infra_section_ansible">"Ansible"</string>
     <string name="infra_section_containers">"Containers"</string>
     <string name="infra_section_terraform">"Terraform"</string>
-    <string name="infra_title">"Infrastructure · %1$s"</string>
+    <string name="infra_title">"Infrastructure"</string>
     <string name="automation_new_playbook">"New playbook"</string>
     <string name="automation_edit_playbook">"Edit playbook"</string>
     <string name="automation_new_terraform">"New config"</string>
@@ -1704,6 +1704,7 @@
     <string name="remove_image">"Remove Image?"</string>
     <string name="remove_image_tag">"Remove %1$s? Only this tag is removed; the image goes with its last tag."</string>
     <string name="remove_untagged_image">"Permanently remove the untagged image %1$s?"</string>
+    <string name="untagged_image">"Untagged · %1$s"</string>
     <string name="image_in_use">"Image in use"</string>
     <string name="image_in_use_message">"Containers use %1$s: %2$s. Remove it anyway? That forces the removal (rmi -f)."</string>
     <string name="image_in_use_docker">"Docker keeps these containers."</string>

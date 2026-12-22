@@ -1690,7 +1690,7 @@ internal fun NetworkShareDialog(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
                         scrollState = menuScroll,
-                        modifier = Modifier.scrollOverflowIndicators({ menuScroll.canScrollBackward }, { menuScroll.canScrollForward }),
+                        modifier = Modifier.scrollOverflowIndicators(menuScroll),
                     ) {
                         protocols.forEach { option ->
                             DropdownMenuItem(

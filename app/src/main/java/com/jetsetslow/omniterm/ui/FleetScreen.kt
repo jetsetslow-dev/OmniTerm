@@ -56,8 +56,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.data.*
@@ -1618,6 +1620,17 @@ fun MetricLineChart(
     countText: String? = null,
 ) {
     val axisColor = MaterialTheme.colorScheme.onSurfaceVariant
+    // The Y labels get the room they need at this font scale: at font 1.8 a fixed 28 dp gutter cut
+    // "100" to "10", and three labels no longer fit the 56 dp height. Measured with the style the
+    // labels are drawn in, at the font's own line height: the theme's is for body text, and three of
+    // those are taller than the chart at any size. The chart and its endpoint labels start after the
+    // same width.
+    val axisStyle = LocalTextStyle.current.copy(fontSize = 10.sp, lineHeight = TextUnit.Unspecified, fontFamily = OmniFonts.mono)
+    val measurer = rememberTextMeasurer()
+    val axisLabels = listOf("${maxY.toInt()}", "${(maxY / 2).toInt()}", "0").map { measurer.measure(it, axisStyle) }
+    val density = LocalDensity.current
+    val axisWidth = with(density) { (axisLabels.maxOf { it.size.width } + 4.dp.roundToPx()).toDp().coerceAtLeast(28.dp) }
+    val chartHeight = with(density) { axisLabels.sumOf { it.size.height }.toDp().coerceAtLeast(56.dp) }
     val endpointLabels = remember(timestamps, window) {
         chartEndpointLabels(window?.let { listOf(it.first, it.second) } ?: timestamps)
     }
@@ -1695,15 +1708,15 @@ fun MetricLineChart(
             )
         }
         Spacer(Modifier.height(2.dp))
-        Row(Modifier.fillMaxWidth().height(56.dp)) {
+        Row(Modifier.fillMaxWidth().height(chartHeight)) {
             Column(
-                Modifier.fillMaxHeight().width(28.dp).padding(end = 4.dp),
+                Modifier.fillMaxHeight().width(axisWidth).padding(end = 4.dp),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("${maxY.toInt()}", fontSize = 10.sp, color = axisColor, fontFamily = OmniFonts.mono)
-                Text("${(maxY / 2).toInt()}", fontSize = 10.sp, color = axisColor, fontFamily = OmniFonts.mono)
-                Text("0", fontSize = 10.sp, color = axisColor, fontFamily = OmniFonts.mono)
+                Text("${maxY.toInt()}", style = axisStyle, color = axisColor, softWrap = false)
+                Text("${(maxY / 2).toInt()}", style = axisStyle, color = axisColor, softWrap = false)
+                Text("0", style = axisStyle, color = axisColor, softWrap = false)
             }
             val grid = OmniTheme.status.grid
             val gapShade = grid.copy(alpha = 0.3f)
@@ -1781,7 +1794,7 @@ fun MetricLineChart(
             }
         }
         Row(
-            Modifier.fillMaxWidth().padding(start = 28.dp),
+            Modifier.fillMaxWidth().padding(start = axisWidth),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(endpointLabels.first, fontSize = 10.sp, color = axisColor, fontFamily = OmniFonts.mono)
