@@ -910,6 +910,24 @@
         <item quantity="one">"Keeping %1$d day · Change"</item>
         <item quantity="other">"Keeping %1$d days · Change"</item>
     </plurals>
+    <plurals name="retention_shrink_title">
+        <item quantity="one">"Keep only %1$d day of history?"</item>
+        <item quantity="other">"Keep only %1$d days of history?"</item>
+    </plurals>
+    <plurals name="retention_shrink_message">
+        <item quantity="one">"Monitoring history older than %1$d day, on all hosts, will be deleted and cannot be brought back, except from a backup that includes monitoring history. It is deleted with the next daily clean-up."</item>
+        <item quantity="other">"Monitoring history older than %1$d days, on all hosts, will be deleted and cannot be brought back, except from a backup that includes monitoring history. It is deleted with the next daily clean-up."</item>
+    </plurals>
+    <plurals name="alert_history_shrink_title">
+        <item quantity="one">"Keep only %1$d alert history entry per host?"</item>
+        <item quantity="other">"Keep only %1$d alert history entries per host?"</item>
+    </plurals>
+    <plurals name="alert_history_shrink_message">
+        <item quantity="one">"Alert history beyond the newest %1$d incident per host will be deleted now and cannot be undone."</item>
+        <item quantity="other">"Alert history beyond the newest %1$d incidents per host will be deleted now and cannot be undone."</item>
+    </plurals>
+    <string name="delete_older_history">"Delete older history"</string>
+    <string name="discard_subject_retention">"this retention setting"</string>
     <plurals name="paste_characters">
         <item quantity="one">"Paste %1$d character?"</item>
         <item quantity="other">"Paste %1$d characters?"</item>

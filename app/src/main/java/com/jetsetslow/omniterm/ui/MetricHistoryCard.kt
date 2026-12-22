@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
@@ -116,12 +117,40 @@ fun MetricHistoryCard(
             Text(pluralStringResource(R.plurals.history_keeping_days, retention, retention))
         }
         if (pruningOpen) {
+            var draftRetention by rememberSaveable(srv.id) { mutableIntStateOf(retention) }
+            val confirm = rememberVmConfirm(viewModel, "history.retention.${srv.id}")
+            ConfirmHost(confirm)
+            val discardSubject = stringResource(R.string.discard_subject_retention)
+            val close = {
+                if (draftRetention != retention) {
+                    confirm.askDiscardUnsavedEdits(discardSubject) { pruningOpen = false }
+                } else {
+                    pruningOpen = false
+                }
+            }
             ToolPopup(
                 title = stringResource(R.string.metrics_data_pruning),
                 tag = "history.pruningPopup",
-                onDismiss = { pruningOpen = false },
+                onDismiss = close,
             ) {
-                MetricsPruningCard(retention, { if (it != retention) viewModel.saveRetentionSetting(it) })
+                MetricsPruningCard(draftRetention, { draftRetention = it })
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(
+                        onClick = {
+                            confirm.askHistoryLimitShrink(
+                                retention,
+                                draftRetention,
+                                viewModel.alertHistoryLimit,
+                                viewModel.alertHistoryLimit,
+                            ) { viewModel.saveRetentionSetting(draftRetention) }
+                        },
+                        enabled = draftRetention != retention,
+                        modifier = Modifier.testTag("history.pruningSave"),
+                    ) { Text(stringResource(R.string.save)) }
+                }
             }
         }
     }

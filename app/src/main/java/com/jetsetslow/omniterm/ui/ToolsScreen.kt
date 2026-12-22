@@ -5321,7 +5321,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         SettingsCardHeader("Alert History", "Keep the newest acknowledged, muted, and resolved incidents per host.", OmniTheme.status.error)
                         Text(stringResource(R.string.history_entries_per_host, draftAlertHistoryLimit))
-                        IntSlider(draftAlertHistoryLimit, { draftAlertHistoryLimit = it }, 10..100, steps = 8)
+                        IntSlider(draftAlertHistoryLimit, { draftAlertHistoryLimit = it }, 10..100, steps = 8, modifier = Modifier.testTag("alert.history.slider"))
                     }
                 }
 
@@ -5373,14 +5373,24 @@ fun SettingsToolView(viewModel: AppViewModel) {
                                 else -> showSaveAuth = true
                             }
                         }
+                        // A shorter history window or alert limit deletes stored history, so
+                        // the warning comes before anything is saved; cancelling keeps every draft.
+                        val saveWithHistoryCheck = {
+                            confirm.askHistoryLimitShrink(
+                                viewModel.metricsRetentionDays,
+                                draftRetention,
+                                viewModel.alertHistoryLimit,
+                                draftAlertHistoryLimit,
+                            ) { save() }
+                        }
                         if (disablingAppLock) {
                             confirm.ask(
                                 confirm.str(R.string.turn_off_app_lock),
                                 confirm.str(R.string.this_deletes_your_saved_pin_and),
                                 confirmLabel = confirm.str(R.string.turn_off),
-                            ) { save() }
+                            ) { saveWithHistoryCheck() }
                         } else {
-                            save()
+                            saveWithHistoryCheck()
                         }
                     },
                     enabled = dirty && appLockTimeoutValid,

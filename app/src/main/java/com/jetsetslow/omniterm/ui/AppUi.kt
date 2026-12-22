@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm.ui
 
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.annotation.PluralsRes
 import androidx.annotation.StringRes
 import android.content.res.Resources
 import com.jetsetslow.omniterm.ui.theme.OmniColors
@@ -493,6 +494,11 @@ class ConfirmController {
         checkNotNull(resources) { "ConfirmController.str needs a controller from rememberConfirm()" }
             .getString(id, *args)
 
+    /** A plural string resource for an `ask` call; formatted like [Resources.getQuantityString]. */
+    fun plural(@PluralsRes id: Int, count: Int, vararg args: Any): String =
+        checkNotNull(resources) { "ConfirmController.plural needs a controller from rememberConfirm()" }
+            .getQuantityString(id, count, *args)
+
     fun ask(
         title: String,
         message: String,
@@ -601,6 +607,35 @@ fun ConfirmController.askDiscardUnsavedEdits(subject: String, onDiscard: () -> U
         str(R.string.you_have_unsaved_edits_to_discard, subject),
         confirmLabel = str(R.string.discard),
     ) { onDiscard() }
+}
+
+/**
+ * Asks before [onConfirm] when saving keeps less history than is saved now: a shorter metrics
+ * retention and a smaller alert history limit both delete stored history. One dialog covers
+ * both, naming each limit that shrinks.
+ */
+fun ConfirmController.askHistoryLimitShrink(
+    savedRetentionDays: Int,
+    newRetentionDays: Int,
+    savedAlertHistoryLimit: Int,
+    newAlertHistoryLimit: Int,
+    onConfirm: () -> Unit,
+) {
+    val retentionDays = newRetentionDays.takeIf { it < savedRetentionDays }
+    val alertHistoryEntries = newAlertHistoryLimit.takeIf { it < savedAlertHistoryLimit }
+    if (retentionDays == null && alertHistoryEntries == null) {
+        onConfirm()
+        return
+    }
+    val title = retentionDays?.let { plural(R.plurals.retention_shrink_title, it, it) }
+        ?: plural(R.plurals.alert_history_shrink_title, newAlertHistoryLimit, newAlertHistoryLimit)
+    val message = buildList {
+        if (retentionDays != null) add(plural(R.plurals.retention_shrink_message, retentionDays, retentionDays))
+        if (alertHistoryEntries != null) {
+            add(plural(R.plurals.alert_history_shrink_message, alertHistoryEntries, alertHistoryEntries))
+        }
+    }.joinToString("\n\n")
+    ask(title, message, confirmLabel = str(R.string.delete_older_history)) { onConfirm() }
 }
 
 /**
