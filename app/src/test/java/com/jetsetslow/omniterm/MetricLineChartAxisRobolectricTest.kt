@@ -41,20 +41,21 @@ class MetricLineChartAxisRobolectricTest {
         )
     }
 
-    private fun assertAxisReadable(scale: Float) {
+    /** [density] null is the device's own. */
+    private fun assertAxisReadable(scale: Float, density: Float? = null, maxY: Float = 100f) {
         compose.setContent {
-            val density = LocalDensity.current
+            val own = LocalDensity.current
             MyApplicationTheme {
-                CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = scale)) {
+                CompositionLocalProvider(LocalDensity provides Density(density ?: own.density, fontScale = scale)) {
                     Box(Modifier.width(320.dp)) {
-                        MetricLineChart(points = listOf(10f, 40f, 20f), label = "CPU")
+                        MetricLineChart(points = listOf(10f, 40f, 20f), label = "CPU", maxY = maxY)
                     }
                 }
             }
         }
         compose.waitForIdle()
         val layouts = compose.onRoot().fetchSemanticsNode().textLayouts()
-        val axis = layouts.filter { it.layoutInput.text.text in setOf("100", "50", "0") }
+        val axis = layouts.filter { it.layoutInput.text.text in setOf("${maxY.toInt()}", "${(maxY / 2).toInt()}", "0") }
         assertEquals("all three Y axis labels are laid out", 3, axis.size)
         axis.forEach {
             assertFalse(
@@ -67,4 +68,19 @@ class MetricLineChartAxisRobolectricTest {
     @Test fun theAxisLabelsAreWholeAt180Percent() = assertAxisReadable(1.8f)
 
     @Test fun theAxisLabelsAreWholeAt200Percent() = assertAxisReadable(2.0f)
+
+    /** Common phones have 2.625 px per dp, where a width in dp can come back a pixel short; long labels, past the 28 dp minimum. */
+    @Test fun theAxisLabelsAreWholeAtAnUnevenDensity() = assertAxisReadable(1.8f, density = 2.625f, maxY = 10_000f)
+
+    /** At normal text the chart keeps the height it always had: 56 dp from the top label to the bottom of the last. */
+    @Test
+    fun theChartKeepsItsHeightAtNormalText() {
+        assertAxisReadable(1f)
+        val labels = compose.onRoot(useUnmergedTree = true).fetchSemanticsNode().let { root ->
+            generateSequence(listOf(root)) { level -> level.flatMap { it.children }.ifEmpty { null } }.flatten().toList()
+        }.filter { node -> node.children.isEmpty() && node.textLayouts().singleOrNull()?.layoutInput?.text?.text in setOf("100", "0") }
+        assertEquals(2, labels.size)
+        val height = labels.maxOf { it.boundsInRoot.bottom } - labels.minOf { it.boundsInRoot.top }
+        assertEquals(with(compose.density) { 56.dp.toPx() }, height, 1f)
+    }
 }
