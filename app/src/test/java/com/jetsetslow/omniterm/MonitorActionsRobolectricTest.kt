@@ -30,6 +30,7 @@ import com.jetsetslow.omniterm.ui.ProcessesTab
 import com.jetsetslow.omniterm.ui.ServicesTab
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -222,6 +223,15 @@ class MonitorActionsRobolectricTest {
     }
 
     @Test
+    fun aCrontabReadThatThrowsSaysWhyAndStaysReadOnly() {
+        transport.execFailure = { command -> if (command == RemoteCommands.CRON_READ_COMMAND) IllegalStateException("socket closed") else null }
+        setContent { CronMonitorTab(model, server) }
+        runBlocking { waitWhileOnMain(main, 10_000) { !model.cronStatus.contains("socket closed") } }
+        composeTestRule.onNodeWithText("socket closed", substring = true).assertExists()
+        composeTestRule.onNodeWithText("Add").assertIsNotEnabled()
+    }
+
+    @Test
     fun cronLineKeepsEditAndPutsDeleteBehindAMenuThatStillAsks() {
         transport.execHook = { command -> if (command == RemoteCommands.CRON_READ_COMMAND) CRON_OUTPUT else null }
         setContent { CronMonitorTab(model, server) }
@@ -346,7 +356,41 @@ class MonitorActionsRobolectricTest {
         composeTestRule.waitUntil(10_000) {
             transport.commands.any { it.contains("journalctl") } && !model.logsLoading
         }
-        composeTestRule.onNodeWithText("No log entries.").assertExists()
+        composeTestRule.onNodeWithText("The host returned no log entries.").assertExists()
+    }
+
+    @Test
+    fun aSlowLogReadOfOneHostDoesNotHoldUpTheNextHost() {
+        val firstRead = CompletableDeferred<Unit>()
+        val reads = AtomicInteger()
+        transport.execGate = { command ->
+            if (command.contains("journalctl") && reads.incrementAndGet() == 1) firstRead else null
+        }
+        transport.execHook = { command ->
+            if (command.contains("journalctl")) "Jan 1 00:00:00 second sshd[1]: from the second host" else null
+        }
+        val otherId = runBlocking {
+            repository.insertServer(ServerEntity(name = "Second fixture", host = "second.invalid", username = "fixture")).toInt()
+        }
+        try {
+            runBlocking {
+                waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == otherId } }
+                withContext(main) { model.loadLogs("ALL") }
+                waitWhileOnMain(main, 5_000) { reads.get() == 0 }
+                // Live off asks once per view, so a skipped read here would leave the pane empty for good.
+                withContext(main) {
+                    model.selectedServerId = otherId
+                    assertFalse("the second host has not answered yet", model.logsAnswered)
+                    model.loadLogs("ALL")
+                }
+                waitWhileOnMain(main, 5_000) { model.logs.isEmpty() }
+                assertTrue(withContext(main) { model.logsAnswered })
+            }
+            assertEquals(2, reads.get())
+        } finally {
+            firstRead.complete(Unit)
+            runBlocking { repository.getServerById(otherId)?.let { repository.deleteServer(it) } }
+        }
     }
 
     @Test

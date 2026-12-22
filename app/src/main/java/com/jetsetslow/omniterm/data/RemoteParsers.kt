@@ -999,12 +999,15 @@ object RemoteCommands {
         else -> SERVICES
     }
 
+    /** How many of the newest log lines one Logs read asks for. */
+    const val JOURNAL_LINES = 300
+
     /**
      * Host logs. `journalctl` only exists on systemd hosts, so fall through the same way [SERVICES]
      * does rather than returning silently-empty output on Alpine/OpenWrt/BSD/macOS: syslog-style
      * files, then OpenWrt's `logread`, then a marker the UI turns into an explanation.
      */
-    fun journal(lines: Int = 300, os: String = "", unit: String? = null): String = if (!unit.isNullOrBlank()) {
+    fun journal(lines: Int = JOURNAL_LINES, os: String = "", unit: String? = null): String = if (!unit.isNullOrBlank()) {
         // One unit's entries: only journalctl can answer that (logread and a syslog file have no
         // unit concept), so no whole-host source is consulted under a unit filter.
         OT_HELPER +

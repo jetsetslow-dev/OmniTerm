@@ -18826,19 +18826,29 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // ── LOGS (real `journalctl` over SSH) ──
-    /** The level and unit [logsJob] was started for, so a live refresh of the same view does not cancel it. */
-    private var logsJobKey: String? = null
+    /** What one Logs view shows: another host, level or unit is another view with its own answer. */
+    private data class LogsView(val serverId: Int?, val level: String, val unit: String?)
+
+    /** The view [logsJob] was started for, so a live refresh of the same view does not cancel it. */
+    private var logsJobView: LogsView? = null
+
+    /** The view the host last answered for; null until it has, and after a failed read. */
+    private var logsAnsweredView by mutableStateOf<LogsView?>(null)
+
+    /** True once the host has answered for the view on screen, so an empty list means no entries. */
+    val logsAnswered: Boolean
+        get() = logsAnsweredView == LogsView(selectedServerId, logFilterType, logUnitFilter)
 
     fun loadLogs(level: String) {
         val srv = selectedServer ?: return
         val unit = logUnitFilter
-        val key = level + "\u0000" + unit.orEmpty()
+        val view = LogsView(srv.id, level, unit)
         // The live loop asks again every 5 s; on a slow host each read was cancelled by the next
         // before it finished, so the pane never updated. The same view waits for the read in
-        // flight; a filter change (another level or unit) still replaces it.
-        if (logsJob?.isActive == true && logsJobKey == key) return
+        // flight; another host, level or unit still replaces it.
+        if (logsJob?.isActive == true && logsJobView == view) return
         logsJob?.cancel()
-        logsJobKey = key
+        logsJobView = view
         logsJob = safeScope.launch {
             logsLoading = true
             try {
@@ -18849,6 +18859,7 @@ class AppViewModel @JvmOverloads constructor(
                 if (raw.startsWith("SSH Error")) {
                     logs = emptyList()
                     logsUnsupported = false
+                    logsAnsweredView = null
                     logsError = cleanSshError(raw)
                     return@launch
                 }
@@ -18856,11 +18867,13 @@ class AppViewModel @JvmOverloads constructor(
                 logsUnsupported = RemoteParsers.journalUnsupported(raw)
                 logsError = null
                 logs = if (level == "ALL") all else all.filter { it.level == level }
+                logsAnsweredView = view
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (srv.id == selectedServerId) {
                     logs = emptyList()
+                    logsAnsweredView = null
                     logsError = e.message ?: "Could not load logs"
                 }
             } finally {
@@ -19102,8 +19115,11 @@ class AppViewModel @JvmOverloads constructor(
         expandedProcessPid = null
         services = emptyList()
         servicesUnsupported = false
+        servicesError = null
         logs = emptyList()
         logsUnsupported = false
+        logsError = null
+        logsAnsweredView = null
         logUnitFilter = null
         cronText = ""
         cronReadable = false
@@ -19146,6 +19162,14 @@ class AppViewModel @JvmOverloads constructor(
                 cronText = read.text
                 if (!read.readable) {
                     cronStatus = read.error.ifBlank { "This host would not show its crontab." }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Not read, so not editable either: a save rewrites the whole file.
+                if (srv.id == selectedServerId) {
+                    cronReadable = false
+                    cronStatus = e.message ?: getApplication<Application>().getString(R.string.could_not_read_crontab)
                 }
             } finally {
                 if (cronJob == coroutineContext[Job]) cronLoading = false

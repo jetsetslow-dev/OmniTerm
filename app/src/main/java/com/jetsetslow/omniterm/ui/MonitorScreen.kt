@@ -395,7 +395,9 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
         }
         item {
             when {
-                viewModel.cronLoading && viewModel.cronText.isEmpty() ->
+                // Unreadable without a reason means the first read has not answered yet.
+                (viewModel.cronLoading && viewModel.cronText.isEmpty()) ||
+                    (!viewModel.cronReadable && viewModel.cronStatus.isBlank()) ->
                     Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
                     }
@@ -403,7 +405,7 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                     OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                         if (!viewModel.cronReadable) {
                             Text(
-                                viewModel.cronStatus.ifBlank { stringResource(R.string.could_not_read_crontab) },
+                                viewModel.cronStatus,
                                 color = OmniTheme.status.error,
                                 fontSize = 12.sp,
                             )
@@ -1321,7 +1323,6 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                                     if (RemoteCommands.hasUnixShell(viewModel.knownOs(srv))) MenuAction(
                                         label = stringResource(R.string.logs),
                                         testTag = "monitor.service.${svc.name}.logs",
-                                        enabled = !busy,
                                         onClick = { viewModel.openServiceLogs(svc.name) },
                                     ) else null,
                                     if (svc.status == "running") MenuAction(
@@ -1446,7 +1447,7 @@ fun LogsTab(viewModel: AppViewModel) {
                     modifier = Modifier.padding(24.dp),
                 )
             }
-        } else if (loadedLogs.isEmpty() && viewModel.logsLoading) {
+        } else if (loadedLogs.isEmpty() && !viewModel.logsAnswered) {
             LoadingState()
         } else if (loadedLogs.isEmpty()) {
             Box(
@@ -1454,7 +1455,11 @@ fun LogsTab(viewModel: AppViewModel) {
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    stringResource(R.string.no_log_entries),
+                    when {
+                        viewModel.logFilterType != "ALL" -> stringResource(R.string.no_log_entries_at_level, RemoteCommands.JOURNAL_LINES)
+                        viewModel.logUnitFilter != null -> stringResource(R.string.no_log_entries_for_unit)
+                        else -> stringResource(R.string.no_log_entries)
+                    },
                     color = OmniBlackPane.muted,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(24.dp),
