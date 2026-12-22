@@ -752,7 +752,7 @@ internal fun serviceCallbacks(
  * ones. Both removals ask first.
  */
 @Composable
-private fun PruneListHeader(
+internal fun PruneListHeader(
     confirm: ConfirmController,
     selecting: Boolean,
     onToggleSelecting: () -> Unit,
@@ -763,6 +763,8 @@ private fun PruneListHeader(
     @StringRes pruneTitle: Int,
     @StringRes pruneMessage: Int,
     onPrune: () -> Unit,
+    // Prune has nothing to do on an empty list, so it is not shown there.
+    showPrune: Boolean,
     // False while an action-panel job runs: prune/remove would cancel its stream.
     mutatingEnabled: Boolean = true,
 ) {
@@ -782,19 +784,21 @@ private fun PruneListHeader(
                     colors = statusButtonColors(OmniTheme.status.error)
                 ) { Text(stringResource(R.string.delete_selected)) }
             }
-            Button(
-                enabled = mutatingEnabled,
-                onClick = {
-                    confirm.ask(confirm.str(pruneTitle), confirm.str(pruneMessage), confirmLabel = confirm.str(R.string.prune)) { onPrune() }
-                },
-                colors = statusButtonColors(OmniTheme.status.warn),
-            ) { Text(stringResource(R.string.prune_unused)) }
+            if (showPrune) {
+                Button(
+                    enabled = mutatingEnabled,
+                    onClick = {
+                        confirm.ask(confirm.str(pruneTitle), confirm.str(pruneMessage), confirmLabel = confirm.str(R.string.prune)) { onPrune() }
+                    },
+                    colors = statusButtonColors(OmniTheme.status.warn),
+                ) { Text(stringResource(R.string.prune_unused)) }
+            }
         }
     }
 }
 
 @Composable
-private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
+internal fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
     val confirm = rememberVmConfirm(viewModel, "infra.images")
     ConfirmHost(confirm)
 
@@ -850,6 +854,7 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
                 pruneTitle = R.string.prune_unused_images,
                 pruneMessage = R.string.remove_all_images_not_currently_used,
                 onPrune = { viewModel.dockerPruneImages(expectedServerId = server?.id) },
+                showPrune = images.isNotEmpty(),
                 mutatingEnabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
             )
         }
@@ -930,7 +935,7 @@ private fun ImageCard(
 }
 
 @Composable
-private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) {
+internal fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) {
     val confirm = rememberVmConfirm(viewModel, "infra.volumes")
     ConfirmHost(confirm)
 
@@ -954,6 +959,7 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
                 pruneTitle = R.string.prune_unused_volumes,
                 pruneMessage = R.string.remove_all_volumes_not_used_by,
                 onPrune = { viewModel.dockerPruneVolumes(expectedServerId = server?.id) },
+                showPrune = volumes.isNotEmpty(),
                 mutatingEnabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
             )
         }
@@ -1014,26 +1020,28 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
 }
 
 @Composable
-private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork>) {
+internal fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork>) {
     val confirm = rememberVmConfirm(viewModel, "infra.networks")
     ConfirmHost(confirm)
     // The host this list belongs to, for the expected-host guard on prune/remove below.
     val server = viewModel.selectedServer
 
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Button(
-                    enabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
-                    onClick = {
-                        confirm.ask(
-                            confirm.str(R.string.prune_unused_networks),
-                            confirm.str(R.string.remove_all_networks_not_used_by),
-                            confirmLabel = confirm.str(R.string.prune),
-                        ) { viewModel.dockerPruneNetworks(expectedServerId = server?.id) }
-                    },
-                    colors = statusButtonColors(OmniTheme.status.warn),
-                ) { Text(stringResource(R.string.prune_unused)) }
+        if (networks.isNotEmpty()) {
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Button(
+                        enabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
+                        onClick = {
+                            confirm.ask(
+                                confirm.str(R.string.prune_unused_networks),
+                                confirm.str(R.string.remove_all_networks_not_used_by),
+                                confirmLabel = confirm.str(R.string.prune),
+                            ) { viewModel.dockerPruneNetworks(expectedServerId = server?.id) }
+                        },
+                        colors = statusButtonColors(OmniTheme.status.warn),
+                    ) { Text(stringResource(R.string.prune_unused)) }
+                }
             }
         }
         if (networks.isEmpty()) {
@@ -1071,7 +1079,7 @@ private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork
                     }
                     if (net.containerCount > 0) {
                         Spacer(Modifier.height(2.dp))
-                        Text(stringResource(R.string.container, net.containerCount, if (net.containerCount != 1) "s" else ""), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(pluralStringResource(R.plurals.container_count, net.containerCount, net.containerCount), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Spacer(Modifier.height(4.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
