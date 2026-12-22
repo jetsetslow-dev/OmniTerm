@@ -80,6 +80,8 @@ class E2eTerminalTypingTest {
                 composeRule.onAllNodesWithContentDescription("Open terminal options").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithContentDescription("Open terminal options").performClick()
+            composeRule.onNodeWithTag("terminal.copyOptions.more").performClick()
+            composeRule.waitForIdle()
             composeRule.onNodeWithTag("terminal.typing.options").performScrollTo().performClick()
             composeRule.onNodeWithText("Type to several terminals").assertIsDisplayed()
             composeRule.onNodeWithTag("terminal.typing.pick.${first.id}").assertIsDisplayed().assertTextContains(HOST)

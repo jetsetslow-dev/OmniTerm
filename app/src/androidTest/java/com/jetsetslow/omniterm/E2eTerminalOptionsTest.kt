@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelProvider
@@ -113,9 +114,16 @@ class E2eTerminalOptionsTest {
                         if (expected == android.content.res.Configuration.ORIENTATION_PORTRAIT) "portrait" else "landscape"
                     try {
                         // No performScrollTo: clipping an action inside the scroll body is the bug.
-                        for (label in listOf("Paste from clipboard", "Visible screen", "Full buffer", "Clear scrollback", "Cancel")) {
+                        for (label in listOf("Paste from clipboard", "Visible screen", "Cancel")) {
                             composeRule.onNodeWithText(label).assertIsDisplayed().assertIsEnabled()
                         }
+                        composeRule.onNodeWithTag("terminal.copyOptions.more").performClick()
+                        composeRule.waitForIdle()
+                        for (label in listOf("Full buffer", "Clear scrollback")) {
+                            composeRule.onNodeWithText(label).assertIsDisplayed().assertIsEnabled()
+                        }
+                        androidx.test.espresso.Espresso.pressBack()
+                        composeRule.waitForIdle()
                         // A section heading must stay with the controls it names, not scroll away from them.
                         composeRule.onNodeWithText("Copy terminal text").assertIsDisplayed()
                         if (scale == "1.0" && orientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {

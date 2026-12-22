@@ -1487,6 +1487,10 @@
     <string name="paste_host_clipboard">"Paste host clipboard"</string>
     <string name="paste_tmux_buffer">"Paste tmux buffer"</string>
     <string name="send_clipboard_to_tmux_buffer">"Send clipboard to tmux buffer"</string>
+    <string name="term_group_host_clipboard">"Host clipboard"</string>
+    <string name="term_group_session">"Session"</string>
+    <string name="term_group_copy_range">"Copy range"</string>
+    <string name="term_group_danger">"Danger"</string>
     <string name="remote_clipboard_working">"Working with the host clipboard…"</string>
     <string name="clipboard_sent_to_tmux_buffer">"Clipboard sent to the tmux buffer"</string>
     <string name="tmux_buffer_pasted">"Tmux buffer pasted into the session"</string>

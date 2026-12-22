@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -40,7 +41,8 @@ import java.util.concurrent.Executors
 
 /**
  * Button-audit states on the real Term screen: quick connect keeps its proxy section collapsed
- * behind one summary row until opened, and the chosen type stays named on that row.
+ * behind one summary row until opened, and the chosen type stays named on that row; the copy
+ * dialog keeps paste, copy, Find and Visible screen one tap away and groups the rest in its menu.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -81,6 +83,70 @@ class TerminalButtonAuditRobolectricTest {
         composeRule.onNodeWithText("Proxy / jump host: SOCKS5").assertExists()
         assertTrue("proxy chips collapse again", texts("SOCKS5").isEmpty())
         assertTrue("proxy fields collapse again", texts("Proxy host").isEmpty())
+    }
+
+    @Test
+    fun copyDialogKeepsFrequentActionsVisibleAndPutsTheRestInItsMenu() = withTerminal { _, shell, main ->
+        withContext(main) { shell.copyOptionsOpen = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Paste from clipboard").assertExists()
+        composeRule.onNodeWithTag("terminal.clipboard.copyHost").assertExists()
+        composeRule.onNodeWithText("Find in terminal").assertExists()
+        composeRule.onNodeWithText("Visible screen").assertExists()
+        composeRule.onNodeWithText("Cancel").assertExists()
+        assertTrue("paste host starts in the menu", texts("Paste host clipboard").isEmpty())
+        assertTrue("full buffer starts in the menu", texts("Full buffer").isEmpty())
+        assertTrue("clear starts in the menu", texts("Clear scrollback").isEmpty())
+        composeRule.onNodeWithTag("terminal.typing.options").assertDoesNotExist()
+        composeRule.onNodeWithTag("terminal.copyOptions.more").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Host clipboard").assertExists()
+        composeRule.onNodeWithText("Session").assertExists()
+        composeRule.onNodeWithText("Copy range").assertExists()
+        composeRule.onNodeWithText("Danger").assertExists()
+        composeRule.onNodeWithTag("terminal.clipboard.pasteHost").assertExists()
+        composeRule.onNodeWithTag("terminal.typing.options").assertExists()
+        composeRule.onNodeWithTag("terminal.clipboard.fullBuffer").assertExists()
+        composeRule.onNodeWithText("Clear scrollback").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Clear scrollback?").assertExists()
+        composeRule.onNodeWithTag("confirm.cancel").performClick()
+        composeRule.waitForIdle()
+        assertTrue("confirmation dismissed", texts("Clear scrollback?").isEmpty())
+    }
+
+    @Test
+    fun copyDialogOnATmuxSessionShowsTmuxLabelsAndSendToTmuxInItsMenu() = withTerminal { _, shell, main ->
+        withContext(main) {
+            shell.persistent = true
+            shell.copyOptionsOpen = true
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Copy tmux buffer").assertExists()
+        composeRule.onNodeWithTag("terminal.copyOptions.more").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Paste tmux buffer").assertExists()
+        composeRule.onNodeWithTag("terminal.clipboard.sendToTmux").assertExists()
+    }
+
+    @Test
+    fun copyDialogInReadOnlyModeKeepsDisabledPasteWithItsReason() = withTerminal { _, shell, main ->
+        withContext(main) {
+            shell.inputLocked = true
+            shell.copyOptionsOpen = true
+        }
+        composeRule.waitForIdle()
+        assertTrue(
+            "phone paste stays visible with its reason",
+            texts("Paste unavailable in read-only mode").size == 1,
+        )
+        composeRule.onNodeWithTag("terminal.copyOptions.more").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("terminal.clipboard.pasteHost").assertIsNotEnabled()
+        assertTrue(
+            "host paste keeps the same reason in the menu",
+            texts("Paste unavailable in read-only mode").size == 2,
+        )
     }
 
     private fun texts(text: String) = composeRule.onAllNodesWithText(text).fetchSemanticsNodes()
