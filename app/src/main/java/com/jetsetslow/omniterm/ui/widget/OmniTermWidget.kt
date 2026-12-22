@@ -19,6 +19,7 @@ import com.jetsetslow.omniterm.data.MetricHistoryEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.MeasurementSystem
 import com.jetsetslow.omniterm.ui.OperationGeneration
+import com.jetsetslow.omniterm.ui.fleetHosts
 import com.jetsetslow.omniterm.ui.formatAge
 import com.jetsetslow.omniterm.ui.formatTemperature
 import kotlinx.coroutines.CancellationException
@@ -193,7 +194,7 @@ object OmniTermWidgetUpdater {
 
     private suspend fun loadRows(context: Context): List<WidgetServerRow> {
         val db = AppDatabase.getDatabase(context)
-        val allServers = db.serverDao().getAllServers()
+        val allServers = fleetHosts(db.serverDao().getAllServers())
         val latestByServer = db.metricHistoryDao()
             .getLatestMetricsForAllServers()
             .associateBy { it.serverId }
@@ -476,7 +477,7 @@ private class OmniTermWidgetRowFactory(
                 val hideSensitiveInfo = db.appSettingDao()
                     .getSetting("hide_sensitive_info")?.value
                     ?.toBooleanStrictOrNull() ?: false
-                val loaded = db.serverDao().getAllServers()
+                val loaded = fleetHosts(db.serverDao().getAllServers())
                     .filter { selectedIds.isNullOrEmpty() || it.id in selectedIds }
                     .map { widgetRowModel(it, metrics[it.id], hideSensitiveInfo) }
                 val system = MeasurementSystem.fromSetting(
