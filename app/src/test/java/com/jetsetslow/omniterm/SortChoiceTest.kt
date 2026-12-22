@@ -9,6 +9,7 @@ import com.jetsetslow.omniterm.ui.SftpSortOption
 import com.jetsetslow.omniterm.ui.SortChoice
 import com.jetsetslow.omniterm.ui.SortDirection
 import com.jetsetslow.omniterm.ui.sortProcesses
+import com.jetsetslow.omniterm.ui.sortedByReading
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -20,6 +21,33 @@ import org.junit.Test
  * own way, and the arrow follows.
  */
 class SortChoiceTest {
+    @Test
+    fun readingsSortStablyWithUnknownValuesLast() {
+        val readings = listOf(
+            "middle-first" to 2.0,
+            "missing-first" to null,
+            "high" to 3.0,
+            "not-a-number" to Double.NaN,
+            "low" to 1.0,
+            "middle-second" to 2.0,
+            "missing-last" to null,
+        )
+        val unknown = listOf("missing-first", "not-a-number", "missing-last")
+        val lowToHigh = listOf("low", "middle-first", "middle-second", "high") + unknown
+        val highToLow = listOf("high", "middle-first", "middle-second", "low") + unknown
+        val cases = listOf(
+            Triple(SortDirection.Natural, false, lowToHigh),
+            Triple(SortDirection.Reversed, false, highToLow),
+            Triple(SortDirection.Natural, true, highToLow),
+            Triple(SortDirection.Reversed, true, lowToHigh),
+        )
+
+        for ((direction, highestFirst, expected) in cases) {
+            val sorted = readings.sortedByReading(direction, highestFirst) { it.second }
+            assertEquals("$direction, highestFirst=$highestFirst", expected, sorted.map { it.first })
+        }
+    }
+
     @Test
     fun aSecondTapTurnsTheFieldRoundAndAnotherFieldStartsItsOwnWay() {
         val byName = SortChoice(HostSort.Name)

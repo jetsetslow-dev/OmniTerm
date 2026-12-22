@@ -114,7 +114,13 @@ class AppMcpBackend(
 
     override fun dangerHits(command: String): List<String> = commandDangerHits(command)
 
-    override suspend fun run(script: QuickScriptEntity, servers: List<ServerEntity>, values: Map<String, String>?, by: String): Automation.RunResult {
+    override suspend fun run(
+        script: QuickScriptEntity,
+        servers: List<ServerEntity>,
+        values: Map<String, String>?,
+        by: String,
+        notRun: List<Automation.HostResult>,
+    ): Automation.RunResult {
         // Defense in depth behind the tools' post-approval re-checks: a saved script deleted or
         // edited since the approval preview refuses the whole run here too (the row is re-read
         // by id, never trusted from the caller's copy — as AutomationRunner.runGrant re-reads).
@@ -137,7 +143,7 @@ class AppMcpBackend(
         val notSharedNote = context.getString(R.string.mcp_run_skipped_not_shared)
         val skipped = fleetSkipped + unshared.map {
             Automation.HostResult(it.id, it.name, exit = null, output = "", note = notSharedNote, skipped = true)
-        }
+        } + notRun
         // Per host, a fresh database read: unsharing a host, or turning AI access off, after
         // the first host ran keeps the remaining hosts' commands from ever being sent.
         val shouldContinue: suspend (ServerEntity) -> String? = { srv ->

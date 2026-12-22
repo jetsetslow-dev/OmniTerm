@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.ui.HostEditorTab
+import com.jetsetslow.omniterm.ui.UiText
 import com.jetsetslow.omniterm.ui.hostDraftProblems
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -42,7 +43,7 @@ class HostDraftCheckTest {
     @Test
     fun `a proxy with a blank host is refused on the Advanced tab and stops the test`() {
         val found = problems(proxyType = "ssh", proxyHost = "", proxyPort = "22")
-        assertEquals(listOf("Proxy host is required."), found.map { it.message })
+        assertEquals(listOf(UiText.Res(R.string.host_draft_proxy_host_required)), found.map { it.message })
         assertEquals(HostEditorTab.Advanced, found.single().tab)
         assertTrue(found.single().stopsTest)
     }
@@ -50,7 +51,10 @@ class HostDraftCheckTest {
     @Test
     fun `a proxy with a blank port is refused`() {
         val found = problems(proxyType = "http", proxyHost = "proxy.invalid", proxyPort = "")
-        assertEquals(listOf("Proxy port: Required"), found.map { it.message })
+        assertEquals(
+            listOf(UiText.Res(R.string.host_draft_proxy_port, listOf(UiText.Res(R.string.field_required_label)))),
+            found.map { it.message },
+        )
         assertEquals(HostEditorTab.Advanced, found.single().tab)
         assertTrue(found.single().stopsTest)
     }
@@ -58,11 +62,11 @@ class HostDraftCheckTest {
     @Test
     fun `a proxy port of 0 or above 65535 is refused`() {
         assertEquals(
-            listOf("Proxy port: Must be 1-65535"),
+            listOf(UiText.Res(R.string.host_draft_proxy_port, listOf(UiText.Res(R.string.validation_range, listOf(1, 65535))))),
             problems(proxyType = "ssh", proxyHost = "bastion.invalid", proxyPort = "0").map { it.message },
         )
         assertEquals(
-            listOf("Proxy port: Must be 1-65535"),
+            listOf(UiText.Res(R.string.host_draft_proxy_port, listOf(UiText.Res(R.string.validation_range, listOf(1, 65535))))),
             problems(proxyType = "ssh", proxyHost = "bastion.invalid", proxyPort = "65536").map { it.message },
         )
     }
@@ -70,7 +74,7 @@ class HostDraftCheckTest {
     @Test
     fun `a host containing whitespace is refused and stops the test`() {
         val found = problems(host = "my host.invalid")
-        assertEquals(listOf("Host must not contain whitespace."), found.map { it.message })
+        assertEquals(listOf(UiText.Res(R.string.host_draft_host_whitespace)), found.map { it.message })
         assertEquals(HostEditorTab.Connection, found.single().tab)
         assertTrue(found.single().stopsTest)
     }
@@ -78,7 +82,7 @@ class HostDraftCheckTest {
     @Test
     fun `a proxy host containing whitespace is refused`() {
         val found = problems(proxyType = "ssh", proxyHost = "jump host.invalid", proxyPort = "22")
-        assertEquals(listOf("Proxy host must not contain whitespace."), found.map { it.message })
+        assertEquals(listOf(UiText.Res(R.string.host_draft_proxy_host_whitespace)), found.map { it.message })
         assertEquals(HostEditorTab.Advanced, found.single().tab)
         assertTrue(found.single().stopsTest)
     }
@@ -86,7 +90,7 @@ class HostDraftCheckTest {
     @Test
     fun `blank name or host keeps the existing required problem`() {
         val found = problems(name = "", host = "")
-        assertEquals(listOf("Name and host are required."), found.map { it.message })
+        assertEquals(listOf(UiText.Res(R.string.host_draft_name_and_host)), found.map { it.message })
         assertEquals(HostEditorTab.Connection, found.single().tab)
         assertTrue(found.single().stopsTest)
     }

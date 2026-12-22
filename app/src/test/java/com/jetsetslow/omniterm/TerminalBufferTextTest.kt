@@ -4,13 +4,16 @@ import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.ui.dropBoundaryDuplication
 import com.jetsetslow.omniterm.ui.insertedCodePoints
 import com.jetsetslow.omniterm.ui.isSingleTerminalEnter
+import com.jetsetslow.omniterm.ui.TerminalUrlRegex
 import com.jetsetslow.omniterm.ui.joinRowsRespectingWraps
 import com.jetsetslow.omniterm.ui.logicalLineAt
 import com.jetsetslow.omniterm.ui.terminalContentDescriptionText
+import com.jetsetslow.omniterm.ui.terminalOsc8LinkAt
 import com.jetsetslow.omniterm.ui.terminalLinkAt
 import com.jetsetslow.omniterm.ui.terminalColumnToTextIndex
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Tests for the scrollback↔screen boundary de-duplication used by "Full buffer" copy. */
@@ -124,6 +127,15 @@ class TerminalBufferTextTest {
     }
 
     @Test
+    fun visibleRangeCopiesLongPathWithoutNewlineInsideIt() {
+        // 20-column terminal; the path wraps mid-word at the right margin ("valida" / "tion").
+        val e = TerminalEmulator(20, 4)
+        e.feed("cat /home/user/validation/report.txt".toByteArray())
+        val rows = e.snapshotRange(e.scrollbackRowCount(), 4).rows
+        assertEquals("cat /home/user/validation/report.txt", joinRowsRespectingWraps(rows))
+    }
+
+    @Test
     fun wrappedLineSurvivesScrollIntoScrollback() {
         // 3 rows tall: the wrapped line's first row scrolls into scrollback; the wrap join must
         // still work across the scrollback↔screen boundary.
@@ -172,6 +184,63 @@ class TerminalBufferTextTest {
         // Tap on the wrapped continuation (col 3 of row 1).
         val second = logicalLineAt(rows, 1)!!.let { (line, off) -> terminalLinkAt(line, off + 3) }
         assertEquals(expected, second)
+    }
+
+    @Test
+    fun hardWrappedUrlIsDetectedFromEitherRow() {
+        // A full-screen app hard-wraps: it fills row 0 to the last column, then writes the rest
+        // of the URL at column 0 of row 1 after an explicit newline. No soft-wrap flag is set.
+        val e = TerminalEmulator(20, 4)
+        val flagged: String = "see https://example.com/a/very/long/path"
+        e.feed((flagged.substring(0, 20) + "\r\n" + flagged.substring(20)).toByteArray())
+        val rows = e.snapshot().rows
+        assertEquals(false, rows[0].softWrap)
+        val expected = "https://example.com/a/very/long/path"
+        val first = logicalLineAt(rows, 0, cols = 20)!!.let { (line, off) -> terminalLinkAt(line, off + 10) }
+        assertEquals(expected, first)
+        val second = logicalLineAt(rows, 1, cols = 20)!!.let { (line, off) -> terminalLinkAt(line, off + 2) }
+        assertEquals(expected, second)
+    }
+
+    @Test
+    fun rowThatDoesNotReachTheLastColumnIsNotHardJoined() {
+        val e = TerminalEmulator(20, 4)
+        e.feed("https://a.test\r\nplain text".toByteArray())
+        val rows = e.snapshot().rows
+        val (line, offset) = logicalLineAt(rows, 1, cols = 20)!!
+        assertEquals("plain text", line.trimEnd())
+        assertEquals(0, offset)
+    }
+
+    @Test
+    fun osc8LinkIsFoundUnderItsCells() {
+        // Display text is not a URL at all; only the OSC 8 URI can open.
+        val e = TerminalEmulator(40, 4)
+        e.feed("go \u001B]8;;https://example.com/real\u001B\\click here\u001B]8;;\u001B\\ now".toByteArray())
+        val row = e.snapshot().rows[0]
+        assertEquals("https://example.com/real", terminalOsc8LinkAt(row, 4))
+        assertEquals("https://example.com/real", terminalOsc8LinkAt(row, 12))
+        assertNull(terminalOsc8LinkAt(row, 0))
+        assertNull(terminalOsc8LinkAt(row, 15))
+        assertNull(terminalLinkAt(row.spans.joinToString("") { it.text }, 5))
+    }
+
+    @Test
+    fun osc8LinkWithAnUnsafeSchemeIsNeverReturned() {
+        for (uri in listOf("javascript:alert(1)", "intent://x#Intent;end", "file:///etc/passwd", "tel:123", "content://x/y")) {
+            val e = TerminalEmulator(40, 4)
+            e.feed("\u001B]8;;$uri\u001B\\evil\u001B]8;;\u001B\\".toByteArray())
+            assertNull(uri, terminalOsc8LinkAt(e.snapshot().rows[0], 1))
+        }
+        val e = TerminalEmulator(40, 4)
+        e.feed("\u001B]8;;HTTP://example.com\u001B\\ok".toByteArray())
+        assertEquals("HTTP://example.com", terminalOsc8LinkAt(e.snapshot().rows[0], 0))
+    }
+
+    @Test
+    fun terminalUrlRegexCompilesOnFirstUse() {
+        assertTrue(TerminalUrlRegex.pattern.containsMatchIn("see https://example.com"))
+        assertEquals("https://example.com", terminalLinkAt("see https://example.com", 6))
     }
 
     @Test

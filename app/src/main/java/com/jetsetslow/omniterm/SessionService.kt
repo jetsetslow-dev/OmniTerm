@@ -13,10 +13,12 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.decodeSessionNotificationPayload
+import com.jetsetslow.omniterm.ui.encodeSessionNotificationPayload
 import java.util.concurrent.atomic.AtomicInteger
 
 class SessionService : Service() {
@@ -34,7 +36,36 @@ class SessionService : Service() {
         private const val MAIN_NOTIFICATION_TITLE = "OmniTerm Service"
         private const val SESSION_NOTIFICATION_TEXT = "Background SSH session — tap to resume."
         private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L
-        private const val WAKE_LOCK_RENEW_MS = 5 * 60 * 1000L
+        private const val WAKE_LOCK_CHECK_MS = 60 * 1000L
+
+        /** Screen off and no session output for this long releases the wake lock (taken again on output). */
+        internal const val WAKE_LOCK_IDLE_RELEASE_MS = 15 * 60 * 1000L
+
+        /** Keep the CPU awake for sessions, by default off (owner decision, Dec 21). */
+        const val KEEP_AWAKE_DEFAULT = false
+
+        /** The setting, applied at once to a running service. */
+        var keepAwakeEnabled: Boolean = KEEP_AWAKE_DEFAULT
+            set(value) {
+                if (field == value) return
+                field = value
+                liveService?.wakeLockHandler?.post { liveService?.refreshWakeLock() }
+            }
+
+        /** The running service, so a setting change reaches its wake lock at once. */
+        @Volatile private var liveService: SessionService? = null
+
+        /** When session output last arrived ([SystemClock.elapsedRealtime]); 0 before any. */
+        private val lastOutputAtMs = java.util.concurrent.atomic.AtomicLong(0)
+
+        /** Session output arrived: the wake lock is taken again if it was released for idleness. */
+        fun noteSessionOutput() {
+            lastOutputAtMs.set(SystemClock.elapsedRealtime())
+            // Called for every terminal frame: with the setting off there is no lock to take back.
+            if (!keepAwakeEnabled) return
+            val service = liveService ?: return
+            if (service.wakeLock?.isHeld != true) service.wakeLockHandler.post { service.refreshWakeLock() }
+        }
 
         /** Foreground starts sent to the service that its onStartCommand has not taken yet. */
         private val startsOnTheirWay = AtomicInteger(0)
@@ -79,13 +110,17 @@ class SessionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private val activeNotificationIds = mutableSetOf<Int>()
+
+    @Volatile
     private var wakeLock: PowerManager.WakeLock? = null
     private val wakeLockHandler = Handler(Looper.getMainLooper())
     private val wakeLockRenewal = object : Runnable {
-        override fun run() {
-            refreshWakeLock()
-            wakeLockHandler.postDelayed(this, WAKE_LOCK_RENEW_MS)
-        }
+        override fun run() = refreshWakeLock()
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        liveService = this
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -118,8 +153,9 @@ class SessionService : Service() {
             }
             ACTION_DISCONNECT_SESSION -> {
                 intent.getStringExtra(EXTRA_SESSION_ID)?.let { TerminalSessionManager.disconnectFromNotification(it) }
-                updateNotifications(TerminalSessionManager.activeSessions.map { "${it.id}\n${it.serverName}" })
-                if (TerminalSessionManager.activeSessions.none { it.isConnected }) cleanupAndStop()
+                // The same rule as every other payload: an ended session gets no row back.
+                updateNotifications(encodeSessionNotificationPayload(TerminalSessionManager.activeSessions.toList()))
+                if (TerminalSessionManager.activeSessions.none { it.keepAliveEligible }) cleanupAndStop()
                 return START_NOT_STICKY
             }
             ACTION_DISCONNECT_ALL -> {
@@ -189,6 +225,22 @@ class SessionService : Service() {
     }
 
     private fun refreshWakeLock() {
+        wakeLockHandler.removeCallbacks(wakeLockRenewal)
+        if (!keepAwakeEnabled) {
+            releaseWakeLock()
+            return
+        }
+        wakeLockHandler.postDelayed(wakeLockRenewal, WAKE_LOCK_CHECK_MS)
+        if (!shouldHoldWakeLock(
+                keepAwake = true,
+                screenOn = screenOn(),
+                idleMs = idleMs(),
+                idleReleaseMs = WAKE_LOCK_IDLE_RELEASE_MS,
+            )
+        ) {
+            wakeLock?.let { if (it.isHeld) it.release() }
+            return
+        }
         val lock = wakeLock ?: run {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OmniTerm:SessionWakeLock").apply {
@@ -196,9 +248,15 @@ class SessionService : Service() {
                 wakeLock = this
             }
         }
+        if (lastOutputAtMs.get() == 0L) lastOutputAtMs.set(SystemClock.elapsedRealtime())
         lock.acquire(WAKE_LOCK_TIMEOUT_MS)
-        wakeLockHandler.removeCallbacks(wakeLockRenewal)
-        wakeLockHandler.postDelayed(wakeLockRenewal, WAKE_LOCK_RENEW_MS)
+    }
+
+    private fun screenOn(): Boolean = (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+
+    private fun idleMs(): Long {
+        val last = lastOutputAtMs.get()
+        return if (last == 0L) 0L else SystemClock.elapsedRealtime() - last
     }
 
     private fun releaseWakeLock() {
@@ -309,6 +367,7 @@ class SessionService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        liveService = null
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         activeNotificationIds.forEach { nm.cancel(it) }
         cancelSessionChannelNotifications(nm)
@@ -350,3 +409,14 @@ class SessionService : Service() {
         }
     }
 }
+
+/**
+ * Whether the session wake lock is held now: only with the setting on, and only while the screen
+ * is on or output arrived within [idleReleaseMs].
+ */
+internal fun shouldHoldWakeLock(keepAwake: Boolean, screenOn: Boolean, idleMs: Long, idleReleaseMs: Long): Boolean =
+    keepAwake && (screenOn || idleMs < idleReleaseMs)
+
+/** The keep-awake setting: its stored value, or [SessionService.KEEP_AWAKE_DEFAULT] when never set. */
+internal fun keepAwakeSetting(stored: String?): Boolean =
+    stored?.toBooleanStrictOrNull() ?: SessionService.KEEP_AWAKE_DEFAULT

@@ -67,13 +67,21 @@ fun <T> dropBoundaryDuplication(rows: List<T>, boundary: Int, text: (T) -> Strin
  * resolve a URL that wraps across visual rows: match against the logical line, tap column =
  * offset + column. Best effort — a wrap run cut off by the snapshot's edge joins only the rows
  * that are present. Returns null when [rowIdx] is out of bounds.
+ *
+ * With [cols] > 0, a row that fills the last column with a URL run and is followed by a row
+ * starting with URL characters joins too: full-screen apps hard-wrap their own output with an
+ * explicit newline, so no soft-wrap flag marks the join.
  */
-fun logicalLineAt(rows: List<com.jetsetslow.omniterm.data.term.TermRow>, rowIdx: Int): Pair<String, Int>? {
+fun logicalLineAt(
+    rows: List<com.jetsetslow.omniterm.data.term.TermRow>,
+    rowIdx: Int,
+    cols: Int = 0,
+): Pair<String, Int>? {
     if (rowIdx !in rows.indices) return null
     var start = rowIdx
-    while (start > 0 && rows[start - 1].softWrap) start--
+    while (start > 0 && (rows[start - 1].softWrap || hardJoinsUrl(rows[start - 1], rows[start], cols))) start--
     var end = rowIdx
-    while (end < rows.size - 1 && rows[end].softWrap) end++
+    while (end < rows.size - 1 && (rows[end].softWrap || hardJoinsUrl(rows[end], rows[end + 1], cols))) end++
     val sb = StringBuilder()
     var offset = 0
     for (i in start..end) {
@@ -82,6 +90,42 @@ fun logicalLineAt(rows: List<com.jetsetslow.omniterm.data.term.TermRow>, rowIdx:
     }
     return sb.toString() to offset
 }
+
+/** True when [previous] fills the last of [cols] columns with a URL run and [next] continues it. */
+private fun hardJoinsUrl(
+    previous: com.jetsetslow.omniterm.data.term.TermRow,
+    next: com.jetsetslow.omniterm.data.term.TermRow,
+    cols: Int,
+): Boolean {
+    if (cols <= 0) return false
+    val previousText = previous.spans.joinToString("") { it.text }
+    if (previousText.isEmpty() || previousText.endsWith(' ')) return false
+    val width = previous.spans.sumOf { span -> span.cellLayout().second.sumOf { it.coerceIn(1, 2) } }
+    if (width < cols) return false
+    val token = previousText.substringAfterLast(' ').substringAfterLast('\t')
+    if (!token.contains("://") && !token.startsWith("www.")) return false
+    val first = next.spans.joinToString("") { it.text }.firstOrNull() ?: return false
+    val urlChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/?#@!$&'()*+,;=%"
+    return first in urlChars
+}
+
+/**
+ * The OSC 8 URI covering terminal column [col] of [row], or null when that cell is no hyperlink or
+ * the URI is not http(s): a remote host must not make a tap fire intent:/file:/content:/tel: etc.
+ */
+fun terminalOsc8LinkAt(row: com.jetsetslow.omniterm.data.term.TermRow, col: Int): String? {
+    if (col < 0) return null
+    var column = 0
+    for (span in row.spans) {
+        val spanWidth = span.cellLayout().second.sumOf { it.coerceIn(1, 2) }
+        if (col < column + spanWidth) return span.link?.takeIf(::isSafeTerminalLinkUri)
+        column += spanWidth
+    }
+    return null
+}
+
+internal fun isSafeTerminalLinkUri(uri: String): Boolean =
+    uri.startsWith("http://", ignoreCase = true) || uri.startsWith("https://", ignoreCase = true)
 
 /** Map a visual terminal column to a UTF-16 text index, accounting for wide/combined glyphs. */
 fun terminalColumnToTextIndex(
@@ -168,8 +212,9 @@ internal fun terminalClipboardTooLargeMessage(
  * Captures the whole buffer (scrollback + live screen) in [chunkRows]-row chunks through
  * [fetchChunk], so the emulator lock is held for one chunk at a time instead of for a whole-
  * scrollback snapshot, and stops at [maxBytes] of UTF-8 text with [TerminalBufferCapture.truncated]
- * set. [scrollbackRowsAtStart] is where the live screen began when the capture started (the
- * boundary de-duplication's anchor); [fetchChunk] returns absolute-range snapshots whose
+ * set. The rows are one continuous buffer, so no boundary de-duplication runs: identical
+ * adjacent lines at the scrollback/screen seam are genuine output. [fetchChunk] returns
+ * absolute-range snapshots whose
  * trimmed-row counters expose head trims mid-capture — observed trim restarts the capture from
  * the new head (bounded by [maxRestarts], then a truncated prefix), never appending a stale
  * chunk that would skip or duplicate ranges (piecemeal N7).
@@ -184,8 +229,6 @@ internal fun captureFullTerminalBuffer(
     val rows = ArrayList<com.jetsetslow.omniterm.data.term.TermRow>()
     var totalRows = 0
     var truncated = false
-    var boundary = scrollbackRowsAtStart.coerceAtLeast(0)
-    var baselineTrimmed: Long? = null
     var restarts = 0
     attempt@ while (true) {
         rows.clear()
@@ -196,7 +239,6 @@ internal fun captureFullTerminalBuffer(
         while (true) {
             val snap = fetchChunk(nextAbsolute.coerceAtLeast(0), chunkRows.coerceAtLeast(1))
             totalRows = snap.totalRows
-            if (baselineTrimmed == null) baselineTrimmed = snap.trimmedRows
             val trimmedDelta = trimmedAtLastFetch?.let { (snap.trimmedRows - it).toInt().coerceAtLeast(0) } ?: 0
             trimmedAtLastFetch = snap.trimmedRows
             if (trimmedDelta > 0 && rows.isNotEmpty()) {
@@ -211,7 +253,6 @@ internal fun captureFullTerminalBuffer(
                 restarts++
                 continue@attempt
             }
-            boundary = (scrollbackRowsAtStart - (snap.trimmedRows - baselineTrimmed).toInt()).coerceAtLeast(0)
             if (snap.rows.isEmpty()) break@attempt
             var stop = false
             for (row in snap.rows) {
@@ -234,14 +275,7 @@ internal fun captureFullTerminalBuffer(
             if (stop || nextAbsolute >= totalRows) break@attempt
         }
     }
-    val deduped = if (!truncated) {
-        dropBoundaryDuplication(rows, boundary.coerceAtMost(rows.size)) { row ->
-            row.spans.joinToString("") { it.text }.trimEnd()
-        }
-    } else {
-        rows
-    }
-    var text = joinRowsRespectingWraps(deduped)
+    var text = joinRowsRespectingWraps(rows)
     if (text.toByteArray(Charsets.UTF_8).size > maxBytes) {
         text = takeUtf8Prefix(text, maxBytes)
     }
@@ -249,7 +283,7 @@ internal fun captureFullTerminalBuffer(
         text = text,
         truncated = truncated,
         totalRows = totalRows,
-        capturedRows = deduped.size,
+        capturedRows = rows.size,
         capturedBytes = text.toByteArray(Charsets.UTF_8).size,
     )
 }

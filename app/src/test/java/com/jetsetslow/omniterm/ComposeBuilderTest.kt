@@ -463,6 +463,50 @@ class ComposeBuilderTest {
         assertEquals(yaml, renderComposeYaml(baseline.copy(), baseline))
     }
 
+    @Test
+    fun anExistingStacksNameIsNotHeldToTheNewStackRule() {
+        val yaml = """
+            name: MyStack
+            services:
+              app:
+                image: busybox
+        """.trimIndent()
+        val baseline = parseDockerComposeYaml(yaml, "mystack")
+        assertEquals("MyStack", baseline.stackName)
+        // Compose normalises an existing project name; refusing it would block a visual deploy
+        // of a file the user did not rename.
+        assertTrue(validateComposeDraft(baseline.copy(), baseline).none { "Stack name" in it })
+        // A new stack still follows the lowercase rule.
+        assertTrue(validateComposeDraft(baseline.copy(stackName = "MyStack")).any { "Stack name" in it })
+    }
+
+    @Test
+    fun flowStyleModeledKeysAreNotRewrittenAsASecondBlock() {
+        val yaml = """
+            services:
+              app:
+                image: busybox
+                ports: ["8080:80"]
+                environment: { FOO: bar }
+        """.trimIndent()
+        val baseline = parseDockerComposeYaml(yaml, "flow")
+        val app = baseline.services.single { it.serviceName == "app" }
+        assertTrue("the rows cannot hold a flow list", app.ports.isEmpty())
+        assertTrue("ports is surfaced as unmodeled", "ports" in app.unmodeledArrayKeys)
+        assertTrue("environment is surfaced as unmodeled", "environment" in app.unmodeledArrayKeys)
+
+        // A row added in the visual editor is refused by validation and never written beside the
+        // original key: a duplicate `ports:` key makes Compose reject the file or drop one list.
+        val edited = baseline.copy(
+            services = baseline.services.map { if (it.serviceName == "app") it.copy(ports = mutableListOf("9090:90")) else it }.toMutableList(),
+        )
+        assertTrue(validateComposeDraft(edited).any { "ports" in it })
+        val out = renderComposeYaml(edited, baseline)
+        assertEquals("one ports key:\n$out", 1, Regex("(?m)^\\s*ports:").findAll(out).count())
+        assertTrue(out, out.contains("ports: [\"8080:80\"]"))
+        assertEquals("one environment key:\n$out", 1, Regex("(?m)^\\s*environment:").findAll(out).count())
+    }
+
     // ── Interpolated values must not read as validation errors ────────────────────────────────
     // A stack Compose accepts (env-var host paths and ports, trailing "# comments" on list rows)
     // used to fail the builder's own validation the moment any service was edited.

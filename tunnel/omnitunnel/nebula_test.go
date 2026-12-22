@@ -558,6 +558,100 @@ func TestNebulaStaticHostNamesUseThePhonesDNSAndFollowNetworkChanges(t *testing.
 	}
 }
 
+func TestAResolverThatNeverAnswersStopsNebulaResolution(t *testing.T) {
+	old := wireGuardResolveTimeout
+	wireGuardResolveTimeout = 100 * time.Millisecond
+	defer func() { wireGuardResolveTimeout = old }()
+	ca, key := nebulaCA()
+	text := nebulaIdentity(t, ca, key, "10.88.0.2/24", cert.Version2)
+	named := strings.ReplaceAll(text, "127.0.0.1:4242", "lighthouse.nebula.invalid:4242")
+
+	t.Run("start", func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		type result struct {
+			tunnel *Tunnel
+			err    error
+		}
+		done := make(chan result, 1)
+		go func() {
+			tunnel, err := StartNebula(named, blockingResolver{release})
+			done <- result{tunnel, err}
+		}()
+		select {
+		case got := <-done:
+			if got.tunnel != nil {
+				got.tunnel.Close()
+			}
+			if got.err == nil || !strings.Contains(got.err.Error(), "could be found") {
+				t.Fatalf("start: %v", got.err)
+			}
+		case <-time.After(5 * time.Second):
+			go func() {
+				got := <-done
+				if got.tunnel != nil {
+					got.tunnel.Close()
+				}
+			}()
+			t.Fatal("start waited for a resolver that never answered")
+		}
+	})
+
+	t.Run("network change", func(t *testing.T) {
+		c, err := parseNebula(named)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := make(chan struct{})
+		defer close(release)
+		n := &nebula{config: c, resolver: blockingResolver{release}, closed: true}
+		done := make(chan struct{})
+		go func() {
+			n.resolveAgain()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("network-change resolution waited for a resolver that never answered")
+		}
+	})
+}
+
+// A pass whose budget is spent stops asking the phone's DNS: every further name used to start one
+// more lookup that nobody would read, up to the whole map (64 hosts).
+func TestANebulaResolutionPassOutOfTimeAsksNoMoreNames(t *testing.T) {
+	old := wireGuardResolveTimeout
+	wireGuardResolveTimeout = 50 * time.Millisecond
+	defer func() { wireGuardResolveTimeout = old }()
+	endpoints := make([]string, 8)
+	for i := range endpoints {
+		endpoints[i] = "lighthouse" + strconv.Itoa(i) + ".nebula.invalid:4242"
+	}
+	c := &nebulaConfig{input: nebulaInput{StaticHostMap: map[string][]string{"10.88.0.1": endpoints}}, named: true}
+	release := make(chan struct{})
+	defer close(release)
+	resolver := &countingBlockingResolver{release: release}
+	if _, err := c.staticHosts(resolver, nil); err == nil {
+		t.Fatal("no name was answered, yet the pass did not fail")
+	}
+	time.Sleep(100 * time.Millisecond) // a late lookup would have started by now
+	if got := resolver.calls.Load(); got != 1 {
+		t.Fatalf("the resolver was asked %d times; only the lookup that ran out of time should have been asked", got)
+	}
+}
+
+type countingBlockingResolver struct {
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (r *countingBlockingResolver) Resolve(host string) (string, error) {
+	r.calls.Add(1)
+	<-r.release
+	return "127.0.0.1", nil
+}
+
 // A node with a v1 and a v2 certificate reaches peers that have either, as Nebula's own does.
 func TestNebulaWithV1AndV2CertificatesReachesPeersOfEitherVersion(t *testing.T) {
 	ca, key := nebulaCA()

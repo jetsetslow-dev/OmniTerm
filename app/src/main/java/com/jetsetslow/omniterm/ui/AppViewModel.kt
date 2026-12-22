@@ -11,11 +11,14 @@ import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import androidx.annotation.StringRes
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.jetsetslow.omniterm.CrashGuard
 import com.jetsetslow.omniterm.MainActivity
 import com.jetsetslow.omniterm.LongOperationNotifications
+import com.jetsetslow.omniterm.SessionService
+import com.jetsetslow.omniterm.keepAwakeSetting
 import com.jetsetslow.omniterm.R
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -25,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jetsetslow.omniterm.ui.widget.OmniTermWidgetUpdater
+import com.jetsetslow.omniterm.background.BackgroundChecks
 import com.jetsetslow.omniterm.automation.AlertRunbooks
 import com.jetsetslow.omniterm.automation.FleetSchedules
 import com.jetsetslow.omniterm.data.*
@@ -88,6 +92,7 @@ import com.jetsetslow.omniterm.data.shares.decodeUtf8Strict
 import com.jetsetslow.omniterm.data.shares.editorOpenRefusal
 import com.jetsetslow.omniterm.data.shares.downloadTextForEditor
 import com.jetsetslow.omniterm.data.shares.knownStagedFilePaths
+import com.jetsetslow.omniterm.data.shares.matchesSegment
 import com.jetsetslow.omniterm.data.shares.orphanCommitBackupPaths
 import com.jetsetslow.omniterm.data.shares.removeStagedFile
 import com.jetsetslow.omniterm.data.shares.stagedSiblingName
@@ -116,8 +121,10 @@ import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
+import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.KeyPair
+import com.jcraft.jsch.SftpException
 import com.jetsetslow.omniterm.data.term.MouseButtonSequences
 import com.jetsetslow.omniterm.data.term.MouseWheelSequences
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
@@ -263,6 +270,37 @@ private const val TMUX_PANE_DEAD_POLL_MS = 10_000L
  */
 internal fun shouldPollTmuxPaneDead(appInForeground: Boolean, connected: Boolean, ended: Boolean): Boolean =
     appInForeground && connected && !ended
+
+/**
+ * How long the stopped telemetry loop sleeps before offering the phone-side rounds again: until
+ * the earliest due check, at least a second (a due time in the past must not spin the loop), or
+ * null when nothing is scheduled, so it waits for the app to come back instead of waking up.
+ */
+internal fun nextStoppedSleepMs(now: Long, dueTimes: Collection<Long>): Long? {
+    val nextDue = dueTimes.minOrNull() ?: return null
+    return (nextDue - now).coerceAtLeast(1_000L)
+}
+
+/**
+ * The waits between the checks that follow a wake packet, three minutes in all: a machine waking
+ * from sleep answers in seconds, one that boots takes a minute or two.
+ */
+internal val WAKE_RECHECK_DELAYS_MS = listOf(5_000L, 5_000L, 10_000L, 10_000L, 15_000L, 15_000L, 30_000L, 30_000L, 30_000L, 30_000L)
+
+/**
+ * A phone-side check's due time after its round could not run (alerts off, no network): moved one
+ * interval forward, so its past due time does not wake the stopped loop every second.
+ */
+internal fun postponedDueAt(due: Long, now: Long, intervalMs: Long): Long =
+    if (due <= now) now + intervalMs else due
+
+/**
+ * Whether the periodic share-availability probe may run now. Each probe opens a connection per
+ * share, so it runs only while the app is on screen (in the background the loop waits for it),
+ * never in battery saver, and never over a sweep that is still running.
+ */
+internal fun shouldProbeShares(inForeground: Boolean, batterySaver: Boolean, alreadyRunning: Boolean): Boolean =
+    inForeground && !batterySaver && !alreadyRunning
 
 /** Where a PageUp/PageDown press on a regular tmux shell goes: the local viewport or the app. */
 internal enum class LocalPageDecision { LOCAL, REMOTE }
@@ -1066,6 +1104,43 @@ enum class Screen {
     Snmp,
 }
 
+/**
+ * The back stack after moving to [screen] from [history], [tabs] being the bottom bar's screens.
+ * Hosts is the root. Another tab replaces whatever was open above Hosts, as Android's bottom
+ * navigation does: Back from a tab returns to Hosts, never through every tab a swipe passed. A
+ * screen already on the stack is returned to (what was above it closes); anything else opens on
+ * top of the current screen, so Back returns there.
+ */
+internal fun historyAfterNavigatingTo(history: List<Screen>, screen: Screen, tabs: List<Screen>): List<Screen> {
+    if (screen == Screen.Servers) return listOf(Screen.Servers)
+    val index = history.indexOf(screen)
+    if (index >= 0) return history.subList(0, index + 1).toList()
+    if (screen in tabs) return listOf(Screen.Servers, screen)
+    return history + screen
+}
+
+/**
+ * Which bottom-bar tab and subtabs were shown, kept in the activity's saved state so Android
+ * closing OmniTerm in the background (or "Don't keep activities") reopens it where it was instead
+ * of on Hosts. Only the tab is kept: a screen opened from one may need what died with the process
+ * (an open file, a connection), so it reopens on the tab it was opened from.
+ */
+internal data class NavSnapshot(val tab: Screen, val subtabs: List<Int>) {
+    fun encode(): String = (listOf(tab.name) + subtabs.map { it.toString() }).joinToString(",")
+
+    companion object {
+        fun decode(saved: String?): NavSnapshot? {
+            val parts = saved?.split(",") ?: return null
+            val tab = Screen.entries.firstOrNull { it.name == parts.first() } ?: return null
+            val subtabs = parts.drop(1).map { it.toIntOrNull() ?: return null }
+            return NavSnapshot(tab, subtabs)
+        }
+
+        /** The tab [history] was last on: the shown screen, or the tab it was opened from. */
+        fun tabOf(history: List<Screen>, tabs: List<Screen>): Screen = history.lastOrNull { it in tabs } ?: Screen.Servers
+    }
+}
+
 /** A one-shot action received from a notification, launcher shortcut, or home-screen widget. */
 sealed interface ExternalLaunchRequest {
     data class ResumeSession(val sessionId: String) : ExternalLaunchRequest
@@ -1119,13 +1194,13 @@ class PendingSecurityKey(
 }
 
 sealed interface SshConnectionPhase {
-    val label: String
+    @get:StringRes val label: Int
 
-    data object Connecting : SshConnectionPhase { override val label = "Connecting…" }
-    data object Resolving : SshConnectionPhase { override val label = "Resolving target…" }
-    data object AuthenticatingBastion : SshConnectionPhase { override val label = "Authenticating bastion…" }
-    data object AuthenticatingTarget : SshConnectionPhase { override val label = "Authenticating target…" }
-    data object OpeningChannel : SshConnectionPhase { override val label = "Opening channel…" }
+    data object Connecting : SshConnectionPhase { override val label = R.string.ssh_phase_connecting }
+    data object Resolving : SshConnectionPhase { override val label = R.string.ssh_phase_resolving }
+    data object AuthenticatingBastion : SshConnectionPhase { override val label = R.string.ssh_phase_authenticating_bastion }
+    data object AuthenticatingTarget : SshConnectionPhase { override val label = R.string.ssh_phase_authenticating_target }
+    data object OpeningChannel : SshConnectionPhase { override val label = R.string.ssh_phase_opening_channel }
 }
 
 sealed interface SshConnectionFailure {
@@ -1255,15 +1330,66 @@ internal const val TERMINAL_PASTE_CONFIRM_CHARACTERS = 100
  * a hardware keyboard's paste, and typing to several terminals.
  *
  * A line break presses Enter, and a shell without bracketed paste (sh, dash, BusyBox, older bash)
- * runs each line the moment it arrives, so a paste with one asks at any length. A short paste of one
- * line only lands on the command line, where nothing runs until the user presses Enter. One Enter on
- * its own is the keyboard's Enter key, not a paste.
+ * runs each line the moment it arrives, so a paste with one asks at any length. So does any other
+ * C0 control byte except TAB (ESC included), DEL or a C1 control: shells act on them (Ctrl-O
+ * accepts the line in emacs mode, ESC starts a sequence a bracketed paste would end early), even
+ * though no line break is present. TAB only completes a word, so it stays exempt. A short paste
+ * of one line only lands on the command line, where nothing runs until the user presses Enter.
+ * One Enter on its own is the keyboard's Enter key, not a paste.
  */
 internal fun terminalPasteNeedsConfirmation(
     text: String,
     confirmThreshold: Int = TERMINAL_PASTE_CONFIRM_CHARACTERS,
 ): Boolean = text.codePointCount(0, text.length) > confirmThreshold ||
-    (!isSingleTerminalEnter(text) && text.any { it == '\n' || it == '\r' })
+    (!isSingleTerminalEnter(text) && text.any { it == '\n' || it == '\r' || isPasteControlCharacter(it) })
+
+/** A control character a shell may act on, other than a line break or TAB: C0, DEL or C1. */
+internal fun isPasteControlCharacter(c: Char): Boolean =
+    (c.code < 0x20 && c != '\t' && c != '\n' && c != '\r') || c.code == 0x7F || c.code in 0x80..0x9F
+
+/**
+ * [text] as the confirmation dialog shows it: control characters in caret notation (^O, ^[), so
+ * they are visible instead of invisible in the preview. TAB and line breaks stay as they are.
+ */
+internal fun terminalPastePreviewText(text: String): String = buildString {
+    for (c in text) {
+        when {
+            c.code < 0x20 && c != '\t' && c != '\n' && c != '\r' ->
+                append('^').append((c.code + 64).toChar())
+            c.code == 0x7F -> append("^?")
+            c.code in 0x80..0x9F -> append("\\u").append(c.code.toString(16).padStart(4, '0'))
+            else -> append(c)
+        }
+    }
+}
+
+/** Why the paste dialog asks, so its message names the real hazard. */
+internal enum class TerminalPasteConfirmReason { SEVERAL_TERMINALS, LINE_BREAK, CONTROL_CHARACTERS, LONG }
+
+/**
+ * The reason the paste dialog shows for [text]. A line break outranks a control character (both
+ * can run something; the preview shows the control characters either way), and a paste that
+ * asks for neither asks for its length.
+ */
+internal fun terminalPasteConfirmReason(text: String, severalTerminals: Boolean): TerminalPasteConfirmReason = when {
+    severalTerminals -> TerminalPasteConfirmReason.SEVERAL_TERMINALS
+    text.any { it == '\n' || it == '\r' } -> TerminalPasteConfirmReason.LINE_BREAK
+    text.any(::isPasteControlCharacter) -> TerminalPasteConfirmReason.CONTROL_CHARACTERS
+    else -> TerminalPasteConfirmReason.LONG
+}
+
+/**
+ * The IME-commit version of [terminalPasteNeedsConfirmation]: a keyboard committing typed text
+ * plus its trailing Enter in one edit is typing, so that Enter alone never asks. The length leg
+ * a control character and every other line break still ask, exactly as for a paste. Clipboard actions keep using
+ * [terminalPasteNeedsConfirmation] unchanged.
+ */
+internal fun terminalImeCommitNeedsConfirmation(
+    text: String,
+    confirmThreshold: Int = TERMINAL_PASTE_CONFIRM_CHARACTERS,
+): Boolean = text.codePointCount(0, text.length) > confirmThreshold ||
+    text.any(::isPasteControlCharacter) ||
+    (text.any { it == '\n' || it == '\r' } && !isTypedTextWithTerminalEnter(text))
 
 /** Policy shared by the explicit terminal paste button and its unit tests. */
 internal fun terminalClipboardPasteAction(
@@ -1738,6 +1864,21 @@ internal const val UNREADABLE_PIN_MESSAGE = "Stored PIN could not be read — re
 internal const val PIN_LOCKOUT_MS = 30_000L
 
 /**
+ * An embedded [ESC][201~ would close a bracketed paste early (and the rest would be read as typed
+ * keys), so bracket markers inside a body are stripped before wrapping, as xterm does.
+ */
+internal fun stripEmbeddedBracketedPasteMarkers(text: String): String {
+    // Repeat until nothing changes: one pass can splice a marker's neighbours into a fresh one
+    // ("ESC[20" + "ESC[201~" + "1~" leaves "ESC[201~"). Each pass shortens the text, so it ends.
+    var stripped = text
+    while (true) {
+        val next = stripped.replace("\u001B[200~", "").replace("\u001B[201~", "")
+        if (next == stripped) return stripped
+        stripped = next
+    }
+}
+
+/**
  * Build the wire payload for a paste. When the remote enabled bracketed paste (DECSET 2004),
  * readline treats EVERYTHING between the markers as literal text — including a trailing Enter —
  * so a pasted command ending in a newline was echoed at the prompt but never executed (and the
@@ -1748,8 +1889,9 @@ internal const val PIN_LOCKOUT_MS = 30_000L
  */
 internal fun bracketedPastePayload(normalized: String, bracketed: Boolean): String {
     if (!bracketed) return normalized
-    val body = normalized.trimEnd('\r')
-    val trailingEnters = normalized.substring(body.length)
+    val trimmed = normalized.trimEnd('\r')
+    val trailingEnters = normalized.substring(trimmed.length)
+    val body = stripEmbeddedBracketedPasteMarkers(trimmed)
     return "\u001B[200~$body\u001B[201~$trailingEnters"
 }
 
@@ -1994,6 +2136,7 @@ internal val fleetPresetWindowsScripts: Map<String, String> = mapOf(
  */
 /** The answer to "Keep sessions active in background?": "grant" or "not_now"; absent until asked. */
 internal const val KEEP_ALIVE_PROMPT_SETTING = "background_keep_alive_prompt"
+internal const val KEEP_AWAKE_SETTING = "keep_awake_sessions"
 
 /** Where the fleet presets' OFF left each removed script's row id and its tokens/schedules, so ON can put them back (see reseedPresetScripts). Device-local: the ids name this phone's rows. */
 internal const val FLEET_PRESET_TOMBSTONES = "fleet_preset_tombstones"
@@ -2004,6 +2147,8 @@ internal val DEVICE_LOCAL_SETTINGS = setOf(
     "biometrics_enabled", "pin_failed_attempts", "pin_locked_until",
     PIN_LOCKOUT_ELAPSED_KEY, PIN_LOCKOUT_BOOT_KEY,
     Automation.SETTING_ENABLED,
+    // Battery use is confirmed on each phone: a restore never turns it on without that warning.
+    BackgroundChecks.SETTING_KEY,
     AlertRunbooks.COOLDOWN_SETTING,
     FORWARD_PENDING_SETTING,
     FLEET_PRESET_TOMBSTONES, HOMELAB_PRESET_TOMBSTONES,
@@ -2151,6 +2296,14 @@ class AppViewModel @JvmOverloads constructor(
     var lockScreenError by mutableStateOf<String?>(null)
     var securitySettingsLoaded by mutableStateOf(false)
         private set
+
+    /**
+     * Completes when the start-up security read ([loadSecuritySettings]) has ended, however it
+     * ended. A backup restore waits for it: that read's snapshot predates the restore, and when it
+     * finished after a restore it applied its pre-restore App Lock state and made the cold-start
+     * lock decision from it, unlocking the screen the restore had just locked.
+     */
+    private val securitySettingsReady = CompletableDeferred<Unit>()
     private val pendingExternalLaunches = ArrayDeque<ExternalLaunchRequest>()
     var dotsFlashRed by mutableStateOf(false)
     /** Blocks screenshots and the task-switcher preview (FLAG_SECURE). Defaults on for sensitive ops. */
@@ -2265,6 +2418,11 @@ class AppViewModel @JvmOverloads constructor(
     private var initialKeepScreenOnLoaded = false
     var isKeepScreenOnEnabled by mutableStateOf(false)
     var isBackgroundKeepAlive by mutableStateOf(false)
+    var isKeepAwakeEnabled by mutableStateOf(SessionService.KEEP_AWAKE_DEFAULT)
+
+    /** The opt-in periodic check ([BackgroundChecks]); off by default. */
+    var backgroundChecksEnabled by mutableStateOf(false)
+        private set
 
     /**
      * Whether "Keep sessions active in background?" was answered (Grant Permissions or Not now). It
@@ -2397,6 +2555,7 @@ class AppViewModel @JvmOverloads constructor(
     val ansiblePlaybookEditorDrafts = KeyedEditorDraftSlot<AnsiblePlaybookDraft> { it.key }
     val terraformConfigEditorDrafts = KeyedEditorDraftSlot<TerraformConfigDraft> { it.key }
     val fleetScheduleEditorDrafts = KeyedEditorDraftSlot<FleetScheduleDraft> { it.key }
+    val alertForwardingEditorDrafts = KeyedEditorDraftSlot<AlertForwardingDraft> { it.key }
 
     /** Opens [initial]'s playbook editor draft, keeping the edits already open for it. */
     fun openAnsiblePlaybookEditor(initial: AnsiblePlaybookEntity): AnsiblePlaybookDraft =
@@ -2420,6 +2579,65 @@ class AppViewModel @JvmOverloads constructor(
         }
 
     fun closeFleetScheduleEditor(draft: FleetScheduleDraft) = fleetScheduleEditorDrafts.close(draft)
+
+    /**
+     * The VPN tunnel editors' drafts: the open editor and everything typed into it, memory only.
+     * Rotation rebuilds the dialog around the same draft (see [KeyedEditorDraftSlot]); process
+     * death clears it, and it is never written to disk or saved-instance state.
+     */
+    val vpnEditorDrafts = KeyedEditorDraftSlot<VpnEditorDraft> { it.key }
+
+    /** Opens the editor for [initial] (null: a new tunnel) of [kind], keeping the edits already open for it. */
+    fun openVpnEditor(initial: TunnelEntity?, kind: String): VpnEditorDraft =
+        vpnEditorDrafts.open(vpnEditorDraftKey(initial, kind)) {
+            when (kind) {
+                TunnelKinds.TAILSCALE -> TailscaleEditDraft(initial)
+                TunnelKinds.CLOUDFLARE_ACCESS -> AccessEditDraft(initial)
+                else -> TunnelEditDraft(initial, kind)
+            }
+        }
+
+    fun closeVpnEditor(draft: VpnEditorDraft) = vpnEditorDrafts.close(draft)
+
+    /** The SSH port-forward editor's draft, memory only (see [vpnEditorDrafts]). */
+    val portForwardEditorDrafts = KeyedEditorDraftSlot<PortForwardEditDraft> { it.key }
+
+    fun openPortForwardEditor(initial: PortForwardEntity?, firstServerId: Int): PortForwardEditDraft =
+        portForwardEditorDrafts.open("port-forward:${initial?.id ?: 0}") { PortForwardEditDraft(initial, firstServerId) }
+
+    fun closePortForwardEditor(draft: PortForwardEditDraft) = portForwardEditorDrafts.close(draft)
+
+    /** The cron schedule editor's draft, memory only (see [vpnEditorDrafts]). */
+    internal val cronEditorDrafts = KeyedEditorDraftSlot<CronScheduleDraft> { it.key }
+
+    internal fun openCronEditor(initial: CronLine?): CronScheduleDraft =
+        cronEditorDrafts.open("cron:${initial?.index ?: "new"}") { CronScheduleDraft(initial) }
+
+    internal fun closeCronEditor(draft: CronScheduleDraft) = cronEditorDrafts.close(draft)
+
+    /** The SNMP device editor's draft, secrets included, memory only (see [vpnEditorDrafts]). */
+    val snmpDeviceDrafts = KeyedEditorDraftSlot<SnmpDeviceDraft> { it.key }
+
+    fun openSnmpDeviceEditor(start: SnmpDeviceEntity): SnmpDeviceDraft =
+        snmpDeviceDrafts.open("snmp:${start.id}") { SnmpDeviceDraft(start) }
+
+    fun closeSnmpDeviceEditor(draft: SnmpDeviceDraft) = snmpDeviceDrafts.close(draft)
+
+    /** The Proxmox server editor's draft, its token secret included, memory only (see [vpnEditorDrafts]). */
+    val proxmoxServerDrafts = KeyedEditorDraftSlot<ProxmoxServerDraft> { it.key }
+
+    fun openProxmoxServerEditor(start: ProxmoxServerEntity): ProxmoxServerDraft =
+        proxmoxServerDrafts.open("proxmox:${start.id}") { ProxmoxServerDraft(start) }
+
+    fun closeProxmoxServerEditor(draft: ProxmoxServerDraft) = proxmoxServerDrafts.close(draft)
+
+    /** The alert rule editor's draft, its backup secret included, memory only (see [vpnEditorDrafts]). */
+    val alertRuleDrafts = KeyedEditorDraftSlot<AlertRuleDraft> { it.key }
+
+    fun openAlertRuleEditor(initial: AlertRuleEntity?): AlertRuleDraft =
+        alertRuleDrafts.open("alert-rule:${initial?.id ?: 0}") { AlertRuleDraft(initial, measurementSystem) }
+
+    fun closeAlertRuleEditor(draft: AlertRuleDraft) = alertRuleDrafts.close(draft)
 
     /**
      * Thrown by a run that lost [automationRunMutex], before it touches
@@ -2522,7 +2740,6 @@ class AppViewModel @JvmOverloads constructor(
             val keep = all.find { it.id == serverId } ?: all.firstOrNull() ?: return@launch
             val remove = all.filter { it.id != keep.id }
             var unconfirmedTmuxEnds = 0
-            var terraformStateFailed = 0
             remove.forEach { removed ->
                 val removedSessions = activeSessions.filter { it.serverId == removed.id }.toList()
                 val tmuxToEnd = if (endTmuxSessions) tmuxSessionsOnHosts(setOf(removed.id)) else emptyList()
@@ -2532,8 +2749,8 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 val creds = runCatching { buildCredentials(removed) }.getOrNull()
                 unconfirmedTmuxEnds += endRemoteTmuxSessions(creds, tmuxToEnd)
-                // As in removeServer: its Terraform state dirs go while the host is still here.
-                terraformStateFailed += removeRemoteTerraformState(removed.id, removed.name)
+                // Terraform state dirs are never auto-deleted (U4-2): keepOnlyServers below
+                // takes the config rows; their state stays on the removed hosts.
                 if (creds != null) {
                     sshTransport.forgetCredentials(creds)
                     JschSftp.forgetCredentials(creds)
@@ -2546,7 +2763,6 @@ class AppViewModel @JvmOverloads constructor(
             }
             val failures = listOfNotNull(
                 "at least one remote tmux session could not be confirmed stopped".takeIf { unconfirmedTmuxEnds > 0 },
-                "Terraform state for $terraformStateFailed config(s) could not be removed from the removed hosts".takeIf { terraformStateFailed > 0 },
             )
             if (failures.isNotEmpty()) {
                 setConnectError(null, "Hosts removed locally, but " + failures.joinToString("; ") + ".")
@@ -2966,6 +3182,8 @@ class AppViewModel @JvmOverloads constructor(
     }
     var edittingSftpFile by mutableStateOf<SftpFile?>(null)
     var edittingSftpFilePath by mutableStateOf("")
+    /** Host [edittingSftpFile] was opened from; a save refuses when the selection has moved. */
+    private var editingSftpServerId: Int? = null
     /** The open SFTP editor's unsaved text, kept here so locking or a rotation cannot lose it. */
     val sftpEditorDraft = EditorDraftSlot()
     var networkShareScanRunning by mutableStateOf(false); private set
@@ -3061,6 +3279,19 @@ class AppViewModel @JvmOverloads constructor(
      * restore's compensation merge instead of replacing that pin away.
      */
     internal var backupRestoreKnownHostsGate: suspend () -> Unit = {}
+
+    /**
+     * Test seam: awaited in the start-up security read right after its first settings read, before
+     * it applies the App Lock state and makes the cold-start lock decision. A test holds it there
+     * and starts a restore that restores an App Lock, the order a slow first read gives.
+     */
+    internal var securitySettingsLoadGate: suspend () -> Unit = {}
+
+    /**
+     * Test seam: called when a restore finds the start-up security read still running and is about
+     * to wait for it ([securitySettingsReady]), so a test holding that read can let it go.
+     */
+    internal var backupRestoreAwaitingSecurityLoad: () -> Unit = {}
     private var shareJob: Job? = null
     private var networkShareAvailabilityJob: Job? = null
     private var networkShareAvailabilityRunning = false
@@ -3382,9 +3613,11 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // ── Stack profiles ──
-    // A service under `profiles:` acts only when its profile is named, so every stack verb
-    // resolves the stack's profiles host-side (`compose config --profiles` under the same
-    // flags) once and caches them per host+runtime+project+workingDir+config files. The cache
+    // A service under `profiles:` acts only when its profile is named. Only verbs that act
+    // on existing containers resolve the stack's profiles host-side (`compose config
+    // --profiles` under the same flags) once and cache them per
+    // host+runtime+project+workingDir+config files; a verb that can start something enables
+    // none by default (see stackActionEnablesAllProfiles). The cache
     // is reload-scoped: a deploy, an explicit container reload (`loadDocker`), and a stack's
     // down transition each invalidate, so an external edit is re-resolved on the next verb
     // rather than staying invisible until a deploy or restart.
@@ -3797,7 +4030,8 @@ class AppViewModel @JvmOverloads constructor(
     suspend fun loadMetricHistory(serverId: Int, days: Int): MetricHistoryWindow = withContext(Dispatchers.IO) {
         val end = System.currentTimeMillis()
         val start = end - days * DAY_MS
-        val rows = repository.hourlyMetricsSince(serverId, start).map { h ->
+        val hourly = repository.hourlyMetricsSince(serverId, start)
+        val rows = hourly.map { h ->
             MetricHistoryEntity(
                 serverId = serverId,
                 timestamp = h.bucketStart,
@@ -3810,7 +4044,7 @@ class AppViewModel @JvmOverloads constructor(
                 cpuTemperatureC = h.avgTemp,
             )
         }
-        MetricHistoryWindow(start, end, rows)
+        MetricHistoryWindow(start, end, rows, hourly.sumOf { it.samples })
     }
 
     var sftpPath by mutableStateOf(""); private set
@@ -4612,7 +4846,7 @@ class AppViewModel @JvmOverloads constructor(
     @Volatile private var acceptsHostKeyApprovals = true
     /** Set in [onCleared]: a process-scope kill finishing afterwards reports via the manager's pending notice instead (round-2 N3). */
     @Volatile private var viewModelCleared = false
-    var terminalConnectionPhase by mutableStateOf("Connecting…")
+    var terminalConnectionPhase by mutableStateOf(R.string.ssh_phase_connecting)
     private var terminalConnectJob: kotlinx.coroutines.Job? = null
     // Monotonic ownership token: a cancelled blocking JSch attempt may unwind after a newer attempt
     // has started, but it must never clear or overwrite the newer attempt's UI/session state.
@@ -4992,6 +5226,8 @@ class AppViewModel @JvmOverloads constructor(
         if (stopped) {
             activeProbes.values.forEach { it.cancel() }
             activeProbes.clear()
+            // Nothing new will arrive to flush the coalesced buffer while stopped.
+            safeScope.launch(Dispatchers.IO) { flushPendingMetricInserts() }
         }
     }
 
@@ -5011,25 +5247,38 @@ class AppViewModel @JvmOverloads constructor(
      * Telemetry writes coalesce here instead of one transaction per host per cycle: samples
      * accumulate and flush in one batchInsert at 32 rows, or when the oldest pending sample
      * is older than [telemetryIntervalMs] (checked on each new sample, so a quiet fleet still
-     * persists within one interval). History is append-only chart data; alert evaluation runs
-     * on the in-memory metrics and never waits for this flush. The history-changed revision
-     * bumps at flush time, when rows actually land.
+     * persists within one interval). Stopping probing and clearing the ViewModel flush what
+     * is pending, so the last interval survives either. History is append-only chart data;
+     * alert evaluation runs on the in-memory metrics and never waits for this flush. The
+     * history-changed revision bumps at flush time, when rows actually land. A deleted host's
+     * pending rows stay here and are skipped by [AppRepository.insertMetrics].
      */
     private val pendingMetricInserts = mutableListOf<MetricHistoryEntity>()
 
     private suspend fun bufferMetricInsert(entity: MetricHistoryEntity) {
-        val batch = synchronized(pendingMetricInserts) {
+        val flush = synchronized(pendingMetricInserts) {
             pendingMetricInserts += entity
-            val bySize = pendingMetricInserts.size >= 32
-            val byAge = entity.timestamp - pendingMetricInserts.first().timestamp >= telemetryIntervalMs
-            if (bySize || byAge) {
-                pendingMetricInserts.toList().also { pendingMetricInserts.clear() }
-            } else {
-                null
+            pendingMetricInserts.size >= 32 ||
+                entity.timestamp - pendingMetricInserts.first().timestamp >= telemetryIntervalMs
+        }
+        if (flush) flushPendingMetricInserts()
+    }
+
+    /** Stores every buffered sample now; the revision bumps on Main, where readers reload. */
+    private suspend fun flushPendingMetricInserts() {
+        val batch = synchronized(pendingMetricInserts) {
+            pendingMetricInserts.toList().also { pendingMetricInserts.clear() }
+        }
+        if (batch.isEmpty()) return
+        // NonCancellable is load-bearing: the buffer is already cleared, and stopping probing
+        // cancels every active probe, so a probe cancelled inside this insert would drop the
+        // batch while the stop's own flush finds nothing left to store.
+        withContext(NonCancellable) {
+            repository.insertMetrics(batch)
+            withContext(Dispatchers.Main) {
+                batch.map { it.serverId }.distinct().forEach { noteMetricHistoryChanged(it) }
             }
-        } ?: return
-        repository.insertMetrics(batch)
-        batch.map { it.serverId }.distinct().forEach { noteMetricHistoryChanged(it) }
+        }
     }
 
     /** Telemetry refresh cadence (user-customisable), and the wall-clock start of the most recent
@@ -5099,6 +5348,9 @@ class AppViewModel @JvmOverloads constructor(
         private set
     /** Which way [hostSort] runs. Above init for the same reason. */
     var hostSortDirection by mutableStateOf(SortDirection.Natural)
+
+    /** How much room each Hosts card takes; remembered like the sort. Above init for the same reason. */
+    var hostDensity by mutableStateOf(HostListDensity.Comfortable)
         private set
     /**
      * Whose sessions Term's list shows: every host's, the default (owner, 2026-12-01), or the shown
@@ -5293,6 +5545,8 @@ class AppViewModel @JvmOverloads constructor(
         super.onCleared()
         runCatching { getApplication<Application>().unregisterActivityLifecycleCallbacks(telemetryLifecycleCallbacks) }
         runCatching { getApplication<Application>().unregisterReceiver(batteryReceiver) }
+        // The process-owned scope outlives this ViewModel's, which is already cancelled here.
+        TerminalSessionManager.scope.launch(Dispatchers.IO) { flushPendingMetricInserts() }
         stopPing()
         stopTraceroute()
         // Release pooled SSH sessions held by the transport when the ViewModel goes away.
@@ -5318,6 +5572,7 @@ class AppViewModel @JvmOverloads constructor(
             // collector lets a cold-start shortcut connect with saved credentials before app lock
             // has been evaluated.
             val initial = repository.getAllSettings()
+            securitySettingsLoadGate()
             // Existing users may already have the default-rule toggle enabled. Reconcile newly
             // introduced presets (such as temperature) once at startup instead of requiring an
             // off/on toggle that would also reset their edits to the older defaults.
@@ -5355,6 +5610,17 @@ class AppViewModel @JvmOverloads constructor(
             batterySaverThresholdPct = initial.find { it.key == "battery_saver_threshold" }?.value
                 ?.toIntOrNull()?.coerceIn(5, 50) ?: 20
             batterySettingsLoaded = true
+            // Applied here, before securitySettingsLoaded flips: the field starts at the
+            // default (on), so a Shell effect applying the gate from it before this read
+            // lands would briefly re-enable sync on a recreated ViewModel whose stored
+            // opt-out has not been collected yet.
+            initial.find { it.key == "clipboard_sync_from_host" }?.value?.let {
+                val enabled = it == "true"
+                if (enabled != clipboardSyncFromHost) {
+                    clipboardSyncFromHost = enabled
+                    TerminalSessionManager.applyClipboardSyncGate(enabled)
+                }
+            }
             evaluateCachedBatterySample()
             evaluateColdStartLock()
             securitySettingsLoaded = true
@@ -5362,7 +5628,7 @@ class AppViewModel @JvmOverloads constructor(
             // authoritative database read was still in flight.
             relockIfNeeded()
             drainPendingExternalLaunches()
-        }
+        }.invokeOnCompletion { securitySettingsReady.complete(Unit) }
         safeScope.launch {
             // NOTE: allSettings is a StateFlow, so this collect body runs its first iteration
             // synchronously inside the ViewModel constructor (Main.immediate launches undispatched).
@@ -5499,6 +5765,7 @@ class AppViewModel @JvmOverloads constructor(
                 )
                 hostSort = HostSort.fromSetting(list.find { it.key == "host_sort" }?.value)
                 hostSortDirection = SortDirection.fromSetting(list.find { it.key == HOST_SORT_DIRECTION_KEY }?.value)
+                hostDensity = HostListDensity.fromSetting(list.find { it.key == HostListDensity.SETTING_KEY }?.value)
                 termSessionScope = TermSessionScope.fromSetting(list.find { it.key == TERM_SESSION_SCOPE_KEY }?.value)
                 processSort = ProcessSort.fromSetting(list.find { it.key == PROCESS_SORT_KEY }?.value)
                 processSortDirection = SortDirection.fromSetting(list.find { it.key == PROCESS_SORT_DIRECTION_KEY }?.value)
@@ -5515,7 +5782,18 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 isBackgroundKeepAlive = backgroundKeepAlive
                 TerminalSessionManager.isBackgroundKeepAlive = backgroundKeepAlive
+                val keepAwake = keepAwakeSetting(list.find { it.key == KEEP_AWAKE_SETTING }?.value)
+                isKeepAwakeEnabled = keepAwake
+                SessionService.keepAwakeEnabled = keepAwake
                 keepAlivePromptAnswered = list.any { it.key == KEEP_ALIVE_PROMPT_SETTING }
+                val backgroundChecks = BackgroundChecks
+                    .isEnabled(list.find { it.key == BackgroundChecks.SETTING_KEY }?.value)
+                if (backgroundChecks && !backgroundChecksEnabled) {
+                    // Armed again after a force stop or an upgrade dropped it; the job re-reads
+                    // the setting anyway, so a stale one can never check while it is off.
+                    BackgroundChecks.ensureScheduled(getApplication())
+                }
+                backgroundChecksEnabled = backgroundChecks
                 isDarkModeEnabled = darkModePref?.toBooleanStrictOrNull()
 
                 // Lock the screen on the first REAL settings emission (cold start). The settings
@@ -5717,11 +5995,20 @@ class AppViewModel @JvmOverloads constructor(
                 if (telemetryProbingStopped.value) {
                     startEndpointChecks()
                     startDeviceChecks()
-                    // Sleep until the next due phone-side check (or one interval, when nothing
-                    // is scheduled): offering rounds every interval while stopped re-read the
-                    // rules each time for nothing, since the rounds themselves are due-gated.
-                    withTimeoutOrNull(nextStoppedSleepMs()) {
+                    // The rounds just offered set their due times when they end: read those, not
+                    // the times before them (a check never run yet has none, and one in flight
+                    // is still past due), unless the app comes back first.
+                    combine(telemetryProbingStopped, endpointCheckRounds.busy, deviceCheckRounds.busy) { stopped, endpoints, devices ->
+                        !stopped || (!endpoints && !devices)
+                    }.first { it }
+                    if (!telemetryProbingStopped.value) continue
+                    // Sleep until the next due phone-side check; with none scheduled, wait for
+                    // the app to come back instead of waking up every interval for nothing.
+                    val next = nextStoppedSleep()
+                    if (next == null) {
                         telemetryProbingStopped.first { !it }
+                    } else {
+                        withTimeoutOrNull(next) { telemetryProbingStopped.first { !it } }
                     }
                     continue
                 }
@@ -5744,10 +6031,13 @@ class AppViewModel @JvmOverloads constructor(
                 startEndpointChecks()
                 startDeviceChecks()
 
-                val cutoff = System.currentTimeMillis() - (metricsRetentionDays * 24L * 60 * 60 * 1000)
                 val todayBucket = System.currentTimeMillis() / 86_400_000L
                 if (todayBucket != lastMetricsPruneDay) {
                     lastMetricsPruneDay = todayBucket
+                    // Read fresh, once a day: the startup default applies until the settings
+                    // collector runs, which can be after the first cycle.
+                    val retentionDays = repository.getSetting("metrics_retention")?.toIntOrNull()?.coerceIn(1, 30) ?: 7
+                    val cutoff = System.currentTimeMillis() - (retentionDays * 24L * 60 * 60 * 1000)
                     repository.pruneMetrics(cutoff)
                 }
 
@@ -5991,6 +6281,7 @@ class AppViewModel @JvmOverloads constructor(
 
     private suspend fun invalidateCurrentHealth(serverId: Int, reason: String) {
         withContext(Dispatchers.Main) {
+            metricsExpiryJobs.remove(serverId)?.cancel()
             hostMetricsById.remove(serverId)
             metricsErrorsById[serverId] = reason
             if (serverId == selectedServerId) hostMetrics = HostMetrics.EMPTY
@@ -6023,6 +6314,7 @@ class AppViewModel @JvmOverloads constructor(
                 delay((telemetryIntervalMs * 3).coerceAtLeast(30_000))
                 telemetryProbeMutexes.computeIfAbsent(srv.id) { Mutex() }.withLock {
                     if (sparklineTimestampCache[srv.id]?.lastOrNull() == timestamp) {
+                        metricsExpiryJobs.remove(srv.id)
                         invalidateCurrentHealth(srv.id, "Metrics are stale. Refresh to obtain current health.")
                     }
                 }
@@ -6036,22 +6328,7 @@ class AppViewModel @JvmOverloads constructor(
                 (sparklineTimestampCache[srv.id].orEmpty() + timestamp).takeLast(30)
             if (updateMonitor) hostMetrics = metrics
         }
-        bufferMetricInsert(
-            MetricHistoryEntity(
-                serverId = srv.id,
-                timestamp = timestamp,
-                cpuUsage = metrics.cpuPercent,
-                ramUsage = metrics.memPercent,
-                diskUsage = metrics.diskPercent,
-                latency = latency,
-                // The columns are KB/s and the interface rates are bytes/s. These were written as
-                // 0f on every sample, so the retained history could only ever draw a flat network
-                // chart -- for data the poller had already computed one line earlier.
-                networkIn = metrics.netInterfaces.sumOf { it.rxPerSec } / 1024f,
-                networkOut = metrics.netInterfaces.sumOf { it.txPerSec } / 1024f,
-                cpuTemperatureC = metrics.cpuTempC,
-            )
-        )
+        bufferMetricInsert(metrics.historyRow(srv.id, timestamp, latency))
         evaluateAlertRules(
             srv,
             metrics.cpuPercent,
@@ -6089,17 +6366,23 @@ class AppViewModel @JvmOverloads constructor(
         if (usesSudo) withSudoAuth(srv) { block(RemoteCommands.sudoStdin(srv.sudoPassword)) } else block(null)
     }
 
-    /** Confirm the staged privileged action (called by the UI after successful biometric/PIN auth). */
-    fun confirmPendingSudoAction() {
+    /**
+     * Confirm the staged privileged action (called by the UI after successful biometric/PIN auth).
+     * [expected] is the action the dialog opened for: if another action was staged since, this
+     * authentication was for that earlier action and must not run the new one (U3-5).
+     */
+    fun confirmPendingSudoAction(expected: PendingSudoAction? = null) {
         val action = pendingSudoAction
+        if (expected != null && action !== expected) return
         pendingSudoAction = null
         fleetSudoCancelledNotice = null
         action?.run?.invoke()
     }
 
     /** Abandon the staged privileged action (user cancelled the auth prompt), saying so where the action staged it. */
-    fun cancelPendingSudoAction() {
+    fun cancelPendingSudoAction(expected: PendingSudoAction? = null) {
         val action = pendingSudoAction
+        if (expected != null && action !== expected) return
         pendingSudoAction = null
         action?.onCancel?.invoke()
     }
@@ -6507,9 +6790,9 @@ class AppViewModel @JvmOverloads constructor(
     private fun startEndpointChecks() = endpointCheckRounds.request { runEndpointChecks() }
 
     private suspend fun runEndpointChecks() {
-        if (!alertsEnabled) return
+        if (!alertsEnabled) { postponePhoneChecks(); return }
         // From a phone with no network every check fails, which says nothing about the endpoints.
-        if (!phoneHasNetwork()) return
+        if (!phoneHasNetwork()) { postponePhoneChecks(); return }
         val rules = repository.getAllRules().filter { it.enabled && EndpointChecks.isEndpointMetric(it.metricName) }
         if (rules.isEmpty()) return
         val servers = repository.getAllServers()
@@ -6607,6 +6890,23 @@ class AppViewModel @JvmOverloads constructor(
 
     /** When each host's [HostChecks.PROBE] is next due, by host id. */
     private val hostChecksDueAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+
+    /**
+     * Pairs a poll's (set due time, read rules) with an add's (clear due times, insert rule), so
+     * the two never interleave (U4-10): a poll either reads the new rule, or set its due time
+     * before the add cleared it and the add's own start request probes again at once. Every rule
+     * set is probed exactly once and a new rule is probed at once. Held only around those map
+     * and database steps, never across a probe or [evaluateCachedAlertTargets].
+     */
+    private val hostCheckRulesLock = Mutex()
+
+    /** Test seam: runs inside [hostCheckRulesLock] between an add's clear and its insert. Null in production. */
+    @VisibleForTesting
+    internal var beforeHostCheckRuleInsert: (suspend () -> Unit)? = null
+
+    /** Test seam: a poll found [hostCheckRulesLock] taken and is about to wait for it. Null in production. */
+    @VisibleForTesting
+    internal var onHostCheckLockContended: (() -> Unit)? = null
     private val hostCheckRuns = java.util.concurrent.ConcurrentHashMap<Int, LatestRun>()
 
     /** What each (rule, host) host check last read, for the rule list; value null when unknown. */
@@ -6629,9 +6929,10 @@ class AppViewModel @JvmOverloads constructor(
 
     /**
      * How long the stopped telemetry loop sleeps before offering the phone-side rounds again:
-     * until the earliest due endpoint/device check, capped at one telemetry interval (and at
-     * least a second, so a due time in the past cannot spin the loop). The rounds are due-gated
-     * themselves; this only stops the loop waking each interval to offer them.
+     * until the earliest due endpoint/device check, capped at one telemetry interval (a due
+     * time in the past sleeps one interval, so an early-returning round cannot spin the loop).
+     * The rounds are due-gated themselves; this only stops the loop waking each interval to
+     * offer them.
      */
     /**
      * Sleeps up to [ms] like `delay(ms)`, but wakes at once when [telemetryProbingStopped] flips
@@ -6648,10 +6949,20 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    private fun nextStoppedSleepMs(): Long {
-        val interval = telemetryIntervalMs.coerceAtLeast(1_000L)
-        val nextDue = (endpointChecksDueAt.values + deviceChecksDueAt.values).minOrNull() ?: return interval
-        return (nextDue - System.currentTimeMillis()).coerceIn(1_000L, interval)
+    private fun nextStoppedSleep(): Long? =
+        nextStoppedSleepMs(System.currentTimeMillis(), endpointChecksDueAt.values + deviceChecksDueAt.values)
+
+    /**
+     * Moves the phone-side checks forward when their round cannot run (alerts off, no network):
+     * their due times would otherwise stay in the past, and the stopped loop would wake every
+     * second to offer them again.
+     */
+    private fun postponePhoneChecks() {
+        val now = System.currentTimeMillis()
+        val endpoint = telemetryIntervalMs.coerceAtLeast(60_000L)
+        val device = deviceCheckIntervalMs()
+        endpointChecksDueAt.replaceAll { _, due -> postponedDueAt(due, now, endpoint) }
+        deviceChecksDueAt.replaceAll { _, due -> postponedDueAt(due, now, device) }
     }
 
     /**
@@ -6672,16 +6983,28 @@ class AppViewModel @JvmOverloads constructor(
         // functions): its reading is not applied — no incident, no notification while
         // stopped — and its due time is rewound here so resume rechecks at once.
         if (telemetryProbingStopped.value) return
-        // Due again before the rules are read: a rule added meanwhile clears this, so the run
-        // queued behind this one checks it now rather than a minute later.
-        val dueAt = System.currentTimeMillis() + hostCheckIntervalMs()
-        hostChecksDueAt[srv.id] = dueAt
-        val rules = (repository.getRulesForServer(srv.id) + repository.getRulesForServer(0))
-            .filter { it.enabled && HostChecks.runsOnHost(it.metricName) }
-        if (rules.isEmpty()) {
-            // Nothing to check: look again next poll, as before.
-            hostChecksDueAt.remove(srv.id, dueAt)
-            return
+        // Set the due time and read the rules under hostCheckRulesLock, as one step against a
+        // host-check add's clear + insert: a poll either reads the new rule, or set its due
+        // time before the add cleared it, and the add's own start request then probes again
+        // at once. Never a due time set from rules read before an insert. The lock is released
+        // before the probe and the checks.
+        if (!hostCheckRulesLock.tryLock()) {
+            onHostCheckLockContended?.invoke()
+            hostCheckRulesLock.lock()
+        }
+        val rules = try {
+            val dueAt = System.currentTimeMillis() + hostCheckIntervalMs()
+            hostChecksDueAt[srv.id] = dueAt
+            val read = (repository.getRulesForServer(srv.id) + repository.getRulesForServer(0))
+                .filter { it.enabled && HostChecks.runsOnHost(it.metricName) }
+            if (read.isEmpty()) {
+                // Nothing to check: look again next poll, as before.
+                hostChecksDueAt.remove(srv.id, dueAt)
+                return
+            }
+            read
+        } finally {
+            hostCheckRulesLock.unlock()
         }
         val (probed, own) = rules.partition { HostChecks.needsProbe(it.metricName) }
         if (probed.isNotEmpty()) runHostProbe(srv, probed, disks)
@@ -7039,19 +7362,21 @@ class AppViewModel @JvmOverloads constructor(
     private fun startDeviceChecks() = deviceCheckRounds.request { runDeviceChecks() }
 
     private suspend fun runDeviceChecks() {
-        if (!alertsEnabled) return
+        if (!alertsEnabled) { postponePhoneChecks(); return }
         // From a phone with no network every device fails to answer, which says nothing about it.
-        if (!phoneHasNetwork()) return
+        if (!phoneHasNetwork()) { postponePhoneChecks(); return }
         val rules = repository.getAllRules().filter { it.enabled && DeviceChecks.isDeviceCheck(it.metricName) && AlertSubjects.isDevice(it.serverId) }
         if (rules.isEmpty()) return
         val interval = deviceCheckIntervalMs()
-        coroutineScope {
-            for ((subject, subjectRules) in rules.groupBy { it.serverId }) {
-                val now = System.currentTimeMillis()
-                if (now < (deviceChecksDueAt[subject] ?: 0L)) continue
-                deviceChecksDueAt[subject] = now + interval
-                launch { checkDevice(subject, subjectRules, interval) }
-            }
+        val due = rules.groupBy { it.serverId }.mapNotNull { (subject, subjectRules) ->
+            val now = System.currentTimeMillis()
+            if (now < (deviceChecksDueAt[subject] ?: 0L)) return@mapNotNull null
+            deviceChecksDueAt[subject] = now + interval
+            subject to subjectRules
+        }
+        // Each device poll may wait a minute of its own: read a few at once, not all.
+        runLimited(due, DeviceChecks.PARALLEL_READS) { (subject, subjectRules) ->
+            checkDevice(subject, subjectRules, interval)
         }
     }
 
@@ -7618,6 +7943,11 @@ class AppViewModel @JvmOverloads constructor(
         saveSetting(AlertForwarding.SETTING_RESOLVED, saved.includeResolved.toString())
     }
 
+    fun openAlertForwardingEditor(): AlertForwardingDraft =
+        alertForwardingEditorDrafts.open(AlertForwardingDraft.KEY) { AlertForwardingDraft(alertForwarding) }
+
+    fun closeAlertForwardingEditor(draft: AlertForwardingDraft) = alertForwardingEditorDrafts.close(draft)
+
     /** Sends one test alert through [config], which need not be saved yet, and reports how it went. */
     fun testAlertForwarding(config: AlertForwarding.Config, onResult: (AlertForwarding.Outcome) -> Unit) {
         safeScope.launch {
@@ -7775,19 +8105,9 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     private fun commitNavigation(screen: Screen) {
-        if (screen == Screen.Servers) {
-            screenHistory.clear()
-            screenHistory.add(Screen.Servers)
-        } else {
-            if (screenHistory.contains(screen)) {
-                val index = screenHistory.indexOf(screen)
-                while (screenHistory.size > index + 1) {
-                    screenHistory.removeAt(screenHistory.size - 1)
-                }
-            } else {
-                screenHistory.add(screen)
-            }
-        }
+        val next = historyAfterNavigatingTo(screenHistory, screen, swipeNavOrder)
+        screenHistory.clear()
+        screenHistory.addAll(next)
         currentScreen = screen
     }
 
@@ -7955,6 +8275,35 @@ class AppViewModel @JvmOverloads constructor(
         showSettingsDiscardDialog = false
         pendingSettingsNavTarget = null
         pendingSettingsBack = false
+    }
+
+    /** What [restoreNav] needs to reopen this tab and its subtabs after the process is restarted. */
+    fun navSnapshot(): String = NavSnapshot(
+        NavSnapshot.tabOf(screenHistory, swipeNavOrder),
+        listOf(fleetTabIndex, activeMonitorTab, activeSftpTab, activeInfraTab, activeNetworkTab, activeAlertsTab, activeScriptsTab),
+    ).encode()
+
+    private var navRestoreOffered = false
+
+    /**
+     * Reopens the tab and subtabs [saved] by [navSnapshot] when this view model is new and still
+     * on Hosts: after a process restart, never over a rotation, and never over a notification or
+     * shortcut that already opened something.
+     */
+    fun restoreNav(saved: String?) {
+        if (navRestoreOffered) return
+        navRestoreOffered = true
+        if (currentScreen != Screen.Servers || screenHistory.toList() != listOf(Screen.Servers)) return
+        val snapshot = NavSnapshot.decode(saved) ?: return
+        if (snapshot.tab !in swipeNavOrder) return
+        snapshot.subtabs.getOrNull(0)?.let { fleetTabIndex = it }
+        snapshot.subtabs.getOrNull(1)?.let { activeMonitorTab = it }
+        snapshot.subtabs.getOrNull(2)?.let { activeSftpTab = it }
+        snapshot.subtabs.getOrNull(3)?.let { activeInfraTab = it }
+        snapshot.subtabs.getOrNull(4)?.let { activeNetworkTab = it }
+        snapshot.subtabs.getOrNull(5)?.let { activeAlertsTab = it }
+        snapshot.subtabs.getOrNull(6)?.let { activeScriptsTab = it }
+        commitNavigation(snapshot.tab)
     }
 
     fun navigateBack(): Boolean {
@@ -8863,7 +9212,7 @@ class AppViewModel @JvmOverloads constructor(
                     draft.proxyType, draft.proxyHost, draft.proxyPort.toString(),
                 ).firstOrNull()
                 if (problem != null) {
-                    notAdded += "${host.alias}: ${problem.message}"
+                    notAdded += "${host.alias}: ${problem.message.resolve(getApplication())}"
                     continue
                 }
                 val existing = repository.findMatchingServer(draft)
@@ -8997,6 +9346,10 @@ class AppViewModel @JvmOverloads constructor(
                 // Kubernetes tab state under the host key (a saved-cluster key is another
                 // cluster's state and stays). The next load/visit refetches fresh.
                 if (server.id == selectedServerId) clearContainerHostData()
+                // The persisted stack registry is the old machine's too (U4-6): without this
+                // the next loadDocker re-lists its stacks as downed here, Bring up and all.
+                repository.deleteStacksForServer(server.id)
+                invalidateAllStackProfiles(server.id)
                 composeDrafts.remove(server.id)
                 val kubeHostKey = kubeKey(server.id)
                 kubeJobs.remove(kubeHostKey)?.cancel()
@@ -9170,31 +9523,10 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Best-effort removal of the remote Terraform state of every config on control host
-     * [controlHostId], before the cascade takes their rows: [deleteTerraformConfig] removes the
-     * state dir (and, on success, the row), and a failure there is counted and swallowed — it
-     * must never keep the host itself from being deleted. Returns how many could not be removed.
-     */
-    private suspend fun removeRemoteTerraformState(controlHostId: Int, hostName: String): Int {
-        var failed = 0
-        repository.getAllTerraformConfigs().filter { it.controlHostId == controlHostId }.forEach { config ->
-            try {
-                deleteTerraformConfig(config)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                failed++
-                android.util.Log.w("OmniTermHost", "Removing Terraform state for '${config.name}' from $hostName failed while its host was being deleted", e)
-            }
-        }
-        return failed
-    }
-
-    /**
      * The work behind [deleteServer]. [remaining] are the hosts kept afterwards, which decide
      * whether [server]'s trusted keys go. Returns what could not be cleaned up remotely (a tmux
-     * session it was asked to end, Terraform state dirs), for the caller to report after the
-     * local deletion that always happens regardless.
+     * session it was asked to end), for the caller to report after the local deletion that
+     * always happens regardless. Terraform state dirs are never touched here (U4-2).
      */
     private suspend fun removeServer(server: ServerEntity, endTmuxSessions: Boolean, remaining: List<ServerEntity>): List<String> {
         // An automation run syncing/running on this control host stops with it: cancel its
@@ -9220,9 +9552,8 @@ class AppViewModel @JvmOverloads constructor(
         repository.getAllPortForwards().filter { it.serverId == server.id }.forEach { tunnel ->
             stopTunnel(tunnel.id)
         }
-        // Its Terraform configs' state dirs go too, while the host row (and its credentials) are
-        // still here to reach them; the cascade below takes the config rows either way.
-        val terraformStateFailed = removeRemoteTerraformState(server.id, server.name)
+        // Its Terraform configs' state dirs are never auto-deleted (U4-2): the cascade below
+        // takes their rows, and their state stays on the host it managed.
         sessions.forEach(::cleanupSession)
         creds?.let {
             sshTransport.forgetCredentials(it)
@@ -9253,7 +9584,6 @@ class AppViewModel @JvmOverloads constructor(
         }
         return listOfNotNull(
             "at least one remote tmux session could not be confirmed stopped".takeIf { remoteTmuxKillFailed },
-            "Terraform state for $terraformStateFailed config(s) could not be removed from ${server.name}".takeIf { terraformStateFailed > 0 },
         )
     }
 
@@ -9283,6 +9613,7 @@ class AppViewModel @JvmOverloads constructor(
         systemSpecsJobs.remove(serverId)?.cancel()
         systemSpecs.remove(serverId)
         probedServerIds.remove(serverId)
+        metricsExpiryJobs.remove(serverId)?.cancel()
         telemetryProbeMutexes.remove(serverId)
         activeProbes.remove(serverId)?.cancel()
         // A deleted host, or one now pointing at another machine, keeps nothing picked.
@@ -9710,14 +10041,21 @@ class AppViewModel @JvmOverloads constructor(
                 runbookAuto = runbookAuto && runbookScriptId != null,
                 runbookNotify = RunNotify.of(runbookNotify),
             )
-            // Host checks share one due time per host: clear it BEFORE inserting (lean-gate
-            // probe-count race). Clearing after the insert let a poll that slipped between
-            // the insert committing and this clear set its due time and then have it wiped,
-            // probing twice inside one interval. Clearing first is harmless if the insert
-            // then fails (the next poll re-probes, finds no new rule, and the rules-empty
-            // branch restores the due time).
-            if (HostChecks.isHostCheck(metricName)) hostChecksDueAt.clear()
-            repository.insertRule(rule)
+            // Host checks share one due time per host. The clear and the insert run as one
+            // step under hostCheckRulesLock, against a poll's due time + rules read (U4-10):
+            // a poll can no longer set its due time between them from the rules read before
+            // the insert (the new rule then waited a whole interval), nor between the insert
+            // and the clear (probing twice inside one interval). The lock is released before
+            // evaluateCachedAlertTargets below starts the probe.
+            if (HostChecks.isHostCheck(metricName)) {
+                hostCheckRulesLock.withLock {
+                    hostChecksDueAt.clear()
+                    beforeHostCheckRuleInsert?.invoke()
+                    repository.insertRule(rule)
+                }
+            } else {
+                repository.insertRule(rule)
+            }
             if (EndpointChecks.isEndpointMetric(metricName)) {
                 // Check it now rather than at the next poll, so the rule list shows a result.
                 startEndpointChecks()
@@ -10157,6 +10495,12 @@ class AppViewModel @JvmOverloads constructor(
         val portText: String,
         val notes: String,
         val secureOnPassword: String,
+        /** The saved host this editor was opened for (0 when opened from Tools). Fixed at open. */
+        val hostId: Int = 0,
+        /** Every MAC a host lookup found, when there was more than one to pick from. */
+        val macCandidates: List<String> = emptyList(),
+        /** What the MAC lookup has to say (nothing found, a tunnel, several to pick from); shown under the field. */
+        val macNote: String = "",
         /** Which target this draft is for: its id, or 'new' + the seeded mac/ip. Fixed at open. */
         val draftKey: String = if (editingId > 0) "wol:$editingId" else "wol:new:$mac:$ipAddress",
         val initial: WolDialogDraft? = null,
@@ -10185,6 +10529,7 @@ class AppViewModel @JvmOverloads constructor(
                     portText = (target?.port ?: 9).toString(),
                     notes = target?.notes ?: "",
                     secureOnPassword = target?.secureOnPassword ?: "",
+                    hostId = prefill?.hostId ?: 0,
                 )
                 return base.copy(initial = base)
             }
@@ -10231,7 +10576,7 @@ class AppViewModel @JvmOverloads constructor(
      * (password included) and [onResult] true; a refusal leaves draft and dialog untouched
      * with [wolDialogSaveError] on screen, so typed edits are never lost to a failed save.
      */
-    fun saveWolDialogDraft(onResult: (Boolean) -> Unit) {
+    fun saveWolDialogDraft(onNewTarget: (WolTargetEntity) -> Unit = {}, onResult: (Boolean) -> Unit) {
         val draft = wolDialogDraft
         if (draft == null) {
             onResult(false)
@@ -10244,6 +10589,7 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         safeScope.launch {
+            var newTarget: WolTargetEntity? = null
             val error = if (draft.editingId > 0) {
                 // The row is re-read, not taken from the flow snapshot (which can lag a
                 // just-saved target): the edit lands on the row as it stands, preserving
@@ -10259,14 +10605,26 @@ class AppViewModel @JvmOverloads constructor(
                     port, draft.notes, draft.secureOnPassword,
                 )
             } else {
-                addWolTarget(
-                    draft.name, draft.mac, draft.broadcastIp, draft.ipAddress,
-                    port, draft.notes, draft.secureOnPassword,
+                val validation = wolTargetError(
+                    draft.name, draft.mac, draft.broadcastIp, port, draft.secureOnPassword,
                 )
+                if (validation != null) {
+                    validation.resolve(getApplication())
+                } else {
+                    // Inserted here, not through addWolTarget's own launch: the caller offering
+                    // an immediate wake needs the saved row and its id before the draft clears.
+                    val target = wolTargetRow(
+                        draft.name, draft.mac, draft.broadcastIp, draft.ipAddress,
+                        port, draft.notes, draft.secureOnPassword,
+                    )
+                    newTarget = target.copy(id = repository.insertWolTarget(target).toInt())
+                    null
+                }
             }
             if (error == null) {
                 wolDialogDraft = null
                 wolDialogSaveError = null
+                newTarget?.let(onNewTarget)
                 onResult(true)
             } else {
                 wolDialogSaveError = error
@@ -10284,26 +10642,32 @@ class AppViewModel @JvmOverloads constructor(
         name: String, mac: String, broadcast: String, ip: String, port: Int, notes: String,
         secureOnPassword: String = "",
     ): String? {
-        wolTargetError(name, mac, broadcast, port, secureOnPassword)?.let { return it }
-        val tar = WolTargetEntity(
-            name = name.trim(),
-            macAddress = mac.trim(),
-            broadcastIp = broadcast.trim(),
-            ipAddress = ip.trim(),
-            port = port,
-            notes = notes,
-            secureOnPassword = WakeOnLan.normalizeSecureOn(secureOnPassword),
-        )
+        wolTargetError(name, mac, broadcast, port, secureOnPassword)?.let { return it.resolve(getApplication()) }
+        val tar = wolTargetRow(name, mac, broadcast, ip, port, notes, secureOnPassword)
         safeScope.launch { repository.insertWolTarget(tar) }
         return null
     }
+
+    /** The target row an editor's fields describe, trimmed and with its SecureOn password normalised. */
+    private fun wolTargetRow(
+        name: String, mac: String, broadcast: String, ip: String, port: Int, notes: String,
+        secureOnPassword: String,
+    ): WolTargetEntity = WolTargetEntity(
+        name = name.trim(),
+        macAddress = mac.trim(),
+        broadcastIp = broadcast.trim(),
+        ipAddress = ip.trim(),
+        port = port,
+        notes = notes,
+        secureOnPassword = WakeOnLan.normalizeSecureOn(secureOnPassword),
+    )
 
     /** Edits [target] in place (same id, same last-woken time), or returns why it cannot. */
     fun updateWolTarget(
         target: WolTargetEntity, name: String, mac: String, broadcast: String, ip: String, port: Int, notes: String,
         secureOnPassword: String = "",
     ): String? {
-        wolTargetError(name, mac, broadcast, port, secureOnPassword)?.let { return it }
+        wolTargetError(name, mac, broadcast, port, secureOnPassword)?.let { return it.resolve(getApplication()) }
         safeScope.launch {
             repository.insertWolTarget(
                 target.copy(
@@ -10597,6 +10961,7 @@ class AppViewModel @JvmOverloads constructor(
     data class ScannedWolDevice(
         val name: String, val mac: String, val ip: String, val isOnline: Boolean,
         val broadcastIp: String = "",
+        val hostId: Int = 0,
     )
 
     /**
@@ -10752,6 +11117,125 @@ class AppViewModel @JvmOverloads constructor(
         } else {
             srv.host
         }
+
+    /**
+     * Opens the WoL editor for [srv] at once, with its name and address. For an online host that
+     * is not behind a tunnel the MAC is read over SSH in the background, and the editor says so
+     * until it answers; the answer only fills the field if the user has not typed in it, and
+     * never saves anything.
+     */
+    fun beginWolSetupForHost(srv: ServerEntity) {
+        val lookup = srv.tunnelId == null && isPickableHost(srv)
+        val note = when {
+            srv.tunnelId != null -> R.string.wol_host_mac_tunnel
+            lookup -> R.string.wol_host_mac_reading
+            else -> null
+        }
+        if (!openWolSetupForHost(srv, note) || !lookup) return
+        safeScope.launch {
+            val macs = lookupHostMac(srv)
+            val draft = wolDialogDraft
+            if (draft == null || draft.hostId != srv.id) return@launch
+            if (draft.mac.isNotBlank()) {
+                wolDialogDraft = draft.copy(macNote = "")
+                return@launch
+            }
+            val app = getApplication<Application>()
+            wolDialogDraft = when {
+                // Exactly one adapter carries the address: filled in, still for the user to confirm.
+                macs.size == 1 -> draft.copy(mac = macs[0], macNote = "")
+                // Several: never pick one silently. The field stays empty until the user chooses.
+                macs.size > 1 -> draft.copy(macCandidates = macs, macNote = app.getString(R.string.wol_host_mac_several))
+                else -> draft.copy(macNote = app.getString(R.string.wol_host_mac_not_found))
+            }
+        }
+    }
+
+    /** Opens the WoL editor for [srv] with an optional [note] under the MAC field; false when another editor is open. */
+    private fun openWolSetupForHost(srv: ServerEntity, note: Int?): Boolean {
+        val opened = beginWolDialog(
+            target = null,
+            prefill = ScannedWolDevice(
+                name = srv.name,
+                mac = "",
+                ip = srv.host.trim(),
+                isOnline = srv.status == "online",
+                broadcastIp = wolBroadcastFor(srv.host),
+                hostId = srv.id,
+            ),
+        )
+        openNetworkTab(NetworkTab.WAKE_ON_LAN)
+        if (opened && note != null) {
+            wolDialogDraft = wolDialogDraft?.copy(macNote = getApplication<Application>().getString(note))
+        }
+        return opened
+    }
+
+    /**
+     * The literal IP address [srv]'s SSH connection dials: its host when that is already an IP,
+     * else the name resolved as the socket resolves it (IPv4 preferred). An IPv6 zone is dropped:
+     * the remote interface lists carry none. Null unless the result is a strict IP literal, so
+     * nothing but an address is ever put into a remote command.
+     */
+    private suspend fun hostAddressForLookup(srv: ServerEntity): String? {
+        val target = srv.host.trim().removeSurrounding("[", "]").substringBefore('%')
+        val literal = if (isIpAddress(target)) {
+            target
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val all = java.net.InetAddress.getAllByName(target)
+                    (all.firstOrNull { it is java.net.Inet4Address } ?: all.firstOrNull())?.hostAddress
+                }.getOrNull()
+            }?.substringBefore('%')
+        }
+        return literal?.takeIf { isIpAddress(it) }
+    }
+
+    /**
+     * [srv]'s own link-layer addresses, read over the existing SSH command path: those of the
+     * interfaces carrying the address the app connects to. Read-only (it lists addresses and
+     * links), and empty when the host cannot be asked or nothing matches. Windows PowerShell is
+     * asked first, and `ipconfig /all` only when it names no adapter. The address and every
+     * interface name used in a command are checked first (a strict IP literal, a plain name).
+     */
+    private suspend fun lookupHostMac(srv: ServerEntity): List<String> = try {
+        val address = hostAddressForLookup(srv) ?: return emptyList()
+        when (hostOs(srv)) {
+            "Windows" -> {
+                val fromPowershell = WakeOnLan.powershellMacs(
+                    executeSshCommand(
+                        srv,
+                        RemoteCommands.powershell(
+                            "Get-NetIPAddress -IPAddress '$address' | Get-NetAdapter | Select-Object -ExpandProperty MacAddress",
+                        ),
+                    ),
+                )
+                if (fromPowershell.isEmpty()) {
+                    WakeOnLan.ipconfigMacs(executeSshCommand(srv, "ipconfig /all"), address)
+                } else {
+                    fromPowershell
+                }
+            }
+            "Darwin", "FreeBSD" -> WakeOnLan.ifconfigMacs(executeSshCommand(srv, "ifconfig"), address)
+            else -> {
+                val interfaces = WakeOnLan.linuxInterfaces(executeSshCommand(srv, "ip -o addr show"), address)
+                if (interfaces.isEmpty()) return emptyList()
+                val macs = WakeOnLan.linuxLinkMacs(executeSshCommand(srv, "ip -o link"), interfaces).toMutableList()
+                if (macs.isEmpty()) {
+                    for (interfaceName in interfaces) {
+                        val path = RemoteCommands.shellQuote("/sys/class/net/$interfaceName/address")
+                        WakeOnLan.normaliseMac(executeSshCommand(srv, "cat $path"))?.let { macs += it }
+                    }
+                }
+                macs.distinct()
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
+    }
 
     /** Send a scanned host to the WoL tab's Add dialog. Only meaningful when its MAC is known. */
     fun addWolTargetFromScan(host: ScannedHost) {
@@ -10922,6 +11406,40 @@ class AppViewModel @JvmOverloads constructor(
         }.orEmpty()
     }.getOrDefault(emptyMap())
 
+    /** Hosts sent a wake packet that are checked again until they answer, for their cards. */
+    val wakingHosts = mutableStateMapOf<Int, Boolean>()
+    private val wakeRechecks = HashMap<Int, Job>()
+
+    /**
+     * After [target]'s wake packet: checks its hosts that were not online again, at
+     * [WAKE_RECHECK_DELAYS_MS], so their cards turn online by themselves. The user asked for the
+     * wake, so this also checks a host whose auto refresh is off. A second wake starts the checks
+     * over; they wait while the app is in the background. Main thread.
+     */
+    private suspend fun recheckWokenHosts(target: WolTargetEntity) {
+        val hosts = repository.getAllServers().filter { it.status != "online" && wolTargetFor(it, listOf(target)) != null }
+        for (host in hosts) {
+            wakeRechecks.remove(host.id)?.cancel()
+            wakingHosts[host.id] = true
+            wakeRechecks[host.id] = safeScope.launch {
+                try {
+                    for (waitMs in WAKE_RECHECK_DELAYS_MS) {
+                        delay(waitMs)
+                        telemetryProbingStopped.first { !it }
+                        val current = repository.getServerById(host.id) ?: break
+                        if (current.status != "online") withContext(Dispatchers.IO) { probeServer(current, manual = true) }
+                        if (repository.getServerById(host.id)?.status == "online") break
+                    }
+                } finally {
+                    if (wakeRechecks[host.id] === coroutineContext[Job]) {
+                        wakeRechecks.remove(host.id)
+                        wakingHosts.remove(host.id)
+                    }
+                }
+            }
+        }
+    }
+
     // [onResult] is invoked on the main thread with whether the magic packet actually went out, so the
     // caller can show honest user feedback (a Toast) — never claim "sent" when validation or the socket
     // send failed. A wake for a different target while one is in flight is instead reported through
@@ -10972,6 +11490,7 @@ class AppViewModel @JvmOverloads constructor(
                     false
                 }
                 onResult?.invoke(ok)
+                if (ok) recheckWokenHosts(target)
             } finally {
                 wolRunningTargetName = null
                 wolSendRunning = false
@@ -11023,12 +11542,17 @@ class AppViewModel @JvmOverloads constructor(
      * progress and refusal message, also here) instead of stranding a running edit. */
     var bulkEditDialogOpen by mutableStateOf(false); private set
 
+    /** The bulk-edit dialog's choices, memory only (see [vpnEditorDrafts]). */
+    val bulkEditDrafts = KeyedEditorDraftSlot<BulkEditDraft> { it.key }
+
     fun openBulkEditDialog() {
         bulkEditDialogOpen = true
+        bulkEditDrafts.open("bulk-edit") { BulkEditDraft() }
     }
 
     fun closeBulkEditDialog() {
         bulkEditDialogOpen = false
+        bulkEditDrafts.close()
     }
 
     /** True while a bulk edit run is applying; the dialog shows progress and offers Cancel. */
@@ -11579,7 +12103,7 @@ class AppViewModel @JvmOverloads constructor(
         terminalConnectJob?.cancel()
         terminalConnectJob = null
         isTerminalConnecting = false
-        terminalConnectionPhase = "Connecting…"
+        terminalConnectionPhase = R.string.ssh_phase_connecting
         terminalConnectionFailure = null
         _terminalConnectionState.value = TerminalConnectionState.Idle
     }
@@ -11960,7 +12484,7 @@ class AppViewModel @JvmOverloads constructor(
         isTerminalConnecting = true
         setConnectError(null, null)
         terminalConnectionFailure = null
-        terminalConnectionPhase = "Connecting…"
+        terminalConnectionPhase = R.string.ssh_phase_connecting
         _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
         val attemptGeneration = ++terminalConnectGeneration
 
@@ -11999,7 +12523,7 @@ class AppViewModel @JvmOverloads constructor(
                 if (attemptGeneration == terminalConnectGeneration) {
                     isTerminalConnecting = false
                     terminalConnectJob = null
-                    terminalConnectionPhase = "Connecting…"
+                    terminalConnectionPhase = R.string.ssh_phase_connecting
                 }
             }
         }
@@ -12073,7 +12597,7 @@ class AppViewModel @JvmOverloads constructor(
         isTerminalConnecting = true
         setConnectError(srv.id, null)
         terminalConnectionFailure = null
-        terminalConnectionPhase = "Connecting…"
+        terminalConnectionPhase = R.string.ssh_phase_connecting
         _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
         val attemptGeneration = ++terminalConnectGeneration
 
@@ -12081,6 +12605,8 @@ class AppViewModel @JvmOverloads constructor(
             var openedSession: TerminalSession? = null
             var registeredSession: ShellSession? = null
             var setupComplete = false
+            var customSessionPreCreated = false
+            var preCreatedSessionCreds: SshCredentials? = null
             try {
                 val creds = buildCredentials(srv)
                 // A host that asks a one-time code is asked once, here: the checks below and the shell
@@ -12093,7 +12619,7 @@ class AppViewModel @JvmOverloads constructor(
                 // non-surviving shell). Checked once per host per [TMUX_VERIFIED_TTL_MS] to avoid a
                 // round-trip on every connect; the "Install tmux" action re-runs connect afterwards.
                 if (usePersistence && !tmuxVerifiedRecently(srv.id)) {
-                    terminalConnectionPhase = "Checking tmux…"
+                    terminalConnectionPhase = R.string.ssh_phase_checking_tmux
                     // On probe failure, don't block the connect. exec reports one as "SSH Error: …"
                     // rather than throwing, which once read as "tmux missing" and offered to install it.
                     // An SSH-error reply proves nothing about tmux, so it lets this connect through
@@ -12125,7 +12651,6 @@ class AppViewModel @JvmOverloads constructor(
                 // there (no created-marker) and is refused by name — instead of failing inside the
                 // create-attach compound written to the shell, which registered a dead login shell
                 // as the persistent session.
-                var customSessionPreCreated = false
                 if (customTmuxName != null) {
                     val takenMessage =
                         "A tmux session called \"$customTmuxName\" already exists on ${srv.name}. " +
@@ -12159,6 +12684,7 @@ class AppViewModel @JvmOverloads constructor(
                             else -> null
                         }
                         customSessionPreCreated = refusal == null
+                        if (customSessionPreCreated) preCreatedSessionCreds = creds
                     }
                     if (refusal != null) {
                         val failure = SshConnectionFailure.Unknown(refusal)
@@ -12261,11 +12787,24 @@ class AppViewModel @JvmOverloads constructor(
                 if (!setupComplete) {
                     registeredSession?.let { cleanupSession(it) }
                     openedSession?.close()
+                    // A session pre-created by side exec has no local row to clean up:
+                    // kill it host-side or it orphans and blocks the name on retry.
+                    if (customSessionPreCreated) {
+                        val name = customTmuxName
+                        val killCreds = preCreatedSessionCreds
+                        if (name != null && killCreds != null) {
+                            withContext(NonCancellable) {
+                                runCatching {
+                                    sshTransport.exec(killCreds, RemoteCommands.tmuxKillCommand(name))
+                                }
+                            }
+                        }
+                    }
                 }
                 if (attemptGeneration == terminalConnectGeneration) {
                     isTerminalConnecting = false
                     terminalConnectJob = null
-                    terminalConnectionPhase = "Connecting…"
+                    terminalConnectionPhase = R.string.ssh_phase_connecting
                 }
                 // Fire even when superseded: onFinished is the split-view queue's advance, and
                 // skipping it here strands pending panes that no later attempt will start (the
@@ -12845,7 +13384,7 @@ class AppViewModel @JvmOverloads constructor(
         isTerminalConnecting = true
         setConnectError(srv.id, null)
         terminalConnectionFailure = null
-        terminalConnectionPhase = "Connecting…"
+        terminalConnectionPhase = R.string.ssh_phase_connecting
         _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
         val attemptGeneration = ++terminalConnectGeneration
 
@@ -12972,7 +13511,7 @@ class AppViewModel @JvmOverloads constructor(
                 if (attemptGeneration == terminalConnectGeneration) {
                     isTerminalConnecting = false
                     terminalConnectJob = null
-                    terminalConnectionPhase = "Connecting…"
+                    terminalConnectionPhase = R.string.ssh_phase_connecting
                 }
             }
         }
@@ -13037,6 +13576,8 @@ class AppViewModel @JvmOverloads constructor(
                             shellSession.disconnectError =
                                 "Could not send terminal input: ${error.message ?: "connection lost"}"
                             shellSession.isConnected = false
+                            // Counted only: the drop path the closed channel leads to decides
+                            // whether the service keeps running (reconnect) or ends.
                             TerminalSessionManager.updateKeepaliveCount()
                         }
                         // This worker belongs to one transport generation. A cancelled/late write
@@ -13182,12 +13723,17 @@ class AppViewModel @JvmOverloads constructor(
             )
             withContext(Dispatchers.Main) {
                 shellSession.isConnected = false
-                TerminalSessionManager.updateKeepaliveCount()
-                if (shellSession.tmuxSessionMissing) return@withContext
+                // Counted only after the decision below: a drop that reconnects must keep the
+                // service, while one that waits for the user leaves nothing live of its own.
+                if (shellSession.tmuxSessionMissing) {
+                    TerminalSessionManager.refreshKeepAlive()
+                    return@withContext
+                }
                 if (shouldReconnect && !autoRefreshOn(shellSession.serverId)) {
                     // Auto refresh off: the terminal stays as it is, with Reconnect, until the user taps it.
                     rememberRestorablePersistentSession(shellSession)
                     shellSession.disconnectError = getApplication<Application>().getString(R.string.connection_lost_auto_refresh_off)
+                    TerminalSessionManager.refreshKeepAlive()
                 } else if (shouldReconnect) {
                     invalidateCurrentHealth(shellSession.serverId, "Connection lost. Waiting for current metrics.")
                     rememberRestorablePersistentSession(shellSession)
@@ -14012,6 +14558,10 @@ class AppViewModel @JvmOverloads constructor(
                     synchronized(shellSession.emulator) {
                         shellSession.emulator.feed("\r\n\u001B[32m-- reconnected --\u001B[0m\r\n".toByteArray())
                     }
+                    // Connected and its input queue are one step. Published first, a line typed
+                    // before the queue was replaced went to the dropped channel and was lost.
+                    // Cleanup shares this lock: either it wins and the check refuses to install
+                    // jobs, or wiring wins and cleanup then sees and cancels every new job.
                     withContext(Dispatchers.Main) {
                         synchronized(shellSession.sessionOwnershipLock) {
                             check(!shellSession.userClosed && shellSession.session === newSession) {
@@ -14020,36 +14570,21 @@ class AppViewModel @JvmOverloads constructor(
                             shellSession.isConnected = true
                             shellSession.reconnecting = false
                             shellSession.disconnectError = null
+                            // Clear the reconnect guard before starting output: a replacement that
+                            // dies immediately must be able to schedule another reconnect.
+                            shellSession.reconnectJob = null
+                            wireSessionIo(shellSession)
+                            // A resize while this channel was opening went to the dropped one.
+                            if (shellSession.lastCols != openedCols || shellSession.lastRows != openedRows) {
+                                requestRemoteResize(shellSession, shellSession.lastCols, shellSession.lastRows)
+                            }
+                            if (shellSession.controlMode) {
+                                // Output during the drop never streamed — the one gap control mode has.
+                                shellSession.scrollbackDirty = true
+                                initControlModeSession(shellSession, creds)
+                            }
                             TerminalSessionManager.updateKeepaliveCount()
                             TerminalSessionManager.startKeepAliveService()
-                        }
-                    }
-                    // The dropped channel may have made telemetry mark this host offline while the
-                    // reconnect loop was running. This newly authenticated channel is stronger and
-                    // must restore the visible state immediately.
-                    repository.getServerById(shellSession.serverId)?.let {
-                        markServerReachableAfterSsh(it)
-                    }
-                    currentCoroutineContext().ensureActive()
-                    // Cleanup and this handoff share the ownership lock. Either cleanup wins and
-                    // this check refuses to install jobs, or wiring wins and cleanup subsequently
-                    // sees/cancels every newly installed job before closing the adopted session.
-                    synchronized(shellSession.sessionOwnershipLock) {
-                        check(!shellSession.userClosed && shellSession.session === newSession) {
-                            "Session closed before reconnect I/O handoff"
-                        }
-                        // Clear the reconnect guard before starting output: a replacement that dies
-                        // immediately must be able to schedule another reconnect.
-                        shellSession.reconnectJob = null
-                        wireSessionIo(shellSession)
-                        // A resize while this channel was opening went to the dropped one.
-                        if (shellSession.lastCols != openedCols || shellSession.lastRows != openedRows) {
-                            requestRemoteResize(shellSession, shellSession.lastCols, shellSession.lastRows)
-                        }
-                        if (shellSession.controlMode) {
-                            // Output during the drop never streamed — the one gap control mode has.
-                            shellSession.scrollbackDirty = true
-                            initControlModeSession(shellSession, creds)
                         }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -14059,6 +14594,16 @@ class AppViewModel @JvmOverloads constructor(
                     runCatching { newSession.close() }
                     if (shellSession.userClosed) return@launch
                     continue
+                }
+                // The dropped channel may have made telemetry mark this host offline while the
+                // reconnect loop was running; this newly authenticated channel is stronger. Last,
+                // because it waits for a health probe of the host that is still running.
+                try {
+                    repository.getServerById(shellSession.serverId)?.let { markServerReachableAfterSsh(it) }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("OmniTermSession", "could not mark the host online after a reconnect", e)
                 }
                 return@launch
             }
@@ -14561,17 +15106,17 @@ class AppViewModel @JvmOverloads constructor(
      * the Enter key sends, so each line is submitted as the shell expects. Sticky Ctrl/Alt/Shift
      * modifiers are intentionally ignored for bulk paste.
      *
-     * The keyboard field calls this only with text that [terminalPasteNeedsConfirmation] already
+     * The keyboard field calls this only with text that [terminalImeCommitNeedsConfirmation] already
      * let through; a paste that asks first goes to [pendingTerminalPaste] before it gets here.
      * The typing-mode line-break check below is therefore deliberately narrower than the shared
-     * rule (no length leg, no single-Enter exemption): this entry point is pre-vetted, and the
+     * rule (no length leg): this entry point is pre-vetted, and the
      * confirmed overload's receipt/progress path is for pastes the user approved in the dialog.
      */
     fun pasteText(text: String) {
         if (terminalReadOnly) return
         val session = focusedTerminalSession ?: return
         if (text.isEmpty() || !session.isConnected) return
-        if (terminalTyping.enabled && text.any { it == '\n' || it == '\r' }) {
+        if (terminalTyping.enabled && text.any { it == '\n' || it == '\r' } && !isTypedTextWithTerminalEnter(text)) {
             pendingTerminalPaste = PendingTerminalPaste(text, captureTerminalPasteTarget(session))
             return
         }
@@ -14644,6 +15189,10 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    private fun remoteClipboardTooLargeMessage(bytes: Long): String =
+        "That clipboard text is $bytes bytes, over the $TERMINAL_FULL_CAPTURE_MAX_BYTES-byte " +
+            "limit. Copy a smaller selection on the host and try again."
+
     /**
      * The host-side clipboard text for [session]: the tmux default buffer in a persistent
      * session, else the host's own clipboard tools. Framing is verified by the parsers (a reply
@@ -14651,32 +15200,59 @@ class AppViewModel @JvmOverloads constructor(
      * fit [TERMINAL_FULL_CAPTURE_MAX_BYTES]; over that is a named failure, never a partial copy.
      */
     private suspend fun fetchRemoteClipboard(creds: SshCredentials, session: ShellSession): String {
-        val raw = withContext(Dispatchers.IO) {
-            if (session.persistent) {
-                sshTransport.exec(creds, RemoteCommands.tmuxShowBufferCommand(session.tmuxName))
-            } else {
-                sshTransport.exec(creds, RemoteCommands.hostClipboardReadCommand())
+        val command = if (session.persistent) {
+            RemoteCommands.tmuxShowBufferCommand(session.tmuxName)
+        } else {
+            RemoteCommands.hostClipboardReadCommand()
+        }
+        // Streamed, with a byte budget: exec's 240K tail cap would eat the begin marker
+        // of any larger read (and the designed 900K limit could never be reached).
+        // Chunks arrive uncapped; storage stops a little past the remote cap so a
+        // hostile or broken reply cannot grow this without bound.
+        val streamed = StringBuilder()
+        var streamedBytes = 0L
+        val storageCapChars = RemoteCommands.REMOTE_CLIPBOARD_READ_CAP_BYTES + 4096
+        val result = withContext(Dispatchers.IO) {
+            sshTransport.execStream(creds, command) { chunk ->
+                streamedBytes += chunk.toByteArray(Charsets.UTF_8).size
+                if (streamed.length <= storageCapChars) streamed.append(chunk)
             }
         }
+        if (result.startsWith("SSH Error")) {
+            val detail = sshCommandOutput(result).trim().take(200)
+                .ifBlank { result.removePrefix("SSH Error:").trim().take(200) }
+            throw RemoteClipboardFailure(
+                (if (session.persistent) "Could not read the tmux buffer: " else "Could not read the host clipboard: ") +
+                    detail.ifBlank { "the host command failed" },
+            )
+        }
+        val raw = streamed.toString()
+        val overLimit = streamedBytes > RemoteCommands.REMOTE_CLIPBOARD_READ_CAP_BYTES + 4096
         val text = if (session.persistent) {
             RemoteParsers.parseTmuxShowBuffer(raw) ?: throw RemoteClipboardFailure(
-                "Could not read the tmux buffer: " +
-                    sshCommandOutput(raw).trim().ifBlank {
-                        "the host sent no framed buffer (tmux missing, or the reply was truncated)"
-                    },
+                if (overLimit) {
+                    remoteClipboardTooLargeMessage(streamedBytes)
+                } else {
+                    // Never quote the raw reply here: it can be the clipboard itself.
+                    "Could not read the tmux buffer: the host sent no framed buffer " +
+                        "(tmux missing, or the reply was truncated)"
+                },
             )
         } else {
             val read = RemoteParsers.parseHostClipboard(raw)
             if (!read.available) throw RemoteClipboardFailure(
-                "No host clipboard tool answered on this host. Install wl-paste, xclip or xsel " +
-                    "there, or copy from a tmux session instead.",
+                if (overLimit) {
+                    remoteClipboardTooLargeMessage(streamedBytes)
+                } else {
+                    "No host clipboard tool answered on this host. Install wl-paste, xclip or xsel " +
+                        "there, or copy from a tmux session instead."
+                },
             )
             read.text
         }
         val bytes = text.toByteArray(Charsets.UTF_8).size
         if (bytes > TERMINAL_FULL_CAPTURE_MAX_BYTES) throw RemoteClipboardFailure(
-            "That clipboard text is $bytes bytes, over the $TERMINAL_FULL_CAPTURE_MAX_BYTES-byte " +
-                "limit. Copy a smaller selection on the host and try again.",
+            remoteClipboardTooLargeMessage(bytes.toLong()),
         )
         return text
     }
@@ -14705,12 +15281,31 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Host-side `paste-buffer` into [session]'s active pane; failures name the host's answer. */
-    private suspend fun execTmuxPasteBuffer(creds: SshCredentials, session: ShellSession) {
+    /**
+     * Host-side paste of the fetched [text] into [session]'s active pane, through a private
+     * named buffer: [text] is loaded on stdin, then `paste-buffer -d` pastes from that buffer
+     * (and deletes it) — so the pane receives exactly what was checked or previewed, not
+     * whatever the server-global default buffer holds at exec time. Failures name the host's
+     * answer.
+     */
+    private suspend fun execTmuxPasteBuffer(creds: SshCredentials, session: ShellSession, text: String) {
         // Re-checked at the exec: the lock may have engaged while another action ran.
         if (session.inputLocked) throw RemoteClipboardFailure("Disable read-only mode before pasting.")
+        val buffer = "omniterm-paste-" + UUID.randomUUID().toString().replace("-", "").take(16)
+        val loadOut = withContext(Dispatchers.IO) {
+            sshTransport.exec(
+                creds,
+                RemoteCommands.tmuxLoadNamedBufferCommand(session.tmuxName, buffer),
+                stdin = stripEmbeddedBracketedPasteMarkers(text),
+            )
+        }
+        val loadExit = sshCommandExit(loadOut)
+        if (loadExit != 0) throw RemoteClipboardFailure(
+            "Could not paste the tmux buffer: " +
+                sshCommandOutput(loadOut).trim().ifBlank { "tmux load-buffer exited $loadExit" },
+        )
         val out = withContext(Dispatchers.IO) {
-            sshTransport.exec(creds, RemoteCommands.tmuxPasteBufferCommand(session.tmuxName))
+            sshTransport.exec(creds, RemoteCommands.tmuxPasteNamedBufferCommand(session.tmuxName, buffer))
         }
         val exit = sshCommandExit(out)
         if (exit != 0) throw RemoteClipboardFailure(
@@ -14757,7 +15352,7 @@ class AppViewModel @JvmOverloads constructor(
                         tmuxBufferPaste = true,
                     )
                 } else {
-                    execTmuxPasteBuffer(creds, session)
+                    execTmuxPasteBuffer(creds, session, text)
                 }
                 onDone()
             } else {
@@ -14774,10 +15369,11 @@ class AppViewModel @JvmOverloads constructor(
 
     /**
      * The paste confirmation dialog's answer, for either pending kind. A wire paste sends its
-     * text as before; a tmux-buffer paste instead execs `paste-buffer` host-side — the previewed
-     * text is never typed, and the pane/connection rejections a wire paste would hit apply first,
-     * reported through the same paste feedback. The buffer is server-global, so it may have
-     * changed since the previewed fetch; the user confirmed pasting the tmux buffer as it stands.
+     * text as before; a tmux-buffer paste instead loads the previewed text into a private named
+     * buffer and execs `paste-buffer` from it host-side — the previewed text is never typed,
+     * and a default buffer changed since the fetch cannot alter what is pasted. The
+     * pane/connection rejections a wire paste would hit apply first, reported through the
+     * same paste feedback.
      */
     internal fun confirmPendingTerminalPaste(pending: PendingTerminalPaste) {
         if (!pending.tmuxBufferPaste) {
@@ -14800,7 +15396,7 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         launchRemoteClipboardAction(session, "Could not paste the tmux buffer") {
-            execTmuxPasteBuffer(creds, session)
+            execTmuxPasteBuffer(creds, session, pending.text)
         }
     }
 
@@ -15184,6 +15780,9 @@ class AppViewModel @JvmOverloads constructor(
         val modes = mouseModesFor(s) ?: return false
         if (mouseGestureRoute(modes.normalTracking, modes.buttonEventTracking, modes.anyEventTracking, motion = true, pressed = pressed) != MouseGestureRoute.MOTION) return false
         synchronized(s) {
+            // Rechecked under the lock: an adoption reset since the UI read must not
+            // let a drag motion reach the new channel without a press.
+            if (pressed && !s.mouseButtonDown) return false
             val effectiveButton = when {
                 pressed && s.mouseButtonDown -> s.mouseHeldButton
                 pressed -> button
@@ -15455,11 +16054,11 @@ class AppViewModel @JvmOverloads constructor(
         s.backgroundedAtMs = System.currentTimeMillis()
         // Stay on Shell — ShellScreen shows SessionPicker when currentSession==null && activeSessions.isNotEmpty()
         // Always start the service so per-session notifications with Disconnect buttons appear
-        val connected = activeSessions.filter { it.isConnected }
-        if (connected.isNotEmpty()) {
+        val eligible = activeSessions.filter { it.keepAliveEligible }
+        if (eligible.isNotEmpty()) {
             val context = getApplication<android.app.Application>()
             try {
-                com.jetsetslow.omniterm.SessionService.update(context, encodeSessionNotificationPayload(connected))
+                com.jetsetslow.omniterm.SessionService.update(context, encodeSessionNotificationPayload(eligible))
             } catch (error: Exception) {
                 android.widget.Toast.makeText(
                     context,
@@ -15503,7 +16102,7 @@ class AppViewModel @JvmOverloads constructor(
         val alreadyShowing = isMultiSsh || currentSession != null
         if (!alreadyShowing) {
             isTerminalConnecting = true
-            terminalConnectionPhase = "Checking tmux session…"
+            terminalConnectionPhase = R.string.ssh_phase_checking_tmux_session
             _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
         }
         setConnectError(srv.id, null)
@@ -15523,6 +16122,8 @@ class AppViewModel @JvmOverloads constructor(
                         session.isConnected = false
                         session.disconnectError = "tmux confirmed that this session no longer exists. No replacement was created."
                         session.reconnectJob?.cancel()
+                        session.reconnecting = false
+                        TerminalSessionManager.refreshKeepAlive()
                         session.session.close()
                         setConnectError(srv.id, session.disconnectError)
                     }
@@ -15560,7 +16161,7 @@ class AppViewModel @JvmOverloads constructor(
                 if (generation == terminalConnectGeneration) {
                     if (!alreadyShowing) {
                         isTerminalConnecting = false
-                        terminalConnectionPhase = "Connecting…"
+                        terminalConnectionPhase = R.string.ssh_phase_connecting
                     }
                     terminalConnectJob = null
                 }
@@ -15954,11 +16555,17 @@ class AppViewModel @JvmOverloads constructor(
         terraformDeleteError = null
     }
 
-    fun confirmTerraformDelete() {
+    /** "Keep state on host": delete only the local config; its state dir stays untouched. */
+    fun confirmTerraformDelete() = confirmTerraformDeleteChoice(destroyFirst = false)
+
+    /** "Destroy first": `terraform destroy` on the control host, then delete the config. */
+    fun confirmTerraformDestroy() = confirmTerraformDeleteChoice(destroyFirst = true)
+
+    private fun confirmTerraformDeleteChoice(destroyFirst: Boolean) {
         val config = pendingTerraformDelete ?: return
         safeScope.launch {
             try {
-                deleteTerraformConfig(config)
+                deleteTerraformConfig(config, destroyFirst = destroyFirst)
                 if (pendingTerraformDelete?.id == config.id) {
                     pendingTerraformDelete = null
                     terraformDeleteError = null
@@ -16052,32 +16659,46 @@ class AppViewModel @JvmOverloads constructor(
             .lastOrNull { it.startsWith("/") }
             .orEmpty()
 
-    suspend fun deleteTerraformConfig(config: TerraformConfigEntity) {
-        // The remote dir holds Terraform state (which can carry secrets): deleting the config
-        // deletes it too, while the control host is still known. Refuse while this config's own
-        // run is in flight (its state dir is in use), and fail loudly — keeping the row so the
-        // delete can be retried — when the remote cleanup cannot be done: swallowing that
-        // failure and deleting the row would orphan the state dir on the control host forever.
-        // Callers surface the thrown message (the editor's runCatching / CrashGuard tellUser).
+    /**
+     * Deletes [config]'s local row. Its remote state is never auto-deleted (owner decision):
+     * the plain delete ([destroyFirst] false) issues nothing remote at all, so the state dir
+     * stays on the control host and the real resources keep running, untracked — the delete
+     * dialog says exactly that. [destroyFirst] instead runs `terraform destroy` as a run of
+     * its own (sync, init, destroy; streamed and under the one-run lock, see [runTerraform])
+     * and deletes the row only when it exits 0; the state dir itself still stays. Refuses
+     * while this config's own run is in flight (its state dir is in use) or while any other
+     * run holds the lock; a destroy that cannot run or fails keeps the row, so the user can
+     * retry or choose Keep state. Callers surface the thrown message.
+     */
+    suspend fun deleteTerraformConfig(config: TerraformConfigEntity, destroyFirst: Boolean = false) {
         check(runningTerraformConfigId != config.id) {
             "'${config.name}' is running. Wait for the run to finish, then delete it."
         }
-        servers.value.find { it.id == config.controlHostId }?.let { control ->
-            val home = remoteHomeDir(control)
-            check(home.startsWith("/")) {
-                "Could not tell ${control.name}'s home directory, so the Terraform state for " +
-                    "'${config.name}' was not removed. The config was kept — try deleting it again."
+        if (destroyFirst) {
+            val control = servers.value.find { it.id == config.controlHostId }
+            check(control != null) {
+                "Its control host no longer exists, so '${config.name}' cannot be destroyed " +
+                    "from here. The config was kept — use Keep state on host to delete it without destroying."
             }
-            val removed = executeSshCommand(
-                control,
-                "rm -rf ${RemoteCommands.shellQuote("$home/${remoteTfDir(config.id)}")}",
-            )
-            // A successful `rm -rf` prints nothing: any reply at all (SSH Error, or rm's own
-            // stderr, which the exec channel merges in) is a removal that did not happen —
-            // deleting the row anyway would orphan the state dir forever.
-            check(removed.isBlank()) {
-                "Removing the Terraform state for '${config.name}' on ${control.name} failed " +
-                    "(${removed.trim().take(160)}). The config was kept — try deleting it again."
+            // A run verb like Plan and Apply (U4-2): streamed into the run dialog with no exec
+            // cut-off (a real destroy runs for minutes), and under the one-run lock, so a
+            // Plan/Apply of any config or a second tap cannot run alongside it.
+            val (output, code) = try {
+                runTerraform(config.id, TerraformVerb.DESTROY)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AutomationRunBusyException) {
+                error(
+                    "Another automation run is in progress, so '${config.name}' was not destroyed. " +
+                        "The config was kept — wait for that run to finish, then try again.",
+                )
+            } catch (e: Exception) {
+                e.message.orEmpty() to null
+            }
+            check(code == 0) {
+                "Destroying '${config.name}' on ${control.name} failed " +
+                    "(${output.trim().take(160).ifBlank { "exit $code" }}). The config was kept — " +
+                    "try again, or use Keep state on host to delete it without destroying."
             }
         }
         repository.deleteTerraformConfig(config)
@@ -16160,23 +16781,6 @@ class AppViewModel @JvmOverloads constructor(
      */
     private suspend fun sweepStaleAnsibleRunDirs(control: ServerEntity) =
         sweepBestEffort(control) { home -> RemoteCommands.staleAnsibleRunDirs("$home/.omniterm-ansible") }
-
-    /**
-     * Best-effort deletion, on [control] only, of orphaned Terraform config dirs older than
-     * an hour ([RemoteCommands.staleTerraformDirs] carries the exact bounds): changing a
-     * config's control host in the editor, or deleting its row while the app was dead,
-     * abandons its state dir — secrets included — on the old host. Dirs of configs still
-     * saved against [control] are excluded by exact name, [runningConfigId] always (the
-     * collected configs flow can lag a just-saved row), so live state is never swept however
-     * old it is. Every failure is swallowed, as for Ansible above.
-     */
-    private suspend fun sweepStaleTerraformDirs(control: ServerEntity, runningConfigId: Int) =
-        sweepBestEffort(control) { home ->
-            val liveIds = terraformConfigs.value
-                .filter { it.controlHostId == control.id }
-                .map { it.id } + runningConfigId
-            RemoteCommands.staleTerraformDirs("$home/.omniterm-tf", liveIds)
-        }
 
     /** Run [commandForHome] on [control] under its home, swallowing every failure but cancellation. */
     private suspend fun sweepBestEffort(control: ServerEntity, commandForHome: (String) -> String) {
@@ -16275,32 +16879,58 @@ class AppViewModel @JvmOverloads constructor(
                 if (playbook.targetGroup.isBlank() || playbook.targetGroup == "all") "No saved hosts to target."
                 else "No saved hosts in group '${playbook.targetGroup}'."
             }
-            val inventoryHosts = targets.map { srv ->
-                if (srv.id == control.id) {
-                    // The control host targeting itself runs over a local connection: the address
-                    // saved for it may only be reachable from this phone (tunnels, emulator
-                    // port reversals), and no credentials need to leave the run dir for it.
-                    InventoryHost(
-                        name = srv.name,
-                        address = "",
-                        port = 22,
-                        user = "",
-                        becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() },
-                        local = true,
-                    )
-                } else {
-                    val creds = HostCredentials.build(repository, srv, posixShell = true)
-                    InventoryHost(
-                        name = srv.name,
-                        address = creds.host,
-                        port = creds.port,
-                        user = creds.username,
-                        password = creds.password,
-                        keyPem = creds.privateKeyPem,
-                        certPem = creds.certificate,
-                        becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() && it != creds.password },
-                    )
+            // A target this phone reaches through a jump host or proxy cannot be dialled by
+            // Ansible on the control host (U4-7): refuse it up front with its reason and leave
+            // it out, rather than dialling its saved address directly. A tunnelled target is
+            // kept at its saved address (creds.host): the control host reaches it there, and
+            // the phone's tunnel use depends only on its current Wi-Fi. The control host
+            // itself is exempt: it runs over a local connection.
+            val refusals = mutableListOf<String>()
+            val inventoryHosts = buildList {
+                for (srv in targets) {
+                    if (srv.id == control.id) {
+                        // The control host targeting itself runs over a local connection: the address
+                        // saved for it may only be reachable from this phone (tunnels, emulator
+                        // port reversals), and no credentials need to leave the run dir for it.
+                        add(
+                            InventoryHost(
+                                name = srv.name,
+                                address = "",
+                                port = 22,
+                                user = "",
+                                becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() },
+                                local = true,
+                            ),
+                        )
+                    } else {
+                        val creds = HostCredentials.build(repository, srv, posixShell = true)
+                        val refusal = ansibleTargetRefusal(srv.name, creds.proxyType)
+                        if (refusal != null) {
+                            refusals += refusal
+                        } else {
+                            add(
+                                InventoryHost(
+                                    name = srv.name,
+                                    address = creds.host,
+                                    port = creds.port,
+                                    user = creds.username,
+                                    password = creds.password,
+                                    keyPem = creds.privateKeyPem,
+                                    certPem = creds.certificate,
+                                    // Sent even when it equals the login password (U4-3): Ansible never
+                                    // falls back to ansible_password for become, so omitting it here made
+                                    // `become: true` fail on every host whose sudo password is its login
+                                    // password — the usual Linux setup. Blank means NOPASSWD/none.
+                                    becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() },
+                                ),
+                            )
+                        }
+                    }
                 }
+            }
+            refusals.forEach { appendAutomationOutput("$it\n") }
+            check(inventoryHosts.isNotEmpty()) {
+                "No target can be reached from ${control.name}. See the skipped hosts above."
             }
             // Host-key verification from the control host uses only keys this phone has
             // already pinned (never StrictHostKeyChecking=no): sync them as a per-run
@@ -16354,6 +16984,9 @@ class AppViewModel @JvmOverloads constructor(
                     "ansible-playbook -i inventory.yml playbook.yml$checkArgs; echo OMNITERM_RC=\$?"
                 val (output, code) = automationExit(execStreamToAutomation(control, command))
                 replaceAutomationOutput(output)
+                // The refusals above were appended before the stream; re-append them so the
+                // finished output still says which targets were left out and why.
+                refusals.forEach { appendAutomationOutput("$it\n") }
                 if (code != null && code != 0) {
                     appendAutomationOutput("\nRun failed (exit $code on ${control.name}).\n")
                 }
@@ -16383,18 +17016,25 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Plan [configId] on its control host (sync, init, plan); output streamed to [automationOutput]. */
-    suspend fun runTerraformPlan(configId: Int): String = runTerraform(configId, apply = false)
+    suspend fun runTerraformPlan(configId: Int): String = runTerraform(configId, TerraformVerb.PLAN).first
 
-    /** Apply [configId] on its control host after re-syncing; the UI confirms before calling this. */
-    suspend fun applyTerraform(configId: Int): String = runTerraform(configId, apply = true)
+    /**
+     * Apply the plan [runTerraformPlan] saved for [configId] on its control host; refuses
+     * when there is none for the current config. The UI confirms before calling this.
+     */
+    suspend fun applyTerraform(configId: Int): String = runTerraform(configId, TerraformVerb.APPLY).first
+
+    /** What a [runTerraform] does after sync + init; [label] names it in the run title and failure line. */
+    private enum class TerraformVerb(val label: String) { PLAN("plan"), APPLY("apply"), DESTROY("destroy") }
 
     /**
      * Sync config [configId] to its persistent control-host dir (`omniterm-tf/config-<id>`,
      * state survives between runs there) and run init + plan/apply with streamed output.
      * Init runs separately so its failure is visible instead of a plan against stale state;
      * a blank variables set removes the synced variables.tf rather than leaving stale defaults.
+     * Returns the run's output and its exit code (null when the host sent none).
      */
-    private suspend fun runTerraform(configId: Int, apply: Boolean): String {
+    private suspend fun runTerraform(configId: Int, verb: TerraformVerb): Pair<String, Int?> {
         // Only the lock holder touches the shared busy/output state (see runAnsiblePlaybook).
         if (!automationRunMutex.tryLock()) throw AutomationRunBusyException()
         automationBusy = true
@@ -16405,13 +17045,21 @@ class AppViewModel @JvmOverloads constructor(
         try {
             val config = repository.getTerraformConfig(configId)
                 ?: error("That Terraform config no longer exists.")
-            automationRunTitle = "Terraform ${if (apply) "apply" else "plan"}: ${config.name}"
+            automationRunTitle = "Terraform ${verb.label}: ${config.name}"
             val control = servers.value.find { it.id == config.controlHostId }
                 ?: error("Its control host no longer exists. Pick another in the editor.")
-            // Before syncing this config: clear orphaned state dirs on this control host
-            // (best-effort, never fatal — see sweepStaleTerraformDirs). This config's own
-            // dir is among the live exclusions, so its state is never swept.
-            sweepStaleTerraformDirs(control, configId)
+            // The plan Plan saved, named by a hash of the synced files: Apply applies
+            // exactly that file, so what runs is what was reviewed (U4-13). A config edit
+            // changes the name, and Apply then finds no saved plan and refuses instead of
+            // applying a plan made from different files; Terraform itself likewise refuses
+            // a saved plan whose state has moved since it was made.
+            val planFile = "omniterm-" + MessageDigest.getInstance("SHA-256")
+                .digest((config.mainTf + "\u0000" + config.variablesTf).toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+                .take(16) + ".tfplan"
+            // No sweep of other configs' dirs, ever (U4-2): Terraform state is never
+            // auto-deleted, so a dir abandoned by a control-host move stays on its host
+            // until the user destroys from there or cleans it up by hand.
             var base: String? = null
             try {
                 val files = buildMap {
@@ -16430,7 +17078,7 @@ class AppViewModel @JvmOverloads constructor(
                 if (initCode != null && initCode != 0) {
                     replaceAutomationOutput(initOutput)
                     appendAutomationOutput("\nterraform init failed (exit $initCode on ${control.name}).\n")
-                    return automationOutput
+                    return automationOutput to initCode
                 }
                 // Between init and the verb: the control host deleted meanwhile fails the run
                 // stopped here, so an apply is never sent to a removed host (its tracked job
@@ -16438,15 +17086,45 @@ class AppViewModel @JvmOverloads constructor(
                 check(servers.value.any { it.id == control.id }) {
                     "Its control host no longer exists. Pick another in the editor."
                 }
-                val verb = if (apply) "apply -auto-approve" else "plan"
+                if (verb == TerraformVerb.APPLY) {
+                    val probe = executeSshCommand(
+                        control,
+                        "test -f ${RemoteCommands.shellQuote("$base/$planFile")} && echo OMNITERM_PLAN_OK || echo OMNITERM_PLAN_MISSING",
+                    )
+                    check("OMNITERM_PLAN_OK" in probe) {
+                        "No saved plan for the current config on ${control.name}. Run Plan first, then Apply."
+                    }
+                }
+                val args = when (verb) {
+                    TerraformVerb.APPLY -> "apply -input=false -no-color ${RemoteCommands.shellQuote(planFile)}"
+                    TerraformVerb.PLAN -> "plan -input=false -no-color -out=${RemoteCommands.shellQuote(planFile)}"
+                    TerraformVerb.DESTROY -> "destroy -auto-approve -input=false -no-color"
+                }
+                // The plan file holds sensitive variable values in plain text (U4-13): Plan
+                // writes it private from the start, and first removes the plans of earlier
+                // config versions instead of letting them pile up.
+                val prepare = if (verb == TerraformVerb.PLAN) "umask 077 && rm -f omniterm-*.tfplan && " else ""
                 val command = "cd ${RemoteCommands.shellQuote(base)} && " +
-                    "terraform $verb -input=false -no-color; echo OMNITERM_RC=\$?"
+                    "${prepare}terraform $args; echo OMNITERM_RC=\$?"
                 val (output, code) = automationExit(execStreamToAutomation(control, command))
                 replaceAutomationOutput(output)
-                if (code != null && code != 0) {
-                    appendAutomationOutput("\n${if (apply) "Apply" else "Plan"} failed (exit $code on ${control.name}).\n")
+                if (verb == TerraformVerb.APPLY && code == 0) {
+                    // Applied: the plan is spent (Terraform refuses a stale one anyway) and still
+                    // holds those values, so it goes. Best-effort: the next Plan removes it too.
+                    try {
+                        executeSshCommand(control, "rm -f ${RemoteCommands.shellQuote("$base/$planFile")}")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Left for the next Plan's cleanup.
+                    }
                 }
-                return automationOutput
+                if (code != null && code != 0) {
+                    appendAutomationOutput(
+                        "\n${verb.label.replaceFirstChar { it.uppercase() }} failed (exit $code on ${control.name}).\n",
+                    )
+                }
+                return automationOutput to code
             } finally {
                 // State can carry secrets and lives on indefinitely: tighten it after runs.
                 base?.let { b ->
@@ -16454,7 +17132,8 @@ class AppViewModel @JvmOverloads constructor(
                         executeSshCommand(
                             control,
                             "chmod 600 ${RemoteCommands.shellQuote("$b/terraform.tfstate")} " +
-                                "${RemoteCommands.shellQuote("$b/terraform.tfstate.backup")} 2>/dev/null; true",
+                                "${RemoteCommands.shellQuote("$b/terraform.tfstate.backup")} " +
+                                "${RemoteCommands.shellQuote("$b/$planFile")} 2>/dev/null; true",
                         )
                     }
                 }
@@ -17220,8 +17899,16 @@ class AppViewModel @JvmOverloads constructor(
             append(describe(kind, namespace, name))
         }
 
-    fun kubeDeletePod(serverId: Int, pod: KubePod) =
-        kubeAction(serverId, "delete · ${pod.name}", reload = true, mutating = true, viaHost = { Kube.deletePod(it.context, pod) }) { append ->
+    /**
+     * [expectedServerId]/[expectedKubeKey] bind the confirm dialog's target (see [kubeScale]):
+     * [kubeAction] refuses if either changed by confirm.
+     */
+    fun kubeDeletePod(serverId: Int, pod: KubePod, expectedServerId: Int? = null, expectedKubeKey: String? = null) =
+        kubeAction(
+            serverId, "delete · ${pod.name}", reload = true, mutating = true,
+            expectedServerId = expectedServerId, expectedKubeKey = expectedKubeKey,
+            viaHost = { Kube.deletePod(it.context, pod) },
+        ) { append ->
             append(deletePod(pod))
         }
 
@@ -17267,13 +17954,23 @@ class AppViewModel @JvmOverloads constructor(
             append(scale(deployment, replicas))
         }
 
-    fun kubeRestart(serverId: Int, deployment: KubeDeployment) =
-        kubeAction(serverId, "restart · ${deployment.name}", reload = true, mutating = true, viaHost = { Kube.restart(it.context, deployment) }) { append ->
+    /** Bound like [kubeScale]: refuses if host/cluster changed since the confirm opened. */
+    fun kubeRestart(serverId: Int, deployment: KubeDeployment, expectedServerId: Int? = null, expectedKubeKey: String? = null) =
+        kubeAction(
+            serverId, "restart · ${deployment.name}", reload = true, mutating = true,
+            expectedServerId = expectedServerId, expectedKubeKey = expectedKubeKey,
+            viaHost = { Kube.restart(it.context, deployment) },
+        ) { append ->
             append(restart(deployment))
         }
 
-    fun kubeCordon(serverId: Int, node: KubeNode, cordon: Boolean) =
-        kubeAction(serverId, "${if (cordon) "cordon" else "uncordon"} · ${node.name}", reload = true, mutating = true, viaHost = { Kube.cordon(it.context, node, cordon) }) { append ->
+    /** Bound like [kubeScale]: refuses if host/cluster changed since the confirm opened. */
+    fun kubeCordon(serverId: Int, node: KubeNode, cordon: Boolean, expectedServerId: Int? = null, expectedKubeKey: String? = null) =
+        kubeAction(
+            serverId, "${if (cordon) "cordon" else "uncordon"} · ${node.name}", reload = true, mutating = true,
+            expectedServerId = expectedServerId, expectedKubeKey = expectedKubeKey,
+            viaHost = { Kube.cordon(it.context, node, cordon) },
+        ) { append ->
             append(cordon(node, cordon))
         }
 
@@ -17323,21 +18020,30 @@ class AppViewModel @JvmOverloads constructor(
             safeScope.launch(Dispatchers.IO) {
                 val out = executeSshCommand(
                     srv,
-                    RemoteCommands.sudoShWrap(Kube.K3S_COPY_CONFIG, srv.sudoPassword),
+                    Kube.k3sCopyConfigCommand(srv.sudoPassword),
                     stdin = RemoteCommands.sudoStdin(srv.sudoPassword),
                 )
+                val exit = sshCommandExit(out)
                 val lower = out.lowercase()
                 val failure = when {
-                    out.startsWith("SSH Error") -> cleanSshError(out)
                     "a password is required" in lower -> "sudo needs a password on this host. Save one for it in the host editor, or run the command in a terminal."
                     "not in the sudoers" in lower -> "This user is not allowed to use sudo on this host."
                     "incorrect password" in lower -> "sudo refused the saved password for this host."
+                    exit == null -> cleanSshError(out)
+                    exit != 0 -> sshCommandOutput(out).trim().ifBlank { "Copying k3s's config failed." }
                     else -> null
                 }
                 if (failure != null) {
                     showActionMessage("Copy k3s config", failure, cancelRunningStream = false)
                 } else {
-                    showActionMessage("Copy k3s config", "Copied k3s's config to ~/.kube/config for this user.", cancelRunningStream = false)
+                    val kept = out.lineSequence().firstOrNull { it.startsWith(Kube.K3S_BACKUP_MARKER) }
+                        ?.removePrefix(Kube.K3S_BACKUP_MARKER)?.trim()?.takeIf { it.isNotEmpty() }
+                    val done = "Copied k3s's config to ~/.kube/config for this user."
+                    showActionMessage(
+                        "Copy k3s config",
+                        if (kept == null) done else done + "\n" + getApplication<Application>().getString(R.string.kube_k3s_previous_kept, kept),
+                        cancelRunningStream = false,
+                    )
                     loadKubernetes(srv)
                 }
             }
@@ -17573,16 +18279,21 @@ class AppViewModel @JvmOverloads constructor(
             showActionMessage("$project · $action", app.getString(R.string.action_skipped_no_host_selected), cancelRunningStream = false)
             return
         }
-        // Profiles resolve here, once per stack (cached): every verb — ps/logs/config/follow/
-        // pull/build/up/down and the service verbs — then runs under the same --profile flags.
-        // An explicitly passed set (a deploy's parsed profiles) is used as-is. The panel reads
-        // busy from the tap (beginActionResolution), not only from the stream start, so the
-        // resolution round-trip is not an idle window another tap or a deploy can slip into.
+        // Profiles: only a verb that acts on existing containers (see
+        // [stackActionEnablesAllProfiles]) may carry the stack's declared profiles, resolved
+        // here once per stack (cached) or passed in explicitly. A verb that can start
+        // something (up/update/pull/build/…) enables none by default — profiles are opt-in,
+        // so enabling every declared one would start services the user meant to keep off.
+        // The panel reads busy from the tap (beginActionResolution), not only from the stream
+        // start, so the resolution round-trip (existing-container verbs) is not an idle
+        // window another tap or a deploy can slip into.
         val mutating = STACK_READ_ONLY_ACTIONS.none { it.first == action }
         val resolutionEpoch = beginActionResolution("$project · $action", mutating)
         safeScope.launch {
             try {
-                val resolved = if (profiles.isNotEmpty()) profiles else resolveStackProfiles(
+                val resolved = if (!stackActionEnablesAllProfiles(action)) {
+                    emptyList()
+                } else if (profiles.isNotEmpty()) profiles else resolveStackProfiles(
                     srv, runtime, project, workingDir, configFiles, expectedServerId,
                 ) ?: run {
                     endActionResolution(resolutionEpoch)
@@ -17657,7 +18368,17 @@ class AppViewModel @JvmOverloads constructor(
         // The registry row knows its host: probe and bring up there, never on whichever host
         // happens to be selected when the probe returns (the guard in dockerStackAction then
         // refuses if the selection moved on meanwhile).
-        val srv = servers.value.find { it.id == stack.serverId } ?: selectedServer ?: return
+        val srv = servers.value.find { it.id == stack.serverId }
+        if (srv == null) {
+            // The stack's host is gone: refuse here rather than probe whichever host is
+            // selected (U4-12) — even the read-only presence check must not run there.
+            showActionMessage(
+                stack.project,
+                getApplication<Application>().getString(R.string.stack_bring_up_host_gone),
+                cancelRunningStream = false,
+            )
+            return
+        }
         safeScope.launch {
             val probe = runCatching {
                 executeSshCommand(srv, RemoteCommands.composeConfigPresent(stack.workingDir, stack.configFiles))
@@ -17674,12 +18395,12 @@ class AppViewModel @JvmOverloads constructor(
                 )
                 return@launch
             }
-            val profiles = resolveStackProfiles(
-                srv, stack.runtime, stack.project, stack.workingDir, stack.configFiles, stack.serverId,
-            ) ?: return@launch
+            // Bringing a downed stack up is a start verb: it enables no profile by default
+            // (U4-1), so there is nothing to resolve — the stack's unprofiled services come
+            // up and its profiled ones stay down, as the file intends.
             dockerStackAction(
                 stack.project, stack.workingDir, stack.configFiles, "up",
-                runtime = stack.runtime, profiles = profiles, expectedServerId = stack.serverId,
+                runtime = stack.runtime, profiles = emptyList(), expectedServerId = stack.serverId,
             )
         }
     }
@@ -17975,14 +18696,17 @@ class AppViewModel @JvmOverloads constructor(
             showActionMessage("$project/$service", app.getString(R.string.action_skipped_no_host_selected), cancelRunningStream = false)
             return
         }
-        // Compose service verbs (logs/follow/scale) run under the stack's resolved profiles,
-        // as the stack verbs do (see dockerStackAction), with the same resolution-owned
-        // panel-busy window.
+        // Compose service verbs that act on existing containers (logs/follow/restart/stop)
+        // run under the stack's resolved profiles, as the stack verbs do (see
+        // dockerStackAction); scale starts containers, so it enables no profile by default.
+        // Same resolution-owned panel-busy window.
         val serviceMutating = action != "serviceLogs" && action != "followLogs"
         val resolutionEpoch = beginActionResolution("$project/$service · $action", serviceMutating)
         safeScope.launch {
             try {
-                val resolved = if (profiles.isNotEmpty()) profiles else resolveStackProfiles(
+                val resolved = if (!stackActionEnablesAllProfiles(action)) {
+                    emptyList()
+                } else if (profiles.isNotEmpty()) profiles else resolveStackProfiles(
                     srv, runtime, project, workingDir, configFiles, expectedServerId,
                 ) ?: run {
                     endActionResolution(resolutionEpoch)
@@ -18498,6 +19222,12 @@ class AppViewModel @JvmOverloads constructor(
         hostSortDirection = direction
         saveSetting("host_sort", sort.settingValue)
         saveSetting(HOST_SORT_DIRECTION_KEY, direction.settingValue)
+    }
+
+    /** The Hosts list's card density (Comfortable or Compact), remembered. */
+    fun updateHostDensity(density: HostListDensity) {
+        hostDensity = density
+        saveSetting(HostListDensity.SETTING_KEY, density.settingValue)
     }
 
     /** Term's session list: every host's sessions, or the shown host's alone; remembered. */
@@ -19278,15 +20008,22 @@ class AppViewModel @JvmOverloads constructor(
         if (networkShareAvailabilityJob != null) return
         networkShareAvailabilityJob = safeScope.launch(Dispatchers.IO) {
             delay(3_000)
+            val foreground = TerminalSessionManager.appInForeground
             while (isActive) {
-                probeSavedNetworkShares(markChecking = false)
-                delay(NETWORK_SHARE_PROBE_INTERVAL_MS)
+                if (foreground.value) {
+                    probeSavedNetworkShares(markChecking = false)
+                    // The next probe after the interval; leaving the app cuts the wait short.
+                    withTimeoutOrNull(NETWORK_SHARE_PROBE_INTERVAL_MS) { foreground.first { !it } }
+                } else {
+                    // In the background no probe at all: each one opens a connection per share.
+                    foreground.first { it }
+                }
             }
         }
     }
 
     private suspend fun probeSavedNetworkShares(markChecking: Boolean) {
-        if (networkShareAvailabilityRunning || batterySaverActive) return
+        if (!shouldProbeShares(TerminalSessionManager.appInForeground.value, batterySaverActive, networkShareAvailabilityRunning)) return
         networkShareAvailabilityRunning = true
         try {
             val shares = repository.getAllNetworkShares()
@@ -20697,7 +21434,7 @@ class AppViewModel @JvmOverloads constructor(
                     // name is decoded, so match either form (a%2Fb.txt vs a/b.txt).
                     runCatching {
                         browserClient(share).list(parent)
-                            .firstOrNull { it.name == destName || it.encodedName == destName }
+                            .firstOrNull { it.matchesSegment(destName) }
                     }.getOrNull()
                 }
                 if (landed == null) {
@@ -20813,6 +21550,7 @@ class AppViewModel @JvmOverloads constructor(
             var ok = 0
             var skippedDirs = 0
             val skippedLinkPaths = mutableListOf<String>()
+            val skippedUnsafeNames = mutableListOf<String>()
             var firstErr: String? = null
             val batchId = beginTransferBatch(refs.size)
             try {
@@ -20847,9 +21585,7 @@ class AppViewModel @JvmOverloads constructor(
                     // than joined into a path outside the tree on either side.
                     val srcPath = remoteRefSourcePath(ref)
                     val destPath = remoteRefDestPath(ref, destDir, destClient.pathSegmentsAreEncoded)
-                    if (decodedEntryNameEscapesFolder(ref.name) &&
-                        (ref.encodedName == null || !destClient.pathSegmentsAreEncoded)
-                    ) {
+                    if (decodedEntryNameEscapesFolder(ref.name)) {
                         if (firstErr == null) {
                             firstErr = "${ref.name}: name escapes its folder — skipped, nothing was pasted"
                         }
@@ -20899,6 +21635,7 @@ class AppViewModel @JvmOverloads constructor(
                                 src, srcPath, destClient, destPath, ref.name, destLabel, isMove,
                                 batchId = batchId,
                                 onSkippedLink = { skippedLinkPaths += it },
+                                onSkippedUnsafeName = { skippedUnsafeNames += it },
                             )
                             // The tree is copied; removing the source tree is a separate step
                             // with its own honest verdict: a move whose source survives reports
@@ -20987,6 +21724,12 @@ class AppViewModel @JvmOverloads constructor(
                         advanceTransferBatch(batchId)
                     }
                 }
+                if (skippedUnsafeNames.isNotEmpty() && firstErr == null) {
+                    firstErr = getApplication<Application>().getString(
+                        R.string.cross_paste_skipped_unsafe_names,
+                        skippedUnsafeNames.joinToString(", "),
+                    )
+                }
                 if (skippedLinkPaths.isNotEmpty() && firstErr == null) {
                     firstErr = "Skipped symbolic link(s) to folders: ${skippedLinkPaths.joinToString(", ")}"
                 }
@@ -20995,6 +21738,13 @@ class AppViewModel @JvmOverloads constructor(
                     append(" $ok of ${refs.size} item(s) to $destLabel")
                     if (recurse && copiedFiles > 0) append(" ($copiedFiles file(s) total)")
                     if (skippedDirs > 0) append(" — $skippedDirs folder(s) skipped (enable \"Include folders\" to copy them)")
+                    if (skippedUnsafeNames.isNotEmpty()) {
+                        append(
+                            " — " + getApplication<Application>().getString(
+                                R.string.cross_paste_unsafe_names_skipped, skippedUnsafeNames.size,
+                            ),
+                        )
+                    }
                     if (skippedLinkPaths.isNotEmpty()) append(" — ${skippedLinkPaths.size} symbolic link(s) to folders skipped")
                 }
                 if (destShare != null) {
@@ -21129,7 +21879,7 @@ class AppViewModel @JvmOverloads constructor(
             // download leg to it when it reports one.
             val srcParent = srcPath.substringBeforeLast('/', "").ifBlank { "/" }
             val srcSize = try {
-                src.list(srcParent).firstOrNull { it.name == srcPath.substringAfterLast('/') }?.size
+                src.list(srcParent).firstOrNull { it.matchesSegment(srcPath.substringAfterLast('/')) }?.size
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -21146,7 +21896,7 @@ class AppViewModel @JvmOverloads constructor(
         // not report sizes after an upload either, and the checks above are the only evidence.
         val destParent = destPath.substringBeforeLast('/', "").ifBlank { "/" }
         val destSize = try {
-            dest.list(destParent).firstOrNull { it.name == destPath.substringAfterLast('/') }?.size
+            dest.list(destParent).firstOrNull { it.matchesSegment(destPath.substringAfterLast('/')) }?.size
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -21184,7 +21934,7 @@ class AppViewModel @JvmOverloads constructor(
     internal suspend fun verifyStagedSize(client: RemoteFsClient, stagedPath: String, expectedBytes: Long) {
         val parent = stagedPath.substringBeforeLast('/', "").ifBlank { "/" }
         val stagedName = stagedPath.substringAfterLast('/')
-        val staged = client.list(parent).firstOrNull { it.name == stagedName }
+        val staged = client.list(parent).firstOrNull { it.matchesSegment(stagedName) }
             ?: throw java.io.IOException("Staged copy \"$stagedName\" was not found at the destination before commit — nothing was committed.")
         if (expectedBytes > 0L && staged.size == 0L) {
             throw java.io.IOException(
@@ -21224,7 +21974,7 @@ class AppViewModel @JvmOverloads constructor(
         val parent = destPath.substringBeforeLast('/', "").ifBlank { "/" }
         val destName = destPath.substringAfterLast('/')
         val listing = client.list(parent)
-        var exists = listing.any { (it.name == destName || it.encodedName == destName) && !it.isDirectory }
+        var exists = listing.any { it.matchesSegment(destName) && !it.isDirectory }
         try {
             if (!exists) {
                 // A long destination's backup embeds a TRUNCATED name: match it by prefix too
@@ -21301,7 +22051,7 @@ class AppViewModel @JvmOverloads constructor(
                 // the listing/filtering below speaks in decoded entry names.
                 val segment = orphanPath.substringAfterLast('/')
                 removedOrphans += segment
-                entries.firstOrNull { (it.encodedName ?: it.name) == segment }?.let { removedOrphans += it.name }
+                entries.firstOrNull { it.matchesSegment(segment) }?.let { removedOrphans += it.name }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -21366,7 +22116,7 @@ class AppViewModel @JvmOverloads constructor(
             val parent = destPath.substringBeforeLast('/', "").ifBlank { "/" }
             val name = destPath.substringAfterLast('/')
             val existing = try {
-                dest.list(parent).firstOrNull { it.name == name }
+                dest.list(parent).firstOrNull { it.matchesSegment(name) }
             } catch (listError: CancellationException) {
                 throw listError
             } catch (listError: Exception) {
@@ -21397,6 +22147,7 @@ class AppViewModel @JvmOverloads constructor(
         maxDepth: Int = 40,
         batchId: Long? = null,
         onSkippedLink: ((String) -> Unit)? = null,
+        onSkippedUnsafeName: ((String) -> Unit)? = null,
     ): Int {
         if (depth > maxDepth) throw java.io.IOException("Folder nesting too deep (>$maxDepth) — aborting to avoid a symlink loop.")
         ensureDestinationDirectory(dest, destPath)
@@ -21410,6 +22161,17 @@ class AppViewModel @JvmOverloads constructor(
             // only when the destination protocol also carries encoded segments — the decoded
             // display name elsewhere (a POSIX name cannot contain the slash it shows).
             val childSrc = joinPath(srcPath, entry.encodedName ?: entry.name)
+            // A decoded name that escapes this folder must not be joined into a destination
+            // path; skip and report it like the top-level paste (U2-1).
+            if (decodedEntryNameEscapesFolder(entry.name)) {
+                if (onSkippedUnsafeName == null) {
+                    throw java.io.IOException(
+                        "Entry \"${entry.name}\" escapes its folder — folder copy aborted so nothing is written outside the destination.",
+                    )
+                }
+                onSkippedUnsafeName(childSrc)
+                continue
+            }
             val childDest = joinPath(
                 destPath,
                 // No encodedName (the source listing carried none): the entry name is plain
@@ -21442,7 +22204,7 @@ class AppViewModel @JvmOverloads constructor(
             if (entry.isDirectory && !entry.isSymbolicLink) {
                 files += copyTreeBetween(
                     src, childSrc, dest, childDest, "$rootName/${entry.name}", destLabel, isMove,
-                    depth + 1, maxDepth, batchId, onSkippedLink,
+                    depth + 1, maxDepth, batchId, onSkippedLink, onSkippedUnsafeName,
                 )
             } else {
                 crossPasteProgress = "$rootName/${entry.name}"
@@ -22560,6 +23322,7 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 textEditorOpenRefusal(text)?.let { sftpError = it; return@launch }
                 edittingSftpFilePath = path
+                editingSftpServerId = srv.id
                 edittingSftpFile = file.copy(content = text)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { sftpError = e.message }
@@ -23429,11 +24192,14 @@ class AppViewModel @JvmOverloads constructor(
         // the sweep adds its path to the pending set after the listing was taken, and dropping
         // that newer path here (absent from the stale listing) would lose the only record of
         // a staging file that still needs its retry.
-        val presentNames = entries.mapTo(HashSet()) { it.name }
         pendingStagedCleanups.removeAll { path ->
-            path in pendingBeforeSweep && path.substringAfterLast('/') !in presentNames
+            path in pendingBeforeSweep && entries.none { it.matchesSegment(path.substringAfterLast('/')) }
         }
-        return if (deletedNames.isEmpty()) entries else entries.filterNot { it.name in deletedNames }
+        return if (deletedNames.isEmpty()) {
+            entries
+        } else {
+            entries.filterNot { entry -> deletedNames.any { entry.matchesSegment(it) } }
+        }
     }
 
     /**
@@ -23586,20 +24352,28 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Save an edited file and confirm it persisted. The new content goes to a staging sibling
-     * first and is committed over the destination only once complete (see
-     * [commitStagedRemoteFile]), so a failed save leaves the original intact instead of destroying
-     * it mid-write. We then read the destination back and byte-compare it with what we sent
-     * (within the editor limit; the sudo path reads back base64 as root) — only on an exact
-     * match do we report success and close the editor, so a same-size corruption cannot pass as
-     * saved. A mismatch (or transport error) keeps the editor open with an error so the user
-     * never loses their edits to a silently-failed save.
+     * Save an edited file and confirm it persisted. A symlink is resolved first, so its target
+     * is what gets saved. The text goes to a staging sibling that takes the original's mode,
+     * owner and group, and only a complete stage whose attributes read back equal is renamed
+     * over the file (see [commitStagedRemoteFile]); a failed stage leaves the original intact.
+     * The file is written in place only as a last resort (its folder refuses the stage, or the
+     * stage cannot take its owner, group or mode), and never renamed over after that. We then
+     * read the destination back and byte-compare it with what we sent (within the editor
+     * limit; the sudo path reads back base64 as root) — only on an exact match do we report
+     * success and close the editor, so a same-size corruption cannot pass as saved. A mismatch
+     * (or transport error) keeps the editor open with an error so the user never loses their
+     * edits to a silently-failed save.
      */
     fun sftpSaveText(file: SftpFile, content: String, onSaved: () -> Unit = {}) {
+        val app = getApplication<Application>()
         val srv = selectedServer
+        if (editingSftpServerId != null && srv?.id != editingSftpServerId) {
+            sftpError = app.getString(R.string.sftp_save_host_changed, file.name)
+            return
+        }
         val sudo = sftpSudo
         safeScope.launch {
-            val client = sftpClientOrNull() ?: return@launch
+            val client = srv?.let { sftpClientFor(it) } ?: return@launch
             sftpSaving = true
             sftpError = null
             try {
@@ -23636,6 +24410,9 @@ class AppViewModel @JvmOverloads constructor(
                             "printf '\\n%s\\n' '$SUDO_SAVE_B64_END'; fi"
                         val out = executeSshCommand(srv, RemoteCommands.sudoShWrap(script, srv.sudoPassword), stdin = RemoteCommands.sudoStdin(srv.sudoPassword)).trim()
                         if (RemoteCommands.sudoPushedPath(out) == null) {
+                            if (RemoteCommands.sudoPushUnresolvedLink(out) != null) {
+                                throw java.io.IOException(app.getString(R.string.sftp_save_sudo_link_unresolved, file.name))
+                            }
                             throw java.io.IOException(
                                 RemoteCommands.sudoRefusal(out) ?: sftpExecError(out)
                                     ?: out.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }?.removePrefix("SSH Error:")?.trim()
@@ -23668,29 +24445,125 @@ class AppViewModel @JvmOverloads constructor(
                         if (!installed) discardStagedFile(client, tmp, saveDiscardProvider)
                     }
                 } else {
-                    val stagedPath = transferStagingPath(dest)
+                    // Resolve a symlink first, for every save: what gets replaced is the link's
+                    // target, and the link itself is never written or renamed over.
+                    var target = dest
+                    var found = client.lstatAttrs(dest)
+                    var hops = 0
+                    while (found?.isLink == true) {
+                        if (++hops > 40) {
+                            throw java.io.IOException(app.getString(R.string.sftp_save_too_many_links, file.name))
+                        }
+                        val next = client.readLinkTarget(target)
+                            ?: throw java.io.IOException(app.getString(R.string.sftp_save_link_unresolved, file.name))
+                        target = if (next.startsWith("/")) {
+                            next
+                        } else {
+                            joinPath(target.substringBeforeLast('/', "").ifBlank { "/" }, next)
+                        }
+                        found = client.lstatAttrs(target)
+                    }
+                    val original = found
+                    if (original?.isDir == true) {
+                        throw java.io.IOException(
+                            app.getString(if (target == dest) R.string.sftp_save_is_folder else R.string.sftp_save_link_to_folder, file.name),
+                        )
+                    }
+                    if (original != null && !original.isReg) {
+                        throw java.io.IOException(app.getString(R.string.sftp_save_not_regular_file, file.name))
+                    }
+                    val stage = transferStagingPath(target)
+                    var stagePending = true
                     var committed = false
                     try {
-                        val stagedSize = client.writeText(stagedPath, content)
-                        if (stagedSize >= 0L && stagedSize != expected) {
-                            throw java.io.IOException("Save not confirmed: staged file shows $stagedSize bytes, expected $expected.")
+                        var writeInPlace = false
+                        try {
+                            val stagedSize = client.writeText(stage, content)
+                            if (stagedSize >= 0L && stagedSize != expected) {
+                                throw java.io.IOException("Save not confirmed: staged file shows $stagedSize bytes, expected $expected.")
+                            }
+                        } catch (e: SftpException) {
+                            // Only a folder that refuses new files sends an existing file to the
+                            // in-place last resort below. Any other stage failure (a dropped
+                            // connection, a full disk) is thrown with the original untouched.
+                            if (original == null || e.id != ChannelSftp.SSH_FX_PERMISSION_DENIED) throw e
+                            writeInPlace = true
                         }
-                        commitStagedRemoteFile(client, stagedPath, dest)
-                        committed = true
-                        // Re-stat the destination after the commit: the staged file's size proves
-                        // only what was uploaded, not what landed at dest. Confirmed means the
+                        if (original == null) {
+                            // A new file: nothing to preserve.
+                            commitStagedRemoteFile(client, stage, target)
+                            committed = true
+                        } else if (!writeInPlace) {
+                            // The stage takes the original's owner and group where the login may
+                            // give them away (best effort) and its mode (required, so a private
+                            // file never widens). It replaces the original only when all three
+                            // read back equal, so a save never changes who owns or may read it.
+                            try {
+                                client.chown(stage, original.uid)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                // Checked below.
+                            }
+                            try {
+                                client.chgrp(stage, original.gid)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                // Checked below.
+                            }
+                            client.chmod(stage, original.permissions and 0xFFF)
+                            val staged = client.lstatAttrs(stage)
+                            if (staged != null &&
+                                (staged.permissions and 0xFFF) == (original.permissions and 0xFFF) &&
+                                staged.uid == original.uid && staged.gid == original.gid
+                            ) {
+                                commitStagedRemoteFile(client, stage, target)
+                                committed = true
+                            } else {
+                                writeInPlace = true
+                            }
+                        }
+                        if (writeInPlace) {
+                            // Last resort: discard the stage, then overwrite the target itself
+                            // (never the link: writeText reports lstat's size, which for a link
+                            // is the length of its target path). Nothing is renamed after this.
+                            stagePending = false
+                            discardStagedFile(client, stage, saveDiscardProvider)
+                            try {
+                                val writtenSize = client.writeText(target, content)
+                                if (writtenSize >= 0L && writtenSize != expected) {
+                                    throw java.io.IOException("the file shows $writtenSize bytes, expected $expected")
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                throw java.io.IOException(
+                                    app.getString(R.string.sftp_save_in_place_failed, file.name, e.message ?: e.javaClass.simpleName),
+                                    e,
+                                )
+                            }
+                            committed = true
+                        }
+                        // Re-stat the destination after the save: the uploaded size proves only
+                        // what was sent, not what landed at dest. Confirmed means the
                         // destination itself reports the expected size.
-                        val destParent = dest.substringBeforeLast('/', "").ifBlank { "/" }
-                        val destName = dest.substringAfterLast('/')
+                        val destParent = target.substringBeforeLast('/', "").ifBlank { "/" }
+                        val destName = target.substringAfterLast('/')
                         val landed = try {
-                            client.list(destParent).firstOrNull { it.name == destName }
+                            client.list(destParent).firstOrNull { it.name == destName || it.encodedName == destName }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
                             throw java.io.IOException("Save could not be confirmed: could not stat \"$destName\" at the destination (${e.message}).", e)
                         }
-                        val landedSize = landed?.size
-                            ?: throw java.io.IOException("Save could not be confirmed: \"$destName\" was not found at the destination after saving.")
+                        val landedSize = when {
+                            landed == null ->
+                                throw java.io.IOException("Save could not be confirmed: \"$destName\" was not found at the destination after saving.")
+                            landed.isSymbolicLink ->
+                                client.followedSize(target) ?: landed.size
+                            else -> landed.size
+                        }
                         reported = landedSize
                         // Byte-compare within the editor limit (see verifyRemoteBytesReadBack);
                         // past it, the destination size remains the evidence.
@@ -23704,7 +24577,7 @@ class AppViewModel @JvmOverloads constructor(
                             landedSize == expected
                         }
                     } finally {
-                        if (!committed) discardStagedFile(client, stagedPath, saveDiscardProvider)
+                        if (!committed && stagePending) discardStagedFile(client, stage, saveDiscardProvider)
                     }
                 }
                 val tag = sudoTag()
@@ -24142,6 +25015,9 @@ class AppViewModel @JvmOverloads constructor(
     /** The file picked to push, as the phone's copy of it; [fleetPushDestination] says where it goes. */
     internal var fleetPushPick by mutableStateOf<FleetPush?>(null)
         private set
+    // Bumped by every pick and by clearing: a copy that ends after the dialog was dismissed
+    // must not bring the pick back.
+    private var fleetPushPickGeneration = 0
     var fleetPushReading by mutableStateOf(false)
         private set
     var fleetPushError by mutableStateOf<String?>(null)
@@ -24159,6 +25035,7 @@ class AppViewModel @JvmOverloads constructor(
         val app = getApplication<Application>()
         fleetPushError = null
         fleetPushReading = true
+        val generation = ++fleetPushPickGeneration
         safeScope.launch {
             val previous = fleetPushPick
             try {
@@ -24179,6 +25056,11 @@ class AppViewModel @JvmOverloads constructor(
                         throw e
                     }
                 }
+                if (generation != fleetPushPickGeneration) {
+                    // The dialog was dismissed while the file was copied: drop the copy.
+                    withContext(Dispatchers.IO) { file.delete() }
+                    return@launch
+                }
                 fleetPushPick = FleetPush(name, size, file, destination = "")
                 discardFleetPushFile(previous)
             } catch (e: Exception) {
@@ -24192,6 +25074,8 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Forgets the picked file, as when the push dialog is closed. */
     fun clearFleetPushPick() {
+        // Also invalidates a copy still in flight, which would otherwise set the pick when it ends.
+        fleetPushPickGeneration++
         val pick = fleetPushPick ?: return
         fleetPushPick = null
         fleetPushError = null
@@ -24632,6 +25516,11 @@ class AppViewModel @JvmOverloads constructor(
             if (arrived != null && arrived != push.size) {
                 throw java.io.IOException(app.getString(R.string.fleet_push_short, formatBytes(arrived), formatBytes(push.size)))
             }
+            // The upload can take minutes: a host deleted meanwhile is not written to or
+            // installed on, and the staged file goes with the failure.
+            if (repository.getServerById(srv.id) == null) {
+                throw java.io.IOException(app.getString(R.string.unattended_host_deleted_mid_run))
+            }
             if (sudo) {
                 val out = executeSshCommand(
                     srv,
@@ -24641,6 +25530,7 @@ class AppViewModel @JvmOverloads constructor(
                 dest = RemoteCommands.sudoPushedPath(out) ?: throw java.io.IOException(
                     RemoteCommands.sudoRefusal(out)?.let { app.getString(R.string.broadcast_sudo_refused, it) }
                         ?: RemoteCommands.sudoPushMissingFolder(out)?.let { app.getString(R.string.fleet_push_no_folder, it) }
+                        ?: RemoteCommands.sudoPushUnresolvedLink(out)?.let { app.getString(R.string.sftp_save_sudo_link_unresolved, it) }
                         ?: out.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }?.removePrefix("SSH Error:")?.trim()
                         ?: app.getString(R.string.fleet_push_failed),
                 )
@@ -25911,8 +26801,18 @@ class AppViewModel @JvmOverloads constructor(
     /** Turns the server on or off. The screen asks for the lock, and makes a token, before turning it on. */
     fun saveMcpEnabled(enabled: Boolean) {
         val app = getApplication<Application>()
-        saveSetting(McpSettings.ENABLED, enabled.toString())
-        safeScope.launch { if (enabled) McpService.start(app) else McpService.stop(app) }
+        if (!enabled) {
+            // Turning off takes effect at once: never wait on the enabled write.
+            McpService.stop(app)
+            saveSetting(McpSettings.ENABLED, "false")
+            return
+        }
+        // Awaited before the service starts: its first settings emission reads this row,
+        // and starting first could let it see the old value and stop itself at once (U3-6).
+        safeScope.launch {
+            persistSettingNow(McpSettings.ENABLED, "true")
+            McpService.start(app)
+        }
     }
 
     /** Makes the server's token and hands it to [onCreated], the only time it is shown: only its hash is kept. */
@@ -25929,12 +26829,121 @@ class AppViewModel @JvmOverloads constructor(
         safeScope.launch { repository.deleteSetting(McpSettings.TOKEN_HASH) }
     }
 
+    /**
+     * A widening assistant-scope save waiting on re-authentication: the hosts ([hosts]), the
+     * any-command flag ([anyCommand]) or the reach host ([tunnelHostId] with [tunnelPort]) it
+     * would move the assistant's scope to, and the stored values it was judged widening
+     * against. Null fields were not part of the change. Staging mirrors
+     * [pendingAutomationGrantScope]: the AI assistants screen's SensitiveActionDialog is what
+     * confirms or cancels it, and nothing is written while a widening waits here.
+     */
+    class PendingMcpScope(
+        val hosts: List<Int>?,
+        val anyCommand: Boolean?,
+        val tunnelHostId: Int?,
+        val tunnelPort: Int?,
+        val storedHosts: List<Int>,
+        val storedAnyCommand: Boolean,
+        val storedTunnelHostId: Int?,
+        val generation: Int,
+    )
+
+    var pendingMcpScope by mutableStateOf<PendingMcpScope?>(null); private set
+    private var mcpScopeGeneration = 0
+
+    /** Why the last widening assistant-scope save did not happen, shown on the AI assistants screen until dismissed. */
+    var mcpScopeNotice by mutableStateOf<String?>(null); private set
+
+    fun dismissMcpScopeNotice() {
+        mcpScopeNotice = null
+    }
+
+    private data class StoredMcpScope(
+        val hosts: List<Int>,
+        val anyCommand: Boolean,
+        val tunnelHostId: Int?,
+    )
+
+    private suspend fun storedMcpScope(): StoredMcpScope = StoredMcpScope(
+        hosts = Automation.parseServerIds(repository.getSetting(McpSettings.HOSTS).orEmpty()),
+        anyCommand = repository.getSetting(McpSettings.ANY_COMMAND) == "true",
+        tunnelHostId = repository.getSetting(McpSettings.TUNNEL_HOST)?.toIntOrNull(),
+    )
+
+    private fun stageMcpScope(pending: PendingMcpScope) {
+        if (pendingMcpScope != null) {
+            mcpScopeNotice = getApplication<Application>().getString(R.string.mcp_widen_already_pending)
+            return
+        }
+        mcpScopeNotice = null
+        pendingMcpScope = pending
+    }
+
+    /** Apply the staged widening (called by the UI after successful re-authentication). */
+    fun confirmPendingMcpScope() {
+        val pending = pendingMcpScope ?: return
+        pendingMcpScope = null
+        safeScope.launch {
+            val stored = storedMcpScope()
+            val unchanged = (pending.hosts == null || stored.hosts.toSet() == pending.storedHosts.toSet()) &&
+                (pending.anyCommand == null || stored.anyCommand == pending.storedAnyCommand) &&
+                (pending.tunnelHostId == null || stored.tunnelHostId == pending.storedTunnelHostId)
+            if (!unchanged) {
+                mcpScopeNotice = getApplication<Application>().getString(R.string.mcp_scope_changed)
+                return@launch
+            }
+            mcpScopeNotice = null
+            pending.hosts?.let { saveSetting(McpSettings.HOSTS, Automation.joinServerIds(it)) }
+            pending.anyCommand?.let { saveSetting(McpSettings.ANY_COMMAND, it.toString()) }
+            if (pending.tunnelHostId != null) {
+                saveSetting(McpSettings.TUNNEL_HOST, pending.tunnelHostId.toString())
+                pending.tunnelPort?.let { saveSetting(McpSettings.TUNNEL_PORT, it.toString()) }
+            }
+        }
+    }
+
+    /** Abandon the staged widening, leaving the stored scope untouched, and say so on the AI assistants screen. */
+    fun cancelPendingMcpScope() {
+        if (pendingMcpScope == null) return
+        pendingMcpScope = null
+        mcpScopeNotice = getApplication<Application>().getString(R.string.mcp_widen_cancelled)
+    }
+
     fun saveMcpHosts(ids: Collection<Int>) {
-        saveSetting(McpSettings.HOSTS, Automation.joinServerIds(ids))
+        val newIds = ids.distinct()
+        safeScope.launch {
+            val stored = storedMcpScope()
+            if (automationGrantScopeWidens(stored.hosts, newIds)) {
+                stageMcpScope(
+                    PendingMcpScope(
+                        hosts = newIds, anyCommand = null, tunnelHostId = null, tunnelPort = null,
+                        storedHosts = stored.hosts, storedAnyCommand = stored.anyCommand,
+                        storedTunnelHostId = stored.tunnelHostId, generation = ++mcpScopeGeneration,
+                    ),
+                )
+            } else {
+                mcpScopeNotice = null
+                saveSetting(McpSettings.HOSTS, Automation.joinServerIds(newIds))
+            }
+        }
     }
 
     fun saveMcpAnyCommand(allowed: Boolean) {
-        saveSetting(McpSettings.ANY_COMMAND, allowed.toString())
+        safeScope.launch {
+            val stored = storedMcpScope()
+            if (allowed && !stored.anyCommand) {
+                stageMcpScope(
+                    PendingMcpScope(
+                        hosts = null, anyCommand = allowed, tunnelHostId = null, tunnelPort = null,
+                        storedHosts = stored.hosts, storedAnyCommand = stored.anyCommand,
+                        storedTunnelHostId = stored.tunnelHostId, generation = ++mcpScopeGeneration,
+                    ),
+                )
+            } else {
+                mcpScopeNotice = null
+                saveSetting(McpSettings.ANY_COMMAND, allowed.toString())
+            }
+        }
     }
 
     fun saveMcpPort(port: Int) {
@@ -25943,8 +26952,22 @@ class AppViewModel @JvmOverloads constructor(
 
     /** The host a computer reaches the server through, and the port on it; null for this phone only. */
     fun saveMcpTunnel(hostId: Int?, port: Int) {
-        saveSetting(McpSettings.TUNNEL_HOST, hostId?.toString().orEmpty())
-        saveSetting(McpSettings.TUNNEL_PORT, port.toString())
+        safeScope.launch {
+            val stored = storedMcpScope()
+            if (hostId != null && hostId != stored.tunnelHostId) {
+                stageMcpScope(
+                    PendingMcpScope(
+                        hosts = null, anyCommand = null, tunnelHostId = hostId, tunnelPort = port,
+                        storedHosts = stored.hosts, storedAnyCommand = stored.anyCommand,
+                        storedTunnelHostId = stored.tunnelHostId, generation = ++mcpScopeGeneration,
+                    ),
+                )
+            } else {
+                mcpScopeNotice = null
+                saveSetting(McpSettings.TUNNEL_HOST, hostId?.toString().orEmpty())
+                saveSetting(McpSettings.TUNNEL_PORT, port.toString())
+            }
+        }
     }
 
     fun clearMcpCalls() {
@@ -26448,6 +27471,24 @@ class AppViewModel @JvmOverloads constructor(
         } else if (!enabled) {
             stopKeepAliveService()
         }
+    }
+
+    fun saveKeepAwakeToggle(enabled: Boolean) {
+        isKeepAwakeEnabled = enabled
+        SessionService.keepAwakeEnabled = enabled
+        saveSetting(KEEP_AWAKE_SETTING, enabled.toString())
+    }
+
+    /**
+     * Turns the periodic background check on or off. Turning it on is refused unless the battery
+     * warning was confirmed ([warningConfirmed], only from the dialog's confirm), so no other call
+     * can enable it silently; turning it off needs no warning.
+     */
+    fun setBackgroundChecks(enabled: Boolean, warningConfirmed: Boolean = false) {
+        val value = BackgroundChecks.storedValue(enabled, warningConfirmed) ?: return
+        backgroundChecksEnabled = enabled
+        saveSetting(BackgroundChecks.SETTING_KEY, value)
+        if (enabled) BackgroundChecks.ensureScheduled(getApplication()) else BackgroundChecks.cancel(getApplication())
     }
 
     fun saveSftpLargeBatchThresholds(fileCount: Int, bytes: Long) {
@@ -27534,11 +28575,20 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Export a selective backup. Sensitive selections are always encrypted. */
-    fun exportBackup(uri: android.net.Uri, passphrase: String, context: android.content.Context, selection: BackupSelection, onResult: (Boolean, String) -> Unit) {
+    /**
+     * Export a selective backup. Sensitive selections are always encrypted.
+     * [sensitiveActionAuthenticated] must be true only when the caller has just passed
+     * App Lock or the device lock: while App Lock is on, an unauthenticated export is
+     * refused before anything is written, since the file holds keys and passwords.
+     */
+    fun exportBackup(uri: android.net.Uri, passphrase: String, context: android.content.Context, selection: BackupSelection, sensitiveActionAuthenticated: Boolean = false, onResult: (Boolean, String) -> Unit) {
         val closedSelection = selection.withReferentialClosure()
         if (closedSelection.hasSensitiveData() && passphrase.length < BACKUP_PASSPHRASE_MIN_LENGTH) {
             onResult(false, "Passphrase must be at least $BACKUP_PASSPHRASE_MIN_LENGTH characters for backups.")
+            return
+        }
+        if (isAppLockEnabled && hasUsablePin && !sensitiveActionAuthenticated) {
+            onResult(false, getApplication<Application>().getString(R.string.backup_export_needs_app_lock))
             return
         }
         // Fail fast, through the callback: returning silently here stranded the caller's
@@ -27671,8 +28721,8 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Export an encrypted backup to [uri]. [onResult] gets (success, message). */
-    fun exportEncryptedBackup(uri: android.net.Uri, passphrase: String, context: android.content.Context, onResult: (Boolean, String) -> Unit) {
-        exportBackup(uri, passphrase, context, BackupSelection(), onResult)
+    fun exportEncryptedBackup(uri: android.net.Uri, passphrase: String, context: android.content.Context, sensitiveActionAuthenticated: Boolean = false, onResult: (Boolean, String) -> Unit) {
+        exportBackup(uri, passphrase, context, BackupSelection(), sensitiveActionAuthenticated, onResult)
     }
 
     /**
@@ -27693,6 +28743,15 @@ class AppViewModel @JvmOverloads constructor(
      * usable PIN, the throttle from this phone's stored counters, which a backup never carries).
      */
     internal suspend fun applyRestoredLock(restoredLockSettings: Map<String, String>) {
+        // Reseat biometrics and the throttle from a fresh database read, not allSettings.value:
+        // that StateFlow can still hold its empty placeholder (or a pre-commit list) when a
+        // restore engages the lock soon after cold start, which would reseat biometrics off
+        // (and the throttle stale) until the collector's next emission healed it. The restore
+        // has already committed by the time this runs, so the database rows are authoritative.
+        // The read comes first so that nothing suspends between setting the lock state and
+        // locking: a settings emission read before the commit, collected in that gap, would put
+        // the old state back and leave lockApp() with no PIN to lock on.
+        val localSettings = repository.getAllSettings()
         val restoredPin = restoredLockSettings["app_pin"]
         savedPin = restoredPin
         if (!restoredPin.isNullOrBlank()) pinStorageUnreadable = false
@@ -27700,12 +28759,6 @@ class AppViewModel @JvmOverloads constructor(
         restoredLockSettings["app_lock_grace_ms"]?.toLongOrNull()?.let {
             appLockBackgroundTimeoutMs = normalizeAppLockBackgroundTimeout(it)
         }
-        // Reseat biometrics and the throttle from a fresh database read, not allSettings.value:
-        // that StateFlow can still hold its empty placeholder (or a pre-commit list) when a
-        // restore engages the lock soon after cold start, which would reseat biometrics off
-        // (and the throttle stale) until the collector's next emission healed it. The restore
-        // has already committed by the time this runs, so the database rows are authoritative.
-        val localSettings = repository.getAllSettings()
         applyStoredPinThrottle(localSettings)
         useBiometrics = isAppLockEnabled && !pinStorageUnreadable && !restoredPin.isNullOrBlank() &&
             localSettings.find { it.key == "biometrics_enabled" }?.value == "true"
@@ -29010,12 +30063,21 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Restore from encrypted backup text. [onResult] gets (success, message). */
+    /**
+     * Restore from encrypted backup text. [onResult] gets (success, message).
+     * [sensitiveActionAuthenticated] must be true only when the caller has just passed
+     * App Lock (the PIN/biometric check): when this phone has a usable PIN and the backup
+     * would replace it with a different one, an unauthenticated restore is refused and
+     * rolled back whole, so restoring can never become a second way to take the lock over
+     * (U3-1, the sibling path `savePinConfiguration`'s current-PIN check already guards).
+     * A backup carrying this phone's own PIN, or no PIN, needs no authentication.
+     */
     fun restoreEncryptedBackup(
         envelopeText: String,
         passphrase: String,
         selection: BackupSelection = BackupSelection(),
         selectedBackupServerIds: Set<Int>? = null,
+        sensitiveActionAuthenticated: Boolean = false,
         onResult: (Boolean, String) -> Unit,
     ) {
         val closedSelection = selection.withReferentialClosure()
@@ -29038,6 +30100,14 @@ class AppViewModel @JvmOverloads constructor(
             // the commit below (the settings collector would learn of them only asynchronously).
             var restoredLockSettings: Map<String, String> = emptyMap()
             try {
+                // The start-up security read must end before the restore begins: its snapshot is
+                // older than the restore, and when it finished afterwards it applied the old App
+                // Lock state and made the cold-start lock decision from it, unlocking the screen a
+                // restored App Lock had just locked.
+                if (!securitySettingsReady.isCompleted) {
+                    backupRestoreAwaitingSecurityLoad()
+                    securitySettingsReady.await()
+                }
                 // Setting writes queued before the restore must not land after it and overwrite the
                 // restored values: drain them (and their screen overlay) before anything is read.
                 // Preset toggles drain the same way: one still in flight would apply its
@@ -29079,7 +30149,19 @@ class AppViewModel @JvmOverloads constructor(
                         // itself (Mutex is not reentrant).
                         alertStateMutex.withLock {
                         val txnResult = repository.inTransaction {
-                        restoreBackupInTransaction(root, closedSelection, txnState, crashLogsBefore)
+                        val restored = restoreBackupInTransaction(root, closedSelection, txnState, crashLogsBefore)
+                        // U3-1: refusing here, still inside the transaction, rolls the whole
+                        // restore back — no section of an unauthenticated PIN takeover lands.
+                        // savedPin is still this phone's PIN at this point (a restored lock
+                        // engages only after the commit); an unreadable stored PIN has no
+                        // usable PIN to check, so the device-lock check stands in for it.
+                        val restoredPin = txnState.restoredLock["app_pin"]
+                        if (restoredPin != null && (hasUsablePin || pinStorageUnreadable) && !sensitiveActionAuthenticated && restoredPin != savedPin) {
+                            throw IllegalStateException(
+                                getApplication<Application>().getString(R.string.backup_restore_replaces_pin),
+                            )
+                        }
+                        restored
                         }
                         pendingKnownHosts = txnState.pendingKnownHosts
                         pendingCrashLogs = txnState.pendingCrashLogs
@@ -29755,5 +30837,16 @@ internal fun speedTestUrlError(url: String): String? {
         "Enter a valid HTTPS download URL."
     } else {
         null
+    }
+}
+
+/**
+ * Runs [block] for every item, at most [parallel] at a time: one round over many devices must
+ * not open every poll at once, since each may wait its own minute.
+ */
+internal suspend fun <T> runLimited(items: List<T>, parallel: Int, block: suspend (T) -> Unit) {
+    coroutineScope {
+        val limit = Semaphore(parallel)
+        items.forEach { item -> launch { limit.withPermit { block(item) } } }
     }
 }

@@ -136,7 +136,7 @@ fun SharedScriptEditorDialog(
                         modifier = Modifier.fillMaxWidth(),
                         trailingIcon = {
                             IconButton(onClick = { categoryMenuExpanded = true }) {
-                                Icon(Icons.Filled.ArrowDropDown, "Pick existing category")
+                                Icon(Icons.Filled.ArrowDropDown, stringResource(R.string.pick_existing_category_cd))
                             }
                         },
                     )
@@ -160,7 +160,7 @@ fun SharedScriptEditorDialog(
                             modifier = Modifier.fillMaxWidth(),
                             trailingIcon = {
                                 IconButton(onClick = { osMenuExpanded = true }, enabled = availableForQuick || availableForFleet) {
-                                    Icon(Icons.Filled.ArrowDropDown, "Pick OS")
+                                    Icon(Icons.Filled.ArrowDropDown, stringResource(R.string.pick_os_cd))
                                 }
                             },
                         )
@@ -179,7 +179,7 @@ fun SharedScriptEditorDialog(
                             modifier = Modifier.fillMaxWidth(),
                             trailingIcon = {
                                 IconButton(onClick = { systemMenuExpanded = true }, enabled = availableForQuick || availableForFleet) {
-                                    Icon(Icons.Filled.ArrowDropDown, "Pick system")
+                                    Icon(Icons.Filled.ArrowDropDown, stringResource(R.string.pick_system_cd))
                                 }
                             },
                         )

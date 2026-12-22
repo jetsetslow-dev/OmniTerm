@@ -425,18 +425,23 @@ fun ShellScreen(viewModel: AppViewModel) {
     // vanishes with the screen, which used to swallow background-session sets silently
     // while the user was on another tab.
     val clipboardSyncFromHost = viewModel.clipboardSyncFromHost
+    // Until the startup settings read lands, clipboardSyncFromHost is still its
+    // default (on) on a recreated ViewModel: applying the gate then would briefly
+    // re-enable sync the user turned off. The read applies the stored value itself.
+    val securitySettingsLoaded = viewModel.securitySettingsLoaded
     SafeLaunchedEffect(
         colorQueryBgArgb,
         colorQueryFgArgb,
         sessionsForColorQueries.map { it.id },
         clipboardSyncFromHost,
+        securitySettingsLoaded,
     ) {
         sessionsForColorQueries.forEach { session ->
             session.emulator.colorQueryResponder = { background ->
                 if (background) colorQueryBgArgb else colorQueryFgArgb
             }
         }
-        TerminalSessionManager.applyClipboardSyncGate(clipboardSyncFromHost)
+        if (securitySettingsLoaded) TerminalSessionManager.applyClipboardSyncGate(clipboardSyncFromHost)
     }
     // The header identifies exactly the focused terminal. Do not fall back to the other split pane
     // when the focused pane is empty; that made the top host name actively misleading.
@@ -538,7 +543,7 @@ fun ShellScreen(viewModel: AppViewModel) {
         if (viewModel.isTerminalConnecting && viewModel.isMultiSsh) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(viewModel.terminalConnectionPhase, Modifier.weight(1f), color = OmniTheme.status.info)
+                Text(stringResource(viewModel.terminalConnectionPhase), Modifier.weight(1f), color = OmniTheme.status.info)
                 TextButton(onClick = { viewModel.cancelConnect() }) { Text(stringResource(R.string.cancel)) }
             }
         }
@@ -1226,10 +1231,12 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
     val blankProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.Blank)
     val dashProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.LeadingDash)
     val charsProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.InvalidCharacter)
+    val reservedProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.Reserved)
     fun problemText(problem: RemoteCommands.TmuxSessionNameProblem): String = when (problem) {
         RemoteCommands.TmuxSessionNameProblem.Blank -> blankProblemText
         RemoteCommands.TmuxSessionNameProblem.LeadingDash -> dashProblemText
         RemoteCommands.TmuxSessionNameProblem.InvalidCharacter -> charsProblemText
+        RemoteCommands.TmuxSessionNameProblem.Reserved -> reservedProblemText
     }
     val notPersistentText = stringResource(R.string.tmux_name_host_not_persistent)
     AlertDialog(
@@ -1532,8 +1539,8 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
 
     var errorText by remember { mutableStateOf<String?>(null) }
 
-    val portIssue = portError(port)
-    val proxyPortIssue = if (proxyType != "none") portError(proxyPort) else null
+    val portIssue = portError(port)?.resolve()
+    val proxyPortIssue = if (proxyType != "none") portError(proxyPort)?.resolve() else null
 
     fun dismiss() {
         viewModel.quickConnectSheetOpen = false
@@ -1841,13 +1848,13 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
 }
 
 @Composable
-private fun ConnectingView(phase: String, onCancel: () -> Unit) {
+private fun ConnectingView(@StringRes phase: Int, onCancel: () -> Unit) {
     val chrome = shellChromePalette()
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator(color = OmniTheme.status.info, strokeWidth = 2.dp)
             Spacer(Modifier.height(12.dp))
-            Text(phase, color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 14.sp)
+            Text(stringResource(phase), color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 14.sp)
             Spacer(Modifier.height(16.dp))
             TextButton(onClick = onCancel) {
                 Text(stringResource(R.string.cancel), color = OmniTheme.status.error)
@@ -2281,7 +2288,7 @@ private fun MultiSshEmptyPane(viewModel: AppViewModel, paneIndex: Int) {
         ) {
             CircularProgressIndicator(color = OmniTheme.status.info, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
             Spacer(Modifier.height(10.dp))
-            Text(viewModel.terminalConnectionPhase, color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 12.sp, textAlign = TextAlign.Center)
+            Text(stringResource(viewModel.terminalConnectionPhase), color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 12.sp, textAlign = TextAlign.Center)
             Spacer(Modifier.height(8.dp))
             TextButton(onClick = { viewModel.cancelConnect() }) {
                 Text(stringResource(R.string.cancel), color = OmniTheme.status.error, fontSize = 12.sp)
@@ -2747,9 +2754,11 @@ private fun PaneTerminalContent(
                 }
             }
 
-            val visibleFindMatches = remember(currentSession.find.matches, snapshot.firstRow, snapshot.rows.size) {
+            val visibleFindMatches = remember(currentSession.find.matches, snapshot.firstRow, snapshot.rows.size, snapshot.rowAbove != null) {
+                // From the row above the window too: a drag toward older rows draws it.
+                val top = snapshot.firstRow - (if (snapshot.rowAbove != null) 1 else 0)
                 val last = snapshot.firstRow + snapshot.rows.size
-                currentSession.find.matches.filter { it.endRow >= snapshot.firstRow && it.row < last }
+                currentSession.find.matches.filter { it.endRow >= top && it.row < last }
             }
             // Memoized on the snapshot's row list: recompositions that keep the same published
             // snapshot (focus, font, cursor) skip the join; a new published snapshot rebuilds it,
@@ -2924,8 +2933,10 @@ private fun PaneTerminalContent(
                                 // A tap on a URL opens it; anywhere else keeps the old behavior
                                 // (summon keyboard / focus the pane). Read the session's snapshot
                                 // fresh — this closure outlives the composition it captured.
-                                // The logical line is rebuilt across soft-wrapped rows so a URL
-                                // that wrapped at the right edge still matches end to end.
+                                // An OSC 8 link on the tapped cell wins over text matching. The
+                                // logical line is rebuilt across soft-wrapped rows and across a
+                                // hard-wrapped full row so a URL that wrapped at the right edge
+                                // still matches end to end.
                                 val snap = currentSession.terminalScreen
                                 // Content is drawn translated by the fractional drag offset, so
                                 // the tapped row shifts back by the same amount.
@@ -2933,12 +2944,13 @@ private fun PaneTerminalContent(
                                     .toInt().coerceAtLeast(0)
                                 val col = (offset.x / cellWidth).toInt()
                                 val url = if (viewModel.terminalLinkDetection) {
-                                    logicalLineAt(snap.rows, rowIdx)?.let { (line, colOffset) ->
-                                        terminalLinkAt(
-                                            line,
-                                            colOffset + terminalColumnToTextIndex(snap.rows[rowIdx], col),
-                                        )
-                                    }
+                                    snap.rows.getOrNull(rowIdx)?.let { terminalOsc8LinkAt(it, col) }
+                                        ?: logicalLineAt(snap.rows, rowIdx, cols = snap.cols)?.let { (line, colOffset) ->
+                                            terminalLinkAt(
+                                                line,
+                                                colOffset + terminalColumnToTextIndex(snap.rows[rowIdx], col),
+                                            )
+                                        }
                                 } else null
                                 if (url != null) {
                                     if (!openLink(linkContext, url, viewModel.linkOpenInApp, linkToolbarColor)) {
@@ -3097,13 +3109,14 @@ private fun PaneTerminalContent(
                     if (now === searched) continue
                     val trimmed = (now.trimmedRows - searched.trimmedRows).toInt()
                     val previousTotal = searched.totalRows
-                    searched = now
                     // Delta rescan: matches in rows that cannot have changed (above the live
                     // screen window, less the trim) are kept, shifted by the trim; only the
-                    // tail window that may have been rewritten is re-searched. A shrink beyond
-                    // the trim (scrollback cleared/replaced) falls back to a full rescan.
-                    val shrankBeyondTrim = trimmed < 0 || now.totalRows < previousTotal - trimmed
-                    if (shrankBeyondTrim) {
+                    // tail window that may have been rewritten is re-searched. A generation
+                    // change (scrollback adopted/cleared, resize reflowed) or a shrink beyond
+                    // the trim falls back to a full rescan.
+                    val needsFullRescan = findDeltaNeedsFullRescan(searched, now)
+                    searched = now
+                    if (needsFullRescan) {
                         find.beginSearch()
                         find.refresh(
                             withContext(Dispatchers.Default) { viewModel.terminalMatchesFor(currentSession, findQuery) },
@@ -3234,6 +3247,10 @@ private fun PaneTerminalContent(
         // that land before the field takes inputField back would otherwise be sent twice.
         val fieldBuffer = rememberTerminalInputBuffer(sessionId, inputFieldState)
         val smartSwipe = viewModel.smartSwipeInput
+        // A typed line whose Enter came in the same commit, waiting one frame in case it is the first
+        // piece of a paste (see HeldTypedLine).
+        val heldLineState = remember(sessionId) { mutableStateOf<HeldTypedLine?>(null) }
+        var heldLine by heldLineState
 
         // Swipe-typing mode keeps the keyboard's text in the field and mirrors edits to the remote by
         // diffing, exactly like a plain text editor: when the field changes we drop the part that no
@@ -3248,6 +3265,35 @@ private fun PaneTerminalContent(
                 if (viewModel.pendingSwipeFlush === ownedCallback) viewModel.pendingSwipeFlush = null
             }
         }
+
+        // Submits a typed line up to the Enter committed with it.
+        val submitLine: (HeldTypedLine) -> Unit = { (prevText, newText) ->
+            if (smartSwipe) {
+                val newline = newText.indexOfFirst { it == '\n' || it == '\r' }
+                diffToRemote(prevText, newText.substring(0, newline), viewModel)
+                viewModel.sendKey(TermKey.ENTER)
+                val newlineLength = if (newText.startsWith("\r\n", newline)) 2 else 1
+                val remainder = newText.substring(newline + newlineLength)
+                if (remainder.isNotEmpty()) viewModel.pasteText(remainder)
+            } else {
+                // Preserve the entire clipboard/IME block, including every newline. The old
+                // path submitted only the first line and silently discarded the remainder.
+                // A software keyboard's Enter is different: it arrives as one newline, but
+                // an interactive PTY expects the terminal Enter key (CR). Sending the raw LF
+                // only moved the cursor and left the command pending until another Enter.
+                val typed = newText.removePrefix(prevText)
+                if (isSingleTerminalEnter(typed)) viewModel.sendKey(TermKey.ENTER)
+                else viewModel.pasteText(typed)
+            }
+        }
+        // Sends the held line now: its frame is over, or a key that is not part of a paste follows it.
+        val sendHeldLine = {
+            heldLine?.let { line ->
+                heldLine = null
+                submitLine(line)
+            }
+        }
+        SendHeldLineNextFrame(heldLineState) { sendHeldLine() }
 
         BasicTextField(
             value = inputField,
@@ -3275,9 +3321,25 @@ private fun PaneTerminalContent(
                     inputField = TextFieldValue("")
                     return@BasicTextField
                 }
+                heldLine?.let { line ->
+                    // More text in the frame of a typed line is a paste committed in pieces: the
+                    // whole of it asks first, the held line included.
+                    if (newText.length > prevText.length && newText.startsWith(prevText)) {
+                        heldLine = null
+                        viewModel.pendingTerminalPaste = PendingTerminalPaste(
+                            line.inserted + newText.substring(prevText.length),
+                            viewModel.captureTerminalPasteTarget(currentSession),
+                        )
+                    }
+                    if (newText.startsWith(prevText)) {
+                        inputField = TextFieldValue("")
+                        return@BasicTextField
+                    }
+                    sendHeldLine()
+                }
                 val inserted = insertedCodePoints(prevText, newText)
-                if (terminalPasteNeedsConfirmation(inserted)) {
-                    // A paste that asks first (the same rule as the Paste from clipboard button):
+                if (terminalImeCommitNeedsConfirmation(inserted)) {
+                    // A paste that asks first (typed text with only its trailing Enter does not):
                     // hand it to the paste dialog and clear the field. The text before it has
                     // already been sent.
                     viewModel.pendingTerminalPaste = PendingTerminalPaste(
@@ -3321,27 +3383,10 @@ private fun PaneTerminalContent(
                     return@BasicTextField
                 }
                 // Enter committed as text (rare for soft keyboards): submit the line up to it.
-                val newline = newText.indexOfFirst { it == '\n' || it == '\r' }
-                if (newline >= 0) {
-                    val before = newText.substring(0, newline)
-                    if (smartSwipe) {
-                        diffToRemote(prevText, before, viewModel)
-                        viewModel.sendKey(TermKey.ENTER)
-                        val newlineLength = if (newText[newline] == '\r' &&
-                            newline + 1 < newText.length && newText[newline + 1] == '\n'
-                        ) 2 else 1
-                        val remainder = newText.substring(newline + newlineLength)
-                        if (remainder.isNotEmpty()) viewModel.pasteText(remainder)
-                    } else {
-                        // Preserve the entire clipboard/IME block, including every newline. The old
-                        // path submitted only the first line and silently discarded the remainder.
-                        // A software keyboard's Enter is different: it arrives as one newline, but
-                        // an interactive PTY expects the terminal Enter key (CR). Sending the raw LF
-                        // only moved the cursor and left the command pending until another Enter.
-                        val typed = newText.removePrefix(prevText)
-                        if (isSingleTerminalEnter(typed)) viewModel.sendKey(TermKey.ENTER)
-                        else viewModel.pasteText(typed)
-                    }
+                if (newText.any { it == '\n' || it == '\r' }) {
+                    val line = HeldTypedLine(prevText, newText, inserted)
+                    if (isTypedTextWithTerminalEnter(inserted) && !isSingleTerminalEnter(inserted)) heldLine = line
+                    else submitLine(line)
                     inputField = TextFieldValue("")
                     return@BasicTextField
                 }
@@ -3391,6 +3436,7 @@ private fun PaneTerminalContent(
                     if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     // Nothing typed is sent while a paste waits for the user's answer.
                     if (viewModel.pendingTerminalPaste != null) return@onPreviewKeyEvent true
+                    sendHeldLine()
                     fun physicalKey(key: TermKey): Boolean {
                         // Hardware modifiers arm this chord only; they never clear a key-bar latch.
                         viewModel.setHardwareKeyModifier(StickyModifier.CTRL, e.isCtrlPressed)
@@ -3825,11 +3871,14 @@ private fun PaneTerminalContent(
                 title = { Text(pluralStringResource(R.plurals.paste_characters, characters, characters)) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(when {
-                            !pending.tmuxBufferPaste && (pending.target.receivers.orEmpty().size > 1 || viewModel.terminalTyping.enabled) ->
+                        val severalTerminals = !pending.tmuxBufferPaste &&
+                            (pending.target.receivers.orEmpty().size > 1 || viewModel.terminalTyping.enabled)
+                        Text(when (terminalPasteConfirmReason(pending.text, severalTerminals)) {
+                            TerminalPasteConfirmReason.SEVERAL_TERMINALS ->
                                 pending.target.receivers.orEmpty().size.let { pluralStringResource(R.plurals.typing_paste_confirmation, it, it) }
-                            pending.text.any { it == '\n' || it == '\r' } -> stringResource(R.string.paste_has_line_breaks)
-                            else -> stringResource(R.string.you_re_about_to_paste_a)
+                            TerminalPasteConfirmReason.LINE_BREAK -> stringResource(R.string.paste_has_line_breaks)
+                            TerminalPasteConfirmReason.CONTROL_CHARACTERS -> stringResource(R.string.paste_has_control_characters)
+                            TerminalPasteConfirmReason.LONG -> stringResource(R.string.you_re_about_to_paste_a)
                         })
                         Text(stringResource(R.string.paste_preview_label), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         Box(
@@ -3840,7 +3889,7 @@ private fun PaneTerminalContent(
                                 .testTag("terminal.paste.preview"),
                         ) {
                             Text(
-                                previewLines.joinToString("\n"),
+                                terminalPastePreviewText(previewLines.joinToString("\n")),
                                 fontFamily = OmniFonts.mono,
                                 fontSize = 11.sp,
                             )
@@ -3997,9 +4046,27 @@ private fun PaneTerminalContent(
                                 .clip(RoundedCornerShape(8.dp)),
                         )
                         Spacer(Modifier.height(10.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { dismiss() }, modifier = Modifier.weight(1f)) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            TextButton(onClick = { dismiss() }) {
                                 Text(stringResource(R.string.close))
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val unwrapped = unwrapCopiedTerminalText(currentSession.copyDialogText)
+                                    val tooLarge = terminalClipboardTooLargeMessage(unwrapped)
+                                    if (tooLarge != null) {
+                                        currentSession.copyCaptureError = tooLarge
+                                    } else {
+                                        copyWithConfirmation(unwrapped)
+                                        dismiss()
+                                    }
+                                },
+                                enabled = currentSession.copyDialogText.isNotBlank(),
+                            ) {
+                                Text(stringResource(R.string.copy_unwrapped))
                             }
                             Button(
                                 onClick = {
@@ -4016,7 +4083,6 @@ private fun PaneTerminalContent(
                                     }
                                 },
                                 enabled = currentSession.copyDialogText.isNotBlank(),
-                                modifier = Modifier.weight(1f),
                             ) {
                                 Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -4175,6 +4241,9 @@ private fun TerminalCanvas(
         val rowsToDraw = ceil(size.height / cellHeightPx).toInt()
             .plus(if (scrollOffsetPx != 0f) 1 else 0).coerceAtLeast(1)
         val end = rowsToDraw.coerceAtMost(snapshot.rows.size)
+        // A drag toward older rows (negative offset) moves the content down and exposes the top
+        // edge instead: the published row above the window fills it, drawn at row -1.
+        val start = if (scrollOffsetPx < 0f && snapshot.rowAbove != null) -1 else 0
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
             // CENTER alignment so each glyph can be pinned to the centre of its grid cell (see the
@@ -4185,9 +4254,9 @@ private fun TerminalCanvas(
             native.save()
             native.translate(0f, -scrollOffsetPx)
 
-            for (rowIndex in 0 until end) {
+            for (rowIndex in start until end) {
                 val absoluteRow = snapshot.firstRow + rowIndex
-                val row = snapshot.rows[rowIndex]
+                val row = if (rowIndex < 0) snapshot.rowAbove ?: continue else snapshot.rows[rowIndex]
                 val yTop = rowIndex * cellHeightPx
                 bgPaint.color = backgroundArgb
                 native.drawRect(0f, yTop, size.width, yTop + cellHeightPx, bgPaint)
@@ -4344,6 +4413,20 @@ internal fun insertedCodePoints(old: String, new: String): String {
 /** True only for one IME Enter commit; multi-line clipboard/paste blocks stay byte-preserving. */
 internal fun isSingleTerminalEnter(text: String): Boolean =
     text == "\n" || text == "\r" || text == "\r\n"
+
+/**
+ * True for typed text plus one trailing Enter, as a keyboard commits a suggestion and Enter
+ * together ("/context\n"): the only line break is that trailing Enter. A break anywhere else,
+ * or more than one, is a paste, not typing.
+ */
+internal fun isTypedTextWithTerminalEnter(text: String): Boolean {
+    val body = when {
+        text.endsWith("\r\n") -> text.dropLast(2)
+        text.endsWith("\n") || text.endsWith("\r") -> text.dropLast(1)
+        else -> return false
+    }
+    return body.none { it == '\n' || it == '\r' }
+}
 
 private data class CursorGlyph(val text: String, val startColumn: Int, val width: Int)
 
@@ -4819,7 +4902,11 @@ internal fun forwardsPointerToMouseApp(type: PointerType): Boolean = type == Poi
 // ── Terminal hyperlink detection ──
 // Matched on tap only (never per draw frame): the tapped row's text is assembled from its spans
 // and scanned for a URL covering the tapped column. Kept top-level for unit testing.
-private val TERMINAL_URL_REGEX = Regex("""(?:https?://|www\.)[^\s'"<>()\[\]{}]+""")
+internal object TerminalUrlRegex {
+    // Lazily created: a top-level Regex would compile at class load, and Android's ICU regex
+    // engine rejects unescaped literal braces/brackets that the desktop JDK tolerates.
+    val pattern: Regex by lazy { Regex("""(?:https?://|www\.)[^\s'"<>()\[\]\{\}]+""") }
+}
 
 /**
  * The URL under column [col] of a terminal [lineText], or null. Trailing punctuation that shells
@@ -4828,7 +4915,7 @@ private val TERMINAL_URL_REGEX = Regex("""(?:https?://|www\.)[^\s'"<>()\[\]{}]+"
  * punctuation still counts as "outside".
  */
 internal fun terminalLinkAt(lineText: String, col: Int): String? {
-    for (m in TERMINAL_URL_REGEX.findAll(lineText)) {
+    for (m in TerminalUrlRegex.pattern.findAll(lineText)) {
         if (col in m.range) {
             val url = m.value.trimEnd('.', ',', ';', ':', '!', '?')
             if (col >= m.range.first + url.length) return null

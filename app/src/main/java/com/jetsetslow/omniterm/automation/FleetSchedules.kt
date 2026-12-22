@@ -154,6 +154,26 @@ object FleetSchedules {
     }
 
     /**
+     * After a run that started at [startedAt]: the next one, counted as [armNext] does. A Run now
+     * leaves an existing timer where it was: but a schedule switched on while that Run now ran
+     * has no timer left ([apply] returns early while running), so it arms one here.
+     */
+    internal suspend fun armAfterRun(
+        context: Context,
+        repository: AppRepository,
+        scheduleId: Int,
+        startedAt: Long,
+        now: Long,
+        runNow: Boolean,
+    ) {
+        if (runNow) {
+            if (repository.fleetSchedule(scheduleId)?.enabled != true) return
+            if (scheduler(context)?.getPendingJob(timerJobId(scheduleId)) != null) return
+        }
+        armNext(context, repository, scheduleId, startedAt, now)
+    }
+
+    /**
      * Matches the jobs Android holds to the saved schedules, when the app starts and after a
      * restore: a schedule that is on and has no job gets one (at once, if its time went by while
      * it had none), and a job whose schedule is off or gone is dropped. [schedulesOf] is the
@@ -373,11 +393,8 @@ class FleetScheduleJobService : RunJobService() {
             } finally {
                 transport.shutdown()
                 withContext(NonCancellable) {
-                    // A Run now leaves the timer where it was.
-                    if (!runNow) {
-                        runCatching { FleetSchedules.armNext(applicationContext, repository, scheduleId, startedAt, System.currentTimeMillis()) }
-                            .onFailure { Log.w("OmniTermSchedule", "Setting the next run failed", it) }
-                    }
+                    runCatching { FleetSchedules.armAfterRun(applicationContext, repository, scheduleId, startedAt, System.currentTimeMillis(), runNow) }
+                        .onFailure { Log.w("OmniTermSchedule", "Setting the next run failed", it) }
                 }
             }
         }

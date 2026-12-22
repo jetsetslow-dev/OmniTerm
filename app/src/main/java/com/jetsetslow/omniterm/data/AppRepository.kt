@@ -207,7 +207,15 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun getMetricsSince(serverId: Int, since: Long): List<MetricHistoryEntity> = db.metricHistoryDao().getMetricsSince(serverId, since)
     suspend fun latestMetric(serverId: Int): MetricHistoryEntity? = db.metricHistoryDao().latestForServer(serverId)
     suspend fun insertMetric(metric: MetricHistoryEntity) = db.metricHistoryDao().insertMetric(metric)
-    suspend fun insertMetrics(metrics: List<MetricHistoryEntity>) = db.metricHistoryDao().insertMetrics(metrics)
+    /**
+     * Stores [metrics] for hosts that still exist. The existence check shares the insert's
+     * transaction, so a batch taken before a host's delete and stored after it commits never
+     * lands as orphan rows for that host.
+     */
+    suspend fun insertMetrics(metrics: List<MetricHistoryEntity>) = db.withTransaction {
+        val live = metrics.map { it.serverId }.distinct().filter { db.serverDao().getServerById(it) != null }.toSet()
+        db.metricHistoryDao().insertMetrics(metrics.filter { it.serverId in live })
+    }
     suspend fun hourlyMetricsSince(serverId: Int, since: Long): List<HourlyMetricRow> = db.metricHistoryDao().hourlySince(serverId, since)
     suspend fun pruneMetrics(cutoff: Long) = db.metricHistoryDao().pruneMetrics(cutoff)
 
@@ -551,9 +559,15 @@ class AppRepository(private val db: AppDatabase) {
         db.fleetRunDao().deleteRunRow(runId)
     }
 
+    /**
+     * Clears the run history, but keeps runs still going: their runner saves them again as each
+     * host finishes, so deleting them only brought them back.
+     */
     suspend fun clearFleetRuns() = db.withTransaction {
-        db.fleetRunDao().clearHosts()
-        db.fleetRunDao().clearRuns()
+        val dao = db.fleetRunDao()
+        val running = dao.runningRunIds()
+        dao.clearHostsExcept(running)
+        dao.clearRunsExcept(running)
     }
 
     // History and device state a backup carries. A restore adds only what this phone does not have
@@ -654,7 +668,7 @@ class AppRepository(private val db: AppDatabase) {
 
     val wolTargetsFlow: Flow<List<WolTargetEntity>> = db.wolTargetDao().getAllWolTargetsFlow()
     suspend fun getAllWolTargets(): List<WolTargetEntity> = db.wolTargetDao().getAllWolTargets()
-    suspend fun insertWolTarget(target: WolTargetEntity) = db.wolTargetDao().insertWolTarget(target)
+    suspend fun insertWolTarget(target: WolTargetEntity): Long = db.wolTargetDao().insertWolTarget(target)
     suspend fun updateLastWoken(id: Int, time: Long) = db.wolTargetDao().updateLastWoken(id, time)
     suspend fun deleteWolTarget(target: WolTargetEntity) = db.wolTargetDao().deleteWolTarget(target)
 
@@ -669,6 +683,7 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun getStacksForServer(serverId: Int): List<StackRegistryEntity> = db.stackRegistryDao().getForServer(serverId)
     suspend fun upsertStacks(stacks: List<StackRegistryEntity>) = db.stackRegistryDao().upsertAll(stacks)
     suspend fun deleteStack(serverId: Int, runtime: String, project: String) = db.stackRegistryDao().delete(serverId, runtime, project)
+    suspend fun deleteStacksForServer(serverId: Int) = db.stackRegistryDao().deleteForServer(serverId)
 
     // Network share functions
     val networkSharesFlow: Flow<List<NetworkShareEntity>> =
@@ -687,7 +702,7 @@ class AppRepository(private val db: AppDatabase) {
 
     // App Settings functions
     val settingsFlow: Flow<List<AppSettingEntity>> =
-        db.appSettingDao().getAllSettingsFlow().map { list -> list.map(::decryptSetting) }
+        db.appSettingDao().getAllSettingsFlow().map { list -> list.map(::decryptSetting) }.flowOn(Dispatchers.Default)
     suspend fun getAllSettings(): List<AppSettingEntity> = db.appSettingDao().getAllSettings().map(::decryptSetting)
     suspend fun getSetting(key: String): String? = db.appSettingDao().getSetting(key)?.let(::decryptSetting)?.value
 
@@ -784,7 +799,7 @@ class AppRepository(private val db: AppDatabase) {
         )
 
     val proxmoxServersFlow: Flow<List<ProxmoxServerEntity>> =
-        db.proxmoxServerDao().getAllFlow().map { list -> list.map(::decryptProxmoxServer) }
+        db.proxmoxServerDao().getAllFlow().map { list -> list.map(::decryptProxmoxServer) }.flowOn(Dispatchers.Default)
     suspend fun getAllProxmoxServers(): List<ProxmoxServerEntity> = db.proxmoxServerDao().getAll().map(::decryptProxmoxServer)
     suspend fun insertProxmoxServer(server: ProxmoxServerEntity): Long = db.proxmoxServerDao().insert(
         server.copy(tokenSecret = requireNotNull(SecretStore.encrypt(server.tokenSecret)) { "The token could not be encrypted on this phone." }),

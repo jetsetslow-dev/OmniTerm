@@ -13,6 +13,7 @@ import com.jetsetslow.omniterm.data.MetricHistoryEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.MetricHistoryCard
+import com.jetsetslow.omniterm.ui.localHourStart
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -28,6 +29,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.util.TimeZone
 import java.util.concurrent.Executors
 
 /**
@@ -86,6 +88,59 @@ class MetricHistoryCardRobolectricTest {
                 withContext(main) { model.noteMetricHistoryChanged(host.id) }
             }
             awaitText("3 samples")
+        } finally {
+            runBlocking {
+                try {
+                    clearViewModelsAndAwaitTerminalJobs(store, main)
+                    server?.let { repo.deleteServer(it) }
+                } finally {
+                    Dispatchers.resetMain()
+                    main.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun theFooterCountsSamplesNotHourBuckets() {
+        assumeFalse(
+            "Robolectric native runtime is not available on Linux aarch64 hosts.",
+            System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
+                System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
+        )
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val repo = AppRepository(AppDatabase.getDatabase(application))
+        var server: ServerEntity? = null
+        try {
+            val now = System.currentTimeMillis()
+            val hour = localHourStart(now, TimeZone.getDefault())
+            val model = runBlocking {
+                val id = repo.insertServer(
+                    ServerEntity(name = "History count fixture", host = "history-count.invalid", username = "fixture", status = "offline"),
+                ).toInt()
+                server = repo.getServerById(id)
+                // Two samples in one local hour and one in the hour before: three samples, two hours.
+                repo.insertMetric(sample(id, hour - 30 * MINUTE, 20f))
+                repo.insertMetric(sample(id, hour + 10 * MINUTE, 30f))
+                repo.insertMetric(sample(id, hour + 40 * MINUTE, 40f))
+                val model = withContext(main) { AppViewModel(application) }
+                store.put("test", model)
+                model
+            }
+            val host = checkNotNull(server)
+
+            composeTestRule.setContent {
+                MyApplicationTheme {
+                    CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
+                        MetricHistoryCard(model, host, Color.Blue, refreshThrottleMs = 0)
+                    }
+                }
+            }
+            awaitText("3 samples")
+            awaitText("2 hours")
         } finally {
             runBlocking {
                 try {
