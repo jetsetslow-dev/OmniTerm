@@ -1139,11 +1139,21 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                 }
             }
             showRecursiveResults -> {
-                Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text(
-                        stringResource(R.string.type_a_and_hit_search_to, if (viewModel.shareSearchWildcard) "pattern" else "name", currentDir),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp,
-                    )
+                val searchError = viewModel.shareSearchError
+                if (searchError != null) {
+                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(searchError, color = OmniTheme.status.error, fontSize = 13.sp)
+                            TextButton(onClick = { viewModel.runShareSearch() }) { Text(stringResource(R.string.retry)) }
+                        }
+                    }
+                } else {
+                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        Text(
+                            stringResource(R.string.type_a_and_hit_search_to, if (viewModel.shareSearchWildcard) "pattern" else "name", currentDir),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp,
+                        )
+                    }
                 }
             }
             viewModel.shareLoading && viewModel.shareEntries.isEmpty() -> {
@@ -1154,7 +1164,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
             viewModel.shareEntries.isEmpty() -> {
                 Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                     Text(
-                        if (viewModel.shareError != null) stringResource(R.string.could_not_open_this_folder) else stringResource(R.string.empty_folder),
+                        if (viewModel.shareListingFailed) stringResource(R.string.could_not_open_this_folder) else stringResource(R.string.empty_folder),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -2309,7 +2319,6 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                                     }
                                                 } else {
                                                     viewModel.addSftpBookmark(viewModel.sftpPath)
-                                                    viewModel.sftpStatus = context.getString(R.string.bookmarked, viewModel.sftpPath)
                                                 }
                                             },
                                         )
@@ -2837,11 +2846,11 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                             // Editing a config file is what a file is opened for most; a picture or an
                             // archive has its own first action, so there it moves to the menu.
                             if (!isImage && !isArchive) {
-                                FileActionButton(R.string.edit_text_file, Icons.Filled.EditNote, "sftp.file.edit", onClick = editFile)
+                                FileActionButton(R.string.edit_text_file, Icons.Filled.EditNote, "sftp.file.edit", enabled = !viewModel.sftpOpRunning, onClick = editFile)
                             }
                         }
                         if (isArchive) {
-                            FileActionButton(R.string.extract_here, Icons.Filled.Unarchive, "sftp.file.extract") {
+                            FileActionButton(R.string.extract_here, Icons.Filled.Unarchive, "sftp.file.extract", enabled = !viewModel.sftpOpRunning) {
                                 selectedFileForOption = null
                                 // Extraction unpacks into a same-named subfolder of this folder (not into this
                                 // folder itself), replacing only same-named files inside that subfolder; the
@@ -2854,7 +2863,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 ) { viewModel.sftpExtractArchive(file) }
                             }
                         }
-                        FileActionButton(R.string.rename_node, Icons.Filled.DriveFileRenameOutline, "sftp.file.rename") {
+                        FileActionButton(R.string.rename_node, Icons.Filled.DriveFileRenameOutline, "sftp.file.rename", enabled = !viewModel.sftpOpRunning) {
                             selectedFileForOption = null
                             renameInput = file.name
                             renameTargetName = file.name
@@ -2877,17 +2886,16 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                         buildList {
                                             if (!file.isDirectory) {
                                                 if (isImage || isArchive) {
-                                                    add(MenuAction(stringResource(R.string.edit_text_file), "sftp.file.edit", onClick = editFile))
+                                                    add(MenuAction(stringResource(R.string.edit_text_file), "sftp.file.edit", enabled = !viewModel.sftpOpRunning, onClick = editFile))
                                                 }
                                             } else {
                                                 add(MenuAction(stringResource(R.string.bookmark_directory), "sftp.file.bookmark") {
                                                     selectedFileForOption = null
                                                     val fullPath = viewModel.sftpPath.ifBlank { "" } + "/" + file.name
-                                                    viewModel.addSftpBookmark(fullPath.replace("//", "/"))
-                                                    viewModel.sftpStatus = context.getString(R.string.bookmarked, file.name)
+                                                    viewModel.addSftpBookmark(fullPath.replace("//", "/"), file.name)
                                                 })
                                                 // A listing shows a folder's index size, not what is inside it.
-                                                add(MenuAction(stringResource(R.string.measure_size), "sftp.file.measure") {
+                                                add(MenuAction(stringResource(R.string.measure_size), "sftp.file.measure", enabled = !viewModel.sftpOpRunning) {
                                                     selectedFileForOption = null
                                                     viewModel.measureSftpFolderSize(file)
                                                 })
@@ -2910,7 +2918,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                                 copyToClipboard(fullPath)
                                                 viewModel.sftpStatus = context.getString(R.string.path_copied, fullPath)
                                             })
-                                            add(MenuAction(stringResource(R.string.compress_to_tar_gz), "sftp.file.compress") {
+                                            add(MenuAction(stringResource(R.string.compress_to_tar_gz), "sftp.file.compress", enabled = !viewModel.sftpOpRunning) {
                                                 selectedFileForOption = null
                                                 // Single-file archives get a derived name (foo -> foo.tar.gz), so
                                                 // compressing twice would silently replace the earlier archive.
@@ -2930,7 +2938,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                     MenuGroup(
                                         R.string.action_group_remove,
                                         listOf(
-                                            MenuAction(stringResource(R.string.delete_node), "sftp.file.delete", destructive = true) {
+                                            MenuAction(stringResource(R.string.delete_node), "sftp.file.delete", destructive = true, enabled = !viewModel.sftpOpRunning) {
                                                 selectedFileForOption = null
                                                 confirm.ask(
                                                     confirm.str(R.string.delete_5, file.name),
@@ -3153,7 +3161,7 @@ private fun SftpSecondPane(viewModel: AppViewModel, confirm: ConfirmController, 
                 CircularProgressIndicator()
             }
             viewModel.paneBEntries.isEmpty() -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.empty_folder), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                Text(stringResource(if (viewModel.paneBError != null) R.string.could_not_open_this_folder else R.string.empty_folder), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
             }
             else -> OverflowLazyColumn(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 uniqueItems(viewModel.paneBEntries, key = { it.name }) { file ->
@@ -3212,8 +3220,9 @@ fun TransferAggregateBar(viewModel: AppViewModel, endpointId: Int? = null, modif
         else if (agg.speedKbps > 0f) "%.0f KB/s".format(agg.speedKbps) else ""
     // Batches run one file at a time, so the in-flight count alone would always read "1 file".
     // When a batch is active, show the overall position instead: current index + done/pending.
-    val batchTotal = viewModel.transferBatchTotal
-    val batchDone = viewModel.transferBatchDone
+    val batch = viewModel.transferBatchOn(endpointId)
+    val batchTotal = batch?.total ?: 0
+    val batchDone = batch?.done ?: 0
     val title = if (batchTotal > 1) {
         val pending = (batchTotal - batchDone - 1).coerceAtLeast(0)
         "Transferring file ${(batchDone + 1).coerceAtMost(batchTotal)} of $batchTotal · $batchDone done, $pending pending"
@@ -3676,17 +3685,36 @@ fun SftpBookmarksTab(viewModel: AppViewModel) {
             }
         }
 
-        if (viewModel.allBookmarks.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.no_bookmarks_yet_star_a_folder),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        when {
+            viewModel.allBookmarksLoading && viewModel.allBookmarks.isEmpty() -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
             }
-        } else OverflowLazyColumn(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(0.dp)
-        ) {
-            uniqueItems(viewModel.allBookmarks, key = { "${it.serverId}|${it.shareId}|${it.path}" }) { bmk ->
+            viewModel.allBookmarksError != null && viewModel.allBookmarks.isEmpty() -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            viewModel.allBookmarksError.orEmpty(),
+                            color = OmniTheme.status.error,
+                            fontSize = 13.sp,
+                        )
+                        TextButton(onClick = { viewModel.loadAllBookmarks() }) { Text(stringResource(R.string.retry)) }
+                    }
+                }
+            }
+            viewModel.allBookmarks.isEmpty() -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(stringResource(R.string.no_bookmarks_yet_star_a_folder),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            else -> OverflowLazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(0.dp)
+            ) {
+                uniqueItems(viewModel.allBookmarks, key = { "${it.serverId}|${it.shareId}|${it.path}" }) { bmk ->
                 val share = bmk.shareId?.let { id -> shares.firstOrNull { it.id == id } }
                 // A host must be probed online; a share is selectable unless its last test failed
                 // (an untested share is still worth attempting — browsing dials it anyway).
@@ -3713,6 +3741,7 @@ fun SftpBookmarksTab(viewModel: AppViewModel) {
                         }
                     },
                 )
+                }
             }
         }
     }
