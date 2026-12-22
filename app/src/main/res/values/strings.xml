@@ -2916,4 +2916,17 @@
         <item quantity="one">"%1$d restart"</item>
         <item quantity="other">"%1$d restarts"</item>
     </plurals>
+    <string name="tools_utilities">"OmniTerm utilities"</string>
+    <string name="trusted_host_keys">"Trusted host keys"</string>
+    <string name="display_behavior">"Display behavior"</string>
+    <string name="display_behavior_summary">"App appearance, refresh cadence, and screen power."</string>
+    <string name="metrics_data_pruning">"Metrics data pruning"</string>
+    <string name="metrics_data_pruning_summary">"Pruning metric history logs prevents database overflow."</string>
+    <string name="terminal_settings">"Terminal"</string>
+    <string name="terminal_settings_summary">"Persistent terminal display preferences."</string>
+    <string name="alert_history">"Alert history"</string>
+    <string name="alert_history_summary">"Keep the newest acknowledged, muted, and resolved incidents per host."</string>
+    <string name="sftp_transfer_warnings">"SFTP transfer warnings"</string>
+    <string name="sftp_transfer_warnings_summary">"Warn before large multi-file uploads or downloads."</string>
+    <string name="crash_history">"Crash history"</string>
 </resources>

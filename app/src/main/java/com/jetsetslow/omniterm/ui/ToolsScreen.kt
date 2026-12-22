@@ -289,7 +289,7 @@ private fun ScriptPresetToggleCard(title: String, subtitle: String, checked: Boo
 fun ToolsScreen(viewModel: AppViewModel) {
 
     Column(modifier = Modifier.fillMaxSize()) {
-        SectionHeader("OmniTerm utilities")
+        SectionHeader(stringResource(R.string.tools_utilities))
 
         // Direction A: tools as a hairline list, not an icon-tile grid. Icon and label both
         // keep the tool's name as their semantics (tests navigate by them).
@@ -3397,7 +3397,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                 item {
                     val hosts = viewModel.knownHosts
                     Column {
-                        SectionHeader("Trusted host keys", modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
+                        SectionHeader(stringResource(R.string.trusted_host_keys), modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
                         if (hosts.isEmpty()) {
                             Text(stringResource(R.string.no_trusted_host_keys_yet), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                         } else {
@@ -4905,7 +4905,11 @@ fun SettingsToolView(viewModel: AppViewModel) {
 
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        SettingsCardHeader("Display Behavior", "App appearance, refresh cadence, and screen power.", OmniTheme.status.ok)
+                        SettingsCardHeader(
+                            stringResource(R.string.display_behavior),
+                            stringResource(R.string.display_behavior_summary),
+                            OmniTheme.status.ok,
+                        )
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -5191,7 +5195,11 @@ fun SettingsToolView(viewModel: AppViewModel) {
 
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        SettingsCardHeader("Metrics Data Pruning", "Pruning metric history logs prevents database overflow.", OmniTheme.status.warn)
+                        SettingsCardHeader(
+                            stringResource(R.string.metrics_data_pruning),
+                            stringResource(R.string.metrics_data_pruning_summary),
+                            OmniTheme.status.warn,
+                        )
                         Text(stringResource(R.string.retention_window_days, draftRetention))
                         IntSlider(draftRetention, { draftRetention = it }, 1..30, steps = 28)
                     }
@@ -5199,7 +5207,11 @@ fun SettingsToolView(viewModel: AppViewModel) {
 
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SettingsCardHeader("Terminal", "Persistent terminal display preferences.", OmniTheme.status.accent)
+                        SettingsCardHeader(
+                            stringResource(R.string.terminal_settings),
+                            stringResource(R.string.terminal_settings_summary),
+                            OmniTheme.status.accent,
+                        )
                         Text(stringResource(R.string.font_size_sp, draftTerminalFontSize), fontSize = 12.sp)
                         IntSlider(draftTerminalFontSize, { draftTerminalFontSize = it }, 8..28, steps = 19)
                         Text(stringResource(R.string.theme), fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -5325,7 +5337,11 @@ fun SettingsToolView(viewModel: AppViewModel) {
 
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        SettingsCardHeader("Alert History", "Keep the newest acknowledged, muted, and resolved incidents per host.", OmniTheme.status.error)
+                        SettingsCardHeader(
+                            stringResource(R.string.alert_history),
+                            stringResource(R.string.alert_history_summary),
+                            OmniTheme.status.error,
+                        )
                         Text(stringResource(R.string.history_entries_per_host, draftAlertHistoryLimit))
                         IntSlider(draftAlertHistoryLimit, { draftAlertHistoryLimit = it }, 10..100, steps = 8)
                     }
@@ -5333,7 +5349,11 @@ fun SettingsToolView(viewModel: AppViewModel) {
 
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SettingsCardHeader("SFTP Transfer Warnings", "Warn before large multi-file uploads or downloads.", OmniTheme.status.info)
+                        SettingsCardHeader(
+                            stringResource(R.string.sftp_transfer_warnings),
+                            stringResource(R.string.sftp_transfer_warnings_summary),
+                            OmniTheme.status.info,
+                        )
                         OutlinedTextField(
                             value = draftSftpWarnFileCount,
                             onValueChange = { draftSftpWarnFileCount = it.filter(Char::isDigit).take(5) },
@@ -5833,7 +5853,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            SectionHeader("Crash history")
+            SectionHeader(stringResource(R.string.crash_history))
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
 
             if (entries.isEmpty()) {
