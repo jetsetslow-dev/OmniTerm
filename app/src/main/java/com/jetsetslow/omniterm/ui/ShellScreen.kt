@@ -4486,7 +4486,7 @@ private fun rowGlyphAt(row: TermRow, targetCol: Int): CursorGlyph? {
 }
 
 @Composable
-private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
+internal fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
     val chrome = shellChromePalette()
     var showSymbols by remember { mutableStateOf(false) }
     if (compact) {
@@ -4496,11 +4496,12 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 .background(chrome.keyBackground)
                 .padding(horizontal = 4.dp, vertical = 4.dp),
         ) {
-            // Like the two-row bar, every compact layer fills the same number of weighted cells so
-            // SYM and FN keep a fixed screen position: they are always the last two caps in the row.
+            // SYM and FN are always the last two caps in the row, so the layer toggles stay
+            // together at its end.
             when {
                 showSymbols -> {
-                    listOf("~", "_", ".", ":", ";", "'", "\"", "`", "\$", "&", "*", "(", ")", "[", "]", "{", "}", "|").forEach { symbol ->
+                    // The same 20 symbols as the two-row bar, in the same order: row 1 then row 2.
+                    listOf("~", "_", ".", ":", ";", "'", "\"", "`", "|", "\\", "\$", "&", "*", "(", ")", "[", "]", "{", "}", "!").forEach { symbol ->
                         KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
                     }
                     KeyCap("SYM", Modifier.weight(1f)) {
@@ -4521,12 +4522,6 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                         }
                         KeyCap("F$number", Modifier.weight(1f)) { viewModel.sendKey(key) }
                     }
-                    KeyCap("PGUP", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.PAGE_UP) }
-                    KeyCap("PGDN", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.PAGE_DOWN) }
-                    KeyCap("HOME", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.HOME) }
-                    KeyCap("END", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.END) }
-                    KeyCap("ESC", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ESC) }
-                    KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
                     KeyCap("SYM", Modifier.weight(1f)) {
                         viewModel.isFunctionSetVisible = false
                         showSymbols = true
