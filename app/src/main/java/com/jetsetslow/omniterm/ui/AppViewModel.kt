@@ -2109,7 +2109,13 @@ internal const val HOMELAB_UPDATES_COMMAND =
         "elif command -v pacman >/dev/null 2>&1; then checkupdates 2>/dev/null || pacman -Qu 2>/dev/null || true; " +
         "elif command -v apk >/dev/null 2>&1; then apk version -l '<'; " +
         "elif command -v pkg >/dev/null 2>&1; then pkg version -vRL=; " +
-        "else echo 'No supported package manager found.'; fi"
+        "elif command -v brew >/dev/null 2>&1; then brew outdated; " +
+        "else echo 'Package updates are not supported on this host.'; fi"
+
+/** Whether a reboot is pending ([HostChecks.rebootCheck]); a host that cannot tell says so, not "no reboot needed". */
+internal val HOMELAB_REBOOT_COMMAND: String =
+    HostChecks.rebootCheck() +
+        "case \"\$rb\" in yes) echo 'reboot required';; no) echo 'no reboot needed';; *) echo 'This host cannot tell whether a reboot is needed.';; esac"
 
 /**
  * Curated read-mostly command snippets popular in the homelab community (Proxmox VE, CasaOS,
@@ -2131,7 +2137,7 @@ internal val homelabPresetScripts: List<QuickScriptEntity> = listOf(
     QuickScriptEntity(0, "SUP", "HA: supervisor logs", "ha supervisor logs 2>/dev/null | tail -100", "cyan", false, "Home Assistant", presetKey = "homelab.ha_supervisor_logs"),
     QuickScriptEntity(0, "TMP", "Temperature", "if [ \"\$(uname -s 2>/dev/null)\" = Linux ]; then max=\"\"; for f in /sys/class/thermal/thermal_zone*/temp; do [ -r \"\$f\" ] || continue; v=\$(cat \"\$f\" 2>/dev/null); case \"\$v\" in ''|*[!0-9]*) continue;; esac; [ -z \"\$max\" ] || [ \"\$v\" -gt \"\$max\" ] && max=\"\$v\"; done; if [ -n \"\$max\" ]; then awk -v t=\"\$max\" 'BEGIN { printf \"CPU %.1f°C\\n\", t / 1000 }'; elif command -v vcgencmd >/dev/null 2>&1; then vcgencmd measure_temp; else echo \"No thermal sensor exposed\"; fi; else echo \"Temperature preset supports Linux hosts\"; fi", "red", false, "Linux", presetKey = "homelab.temperature"),
     QuickScriptEntity(0, "UPD", "Updates available", HOMELAB_UPDATES_COMMAND, "amber", false, "Homelab", presetKey = "homelab.updates"),
-    QuickScriptEntity(0, "RBT", "Reboot required?", "test -f /var/run/reboot-required && echo 'reboot required' || echo 'no reboot needed'", "amber", false, "Homelab", presetKey = "homelab.reboot_required"),
+    QuickScriptEntity(0, "RBT", "Reboot required?", HOMELAB_REBOOT_COMMAND, "amber", false, "Homelab", presetKey = "homelab.reboot_required"),
     QuickScriptEntity(0, "CPU", "Top 10 by CPU", "ps aux --sort=-%cpu | head -11", "purple", false, "Homelab", presetKey = "homelab.top_cpu"),
     QuickScriptEntity(0, "CTR", "Docker stats", "docker stats --no-stream 2>/dev/null || podman stats --no-stream", "purple", false, "Homelab", presetKey = "homelab.docker_stats"),
     QuickScriptEntity(0, "DSK", "Disk usage", "df -h | grep -vE 'tmpfs|udev'", "purple", false, "Homelab", presetKey = "homelab.disk_usage"),
@@ -2147,6 +2153,19 @@ internal val retiredPresetScripts: List<QuickScriptEntity> = listOf(
     QuickScriptEntity(0, "RUN", "PVE: start VM <id>", "qm start 100", "orange", false, "Proxmox", presetKey = "homelab.pve_start_vm"),
     QuickScriptEntity(0, "STP", "PVE: stop VM <id>", "qm stop 100", "orange", false, "Proxmox", presetKey = "homelab.pve_stop_vm"),
     QuickScriptEntity(0, "UPD", "Updates available", "apt list --upgradable 2>/dev/null | tail -n +2 || (command -v dnf >/dev/null && dnf check-update)", "amber", false, "Homelab", presetKey = "homelab.updates"),
+    QuickScriptEntity(
+        0, "UPD", "Updates available",
+        "if command -v apt >/dev/null 2>&1; then apt list --upgradable 2>/dev/null | tail -n +2; " +
+            "elif command -v dnf >/dev/null 2>&1; then dnf -q check-update; r=\$?; [ \"\$r\" -eq 0 ] || [ \"\$r\" -eq 100 ]; " +
+            "elif command -v yum >/dev/null 2>&1; then yum -q check-update; r=\$?; [ \"\$r\" -eq 0 ] || [ \"\$r\" -eq 100 ]; " +
+            "elif command -v zypper >/dev/null 2>&1; then zypper -q list-updates; " +
+            "elif command -v pacman >/dev/null 2>&1; then checkupdates 2>/dev/null || pacman -Qu 2>/dev/null || true; " +
+            "elif command -v apk >/dev/null 2>&1; then apk version -l '<'; " +
+            "elif command -v pkg >/dev/null 2>&1; then pkg version -vRL=; " +
+            "else echo 'No supported package manager found.'; fi",
+        "amber", false, "Homelab", presetKey = "homelab.updates",
+    ),
+    QuickScriptEntity(0, "RBT", "Reboot required?", "test -f /var/run/reboot-required && echo 'reboot required' || echo 'no reboot needed'", "amber", false, "Homelab", presetKey = "homelab.reboot_required"),
 )
 
 /**
@@ -3107,7 +3126,7 @@ class AppViewModel @JvmOverloads constructor(
     /** Deletes schedule [id]; a run of it in progress stops. */
     fun deleteFleetSchedule(id: Int) {
         fleetScheduleRunNowBusy.remove(id)
-        fleetScheduleRunNowNotices.remove(id)
+        fleetScheduleRunNowOutcomes.remove(id)
         safeScope.launch {
             repository.deleteFleetSchedule(id)
             // With the schedule gone, its jobs go, in turn with the app start's reconcile.
@@ -3120,7 +3139,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Each schedule card's own last Run now outcome, said on its card. Held here (not in
      * the list's plain remember) so a rotation cannot vanish the notice from its card. */
-    val fleetScheduleRunNowNotices = mutableStateMapOf<Int, String>()
+    val fleetScheduleRunNowOutcomes = mutableStateMapOf<Int, FleetSchedules.RunNowOutcome>()
 
     /**
      * Runs schedule [id] once now, in the background; its run shows in Fleet's history. An
@@ -3129,13 +3148,7 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun runFleetScheduleNow(id: Int): FleetSchedules.RunNowOutcome {
         val outcome = FleetSchedules.runNow(getApplication(), id)
-        fleetScheduleRunNowNotices[id] = getApplication<Application>().getString(
-            when (outcome) {
-                FleetSchedules.RunNowOutcome.STARTED -> R.string.fleet_schedule_started
-                FleetSchedules.RunNowOutcome.ALREADY_RUNNING -> R.string.fleet_schedule_already_running
-                FleetSchedules.RunNowOutcome.REFUSED -> R.string.fleet_schedule_not_started
-            },
-        )
+        fleetScheduleRunNowOutcomes[id] = outcome
         if (outcome == FleetSchedules.RunNowOutcome.STARTED) {
             val before = fleetSchedules.value.firstOrNull { it.id == id }?.lastRunAt
             fleetScheduleRunNowBusy[id] = true
@@ -3150,6 +3163,8 @@ class AppViewModel @JvmOverloads constructor(
                     }
                 } finally {
                     fleetScheduleRunNowBusy.remove(id)
+                    // The card's last-run row says how it went now: the "Started" note would be stale.
+                    fleetScheduleRunNowOutcomes.remove(id)
                 }
             }
         }

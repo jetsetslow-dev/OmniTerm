@@ -9,7 +9,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
-import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.lazy.LazyRow
@@ -272,6 +271,8 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
 /** One host's quick checks: Uptime on the card, Disk space and Processes in its menu. */
 @Composable
 private fun FleetHostQuickChecks(viewModel: AppViewModel, s: ServerEntity) {
+    // One tap runs one check: a second tap superseded the running one, so they wait for it.
+    val busy = viewModel.actionStreamRunning
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -283,17 +284,18 @@ private fun FleetHostQuickChecks(viewModel: AppViewModel, s: ServerEntity) {
             label = stringResource(R.string.uptime_label),
             modifier = Modifier.testTag("fleet.host.${s.id}.uptime"),
             onClick = { viewModel.runQuickCheck(s, RemoteCommands.QuickCheck.Uptime) },
-            small = true
+            small = true,
+            enabled = !busy,
         )
         GroupedActionMenuButton(
             groups = listOf(
                 MenuGroup(
                     R.string.action_group_view,
                     listOf(
-                        MenuAction(stringResource(R.string.fleet_quick_check_disk), "fleet.host.${s.id}.df") {
+                        MenuAction(stringResource(R.string.fleet_quick_check_disk), "fleet.host.${s.id}.df", enabled = !busy) {
                             viewModel.runQuickCheck(s, RemoteCommands.QuickCheck.Disk)
                         },
-                        MenuAction(stringResource(R.string.fleet_quick_check_processes), "fleet.host.${s.id}.ps") {
+                        MenuAction(stringResource(R.string.fleet_quick_check_processes), "fleet.host.${s.id}.ps", enabled = !busy) {
                             viewModel.runQuickCheck(s, RemoteCommands.QuickCheck.Processes)
                         },
                     ),
@@ -356,6 +358,8 @@ fun FleetBroadcastView(
     val expandedOutputs = remember { mutableStateMapOf<Int, Boolean>() }
     // Which cards show: every host, or the ones a text or "Failed only" leaves.
     var outputFilter by remember { mutableStateOf(FleetOutputFilter()) }
+    // Why the last Share failed, beside the outputs it shares (a toast was all it said before).
+    var shareFailure by remember { mutableStateOf<String?>(null) }
     val shownResults by remember { derivedStateOf { outputFilter.apply(viewModel.broadcastResults) } }
 
     // A new broadcast, or cleared outputs, starts every card collapsed again, and shows every host.
@@ -363,6 +367,7 @@ fun FleetBroadcastView(
         if (viewModel.isBroadcastExecuting || viewModel.broadcastResults.isEmpty()) {
             expandedOutputs.clear()
             outputFilter = FleetOutputFilter()
+            shareFailure = null
         }
     }
 
@@ -808,10 +813,23 @@ fun FleetBroadcastView(
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
-                            .clickable(role = Role.Button, onClickLabel = shareLabel) { shareFleetReport(context, viewModel.broadcastReport()) }
+                            .clickable(role = Role.Button, onClickLabel = shareLabel) { shareFailure = shareFleetReport(context, viewModel.broadcastReport()) }
                             .padding(vertical = 4.dp).testTag("fleet.broadcast.share"),
                     )
             }
+            }
+        }
+        shareFailure?.let { message ->
+            OmniCard(modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("fleet.broadcast.share.error")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.broadcast_share_failed, message),
+                        modifier = Modifier.weight(1f),
+                        fontSize = 12.sp,
+                        color = OmniTheme.status.error,
+                    )
+                    TextButton(onClick = { shareFailure = null }) { Text(stringResource(R.string.dismiss)) }
+                }
             }
         }
         // A sudo run cancelled at its check was confirmed and then dropped: say so here, where
@@ -1826,22 +1844,18 @@ private fun FleetRetryButton(count: Int, accent: Color, modifier: Modifier = Mod
     }
 }
 
-/** Shares a Fleet run's [report] (the live run's or one from the history) as text and a file. */
-private fun shareFleetReport(context: android.content.Context, report: String) {
-    val resources = context.resources
+/** Shares a Fleet run's [report] (the live run's or one from the history) as text and a file; returns the failure's message, or null when it shared. */
+private fun shareFleetReport(context: android.content.Context, report: String): String? =
     runCatching {
         TextShare.share(
             context,
             report,
-            subject = resources.getString(R.string.broadcast_share_subject),
+            subject = context.resources.getString(R.string.broadcast_share_subject),
             fileName = "omniterm-fleet-run.txt",
-            chooserTitle = resources.getString(R.string.broadcast_share_chooser),
+            chooserTitle = context.resources.getString(R.string.broadcast_share_chooser),
             cacheFolder = "shared-text",
         )
-    }.onFailure {
-        Toast.makeText(context, resources.getString(R.string.broadcast_share_failed, it.message.orEmpty()), Toast.LENGTH_LONG).show()
-    }
-}
+    }.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
 
 /** A host's status colour on its result card. */
 @Composable
@@ -2204,7 +2218,10 @@ private fun FleetRunDetailsDialog(
     val expanded = remember(run.id) { mutableStateMapOf<String, Boolean>() }
     val retryProblem = if (viewModel.isOnBroadcastCards(run.runKey)) null else FleetRetry.problem(run)
     val canRetry = onRetry != null && !running && !viewModel.isBroadcastExecuting && retryProblem == null
+    val hostIds = remember(allHosts) { allHosts.mapTo(HashSet()) { it.id } }
     var filter by remember(run.id) { mutableStateOf(FleetOutputFilter()) }
+    // Why the last Share failed, kept in the dialog it was tapped in.
+    var shareFailure by remember(run.id) { mutableStateOf<String?>(null) }
     // The delete confirm is VM-held (pendingFleetRunDeleteId, keyed by this run's id).
     AlertDialog(
         onDismissRequest = onBack,
@@ -2246,10 +2263,12 @@ private fun FleetRunDetailsDialog(
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
-                    val retryable = hosts?.let(FleetRetry::retryable).orEmpty()
+                    val retryableAll = hosts?.let(FleetRetry::retryable).orEmpty()
+                    // A run's host may have been deleted or left out of Fleet since: only the ones here can run.
+                    val retryable = retryableAll.filter { it.serverId in hostIds }
                     val retryCards = hosts?.let { loaded ->
                         FleetOutputGroups.group(loaded).count { card ->
-                            card.any { it.didNotSucceed && FleetRetry.isLatest(it, loaded) }
+                            card.any { it.didNotSucceed && FleetRetry.isLatest(it, loaded) && it.serverId in hostIds }
                         }
                     } ?: 0
                     if (onRetry == null && retryable.isNotEmpty() && !running) {
@@ -2261,13 +2280,20 @@ private fun FleetRunDetailsDialog(
                             modifier = Modifier.padding(top = 4.dp).testTag("fleet.history.retry.inFleet"),
                         )
                     }
-                    if (onRetry != null && retryable.isNotEmpty() && !running) {
+                    if (onRetry != null && retryableAll.isNotEmpty() && !running) {
                         if (retryProblem != null) {
                             Text(
                                 stringResource(retryProblem),
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 4.dp).testTag("fleet.history.retry.problem"),
+                            )
+                        } else if (retryCards == 0) {
+                            Text(
+                                stringResource(R.string.fleet_retry_no_hosts),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp).testTag("fleet.history.retry.gone"),
                             )
                         } else if (retryCards > 1) {
                             Row(Modifier.padding(top = 6.dp)) {
@@ -2302,8 +2328,8 @@ private fun FleetRunDetailsDialog(
                             keptChars = FleetRunHistory.OUTPUT_CHARS,
                         ) { accent ->
                             item.note?.let { Text(it, fontSize = 11.sp, color = accent, modifier = Modifier.padding(top = 6.dp)) }
-                            // Only a host's last attempt is retried.
-                            val again = same.filter { it.didNotSucceed && FleetRetry.isLatest(it, loaded) }
+                            // Only a host's last attempt is retried, and only on a host that is still here.
+                            val again = same.filter { it.didNotSucceed && FleetRetry.isLatest(it, loaded) && it.serverId in hostIds }
                             if (canRetry && again.isNotEmpty()) {
                                 FleetRetryButton(again.size, accent, Modifier.testTag("fleet.history.output.${item.serverId}.retry")) {
                                     onRetry?.invoke(run, again.map { it.serverId })
@@ -2316,7 +2342,7 @@ private fun FleetRunDetailsDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { hosts?.let { loaded -> shareFleetReport(context, viewModel.fleetRunReport(run, loaded)) } },
+                onClick = { hosts?.let { loaded -> shareFailure = shareFleetReport(context, viewModel.fleetRunReport(run, loaded)) } },
                 enabled = hosts != null,
                 modifier = Modifier.testTag("fleet.history.share"),
             ) { Text(stringResource(R.string.share)) }
@@ -2363,6 +2389,13 @@ private fun FleetRunDetailsDialog(
             }
         },
     )
+    shareFailure?.let { message ->
+        AlertDialog(
+            onDismissRequest = { shareFailure = null },
+            text = { Text(stringResource(R.string.broadcast_share_failed, message), modifier = Modifier.testTag("fleet.history.share.error")) },
+            confirmButton = { TextButton(onClick = { shareFailure = null }) { Text(stringResource(R.string.close)) } },
+        )
+    }
     if (viewModel.pendingFleetRunDeleteId == run.id) {
         AlertDialog(
             onDismissRequest = { viewModel.cancelFleetRunDelete() },

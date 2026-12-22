@@ -91,7 +91,17 @@ class ScriptTargetsTest {
             assertTrue("${retired.presetKey} has no current preset", replacement != null)
             assertNotEquals(retired.presetKey, retired.command, replacement!!.command)
         }
-        assertEquals(retiredPresetScripts.size, retiredPresetScripts.map { it.presetKey }.distinct().size)
+        // A preset can be replaced more than once; each earlier row is listed once.
+        assertEquals(retiredPresetScripts.size, retiredPresetScripts.map { it.presetKey to it.command }.distinct().size)
+    }
+
+    /** A stored row moves to the new preset only when the released row is listed, so a changed preset lists it. */
+    @Test
+    fun theReplacedUpdateAndRebootPresetsAreListedAsRetired() {
+        val updates = retiredPresetScripts.filter { it.presetKey == "homelab.updates" }.map { it.command }
+        assertTrue(updates.toString(), updates.any { it.endsWith("else echo 'No supported package manager found.'; fi") })
+        val reboot = retiredPresetScripts.filter { it.presetKey == "homelab.reboot_required" }.map { it.command }
+        assertEquals(listOf("test -f /var/run/reboot-required && echo 'reboot required' || echo 'no reboot needed'"), reboot)
     }
 
     @Test
@@ -122,6 +132,26 @@ class ScriptTargetsTest {
             assertEquals(output, 0, exit)
         } finally {
             dir.deleteRecursively()
+        }
+    }
+
+    /** The update preset checks Homebrew too (the app's own install helper knows it), and says so where it cannot check. */
+    @Test
+    fun updatesPresetChecksBrewAndSaysWhenItCannot() {
+        assumeTrue("needs sh", TestShell.sh != null)
+        val brew = kotlin.io.path.createTempDirectory("omniterm-updates").toFile()
+        val empty = kotlin.io.path.createTempDirectory("omniterm-updates-none").toFile()
+        try {
+            File(brew, "brew").apply { writeText("#!/bin/sh\necho 'wget 1.21 -> 1.22'\n"); setExecutable(true) }
+            val withBrew = TestShell.run(HOMELAB_UPDATES_COMMAND, env = mapOf("PATH" to brew.path), timeoutSeconds = 10)
+            assertTrue(withBrew.output, withBrew.output.contains("wget 1.21"))
+            assertEquals(withBrew.output, 0, withBrew.exit)
+
+            val none = TestShell.run(HOMELAB_UPDATES_COMMAND, env = mapOf("PATH" to empty.path), timeoutSeconds = 10)
+            assertTrue(none.output, none.output.contains("not supported on this host"))
+        } finally {
+            brew.deleteRecursively()
+            empty.deleteRecursively()
         }
     }
 
