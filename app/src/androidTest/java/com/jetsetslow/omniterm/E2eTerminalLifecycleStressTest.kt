@@ -7,8 +7,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
-import androidx.test.runner.lifecycle.Stage
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.MultiSshLayout
 import com.jetsetslow.omniterm.ui.Screen
@@ -334,19 +332,6 @@ class E2eTerminalLifecycleStressTest {
     private fun ActivityScenario<MainActivity>.viewModel(): AppViewModel {
         val result = AtomicReference<AppViewModel>()
         onActivity { result.set(ViewModelProvider(it)[AppViewModel::class.java]) }
-        return result.get()
-    }
-
-    private fun resumedMainActivity(): MainActivity? {
-        val result = AtomicReference<MainActivity?>()
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            result.set(
-                ActivityLifecycleMonitorRegistry.getInstance()
-                    .getActivitiesInStage(Stage.RESUMED)
-                    .filterIsInstance<MainActivity>()
-                    .firstOrNull(),
-            )
-        }
         return result.get()
     }
 
