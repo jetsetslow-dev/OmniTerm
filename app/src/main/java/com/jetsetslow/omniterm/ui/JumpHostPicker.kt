@@ -31,7 +31,8 @@ import com.jetsetslow.omniterm.ui.theme.OmniTheme
  * offers "Use a saved host…"; while it is linked ([linkedId] set) it shows "Via <host name>" with
  * Change and Unlink, or that the linked host no longer exists. [servers] are every saved host (to
  * name the linked one), [candidates] those that may be picked. [onPick] gets the chosen host; the
- * caller links it (an SSH jump) or copies its address (an HTTP or SOCKS proxy).
+ * caller links it (an SSH jump) or copies its address (an HTTP or SOCKS proxy). [ownTunnelId] is the
+ * VPN tunnel the edited host itself uses, which also carries the first hop.
  */
 @Composable
 internal fun SavedJumpHostPicker(
@@ -41,6 +42,7 @@ internal fun SavedJumpHostPicker(
     onPick: (ServerEntity) -> Unit,
     onUnlink: () -> Unit,
     tagPrefix: String,
+    ownTunnelId: Int? = null,
 ) {
     var showPicker by remember { mutableStateOf(false) }
     if (linkedId != null) {
@@ -69,8 +71,9 @@ internal fun SavedJumpHostPicker(
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    // One hop: the linked host is dialled at its address, as a typed jump host is.
-                    if (linked.proxyType != "none" || linked.tunnelId != null) {
+                    // One hop: the linked host is dialled at its address through this host's own tunnel
+                    // ([ownTunnelId]), as a typed jump host is.
+                    if (linked.proxyType != "none" || (linked.tunnelId != null && linked.tunnelId != ownTunnelId)) {
                         Text(
                             stringResource(R.string.jump_via_host_own_route_unused),
                             fontSize = 11.sp,

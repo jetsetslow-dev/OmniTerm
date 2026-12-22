@@ -4661,6 +4661,7 @@ fun AddServerSheet(
                                     jumpHostId = null
                                 },
                                 tagPrefix = "serverForm",
+                                ownTunnelId = tunnelId,
                             )
                             Spacer(Modifier.height(4.dp))
                         }
