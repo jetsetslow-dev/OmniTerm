@@ -1478,6 +1478,8 @@
     <string name="target_hosts">"Target hosts"</string>
     <string name="close_image_preview">"Close image preview"</string>
     <string name="edit_in_builder">"Edit in Builder"</string>
+    <string name="builder_replace_draft_title">"Replace Builder draft?"</string>
+    <string name="builder_replace_draft_message">"The Builder has unsaved changes to %1$s. Opening %2$s replaces them."</string>
     <string name="follow">"Follow"</string>
     <string name="shell">"Shell"</string>
     <string name="service_logs">"Service logs"</string>

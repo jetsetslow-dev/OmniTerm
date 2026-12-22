@@ -344,6 +344,9 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
     // The row whose Edit-in-Builder read is in flight ("host:runtime:name"): its button spins
     // and every Edit button waits, so a double tap cannot race two reads into the Builder.
     var openingStackKey by remember { mutableStateOf<String?>(null) }
+    // An Edit in Builder waiting on the user, because the Builder holds unsaved changes for
+    // this host: nothing is read until they answer. Keyed on the host, so a switch drops it.
+    var pendingBuilderOpen by remember(host) { mutableStateOf<BuilderOpenRequest?>(null) }
     // One action-panel stream (or one deploy) at a time, everywhere on this surface: every
     // streaming button — mutating and read-only alike — disables while either runs, because a
     // second stream would cancel the first (the ViewModel refuses the same tap as a backstop).
@@ -352,17 +355,20 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
     // into the visual builder. Shared by live and downed stacks — the file outlives the containers.
     // [expectedServerId] is the card's host captured at the tap: the read runs on it, and if the
     // selection moved on while it was in flight nothing is seeded and the Builder does not open.
+    fun composePathOf(workingDir: String, configFiles: String): String {
+        val firstConfig = configFiles.split(',').map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+        return when {
+            firstConfig.startsWith("/") -> firstConfig
+            firstConfig.isNotEmpty() -> "${workingDir.trimEnd('/')}/$firstConfig"
+            else -> "${workingDir.trimEnd('/')}/docker-compose.yml"
+        }
+    }
     suspend fun openStackInBuilder(project: String, workingDir: String, configFiles: String, runtime: String, expectedServerId: Int?) {
         val openingKey = "$expectedServerId:$runtime:$project"
         if (openingStackKey != null) return
         openingStackKey = openingKey
         try {
-            val firstConfig = configFiles.split(',').map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
-            val composePath = when {
-                firstConfig.startsWith("/") -> firstConfig
-                firstConfig.isNotEmpty() -> "${workingDir.trimEnd('/')}/$firstConfig"
-                else -> "${workingDir.trimEnd('/')}/docker-compose.yml"
-            }
+            val composePath = composePathOf(workingDir, configFiles)
             val yaml = viewModel.readComposeFile(composePath, expectedServerId)
             if (viewModel.selectedServer?.id != expectedServerId) {
                 editBuilderError = hostChangedMessage
@@ -476,7 +482,20 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                     callbacks = StackCardCallbacks(
                         onAction = { runStackAction(viewModel, confirm, stack, it, host) },
                         onEdit = {
-                            scope.launch { openStackInBuilder(stack.name, stack.workingDir, stack.configFiles, stack.runtime, expectedServerId = host) }
+                            val openDraft = viewModel.activeComposeDraft
+                            if (host != null && openDraft != null && viewModel.hasUnsavedComposeDraft(host)) {
+                                pendingBuilderOpen = BuilderOpenRequest(
+                                    project = stack.name,
+                                    workingDir = stack.workingDir,
+                                    configFiles = stack.configFiles,
+                                    runtime = stack.runtime,
+                                    serverId = host,
+                                    openLabel = composeDraftLabel(openDraft),
+                                    targetLabel = "${stack.name} (${composePathOf(stack.workingDir, stack.configFiles)})",
+                                )
+                            } else {
+                                scope.launch { openStackInBuilder(stack.name, stack.workingDir, stack.configFiles, stack.runtime, expectedServerId = host) }
+                            }
                         },
                         onForget = {
                             confirm.ask(
@@ -523,6 +542,33 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                 }
             }
         }
+    }
+
+    pendingBuilderOpen?.let { request ->
+        AlertDialog(
+            modifier = Modifier.testTag("infra.builder.replace"),
+            onDismissRequest = { pendingBuilderOpen = null },
+            title = { Text(stringResource(R.string.builder_replace_draft_title)) },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScrollWithIndicators(rememberScrollState())) {
+                    Text(stringResource(R.string.builder_replace_draft_message, request.openLabel, request.targetLabel))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingBuilderOpen = null
+                    scope.launch {
+                        openStackInBuilder(request.project, request.workingDir, request.configFiles, request.runtime, expectedServerId = request.serverId)
+                    }
+                }) { Text(stringResource(R.string.replace), color = OmniTheme.status.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingBuilderOpen = null
+                    viewModel.activeInfraTab = INFRA_TAB_BUILDER
+                }) { Text(stringResource(R.string.keep_editing)) }
+            },
+        )
     }
 
     // Stack action output streams into the global ActionStreamDialog (mounted in AppCoreScaffold).
@@ -693,6 +739,21 @@ private const val LARGE_STACK_SERVICE_THRESHOLD = 40
 
 /** A filter field joins an open stack's services when it has more than this many. */
 private const val SERVICE_FILTER_THRESHOLD = 8
+
+/** An Edit in Builder held at the question: the stack that would open, and what the Builder holds now. */
+private data class BuilderOpenRequest(
+    val project: String,
+    val workingDir: String,
+    val configFiles: String,
+    val runtime: String,
+    val serverId: Int?,
+    val openLabel: String,
+    val targetLabel: String,
+)
+
+/** The Builder draft named in the question: its file when it edits one, else its project. */
+private fun composeDraftLabel(draft: ComposeStackDraft): String =
+    if (draft.composeFilePath.isNotBlank()) "${draft.projectName} (${draft.composeFilePath})" else draft.projectName
 
 /**
  * What one service's actions run. Every mutating one asks first and carries [expectedServerId] —
