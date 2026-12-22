@@ -8,6 +8,7 @@ import com.jetsetslow.omniterm.data.ActiveAlertEntity
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.McpCallEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.RunNotify
@@ -23,6 +24,7 @@ import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.mcp.AppMcpBackend
 import com.jetsetslow.omniterm.mcp.McpConfig
+import com.jetsetslow.omniterm.ui.BroadcastStatus
 import com.jetsetslow.omniterm.ui.DEVICE_LOCAL_SETTINGS
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -192,6 +194,37 @@ class AppMcpBackendRobolectricTest {
         override suspend fun testConnection(creds: SshCredentials): String? = null
         override suspend fun openShell(creds: SshCredentials, cols: Int, rows: Int, onPhaseChange: ((String) -> Unit)?): TerminalSession =
             error("no shells here")
+    }
+
+    /**
+     * A host approved but no longer shared when execution starts is still a row of the run's
+     * history, as the hosts unshared after the run started are: it must not vanish from it.
+     */
+    @Test
+    fun aHostDroppedBeforeTheRunIsASkippedRowOfItsHistory() = runBlocking {
+        val repository = AppRepository(AppDatabase.getDatabase(app))
+        repository.clearMcpSettings()
+        val a = repository.insertServer(ServerEntity(name = "a", host = "10.0.0.1", username = "u")).toInt()
+        val b = repository.insertServer(ServerEntity(name = "b", host = "10.0.0.2", username = "u")).toInt()
+        val script = QuickScriptEntity(emoji = "", name = "Uptime", command = "uptime", color = "cyan")
+        repository.insertScript(script)
+        val saved = repository.getAllScripts().filter { it.name == "Uptime" }.maxBy { it.id }
+        val config = McpConfig(enabled = true, hostIds = setOf(a, b))
+        val backend = AppMcpBackend(app, repository, GatedHosts()) { config }
+        val bRow = repository.getServerById(b)!!
+        val note = "Not run: no longer shared with AI assistants"
+
+        val result = backend.run(
+            saved, listOf(repository.getServerById(a)!!), null, "test",
+            notRun = listOf(Automation.HostResult(bRow.id, bRow.name, exit = null, output = "", note = note, skipped = true)),
+        )
+
+        val summary = repository.fleetRunsFlow.first { runs -> runs.any { it.run.runKey == result.runKey } }
+            .single { it.run.runKey == result.runKey }
+        val rows = repository.fleetRunHosts(summary.run.id).associateBy { it.serverName }
+        assertThat(rows.keys).containsExactly("a", "b")
+        assertThat(rows.getValue("b").status).isEqualTo(BroadcastStatus.NotRun.name)
+        assertThat(rows.getValue("b").note).isEqualTo(note)
     }
 
     @Test

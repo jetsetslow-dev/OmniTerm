@@ -84,6 +84,9 @@ class E2eComposeDeployStressTest {
                 }
             }
             composeRule.runOnUiThread { vm.clearActiveComposeDraft() }
+            // The saved Podman host shares 127.0.0.1:2206 with other suites' own Podman hosts in
+            // the same sweep install; leaving it saved makes their E2eLabHosts.add refuse.
+            runCatching { E2eLabHosts.remove(vm, PODMAN_HOST) }
         }
     }
 

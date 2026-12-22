@@ -184,8 +184,11 @@ object HostChecks {
             STORAGE_HEALTH -> {
                 val failing = disks.filter { it.health.isNotBlank() && !it.health.equals("PASSED", true) && !it.health.equals("OK", true) }
                     .map { "${it.filesystem} (SMART ${it.health})" }.distinct()
-                if (reading.arrayProblems == null && failing.isEmpty() && disks.none { it.health.isNotBlank() }) null
-                else (reading.arrayProblems.orEmpty() + failing).let { it.size.toFloat() to it }
+                // An answered mdstat with no arrays is not a healthy reading when no disk's
+                // SMART was read either: nothing said the storage is fine.
+                val arrayProblems = reading.arrayProblems.orEmpty()
+                if (arrayProblems.isEmpty() && failing.isEmpty() && disks.none { it.health.isNotBlank() }) null
+                else (arrayProblems + failing).let { it.size.toFloat() to it }
             }
             SCRUB_AGE -> reading.scrubbedAt?.takeIf { it.isNotEmpty() }?.let { pools ->
                 val (pool, at) = pools.minBy { it.value }

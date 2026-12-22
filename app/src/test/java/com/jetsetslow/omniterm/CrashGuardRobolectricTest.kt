@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -110,6 +111,27 @@ class CrashGuardRobolectricTest {
             assertEquals(emptyList<CrashLog.Entry>(), CrashLog.all(context))
         } finally {
             executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun fatalErrorsReachTheUncaughtHandler() {
+        CrashGuard.loud = false
+        for (fatal in listOf(OutOfMemoryError("test out of memory"), ThreadDeath())) {
+            val seen = AtomicReference<Throwable>()
+            val crashed = CountDownLatch(1)
+            val executor = Executors.newSingleThreadExecutor { work ->
+                Thread(work).apply {
+                    setUncaughtExceptionHandler { _, error -> seen.set(error); crashed.countDown() }
+                }
+            }
+            try {
+                CrashGuard.scope("Fatal work", executor.asCoroutineDispatcher()).launch { throw fatal }
+                assertTrue("$fatal reached the thread's uncaught handler", crashed.await(5, TimeUnit.SECONDS))
+                assertSame(fatal, seen.get())
+            } finally {
+                executor.shutdownNow()
+            }
         }
     }
 

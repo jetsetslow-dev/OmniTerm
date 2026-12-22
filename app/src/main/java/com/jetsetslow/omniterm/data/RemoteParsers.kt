@@ -315,7 +315,7 @@ object RemoteCommands {
         name.isNotEmpty() && name.first() != '-' && name.all { it.isTmuxNameChar() }
 
     /** Why a typed tmux session name was refused; see [validateTmuxSessionName]. */
-    enum class TmuxSessionNameProblem { Blank, LeadingDash, InvalidCharacter }
+    enum class TmuxSessionNameProblem { Blank, LeadingDash, InvalidCharacter, Reserved }
 
     /** The outcome of [validateTmuxSessionName]: the trimmed name, or why it was refused. */
     sealed interface TmuxSessionNameValidation {
@@ -327,7 +327,8 @@ object RemoteCommands {
      * Validates a name the user TYPED for a new or renamed session. Unlike [tmuxSafeName], which
      * silently rewrites the names the app itself generates, a typed name is never sanitised: it is
      * valid only when, trimmed, it is non-blank, does not start with `-` (tmux would read it as an
-     * option), and consists solely of characters [tmuxSafeName] passes through unchanged — letters,
+     * option), is not the reserved keepalive name, and consists solely of characters
+     * [tmuxSafeName] passes through unchanged — letters,
      * digits, `-` and `_`. That refuses every tmux target separator and shell hazard (`.`, `:`,
      * `/`, `\`, whitespace, control characters) besides, since a name carrying `.` or `:` breaks
      * session:window.pane addressing and any other character would be altered by [tmuxSafeName].
@@ -337,6 +338,9 @@ object RemoteCommands {
         return when {
             name.isEmpty() -> TmuxSessionNameValidation.Invalid(TmuxSessionNameProblem.Blank)
             name.first() == '-' -> TmuxSessionNameValidation.Invalid(TmuxSessionNameProblem.LeadingDash)
+            // parseTmuxSessions drops the keepalive from every listing, so a user
+            // session under this name would disappear from the pickers for good.
+            name == TMUX_KEEPALIVE_SESSION -> TmuxSessionNameValidation.Invalid(TmuxSessionNameProblem.Reserved)
             name.any { !it.isTmuxNameChar() } ->
                 TmuxSessionNameValidation.Invalid(TmuxSessionNameProblem.InvalidCharacter)
             else -> TmuxSessionNameValidation.Valid(name)
@@ -723,13 +727,24 @@ object RemoteCommands {
     }
 
     /**
-     * Paste the default tmux buffer into [name]'s active pane. Linefeeds become carriage returns
-     * (tmux's default separator) and `-p` brackets the paste when the pane application asked for
-     * bracketed paste, mirroring the phone-clipboard paste path. Deliberately not `|| true` and
-     * stderr is kept: this is a user action, so "no buffer" must reach the caller as a failure.
+     * Load stdin into the private named buffer [buffer]. The caller loads the exact text it
+     * checked or previewed, so what is later pasted cannot be swapped by another client
+     * setting the server-global default buffer in between. [tmuxPasteNamedBufferCommand]
+     * pastes from it with `-d`, deleting it after use. Both are exact-session gated like
+     * [tmuxKillCommand], and `-p` brackets the paste when the pane application asked for
+     * bracketed paste, mirroring the phone-clipboard paste path. Deliberately not `|| true`
+     * and stderr is kept: these are user actions, so a failure must reach the caller.
      */
-    fun tmuxPasteBufferCommand(name: String): String =
-        TMUX_PATH + "tmux paste-buffer -p -t ${tmuxPane(tmuxSafeName(name))}"
+    fun tmuxLoadNamedBufferCommand(name: String, buffer: String): String {
+        val safe = tmuxSafeName(name)
+        return TMUX_PATH + tmuxExactSession(safe) + " && tmux load-buffer -b ${tmuxSafeName(buffer)} -"
+    }
+
+    fun tmuxPasteNamedBufferCommand(name: String, buffer: String): String {
+        val safe = tmuxSafeName(name)
+        return TMUX_PATH + tmuxExactSession(safe) +
+            " && tmux paste-buffer -d -p -b ${tmuxSafeName(buffer)} -t '=$safe:'"
+    }
 
     /**
      * Set the default tmux buffer from stdin: the caller passes the text as the exec channel's
@@ -1158,13 +1173,18 @@ object RemoteCommands {
     /** Starts the line a [sudoInstallFile] script prints once the file is in place, before its path. */
     const val SUDO_PUSHED_MARKER = "omniterm_pushed"
     private const val SUDO_PUSH_NO_FOLDER = "omniterm_push_no_folder"
+    private const val SUDO_PUSH_UNRESOLVED_LINK = "omniterm_push_unresolved_link"
 
     /**
      * The script, for [sudoShWrap], that puts a file the login uploaded to [stage] at [dest] as
      * root: a Fleet push to a folder the login may not write to. A [dest] that is a folder gets the
-     * file inside it as [fileName]. The file is completed beside its destination and moved over it
-     * in one step, so a failure never leaves half a file, and it takes the owner and permissions of
-     * the file it replaces. [stage] is removed either way. The beside-destination temp carries the
+     * file inside it as [fileName]. A [dest] that is a symlink is resolved to its target first,
+     * so the target is replaced and the link stays; a link the host cannot resolve (readlink -f
+     * missing or failing) is refused with [sudoPushUnresolvedLink]'s marker and exit 5, never
+     * replaced by a regular file. The file is completed beside its destination
+     * and moved over it in one step, so a failure never leaves half a file, and it takes the
+     * owner and permissions of the file it replaces. [stage] is removed either way. The
+     * beside-destination temp carries the
      * ".omniterm-part-" staging marker, so if the app or host dies mid-install the listing janitor
      * (which sweeps only marked staging files) can reclaim it on a later visit instead of it
      * sitting beside the destination forever.
@@ -1172,6 +1192,8 @@ object RemoteCommands {
     fun sudoInstallFile(stage: String, dest: String, fileName: String): String =
         "s=${shellQuote(stage)}; d=${shellQuote(dest)}; trap 'rm -f -- \"\$s\"' EXIT; " +
             "if [ -d \"\$d\" ]; then d=\"\${d%/}/\"${shellQuote(fileName)}; fi; " +
+            "if [ -L \"\$d\" ]; then r=\$(readlink -f -- \"\$d\" 2>/dev/null); " +
+            "[ -n \"\$r\" ] || { echo \"$SUDO_PUSH_UNRESOLVED_LINK \$d\"; exit 5; }; d=\"\$r\"; fi; " +
             "p=\$(dirname \"\$d\"); " +
             "[ -d \"\$p\" ] || { echo \"$SUDO_PUSH_NO_FOLDER \$p\"; exit 3; }; " +
             "t=\"\$p/.omniterm-push-\$\$.omniterm-part-\$\$.part\"; " +
@@ -1182,6 +1204,10 @@ object RemoteCommands {
     /** Where a [sudoInstallFile] script put the file, from its [output]; null when it did not. */
     fun sudoPushedPath(output: String): String? =
         output.lineSequence().firstOrNull { it.startsWith("$SUDO_PUSHED_MARKER ") }?.removePrefix("$SUDO_PUSHED_MARKER ")?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** The symlink a [sudoInstallFile] script could not resolve and so left alone, from its [output]. */
+    fun sudoPushUnresolvedLink(output: String): String? =
+        output.lineSequence().firstOrNull { it.startsWith("$SUDO_PUSH_UNRESOLVED_LINK ") }?.removePrefix("$SUDO_PUSH_UNRESOLVED_LINK ")?.trim()
 
     /** The folder a [sudoInstallFile] script found missing, from its [output]; null when it was there. */
     fun sudoPushMissingFolder(output: String): String? =
@@ -1677,6 +1703,8 @@ object RemoteCommands {
         }
 
         val svc = shellQuote(service.orEmpty())
+        // The service as a positional argument, for the verbs that name one: nothing for a stack.
+        val svcArg = if (service.isNullOrBlank()) "" else " $svc"
         val count = replicas?.coerceAtLeast(0) ?: 1
         // podman-compose knows only what the compose file declares: `up --scale` (1.4 and later)
         // never removes a replica, `up` ignores --remove-orphans, `down` leaves extra replicas
@@ -1707,14 +1735,14 @@ object RemoteCommands {
             "forceRecreate" -> "$c up -d --force-recreate$orphansFlag"
             "restart" -> "$c restart"
             "logs" -> "$c logs --tail 200"
-            "followLogs" -> "$c logs -f --tail 100"
+            "followLogs" -> "$c logs -f --tail 100$svcArg"
             "config" -> "$c config"
             "ps" -> "$c ps"
             "serviceLogs" -> "$c logs --tail 200 $svc"
             "serviceRestart" -> "$c restart $svc"
             "serviceStop" -> "$c stop $svc"
             "serviceRemove" -> "$c rm -sf $svc"
-            "scale" -> "$c up -d --scale $svc=$count"
+            "scale" -> "$c up -d --scale $svc=$count$svcArg"
             "removeOrphans" -> "$c up -d --remove-orphans"
             else -> "$c ps"
         }
@@ -1764,8 +1792,8 @@ object RemoteCommands {
             workingDir.isNotBlank() -> "${workingDir.trimEnd('/')}/$p"
             else -> p
         }
-        // A service under `profiles:` starts only when its profile is named, however the file got
-        // here; without the flags `up` silently skips it while the deploy still reports success.
+        // [profiles] is an explicit user choice only: a deploy enables no profile by default,
+        // so a profiled service stays down (as Compose intends) unless its profile was named.
         val profileFlags = composeProfileFlags(profiles)
         fun flagsWithReplacement(replacement: String): String {
             val rawFiles = configFiles.split(',').map { it.trim() }.filter { it.isNotEmpty() }
@@ -1867,9 +1895,11 @@ object RemoteCommands {
 
     /**
      * Asks the host which profiles a stack's compose files declare (`compose config --profiles`,
-     * one per line), under the same flags every stack verb runs with. A service under `profiles:`
-     * starts — and is listed, logged and scaled — only when its profile is named, so every verb
-     * resolves the stack's profiles first and passes them through [dockerComposeAction].
+     * one per line), under the same flags the existing-container verbs run with. A service under
+     * `profiles:` is listed, logged, restarted or taken down only when its profile is named, so
+     * those verbs resolve the stack's profiles first and pass them through [dockerComposeAction].
+     * Verbs that can start something (up/update/pull/build/scale) pass none by default: profiles
+     * are opt-in, and enabling every declared one would start services meant to stay off.
      */
     fun composeProfiles(project: String, workingDir: String, configFiles: String, runtime: String = ""): String {
         val flags = composeFlags(project, configFiles)
@@ -2105,36 +2135,6 @@ object RemoteCommands {
             "while IFS= read -r ot_d; do " +
             "case \"\$ot_d\" in $parent/run-[0-9]*-[0-9]*-[0-9]*) " +
             "[ -d \"\$ot_d\" ] && [ ! -L \"\$ot_d\" ] && rm -rf -- \"\$ot_d\" ;; esac; done; true"
-    }
-
-    /**
-     * Best-effort sweep of orphaned Terraform config dirs directly under [parentDir]
-     * (`<home>/.omniterm-tf`): a config whose control host changed in the editor, or whose
-     * row was deleted while the app was dead, leaves its state dir (which can carry secrets)
-     * behind forever. Unlike Ansible run dirs these are persistent state, so the bounds are
-     * stricter — all required at once: directly under [parentDir], a real directory (not a
-     * symlink) named exactly `config-<digits>` (the runner's own naming; the digits-only
-     * suffix is re-checked in the loop, `find`'s glob alone would also match `config-1x`),
-     * permission exactly 700 (what the runner creates), owned by the user the command runs
-     * as, untouched for over an hour — and **not** the dir of any id in [liveConfigIds],
-     * excluded by exact name (`! -name 'config-<id>'`), so a live config's state is never
-     * swept however old it is. With no live configs on this host every stale `config-*` dir
-     * goes: no row points at them. Each candidate is re-checked against [parentDir] before
-     * removal, the command always ends in `true`, and a missing [parentDir] is silent.
-     */
-    fun staleTerraformDirs(parentDir: String, liveConfigIds: Collection<Int>): String {
-        val parent = shellQuote(parentDir)
-        val exclusions = liveConfigIds.distinct().filter { it >= 0 }
-            .joinToString(" ") { "! -name ${shellQuote("config-$it")}" }
-        val excluded = if (exclusions.isEmpty()) "" else " $exclusions"
-        return "find $parent -maxdepth 1 -type d -name 'config-[0-9]*'$excluded -mmin +60 -perm 700 " +
-            "-user \"\$(id -un)\" 2>/dev/null | " +
-            "while IFS= read -r ot_d; do " +
-            "case \"\$ot_d\" in $parent/config-[0-9]*) " +
-            "ot_n=\${ot_d##*/}; ot_n=\${ot_n#config-}; " +
-            "case \"\$ot_n\" in *[!0-9]*|\"\") : ;; *) " +
-            "[ -d \"\$ot_d\" ] && [ ! -L \"\$ot_d\" ] && rm -rf -- \"\$ot_d\" ;; esac; " +
-            "esac; done; true"
     }
 
     /**

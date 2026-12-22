@@ -143,6 +143,16 @@ class TuiScrollRouterTest {
     }
 
     @Test
+    fun finishDrainsMultiBurstCarryOverInsteadOfDroppingIt() {
+        val router = TuiScrollRouter()
+        router.onDelta(1_000f, pagePx) // 10 pages; resolve caps this event at 3.
+        assertEquals(Action.Pages(up = true, count = 3), router.resolve(true, pagePx))
+        // Gesture ends with 7 pages still carried over: finish must return all of them.
+        assertEquals(Action.Pages(up = true, count = 7), router.finish(pagePx))
+        assertTrue(router.isIdle)
+    }
+
+    @Test
     fun finishBelowFirstThresholdEmitsNothing() {
         val router = TuiScrollRouter()
         router.onDelta(130f, pagePx, firstPagePx = 20f)

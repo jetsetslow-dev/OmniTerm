@@ -13,6 +13,7 @@ import com.jetsetslow.omniterm.ui.AppLockClock
 import com.jetsetslow.omniterm.ui.AppLockGrace
 import com.jetsetslow.omniterm.ui.AppLockGraceWindow
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.BackupSelection
 import com.jetsetslow.omniterm.ui.PIN_LOCKOUT_BOOT_KEY
 import com.jetsetslow.omniterm.ui.PIN_LOCKOUT_ELAPSED_KEY
 import com.jetsetslow.omniterm.ui.PIN_LOCKOUT_MS
@@ -23,6 +24,7 @@ import com.jetsetslow.omniterm.ui.hashPinForStorage
 import com.jetsetslow.omniterm.ui.isPinLockoutActive
 import com.jetsetslow.omniterm.ui.pinLockoutAfterFailure
 import com.jetsetslow.omniterm.ui.verifyStoredPin
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -45,9 +47,12 @@ import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.json.JSONObject
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -403,6 +408,137 @@ class AppLockPinFixesRobolectricTest {
     }
 
     /**
+     * U3-1: a restore carrying a different App Lock PIN must not replace this phone's PIN
+     * unless App Lock was authenticated first (the same check as changing the PIN). Without
+     * that check the whole restore is refused and rolls back; with it, the backup's PIN
+     * takes over exactly as a restore always has.
+     */
+    @Test
+    fun restoreCarryingADifferentPinDoesNotReplaceTheLocalPinWithoutAppLockCheck() = withLock(hashPinForStorage("1111")) { harness ->
+        val repository = harness.repository
+        val vm = harness.open()
+        assertTrue(vm.hasUsablePin)
+        assertTrue("the local PIN verifies before the restore", vm.verifyPin("1111"))
+        repository.insertSetting("term_session_scope", "host")
+        val backup = JSONObject()
+            .put("format", "omniterm-backup").put("schema", 5)
+            .put(
+                "settings", JSONObject()
+                    .put("app_pin", hashPinForStorage("2222")).put("app_lock_enabled", "true")
+                    .put("term_session_scope", "all"),
+            )
+            .toString()
+        val selection = BackupSelection.NONE.copy(settings = true)
+
+        val refused = CompletableDeferred<Pair<Boolean, String>>()
+        withContext(main) {
+            vm.restoreEncryptedBackup(backup, "", selection) { ok, message -> refused.complete(ok to message) }
+        }
+        val (refusedOk, refusedMessage) = withTimeout(20_000) { refused.await() }
+        waitWhileOnMain(main) { vm.backupRestoreRunning }
+        assertEquals(appString(R.string.backup_restore_replaces_pin), refusedMessage)
+        assertFalse("a restore replacing the local PIN without App Lock must be refused: $refusedMessage", refusedOk)
+        assertTrue("the local PIN still verifies", vm.verifyPin("1111"))
+        assertFalse("the backup's PIN was not installed", vm.verifyPin("2222"))
+        assertEquals("nothing from the refused restore was applied", "host", repository.getSetting("term_session_scope"))
+
+        val accepted = CompletableDeferred<Pair<Boolean, String>>()
+        withContext(main) {
+            vm.restoreEncryptedBackup(backup, "", selection, sensitiveActionAuthenticated = true) { ok, message ->
+                accepted.complete(ok to message)
+            }
+        }
+        val (acceptedOk, acceptedMessage) = withTimeout(20_000) { accepted.await() }
+        waitWhileOnMain(main) { vm.backupRestoreRunning }
+        assertTrue(acceptedMessage, acceptedOk)
+        assertTrue("after App Lock authentication the backup's PIN takes over", vm.verifyPin("2222"))
+        assertEquals("all", repository.getSetting("term_session_scope"))
+    }
+
+    /**
+     * U3-1: an unreadable stored PIN has no usable PIN to check, but the backup's PIN must not
+     * quietly take the lock over — the device-lock check stands in for the PIN check here.
+     */
+    @Test
+    fun unreadableStoredPinRestoreIsRefusedWithoutTheDeviceCheck() = withLock(hashPinForStorage("4826")) { harness ->
+        corruptStoredPin()
+        assertEquals(AppPinRead.Unreadable, harness.repository.readAppPin())
+        val vm = harness.open()
+        withContext(main) { vm.isAppLocked = false }
+        val backup = JSONObject()
+            .put("format", "omniterm-backup").put("schema", 5)
+            .put(
+                "settings", JSONObject()
+                    .put("app_pin", hashPinForStorage("2222")).put("app_lock_enabled", "true"),
+            )
+            .toString()
+        val selection = BackupSelection.NONE.copy(settings = true)
+
+        val refused = CompletableDeferred<Pair<Boolean, String>>()
+        withContext(main) {
+            vm.restoreEncryptedBackup(backup, "", selection) { ok, message -> refused.complete(ok to message) }
+        }
+        val (refusedOk, refusedMessage) = withTimeout(20_000) { refused.await() }
+        waitWhileOnMain(main) { vm.backupRestoreRunning }
+        assertFalse("a restore replacing an unreadable PIN must be refused: $refusedMessage", refusedOk)
+        assertTrue("the unreadable PIN is still unreadable", vm.pinStorageUnreadable)
+        assertFalse("the backup's PIN was not installed", vm.verifyPin("2222"))
+
+        val accepted = CompletableDeferred<Pair<Boolean, String>>()
+        withContext(main) {
+            vm.restoreEncryptedBackup(backup, "", selection, sensitiveActionAuthenticated = true) { ok, message ->
+                accepted.complete(ok to message)
+            }
+        }
+        val (acceptedOk, acceptedMessage) = withTimeout(20_000) { accepted.await() }
+        waitWhileOnMain(main) { vm.backupRestoreRunning }
+        assertTrue(acceptedMessage, acceptedOk)
+        assertTrue("after the device check the backup's PIN takes over", vm.verifyPin("2222"))
+    }
+
+    /**
+     * Backup export: while App Lock is on, exporting (which writes keys and passwords to a
+     * file) asks for App Lock / the device lock first. An unauthenticated export writes
+     * nothing; an authenticated one writes as before.
+     */
+    @Test
+    fun exportWhileAppLockIsOnDoesNotWriteWithoutAuthentication() = withLock(hashPinForStorage("1111")) { harness ->
+        val repository = harness.repository
+        val vm = harness.open()
+        assertTrue(vm.isAppLockEnabled)
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val uri = android.net.Uri.parse("content://backup-fixture/export-lock-${System.nanoTime()}.json")
+        val bytes = ByteArrayOutputStream()
+        shadowOf(application.contentResolver).registerOutputStream(uri, bytes)
+
+        val refused = CompletableDeferred<Pair<Boolean, String>>()
+        withContext(main) {
+            vm.exportBackup(uri, "backup-export-fixture-passphrase", application, BackupSelection()) { ok, message ->
+                refused.complete(ok to message)
+            }
+        }
+        val (refusedOk, refusedMessage) = withTimeout(20_000) { refused.await() }
+        waitWhileOnMain(main) { vm.backupExportRunning }
+        assertEquals(appString(R.string.backup_export_needs_app_lock), refusedMessage)
+        assertFalse("an unauthenticated export while App Lock is on must be refused: $refusedMessage", refusedOk)
+        assertEquals("nothing was written", 0, bytes.size())
+
+        val accepted = CompletableDeferred<Pair<Boolean, String>>()
+        withContext(main) {
+            vm.exportBackup(
+                uri, "backup-export-fixture-passphrase", application, BackupSelection(),
+                sensitiveActionAuthenticated = true,
+            ) { ok, message ->
+                accepted.complete(ok to message)
+            }
+        }
+        val (acceptedOk, acceptedMessage) = withTimeout(20_000) { accepted.await() }
+        waitWhileOnMain(main) { vm.backupExportRunning }
+        assertTrue(acceptedMessage, acceptedOk)
+        assertTrue("an authenticated export writes as before", bytes.size() > 0)
+    }
+
+    /**
      * A biometric unlock cancelled right after it starts still clears the throttle in the
      * database: the reset is awaited through NonCancellable writes, so the cancellation
      * cannot lose the cleared count the way a fire-and-forget save could.
@@ -590,6 +726,9 @@ class AppLockPinFixesRobolectricTest {
             assertFalse("the old PIN no longer verifies", vm.verifyPin("4826"))
         }
     }
+
+    private fun appString(resId: Int): String =
+        ApplicationProvider.getApplicationContext<Application>().getString(resId)
 
     private suspend fun corruptStoredPin() {
         val db = AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>())

@@ -132,9 +132,18 @@ class TuiScrollRouter {
             Route.PENDING -> Action.Local(bufferedPx)
             Route.LOCAL -> Action.Pages(up = true, count = 0)
             Route.TUI -> {
-                val emitted = emitPages(0f, pagePx, firstPagePx)
-                if (emitted is Action.Pages && emitted.count > 0) {
-                    emitted
+                // Drain every capped burst still carried over (the caller repeats the
+                // page key count times); one capped emit would drop the rest at reset.
+                var drainedPages = 0
+                var drainedUp = true
+                while (true) {
+                    val emitted = emitPages(0f, pagePx, firstPagePx)
+                    if (emitted !is Action.Pages || emitted.count == 0) break
+                    if (drainedPages == 0) drainedUp = emitted.up
+                    drainedPages += emitted.count
+                }
+                if (drainedPages > 0) {
+                    Action.Pages(up = drainedUp, count = drainedPages)
                 } else if (kotlin.math.abs(pageRemainderPx) >= firstPagePx.coerceAtLeast(1f)) {
                     Action.Pages(up = pageRemainderPx > 0f, count = 1)
                 } else {

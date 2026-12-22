@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.SftpFile
 import com.jetsetslow.omniterm.data.shares.RemoteFsClient
+import kotlinx.coroutines.CompletableDeferred
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -12,6 +13,10 @@ internal class MemoryHost(private val home: String, dirs: Collection<String>) : 
     val dirs: MutableSet<String> = ConcurrentHashMap.newKeySet<String>().apply { addAll(dirs) }
     val files = ConcurrentHashMap<String, ByteArray>()
     @Volatile var short = false
+    /** When set, an upload waits for it before it finishes: a test can act mid-copy. */
+    var uploadHold: CompletableDeferred<Unit>? = null
+    /** Completed when an upload starts. */
+    val uploadStarted = CompletableDeferred<Unit>()
 
     override suspend fun home(): String = home
 
@@ -41,6 +46,8 @@ internal class MemoryHost(private val home: String, dirs: Collection<String>) : 
 
     override suspend fun uploadStream(path: String, input: InputStream, totalBytes: Long, onProgress: ((Long, Long) -> Unit)?) {
         if (path.substringBeforeLast('/').ifEmpty { "/" } !in dirs) throw IOException("No such file")
+        uploadStarted.complete(Unit)
+        uploadHold?.await()
         val bytes = input.readBytes()
         files[path] = if (short) bytes.copyOf(bytes.size / 2) else bytes
     }

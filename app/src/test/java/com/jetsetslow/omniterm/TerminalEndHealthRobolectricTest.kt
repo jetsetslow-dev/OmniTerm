@@ -79,6 +79,20 @@ class TerminalEndHealthRobolectricTest {
         }
     }
 
+    /**
+     * A terminal that says it is connected again takes input at once: a line typed right then used
+     * to go to the dropped connection and vanish, for as long as a health probe of the same host
+     * was still running.
+     */
+    @Test fun aLineTypedAsSoonAsTheTerminalReconnectsReachesTheServer() = exercise(End.Drop) { model, session, transport, main ->
+        // A probe that never answers is under way, as after a network change.
+        withTimeout(10_000) { transport.probing.await() }
+        waitWhileOnMain(main, 15_000) { !session.isConnected || session.reconnecting }
+        withContext(main) { model.typeText(TYPED) }
+        withTimeout(5_000) { while (!transport.reopened.typed.contains(TYPED)) delay(10) }
+        assertEquals("sent once", TYPED, transport.reopened.typed)
+    }
+
     private enum class End { Drop, UserClose, RemoteExit }
 
     private fun exercise(
@@ -156,15 +170,25 @@ class TerminalEndHealthRobolectricTest {
     }
 
     /**
-     * Opens [shell], and a fresh one for any reconnect. Every command waits for good, so the
-     * background health probes never finish and never write a reason of their own.
+     * Opens [shell], then [reopened] for the reconnect, and a fresh one for any later. Every command
+     * waits for good, so the background health probes never finish and never write a reason of
+     * their own.
      */
     private class ShellOnlyTransport : SshTransport {
         val shell = EndableShell()
+
+        /** The shell a reconnect opens. */
+        val reopened = EndableShell()
+
+        /** Completes when a command (here: a health probe's) is first sent to the host. */
+        val probing = CompletableDeferred<Unit>()
         @Volatile var opened = 0
             private set
 
-        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = awaitCancellation()
+        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
+            probing.complete(Unit)
+            awaitCancellation()
+        }
 
         override suspend fun execStream(
             creds: SshCredentials,
@@ -180,7 +204,11 @@ class TerminalEndHealthRobolectricTest {
             cols: Int,
             rows: Int,
             onPhaseChange: ((String) -> Unit)?,
-        ): TerminalSession = if (opened++ == 0) shell else EndableShell()
+        ): TerminalSession = when (opened++) {
+            0 -> shell
+            1 -> reopened
+            else -> EndableShell()
+        }
     }
 
     /** A shell that can drop its connection, or end as a remote `exit` does. */
@@ -207,7 +235,14 @@ class TerminalEndHealthRobolectricTest {
             bytes.close()
         }
 
-        override suspend fun write(bytes: ByteArray) = Unit
+        /** Everything written to this shell. */
+        @Volatile var typed = ""
+            private set
+
+        override suspend fun write(bytes: ByteArray) {
+            typed += bytes.decodeToString()
+        }
+
         override suspend fun resize(cols: Int, rows: Int) = Unit
         override fun close() {
             closed.value = true
@@ -216,6 +251,7 @@ class TerminalEndHealthRobolectricTest {
     }
 
     private companion object {
+        const val TYPED = "uptime\r"
         const val LAST_WORDS = "logout: the last words before the exit"
     }
 }

@@ -18,6 +18,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,7 +50,7 @@ import java.util.Date
 @Composable
 fun ProxmoxToolView(viewModel: AppViewModel) {
     val servers by viewModel.proxmoxServers.collectAsStateWithLifecycle()
-    var editing by remember { mutableStateOf<ProxmoxServerEntity?>(null) }
+    val editorDraft = viewModel.proxmoxServerDrafts.current
     var guest by remember { mutableStateOf<Pair<ProxmoxServerEntity, Proxmox.Guest>?>(null) }
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
@@ -61,7 +62,7 @@ fun ProxmoxToolView(viewModel: AppViewModel) {
                     Text(stringResource(R.string.proxmox_intro), fontSize = 13.sp)
                     OmniActionButton(
                         stringResource(R.string.proxmox_add),
-                        { editing = ProxmoxServerEntity(name = "", host = "") },
+                        { viewModel.openProxmoxServerEditor(ProxmoxServerEntity(name = "", host = "")) },
                         small = true,
                         modifier = Modifier.testTag("proxmox.add"),
                     )
@@ -71,7 +72,7 @@ fun ProxmoxToolView(viewModel: AppViewModel) {
             servers.forEach { server ->
                 ProxmoxServerCard(
                     viewModel, server,
-                    onEdit = { editing = server },
+                    onEdit = { viewModel.openProxmoxServerEditor(server) },
                     onDelete = {
                         confirm.ask(
                             confirm.str(R.string.proxmox_delete_title, server.name),
@@ -84,7 +85,7 @@ fun ProxmoxToolView(viewModel: AppViewModel) {
             }
         }
     }
-    editing?.let { ProxmoxServerDialog(viewModel, it) { editing = null } }
+    editorDraft?.let { draft -> ProxmoxServerDialog(viewModel, draft) { viewModel.closeProxmoxServerEditor(draft) } }
     guest?.let { (server, g) ->
         // The guest as last read, so its state follows a power action.
         val current = viewModel.proxmoxViews[server.id]?.overview?.guests?.firstOrNull { it.key == g.key } ?: g
@@ -335,14 +336,27 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
     )
 }
 
+/** The Proxmox server editor's work, held by the ViewModel across rotation (see [KeyedEditorDraftSlot]). */
+@Stable
+class ProxmoxServerDraft(val start: ProxmoxServerEntity) {
+    val key: String = "proxmox:${start.id}"
+    val serverState = mutableStateOf(start)
+    val portTextState = mutableStateOf(start.port.toString())
+    val errorState = mutableStateOf<String?>(null)
+    val savingState = mutableStateOf(false)
+
+    fun hasChanges(): Boolean = serverState.value != start || portTextState.value != start.port.toString()
+}
+
 /** Adds or edits a server. The token's secret is shown hidden and saved encrypted. */
 @Composable
-internal fun ProxmoxServerDialog(viewModel: AppViewModel, start: ProxmoxServerEntity, onDone: () -> Unit) {
+internal fun ProxmoxServerDialog(viewModel: AppViewModel, draft: ProxmoxServerDraft, onDone: () -> Unit) {
     val savedServers by viewModel.servers.collectAsStateWithLifecycle()
-    var s by remember { mutableStateOf(start) }
-    var portText by remember { mutableStateOf(start.port.toString()) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
+    val start = draft.start
+    var s by draft.serverState
+    var portText by draft.portTextState
+    var error by draft.errorState
+    var saving by draft.savingState
     fun save() {
         // A new address or port is another server: its certificate is trusted afresh.
         val port = portText.toIntOrNull() ?: 0
@@ -355,7 +369,7 @@ internal fun ProxmoxServerDialog(viewModel: AppViewModel, start: ProxmoxServerEn
         }
     }
     DeviceFormDialog(
-        stringResource(if (start.id == 0) R.string.proxmox_add_title else R.string.proxmox_edit_title), "proxmox", error, saving, ::save, onDone,
+        stringResource(if (start.id == 0) R.string.proxmox_add_title else R.string.proxmox_edit_title), "proxmox", error, saving, draft::hasChanges, ::save, onDone,
     ) {
         NameAddressPortFields(
             s.name, { s = s.copy(name = it) }, s.host, { s = s.copy(host = it) }, portText, { portText = it },

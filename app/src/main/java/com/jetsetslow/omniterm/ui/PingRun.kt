@@ -196,7 +196,7 @@ fun StopPingWhenLeft(onLeave: (PingStop) -> Unit) {
 /** A ping's count: digits only, 0 for until stopped. Its error, or null, is [pingCountError]'s. */
 @Composable
 fun PingCountField(value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier) =
-    CountField(value, onValueChange, stringResource(R.string.tries_0_keep_pinging_until_stopped), pingCountError(value), "ping.count", modifier)
+    CountField(value, onValueChange, stringResource(R.string.tries_0_keep_pinging_until_stopped), pingCountError(value)?.resolve(), "ping.count", modifier)
 
 /**
  * The app's field for a count of pings or tries: digits only, at most [maxDigits], with what is
@@ -229,7 +229,7 @@ fun CountField(
 }
 
 /** Why [value] is not a ping count, or null: 0 (until stopped) to [MAX_INTERACTIVE_PING_COUNT]. */
-fun pingCountError(value: String): String? = countError(value, min = 0, max = MAX_INTERACTIVE_PING_COUNT)
+fun pingCountError(value: String): UiText? = countError(value, min = 0, max = MAX_INTERACTIVE_PING_COUNT)
 
 /** How [run]'s ping is going, or how it ended and why. Nothing before its first run. */
 @Composable

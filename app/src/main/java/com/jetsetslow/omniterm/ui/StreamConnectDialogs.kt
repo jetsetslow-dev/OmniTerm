@@ -119,7 +119,7 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
                     label = { Text(stringResource(R.string.port)) },
                     singleLine = true,
                     isError = portIssue != null,
-                    supportingText = portIssue?.let { { Text(it) } },
+                    supportingText = portIssue?.let { { Text(it.resolve()) } },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth().testTag("telnet.port"),
                 )

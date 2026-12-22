@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -80,6 +81,9 @@ object TunnelManager {
     @Volatile private var source: (suspend (Int) -> TunnelEntity?) = { null }
     @Volatile private var nodes: NodeStates = NodeStates.NONE
     private var watcher: Job? = null
+
+    /** Tunnels that are up, as a signal so [watcher] sleeps while there are none. */
+    private val runningCount = MutableStateFlow(0)
 
     private class Running(
         val tunnel: RunningTunnel,
@@ -179,6 +183,8 @@ object TunnelManager {
         if (watcher?.isActive == true) return
         watcher = scope.launch {
             while (isActive) {
+                // Nothing is up: no timer at all until a tunnel starts.
+                runningCount.first { tunnelWatcherHasWork(it) }
                 delay(STATUS_EVERY_MS)
                 stopIdle() // ends with refresh()
             }
@@ -211,16 +217,14 @@ object TunnelManager {
      * as [owner]'s.
      */
     fun dial(tunnelId: Int, host: String, port: Int, timeoutMs: Int, use: TunnelUse, owner: TunnelOwner = TunnelOwner.HOST): TunnelLink {
-        val run = runningFor(tunnelId, owner)
-        // Cloudflare Access opens a WebSocket to the one SSH service its hostname publishes, whatever
-        // port is asked for: a port check through it would find "open" because the WebSocket opened.
-        if (use != TunnelUse.SSH && run.kind in SSH_ONLY) {
-            throw TunnelCannotCarry("Tunnel \"${run.name}\" is Cloudflare Access: it reaches only the SSH service its hostname publishes, so this cannot go through it.")
-        }
-        run.lastUsed = clock()
+        val run = runningFor(tunnelId, owner, claimFlight = true)
         val flight = inFlight.computeIfAbsent(tunnelId) { java.util.concurrent.atomic.AtomicInteger() }
-        flight.incrementAndGet()
         try {
+            // Cloudflare Access opens a WebSocket to the one SSH service its hostname publishes, whatever
+            // port is asked for: a port check through it would find "open" because the WebSocket opened.
+            if (use != TunnelUse.SSH && run.kind in SSH_ONLY) {
+                throw TunnelCannotCarry("Tunnel \"${run.name}\" is Cloudflare Access: it reaches only the SSH service its hostname publishes, so this cannot go through it.")
+            }
             // A tunnel that is up but not signed in fails closed here, whatever its kind.
             notRunning(run)?.let { throw IOException(it) }
             return try {
@@ -332,7 +336,7 @@ object TunnelManager {
         else -> "Tunnel \"${run.name}\" is not connected yet."
     }
 
-    private fun runningFor(id: Int, owner: TunnelOwner = TunnelOwner.HOST): Running = synchronized(lockFor(id)) {
+    private fun runningFor(id: Int, owner: TunnelOwner = TunnelOwner.HOST, claimFlight: Boolean = false): Running = synchronized(lockFor(id)) {
         val entity = runBlocking(Dispatchers.IO) { source(id) }
             ?: throw IOException(owner.gone)
         named(id, entity.name)
@@ -341,6 +345,12 @@ object TunnelManager {
             if (current.fingerprint == fingerprint) {
                 // Renamed while running: its messages from now on use the name it has now.
                 current.name = entity.name
+                if (claimFlight) {
+                    // Marked used and claimed in flight under this lock, so an idle stop
+                    // re-reading under it cannot close the tunnel ahead of this dial.
+                    current.lastUsed = clock()
+                    inFlight.computeIfAbsent(id) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
+                }
                 return current
             }
             running.remove(id)
@@ -381,6 +391,9 @@ object TunnelManager {
             it.lastUsed = clock()
             it.startedAt = it.lastUsed
             running[id] = it
+            if (claimFlight) {
+                inFlight.computeIfAbsent(id) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
+            }
             refresh()
         }
     }
@@ -424,6 +437,7 @@ object TunnelManager {
 
     internal fun refresh() {
         _statuses.value = running.mapValues { (_, run) -> status(run) }
+        runningCount.value = running.size
     }
 
     private fun status(run: Running): TunnelStatus {
@@ -463,3 +477,6 @@ object TunnelManager {
     const val IDLE_STOP_MS = 5 * 60_000L
     private const val STATUS_EVERY_MS = 5_000L
 }
+
+/** Whether the status/idle watcher has anything to watch: only while a tunnel is up. */
+internal fun tunnelWatcherHasWork(runningTunnels: Int): Boolean = runningTunnels > 0

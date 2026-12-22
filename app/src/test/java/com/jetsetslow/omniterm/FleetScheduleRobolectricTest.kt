@@ -336,6 +336,43 @@ class FleetScheduleRobolectricTest {
         assertNull(repository.fleetSchedule(id)!!.nextRunAt)
     }
 
+    /**
+     * A paused schedule switched on while its Run now is in progress: apply() leaves it before
+     * arming (the run holds it), so the run's end must arm the timer it never had; otherwise the
+     * card shows a next run that nothing will fire. A Run now of a still-paused schedule arms
+     * nothing, and one of a schedule that kept its timer leaves that timer where it was.
+     */
+    @Test
+    fun aPausedScheduleSwitchedOnDuringItsRunNowGetsItsTimerWhenTheRunEnds() = withLab { _ ->
+        val scheduler = application.getSystemService(JobScheduler::class.java)
+        val now = 1_800_000_000_000L
+        val id = schedule(script("uptime"), FleetTargets(FleetTargetMode.Servers, serverIds = setOf(nasId)), every = 30)
+        repository.setFleetScheduleEnabled(id, false)
+        FleetSchedules.apply(application, repository, id, now)
+        assertNull(scheduler.getPendingJob(FleetSchedules.timerJobId(id)))
+
+        // Run now claimed, then switched on while it runs: apply() cannot arm under the claim.
+        assertTrue(FleetSchedules.claim(id))
+        repository.setFleetScheduleEnabled(id, true)
+        FleetSchedules.apply(application, repository, id, now)
+        assertNull("no timer while the run holds the schedule", scheduler.getPendingJob(FleetSchedules.timerJobId(id)))
+
+        FleetSchedules.armAfterRun(application, repository, id, startedAt = now, now = now + 60_000L, runNow = true)
+        assertNotNull("the switched-on schedule gets its timer when the Run now ends", scheduler.getPendingJob(FleetSchedules.timerJobId(id)))
+
+        // A kept timer is left where it was: a Run now does not shift the schedule.
+        val timerAt = scheduler.getPendingJob(FleetSchedules.timerJobId(id))!!.minLatencyMillis
+        FleetSchedules.armAfterRun(application, repository, id, startedAt = now + 90 * 60_000L, now = now + 95 * 60_000L, runNow = true)
+        assertEquals(timerAt, scheduler.getPendingJob(FleetSchedules.timerJobId(id))!!.minLatencyMillis)
+
+        // A Run now of a schedule that stays paused arms nothing.
+        FleetSchedules.release(id)
+        repository.setFleetScheduleEnabled(id, false)
+        FleetSchedules.apply(application, repository, id, now)
+        FleetSchedules.armAfterRun(application, repository, id, startedAt = now, now = now + 60_000L, runNow = true)
+        assertNull(scheduler.getPendingJob(FleetSchedules.timerJobId(id)))
+    }
+
     @Test
     fun startingTheAppGivesBackTheJobsAndDropsTheOnesWithNoSchedule() = withLab { _ ->
         val scheduler = application.getSystemService(JobScheduler::class.java)

@@ -16,6 +16,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,7 +58,7 @@ fun SnmpToolView(viewModel: AppViewModel) {
 @Composable
 private fun SnmpDeviceList(viewModel: AppViewModel) {
     val devices by viewModel.snmpDevices.collectAsStateWithLifecycle()
-    var editing by remember { mutableStateOf<SnmpDeviceEntity?>(null) }
+    val editorDraft = viewModel.snmpDeviceDrafts.current
     var deleting by remember { mutableStateOf<SnmpDeviceEntity?>(null) }
     // Find devices: Host Scan, over this screen (owner, 2026-12-08: no jump to Network tools).
     var finding by rememberSaveable { mutableStateOf(false) }
@@ -85,7 +86,7 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OmniActionButton(
                     label = stringResource(R.string.snmp_add),
-                    onClick = { editing = SnmpDeviceEntity(name = "", host = "") },
+                    onClick = { viewModel.openSnmpDeviceEditor(SnmpDeviceEntity(name = "", host = "")) },
                     small = true,
                     modifier = Modifier.testTag("snmp.add"),
                 )
@@ -112,15 +113,15 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
                     viewModel.snmpReadings[device.id],
                     polling = device.id in viewModel.snmpPolling,
                     onPoll = { viewModel.pollSnmpDevice(device) },
-                    onEdit = { editing = device },
+                    onEdit = { viewModel.openSnmpDeviceEditor(device) },
                     onDelete = { deleting = device },
                     alerts = { DeviceAlertsLine(viewModel, AlertSubjects.snmp(device.id), "snmp.alerts.${device.id}") },
                 )
             }
         }
     }
-    editing?.let { device ->
-        SnmpDeviceDialog(viewModel, device) { editing = null }
+    editorDraft?.let { draft ->
+        SnmpDeviceDialog(viewModel, draft) { viewModel.closeSnmpDeviceEditor(draft) }
     }
     deleting?.let { device ->
         AlertDialog(
@@ -306,14 +307,27 @@ private fun SnmpSnapshotView(id: Int, snap: SnmpDevices.Snapshot, rates: Map<Int
     }
 }
 
+/** The device editor's work, held by the ViewModel across rotation (see [KeyedEditorDraftSlot]). */
+@Stable
+class SnmpDeviceDraft(val start: SnmpDeviceEntity) {
+    val key: String = "snmp:${start.id}"
+    val deviceState = mutableStateOf(start)
+    val portTextState = mutableStateOf(start.port.toString())
+    val errorState = mutableStateOf<String?>(null)
+    val savingState = mutableStateOf(false)
+
+    fun hasChanges(): Boolean = deviceState.value != start || portTextState.value != start.port.toString()
+}
+
 /** Adds or edits a device. Secrets are shown hidden and saved encrypted. */
 @Composable
-internal fun SnmpDeviceDialog(viewModel: AppViewModel, start: SnmpDeviceEntity, onDone: () -> Unit) {
+internal fun SnmpDeviceDialog(viewModel: AppViewModel, draft: SnmpDeviceDraft, onDone: () -> Unit) {
     val savedServers by viewModel.servers.collectAsStateWithLifecycle()
-    var d by remember { mutableStateOf(start) }
-    var portText by remember { mutableStateOf(start.port.toString()) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
+    val start = draft.start
+    var d by draft.deviceState
+    var portText by draft.portTextState
+    var error by draft.errorState
+    var saving by draft.savingState
     fun save() {
         val port = portText.toIntOrNull() ?: 0
         // Only the chosen version's secrets are kept.
@@ -327,7 +341,7 @@ internal fun SnmpDeviceDialog(viewModel: AppViewModel, start: SnmpDeviceEntity, 
         }
     }
     DeviceFormDialog(
-        stringResource(if (start.id == 0) R.string.snmp_add_title else R.string.snmp_edit_title), "snmp", error, saving, ::save, onDone,
+        stringResource(if (start.id == 0) R.string.snmp_add_title else R.string.snmp_edit_title), "snmp", error, saving, draft::hasChanges, ::save, onDone,
     ) {
         NameAddressPortFields(
             d.name, { d = d.copy(name = it) }, d.host, { d = d.copy(host = it) }, portText, { portText = it },

@@ -148,7 +148,13 @@ class McpApprovalsRobolectricTest {
         override suspend fun currentTokenHash(): String? = tokenHash
         override suspend fun anyCommandAllowed(): Boolean = false
         override suspend fun scripts(): List<QuickScriptEntity> = listOfNotNull(scriptRow)
-        override suspend fun run(script: QuickScriptEntity, servers: List<ServerEntity>, values: Map<String, String>?, by: String): Automation.RunResult {
+        override suspend fun run(
+            script: QuickScriptEntity,
+            servers: List<ServerEntity>,
+            values: Map<String, String>?,
+            by: String,
+            notRun: List<Automation.HostResult>,
+        ): Automation.RunResult {
             runs += servers.map { it.id }
             return Automation.RunResult(servers.map { Automation.HostResult(it.id, it.name, 0, "ok") }, runKey = "run-1")
         }

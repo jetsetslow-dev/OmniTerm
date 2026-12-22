@@ -113,7 +113,8 @@ class E2eBackupRestoreSettingsTest {
             backupFile.delete()
             val done = CompletableDeferred<Pair<Boolean, String>>()
             composeRule.runOnUiThread {
-                vm.exportBackup(Uri.fromFile(backupFile), PASSPHRASE, context, BackupSelection()) { ok, message -> done.complete(ok to message) }
+                // Stands in for the authenticated UI: while App Lock is on an export asks first.
+                vm.exportBackup(Uri.fromFile(backupFile), PASSPHRASE, context, BackupSelection(), sensitiveActionAuthenticated = true) { ok, message -> done.complete(ok to message) }
             }
             val (ok, message) = withTimeout(60_000) { done.await() }
             assertTrue(message, ok)

@@ -7,11 +7,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,7 +34,8 @@ import com.jetsetslow.omniterm.ui.theme.OmniTheme
 
 /**
  * The add or edit dialog: [title], the scrolling [fields], then [error] in red (tagged
- * `<tagPrefix>.error`), Save (`<tagPrefix>.save`, off while [saving]) and Cancel.
+ * `<tagPrefix>.error`), Save (`<tagPrefix>.save`, off while [saving]) and Cancel. With unsaved changes
+ * ([hasChanges]) a tap outside or Back asks first (see [EditorDialog]).
  */
 @Composable
 internal fun DeviceFormDialog(
@@ -44,23 +43,32 @@ internal fun DeviceFormDialog(
     tagPrefix: String,
     error: String?,
     saving: Boolean,
+    hasChanges: () -> Boolean,
     onSave: () -> Unit,
     onDismiss: () -> Unit,
     fields: @Composable ColumnScope.() -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
+    EditorDialog(
+        title = title,
+        hasChanges = hasChanges,
+        saving = saving,
+        onClose = onDismiss,
+        actions = {
+            EditorActionBar(
+                onCancel = onDismiss,
+                onSave = onSave,
+                saveLabel = stringResource(R.string.save),
+                saving = saving,
+                savingLabel = stringResource(R.string.saving),
+                saveTag = "$tagPrefix.save",
+            )
+        },
+        content = {
             Column(Modifier.verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 fields()
                 error?.let { Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.testTag("$tagPrefix.error")) }
             }
         },
-        confirmButton = {
-            TextButton(enabled = !saving, onClick = onSave, modifier = Modifier.testTag("$tagPrefix.save")) { Text(stringResource(R.string.save)) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
 }
 

@@ -37,7 +37,9 @@
 #
 # A suite runs again once only when its output shows a device-side setup failure (device-suites.toml,
 # setup_failures), labelled in the table; any other failure stands, and a script suite never runs
-# again (an ANR's "isn't responding" is what the crash smoke is there to catch). A suite that takes
+# again (an ANR's "isn't responding" is what the crash smoke is there to catch). A suite that has not
+# ended after OMNITERM_SUITE_LIMIT seconds (900; the longest takes under 300) is hung: it is
+# stopped and failed, never run again, with the app's threads in its log folder. A suite that takes
 # a short-lived fixture credential (the tailnet key, the Nebula lab's certificates: short_lived in
 # the map) that ends before the sweep could finish is not run, and the table names the command that
 # renews it: an expired credential is never reported as an app failure. With --renew-fixtures the
@@ -62,6 +64,7 @@ SCOPE=(python3 -I -B "$ROOT/scripts/change-scope.py")
 APP=com.jetsetslow.omniterm.app.oss
 APP_APK=app/build/outputs/apk/openSource/debug/app-openSource-debug.apk
 TEST_APK=app/build/outputs/apk/androidTest/openSource/debug/app-openSource-debug-androidTest.apk
+SUITE_LIMIT="${OMNITERM_SUITE_LIMIT:-900}"
 ACCESS_AAR="$ROOT/tunnel/build/fixture/omnitunnel-access-fixture.aar"
 GRADLE_ARGS=(--no-daemon --no-configuration-cache -Pomniterm.lowResourceBuild=false -q)
 
@@ -274,8 +277,15 @@ biometric_enrolled() {
     grep -qE '"count":[1-9]'
 }
 
+stop_hung_suite() { # name: the app's threads into its log folder, then the test off the device
+  local dump="$LOGS/$1.threads.txt"
+  ensure_root
+  dev shell "for p in \$(pidof $APP); do kill -3 \$p; done; sleep 3; cat \"\$(ls -t /data/anr/* | head -1)\"" >"$dump" 2>&1
+  dev shell am force-stop "$APP"
+}
+
 run_suite() { # name, run, args, install
-  local name="$1" run="$2" args="$3" install="$4" out rc start total skipped failures label="" pattern attempt
+  local name="$1" run="$2" args="$3" install="$4" out rc start hung total skipped failures label="" pattern attempt
   local -a argv
   if [[ "$name" == "biometric-prompt-visual" ]] && biometric_enrolled; then
     args="$args omniterm_e2e_biometric_enrolled=yes"
@@ -283,9 +293,15 @@ run_suite() { # name, run, args, install
   read -r -a argv <<<"$args"
   for attempt in 1 2; do
     start=$(date +%s)
-    out="$("$TEST_HOSTS" suite "$run" "${argv[@]}" 2>&1)"
+    hung=""
+    out="$(timeout -k 10 "$SUITE_LIMIT" "$TEST_HOSTS" suite "$run" "${argv[@]}" 2>&1)"
     rc=$?
     printf '%s\n' "$out" >"$LOGS/$name.$attempt.log"
+    if [[ $rc -eq 124 || $rc -eq 137 ]]; then
+      stop_hung_suite "$name"
+      hung=": hung, stopped after $SUITE_LIMIT s (threads: ${LOGS#"$ROOT"/}/$name.threads.txt)"
+      break
+    fi
     [[ $rc -eq 0 || $attempt -eq 2 ]] && break
     pattern=""
     for p in "${SETUP_FAILURES[@]}"; do grep -qF -- "$p" <<<"$out" && { pattern="$p"; break; }; done
@@ -314,7 +330,7 @@ run_suite() { # name, run, args, install
     [[ "$failures" -gt 0 ]] || failures=1
     FAILED=$((FAILED + 1))
     row "$name" "$args" "$install" $((total - skipped)) "$skipped" "$failures" $(($(date +%s) - start)) \
-      "failed$label (log: ${LOGS#"$ROOT"/}/$name.$attempt.log)"
+      "failed$label$hung (log: ${LOGS#"$ROOT"/}/$name.$attempt.log)"
   fi
 }
 
