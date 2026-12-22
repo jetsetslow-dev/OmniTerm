@@ -71,6 +71,7 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
     var port by rememberSaveable { mutableStateOf(TelnetSession.DEFAULT_PORT.toString()) }
     var name by rememberSaveable { mutableStateOf("") }
     var save by rememberSaveable { mutableStateOf(true) }
+    var tunnelId by rememberSaveable { mutableStateOf<Int?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
     val confirm = rememberConfirm()
     val portIssue = portError(port)
@@ -140,6 +141,7 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth().testTag("telnet.port"),
                 )
+                TunnelChoice(viewModel, tunnelId, { tunnelId = it }, stringResource(R.string.tunnel_only_note), "telnet.new", use = TunnelUse.OTHER)
                 Row(
                     Modifier.fillMaxWidth().toggleable(value = save, role = Role.Checkbox, onValueChange = { save = it }),
                     verticalAlignment = Alignment.CenterVertically,
@@ -162,7 +164,7 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
         confirmButton = {
             TextButton(
                 enabled = host.isNotBlank() && portIssue == null && !viewModel.isTerminalConnecting,
-                onClick = { viewModel.connectTelnet(name, host, port.toInt(), save) { errorText = it } },
+                onClick = { viewModel.connectTelnet(name, host, port.toInt(), save, picked = tunnelId) { errorText = it } },
                 modifier = Modifier.testTag("telnet.connect"),
             ) { Text(stringResource(R.string.connect)) }
         },

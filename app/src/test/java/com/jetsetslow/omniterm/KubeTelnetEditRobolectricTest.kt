@@ -5,6 +5,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -12,11 +13,14 @@ import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.KubeClusterEntity
+import com.jetsetslow.omniterm.data.KubeContextConfig
+import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.TelnetHostEntity
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.KubeClusterEditDialog
+import com.jetsetslow.omniterm.ui.KubeImportDialog
 import com.jetsetslow.omniterm.ui.TelnetConnectDialog
 import com.jetsetslow.omniterm.ui.TelnetHostEditDialog
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
@@ -196,12 +200,7 @@ class KubeTelnetEditRobolectricTest {
         ServerSocket(0, 5, InetAddress.getLoopbackAddress()).use { direct ->
             val port = direct.localPort
             repo.insertTelnetHost(TelnetHostEntity(name = "switch", host = "127.0.0.1", port = port, tunnelId = GONE))
-            suspend fun failsWithoutGoingDirect(connect: () -> Unit) {
-                withContext(main) { connect() }
-                waitWhileOnMain(main, 10_000) { model.isTerminalConnecting }
-                assertNobodyCalled(direct)
-                assertNotNull(withContext(main) { model.terminalConnectionFailure })
-            }
+            suspend fun failsWithoutGoingDirect(connect: () -> Unit) = failsWithoutReaching(direct, model, main, connect)
 
             failsWithoutGoingDirect { model.connectTelnet("switch", "127.0.0.1", port, save = false) {} }
             repo.deleteTelnetHost(repo.getAllTelnetHosts().single())
@@ -212,6 +211,91 @@ class KubeTelnetEditRobolectricTest {
             repo.insertTelnetHost(TelnetHostEntity(name = "switch", host = "127.0.0.1", port = port))
             assertNull("saved as Direct now", model.telnetTunnel("127.0.0.1", port, openedThrough = GONE))
         }
+    }
+
+    /**
+     * The first dial of a new connection already goes through the tunnel picked in its form. The
+     * tunnel is gone by then, so the dial has to fail; ignoring the choice would reach [ServerSocket].
+     */
+    @Test
+    fun aNewTelnetConnectionsFirstDialUsesTheTunnelPickedInItsForm() = withModel { model, main, repo ->
+        ServerSocket(0, 5, InetAddress.getLoopbackAddress()).use { direct ->
+            val port = direct.localPort
+            val (wg, access) = tunnels(repo)
+            show(model) { TelnetConnectDialog(model) }
+            node("telnet.new.tunnel.$wg").performScrollTo().performClick()
+            assertEquals("Cloudflare Access carries SSH only, so it is not offered", 0, count("telnet.new.tunnel.$access"))
+            compose.onNodeWithTag("telnet.host").performTextReplacement("127.0.0.1")
+            compose.onNodeWithTag("telnet.port").performTextReplacement("$port")
+            repo.deleteTunnel(wg)
+            compose.onNodeWithTag("telnet.connect").performClick()
+            waitWhileOnMain(main, 10_000) { model.terminalConnectionFailure == null }
+            assertNobodyCalled(direct)
+            assertEquals("saved with it", listOf(wg), repo.getAllTelnetHosts().map { it.tunnelId })
+        }
+    }
+
+    /** The picked tunnel also wins over an address saved as Direct, which takes it only when saving. */
+    @Test
+    fun aPickedTunnelWinsOverAnAddressSavedAsDirect() = withModel { model, main, repo ->
+        ServerSocket(0, 5, InetAddress.getLoopbackAddress()).use { direct ->
+            val port = direct.localPort
+            val saved = TelnetHostEntity(name = "switch", host = "127.0.0.1", port = port)
+            val id = repo.insertTelnetHost(saved).toInt()
+            suspend fun failsWithoutGoingDirect(connect: () -> Unit) = failsWithoutReaching(direct, model, main, connect)
+
+            failsWithoutGoingDirect { model.connectTelnet("", "127.0.0.1", port, save = false, picked = GONE) {} }
+            failsWithoutGoingDirect { model.retryTerminalConnectError() }
+            assertEquals("not saving changes nothing", listOf(saved.copy(id = id)), repo.getAllTelnetHosts())
+            failsWithoutGoingDirect { model.connectTelnet("", "127.0.0.1", port, save = true, picked = GONE) {} }
+            assertEquals(listOf(saved.copy(id = id, tunnelId = GONE)), repo.getAllTelnetHosts())
+        }
+    }
+
+    /** An import contacts no cluster until it is saved, and then only through the tunnel picked in it. */
+    @Test
+    fun anImportedClustersFirstRequestUsesTheTunnelPickedInTheImport() = withModel { model, main, repo ->
+        ServerSocket(0, 5, InetAddress.getLoopbackAddress()).use { direct ->
+            val (wg, access) = tunnels(repo)
+            val host = repo.insertServer(ServerEntity(name = "host", host = "host.invalid", port = 22, username = "u", authType = "password")).toInt()
+            waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == host } }
+            val context = KubeContextConfig(
+                "lab", "https://127.0.0.1:${direct.localPort}", caPem = null, clientCertPem = null, clientKeyPem = null, token = "t", namespace = null, unsupported = null,
+            )
+            show(model) { KubeImportDialog(model, listOf(context), onDismiss = {}) { picked, tunnelId -> model.saveKubeClusters(host, picked, tunnelId) } }
+            node("kube.import.tunnel.$wg").performScrollTo().performClick()
+            assertEquals("Cloudflare Access carries SSH only, so it is not offered", 0, count("kube.import.tunnel.$access"))
+            assertNobodyCalled(direct)
+
+            repo.deleteTunnel(wg)
+            compose.onNodeWithTag("kube.import.save").performClick()
+            waitWhileOnMain(main, 15_000) { model.kubeErrors.keys.none { it.startsWith("cluster:") } }
+            assertNobodyCalled(direct)
+            assertEquals("saved with it", listOf(wg), repo.getAllKubeClusters().map { it.tunnelId })
+        }
+    }
+
+    /** With no tunnel that can carry them, neither form shows a picker. */
+    @Test
+    fun theFormsShowNoPickerWithoutAUsableTunnel() = withModel { model, main, repo ->
+        repo.insertTunnel(TunnelEntity(name = "edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = "{}"))
+        waitWhileOnMain(main, 10_000) { model.tunnels.value.isEmpty() }
+        val context = KubeContextConfig("lab", "https://k8s.lan:6443", caPem = null, clientCertPem = null, clientKeyPem = null, token = "t", namespace = null, unsupported = null)
+        show(model) {
+            TelnetConnectDialog(model)
+            KubeImportDialog(model, listOf(context), onDismiss = {}) { _, _ -> }
+        }
+        node("telnet.host")
+        node("kube.import.save")
+        assertEquals(0, count("telnet.new.tunnel.none") + count("kube.import.tunnel.none"))
+    }
+
+    /** The Telnet connection [connect] starts fails, and nothing connects to [direct]. */
+    private suspend fun failsWithoutReaching(direct: ServerSocket, model: AppViewModel, main: CoroutineDispatcher, connect: () -> Unit) {
+        withContext(main) { connect() }
+        waitWhileOnMain(main, 10_000) { model.isTerminalConnecting }
+        assertNobodyCalled(direct)
+        assertNotNull(withContext(main) { model.terminalConnectionFailure })
     }
 
     /** No connection waits at [direct], which never accepts one itself. */

@@ -194,9 +194,9 @@ private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
         KubeClusterEditDialog(viewModel, saved) { editingId = null }
     }
     importing?.let { contexts ->
-        KubeImportDialog(contexts, onDismiss = { viewModel.clearKubeImport(srv.id) }) { picked ->
+        KubeImportDialog(viewModel, contexts, onDismiss = { viewModel.clearKubeImport(srv.id) }) { picked, tunnelId ->
             viewModel.clearKubeImport(srv.id)
-            viewModel.saveKubeClusters(srv.id, picked)
+            viewModel.saveKubeClusters(srv.id, picked, tunnelId)
         }
     }
     importError?.let { message ->
@@ -243,10 +243,17 @@ internal fun KubeClusterEditDialog(viewModel: AppViewModel, start: KubeClusterEn
 
 /**
  * Picks which of a kubeconfig's contexts to save, with each one's address editable: a kubeconfig
- * written on the cluster's own machine often names 127.0.0.1, which the phone cannot reach.
+ * written on the cluster's own machine often names 127.0.0.1, which the phone cannot reach. The
+ * VPN tunnel picked here is saved with them; no cluster is contacted before that.
  */
 @Composable
-private fun KubeImportDialog(contexts: List<KubeContextConfig>, onDismiss: () -> Unit, onSave: (List<KubeContextConfig>) -> Unit) {
+internal fun KubeImportDialog(
+    viewModel: AppViewModel,
+    contexts: List<KubeContextConfig>,
+    onDismiss: () -> Unit,
+    onSave: (List<KubeContextConfig>, tunnelId: Int?) -> Unit,
+) {
+    var tunnelId by rememberSaveable(contexts) { mutableStateOf<Int?>(null) }
     // Saveable so rotating (or process death) with the dialog open keeps the picks and the edited
     // addresses: both are plain strings. The contexts themselves stay out of saved state (above).
     var chosen by rememberSaveable(
@@ -302,11 +309,15 @@ private fun KubeImportDialog(contexts: List<KubeContextConfig>, onDismiss: () ->
                         )
                     }
                 }
+                if (contexts.any { it.unsupported == null }) {
+                    Spacer(Modifier.height(8.dp))
+                    TunnelChoice(viewModel, tunnelId, { tunnelId = it }, stringResource(R.string.tunnel_only_note), "kube.import", use = TunnelUse.OTHER)
+                }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onSave(contexts.filter { it.name in chosen }.map { it.copy(server = addresses[it.name].orEmpty().trim().trimEnd('/')) }) },
+                onClick = { onSave(contexts.filter { it.name in chosen }.map { it.copy(server = addresses[it.name].orEmpty().trim().trimEnd('/')) }, tunnelId) },
                 enabled = chosen.isNotEmpty() && chosen.all(::validAddress),
                 modifier = Modifier.testTag("kube.import.save"),
             ) { Text(stringResource(R.string.save)) }

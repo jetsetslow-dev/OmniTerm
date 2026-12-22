@@ -9,12 +9,14 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.KubeClusterEntity
+import com.jetsetslow.omniterm.data.KubeContextConfig
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.TelnetHostEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
@@ -44,6 +46,7 @@ import org.junit.Test
  *   it; the same two set to Direct never find the name. What answers there is an SSH server, so the
  *   greeting is its version line and the cluster's TLS fails against it: enough to tell who was
  *   reached, not a test of a real cluster behind a tunnel;
+ * - a new Telnet connection and an imported cluster use the tunnel picked in their form at once;
  * - every screen that shows or changes the tunnel opens, in the light and dark themes. Screenshots
  *   `kube-telnet-*` in the app's files folder.
  */
@@ -84,12 +87,7 @@ class E2eKubeTelnetTunnelTest {
         openTelnetSheet()
         composeRule.onNodeWithTag("telnet.saved.$id").performScrollTo().performClick()
         // An SSH server speaks first, so its version line is in the terminal without a key typed.
-        composeRule.waitUntil(60_000) {
-            composeRule.runOnIdle { "SSH-2.0" in vm.terminalBufferTextFor(vm.currentSession, full = false) || vm.terminalConnectError != null }
-        }
-        assertEquals(null, composeRule.runOnIdle { vm.terminalConnectError })
-        assertTrue("the tunnel had no handshake", (TunnelManager.statuses.value[tunnelId]?.lastHandshake ?: 0) > 0)
-        composeRule.runOnUiThread { vm.closeAllSessions() }
+        awaitTheGreetingThroughTheTunnel()
 
         // Put back to Direct in its editor: the name does not exist outside the tunnel.
         openTelnetSheet()
@@ -110,7 +108,7 @@ class E2eKubeTelnetTunnelTest {
             val cluster = repository.getAllKubeClusters().single { it.name == CLUSTER }
             val through = askCluster(cluster)
             assertTrue("through the tunnel: $through", through is SSLException)
-            assertTrue("the tunnel had no handshake", (TunnelManager.statuses.value[tunnelId]?.lastHandshake ?: 0) > 0)
+            assertHandshake()
 
             repository.insertKubeCluster(cluster.copy(tunnelId = null))
             val direct = askCluster(cluster)
@@ -118,15 +116,33 @@ class E2eKubeTelnetTunnelTest {
         }
     }
 
+    @Test fun aNewTelnetConnectionUsesTheTunnelPickedInItsForm() {
+        runBlocking { repository.deleteTelnetHost(repository.getAllTelnetHosts().single { it.name == CONSOLE }) }
+        openTelnetSheet()
+        fillNewTelnetForm()
+        composeRule.onNodeWithTag("telnet.connect").performClick()
+        awaitTheGreetingThroughTheTunnel()
+        assertEquals(tunnelId, runBlocking { repository.getAllTelnetHosts().single { it.name == CONSOLE }.tunnelId })
+    }
+
+    @Test fun anImportedClusterUsesTheTunnelPickedInTheImport() {
+        runBlocking { repository.deleteKubeCluster(repository.getAllKubeClusters().single { it.name == CLUSTER }.id) }
+        val hostId = insertHost()
+        openKubernetesTab(hostId, null)
+        openImport(hostId)
+        composeRule.onNodeWithTag("kube.import.save").performClick()
+        composeRule.waitUntil(60_000) { composeRule.runOnIdle { vm.kubeCluster(hostId) != null && vm.kubeErrors[vm.kubeKey(hostId)] != null } }
+        assertEquals(tunnelId, runBlocking { repository.getAllKubeClusters().single { it.name == CLUSTER }.tunnelId })
+        // Nothing else in this test uses the tunnel, so its first request brought it up.
+        assertHandshake()
+    }
+
     @Test fun everyScreenWithTheirTunnelOpensInBothThemes() {
         val originalDark = vm.isDarkModeEnabled
         val screenshotsBlocked = composeRule.allowE2eScreenshots(vm)
         val telnetId = vm.telnetHosts.value.single { it.name == CONSOLE }.id
         val clusterId = vm.kubeClusters.value.single { it.name == CLUSTER }.id
-        val hostId = runBlocking {
-            repository.insertServer(ServerEntity(name = HOST, host = "kube-telnet.invalid", port = 22, username = "e2e", authType = "password", autoRefresh = false)).toInt()
-        }
-        composeRule.waitUntil(15_000) { vm.servers.value.any { it.id == hostId } }
+        val hostId = insertHost()
         try {
             for (theme in listOf("light", "dark")) {
                 composeRule.runOnUiThread { vm.saveDarkModeToggle(theme == "dark") }
@@ -150,7 +166,9 @@ class E2eKubeTelnetTunnelTest {
         openTelnetSheet()
         composeRule.onNodeWithTag("telnet.saved.$id").performScrollTo().assertIsDisplayed()
         composeRule.saveScreen("kube-telnet-sheet-$theme")
-        composeRule.onNodeWithTag("telnet.edit.$id").performClick()
+        fillNewTelnetForm()
+        composeRule.saveScreen("kube-telnet-telnet-new-$theme")
+        composeRule.onNodeWithTag("telnet.edit.$id").performScrollTo().performClick()
         editorShowsTheTunnel("telnet.edit", "kube-telnet-telnet-edit-$theme")
         composeRule.onNodeWithTag("telnet.saved.$id.delete").performScrollTo().performClick()
         val question = hasText("The device itself is not changed.", substring = true)
@@ -163,13 +181,11 @@ class E2eKubeTelnetTunnelTest {
     }
 
     private fun kubernetesScreens(hostId: Int, clusterId: Int, theme: String) {
-        composeRule.runOnUiThread {
-            vm.selectedServerId = hostId
-            vm.infraSection = INFRA_SECTION_KUBERNETES
-            vm.setKubeSource(hostId, clusterId)
-            vm.navigateTo(Screen.Infra)
-        }
-        awaitTag("kube.source")
+        openKubernetesTab(hostId, clusterId)
+        openImport(hostId)
+        composeRule.saveScreen("kube-telnet-kube-import-$theme")
+        composeRule.runOnUiThread { vm.clearKubeImport(hostId) }
+        awaitGone("kube.import.save")
         composeRule.onNodeWithTag("kube.source").performClick()
         awaitTag("kube.source.edit")
         composeRule.saveScreen("kube-telnet-kube-source-$theme")
@@ -203,6 +219,54 @@ class E2eKubeTelnetTunnelTest {
         Espresso.pressBack()
         awaitGone("$prefix.save")
     }
+
+    /** The new connection's form, filled in for [INSIDE] through the tunnel; nothing is dialled yet. */
+    private fun fillNewTelnetForm() {
+        composeRule.onNodeWithTag("telnet.host").performScrollTo().performTextReplacement(INSIDE)
+        composeRule.onNodeWithTag("telnet.port").performScrollTo().performTextReplacement("22")
+        composeRule.onNodeWithTag("telnet.name").performScrollTo().performTextReplacement(CONSOLE)
+        composeRule.onNodeWithTag("telnet.new.tunnel.$tunnelId").performScrollTo().performClick()
+        composeRule.onNodeWithTag("telnet.new.tunnel.$tunnelId").assertIsSelected()
+    }
+
+    /** The import of a kubeconfig with [CLUSTER] in it, the tunnel picked and nothing saved yet. */
+    private fun openImport(hostId: Int) {
+        val context = KubeContextConfig(CLUSTER, "https://$INSIDE:22", caPem = null, clientCertPem = null, clientKeyPem = null, token = "e2e", namespace = null, unsupported = null)
+        composeRule.runOnUiThread { vm.setKubeImportContexts(hostId, listOf(context)) }
+        awaitTag("kube.import.tunnel.$tunnelId")
+        composeRule.onNodeWithTag("kube.import.tunnel.$tunnelId").performScrollTo().performClick()
+        composeRule.onNodeWithTag("kube.import.tunnel.$tunnelId").assertIsSelected()
+    }
+
+    private fun insertHost(): Int {
+        val id = runBlocking {
+            repository.insertServer(ServerEntity(name = HOST, host = "kube-telnet.invalid", port = 22, username = "e2e", authType = "password", autoRefresh = false)).toInt()
+        }
+        composeRule.waitUntil(15_000) { vm.servers.value.any { it.id == id } }
+        return id
+    }
+
+    private fun openKubernetesTab(hostId: Int, clusterId: Int?) {
+        composeRule.runOnUiThread {
+            vm.selectedServerId = hostId
+            vm.infraSection = INFRA_SECTION_KUBERNETES
+            vm.setKubeSource(hostId, clusterId)
+            vm.navigateTo(Screen.Infra)
+        }
+        awaitTag("kube.source")
+    }
+
+    private fun awaitTheGreetingThroughTheTunnel() {
+        composeRule.waitUntil(60_000) {
+            composeRule.runOnIdle { "SSH-2.0" in vm.terminalBufferTextFor(vm.currentSession, full = false) || vm.terminalConnectError != null }
+        }
+        assertEquals(null, composeRule.runOnIdle { vm.terminalConnectError })
+        assertHandshake()
+        composeRule.runOnUiThread { vm.closeAllSessions() }
+    }
+
+    private fun assertHandshake() =
+        assertTrue("the tunnel had no handshake", (TunnelManager.statuses.value[tunnelId]?.lastHandshake ?: 0) > 0)
 
     private fun openTelnetSheet() {
         composeRule.runOnUiThread { vm.navigateTo(Screen.Shell); vm.telnetSheetOpen = true }

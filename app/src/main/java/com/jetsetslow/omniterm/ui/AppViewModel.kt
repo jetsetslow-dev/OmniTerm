@@ -12746,16 +12746,26 @@ class AppViewModel @JvmOverloads constructor(
      * was removed, or moved to another address, still goes through it.
      */
     internal suspend fun telnetTunnel(address: String, port: Int, openedThrough: Int?): Int? {
-        val saved = repository.getAllTelnetHosts().filter { it.host.equals(address, ignoreCase = true) && it.port == port }
+        val saved = savedTelnetAt(address, port)
         return if (saved.isEmpty()) openedThrough else saved.firstNotNullOfOrNull { it.tunnelId }
     }
 
+    /** Saves a Telnet connection from the form; one saved at that address already only takes the [picked] tunnel. */
+    private suspend fun saveTelnetFromForm(name: String, address: String, port: Int, picked: Int?) {
+        val saved = savedTelnetAt(address, port)
+        if (saved.isEmpty()) repository.insertTelnetHost(TelnetHostEntity(name = name, host = address, port = port, tunnelId = picked))
+        if (picked != null) saved.forEach { repository.insertTelnetHost(it.copy(tunnelId = picked)) }
+    }
+
+    private suspend fun savedTelnetAt(address: String, port: Int): List<TelnetHostEntity> =
+        repository.getAllTelnetHosts().filter { it.host.equals(address, ignoreCase = true) && it.port == port }
+
     /**
      * Opens a Telnet terminal on [host]:[port], first saving it as [name] when [save] and it is
-     * not saved already. Like Quick connect, it needs Unlock on the free Play build, whose
+     * not saved already. The tunnel [picked] in the form is used from this first dial on. Like Quick connect, it needs Unlock on the free Play build, whose
      * connections all go through the limited host list. [openedThrough]: see [telnetTunnel].
      */
-    fun connectTelnet(name: String, host: String, port: Int, save: Boolean, openedThrough: Int? = null, onValidationError: (String) -> Unit) {
+    fun connectTelnet(name: String, host: String, port: Int, save: Boolean, openedThrough: Int? = null, picked: Int? = null, onValidationError: (String) -> Unit) {
         if (!isQuickConnectAvailable) {
             telnetSheetOpen = false
             onValidationError(quickConnectLockedMessage())
@@ -12771,19 +12781,24 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         val label = name.trim().ifEmpty { if (port == TelnetSession.DEFAULT_PORT) address else "$address:$port" }
-        if (save && telnetHosts.value.none { it.host.equals(address, ignoreCase = true) && it.port == port }) {
-            safeScope.launch { repository.insertTelnetHost(TelnetHostEntity(name = label, host = address, port = port)) }
-        }
         telnetSheetOpen = false
         val shown = ServerEntity(id = nextAdHocServerId--, name = label, host = address, port = port, username = "", status = "online")
         var tunnelId = openedThrough
+        // Both until it is saved: from then on the saved connection's own tunnel decides, so a retry follows an edit.
+        var unsaved = save
+        var chosen = picked
         connectStreamTerminal(
             shown, TerminalTransport.Telnet,
             failurePrefix = "Could not connect to $address:$port",
-            retry = { connectTelnet(label, address, port, save = false, openedThrough = tunnelId, onValidationError) },
+            retry = { connectTelnet(label, address, port, unsaved, tunnelId, chosen, onValidationError) },
         ) { cols, rows ->
-            // Through its saved tunnel only, or directly on a Wi-Fi the tunnel is not needed on.
-            tunnelId = telnetTunnel(address, port, tunnelId)
+            if (unsaved) {
+                saveTelnetFromForm(label, address, port, chosen)
+                unsaved = false
+                chosen = null
+            }
+            // Through its tunnel only, or directly on a Wi-Fi the tunnel is not needed on.
+            tunnelId = chosen ?: telnetTunnel(address, port, tunnelId)
             TelnetSession.open(address, port, cols, rows, HostRoute.routeNow(repository, tunnelId))
         }
     }
@@ -18211,8 +18226,9 @@ class AppViewModel @JvmOverloads constructor(
     /**
      * Saves the picked contexts of an imported kubeconfig, updating any saved one with the same
      * context name in place ([kubeClustersFromImport]), and shows the first on [serverId]'s tab.
+     * They are saved with the [tunnelId] picked in the import, so the first request goes through it.
      */
-    fun saveKubeClusters(serverId: Int, contexts: List<KubeContextConfig>) {
+    fun saveKubeClusters(serverId: Int, contexts: List<KubeContextConfig>, tunnelId: Int? = null) {
         if (contexts.isEmpty()) return
         // The parse/save boundary, again: the import dialog gates its Save button on the same
         // check, and anything reaching here with an address OmniTerm cannot dial (spaces, plain
@@ -18226,7 +18242,7 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         safeScope.launch {
-            val ids = kubeClustersFromImport(repository.getAllKubeClusters(), contexts).map { cluster ->
+            val ids = kubeClustersFromImport(repository.getAllKubeClusters(), contexts, tunnelId).map { cluster ->
                 repository.insertKubeCluster(cluster).toInt()
             }
             val first = ids.first()

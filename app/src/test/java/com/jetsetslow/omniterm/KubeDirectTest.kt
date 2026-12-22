@@ -470,6 +470,10 @@ class KubeDirectTest {
             KubeClusterEntity(id = 0, name = "staging", server = "https://10.0.0.8:6443", token = "s", namespace = "shop"),
         ).inOrder()
 
+        // A tunnel picked in the import is saved with each of them, in place of the one it had.
+        assertThat(kubeClustersFromImport(saved, listOf(context("lab", "https://10.0.0.7:6443", "new"), context("staging", "https://10.0.0.8:6443", "s")), tunnelId = 9).map { it.tunnelId })
+            .containsExactly(9, 9)
+
         // Two saved under one name (from before this rule): the one at the same address is updated.
         val twins = saved + KubeClusterEntity(id = 6, name = "lab", server = "https://10.0.0.7:6443", token = "x")
         assertThat(kubeClustersFromImport(twins, listOf(context("lab", "https://10.0.0.7:6443", "new"))).single().id).isEqualTo(6)
