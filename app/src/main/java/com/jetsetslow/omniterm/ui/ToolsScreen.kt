@@ -516,13 +516,14 @@ fun AlertPopupIncidentList(
         order = Unit,
         keys = active.map { "active-${it.id}" } + muted.map { "muted-${it.id}" } + paused.map { "paused-${it.id}" },
     )
-    // A notification's incident is brought into view; one not loaded (yet) leaves the list alone.
-    val shownKeys = active.map { "active-${it.id}" } +
-        (if (muted.isNotEmpty()) listOf("muted-heading") else emptyList()) + muted.map { "muted-${it.id}" } +
-        (if (paused.isNotEmpty()) listOf("paused-heading") else emptyList()) + paused.map { "paused-${it.id}" }
-    LaunchedEffect(selectedId, shownKeys) {
-        val selectedKey = shownKeys.firstOrNull { it.substringAfterLast('-').toIntOrNull() == selectedId }
-        if (selectedKey != null) state.scrollToItem(shownKeys.indexOf(selectedKey))
+    // A notification's incident is brought into view once, as soon as it is listed. Later changes to
+    // the list leave the user where they scrolled, and without a selection nothing scrolls.
+    val shownIds = active.map { it.id } +
+        (if (muted.isNotEmpty()) listOf(null) else emptyList()) + muted.map { it.id } +
+        (if (paused.isNotEmpty()) listOf(null) else emptyList()) + paused.map { it.id }
+    val selectedIndex = if (selectedId == null) -1 else shownIds.indexOf(selectedId)
+    SafeLaunchedEffect(selectedId, selectedIndex >= 0) {
+        if (selectedIndex >= 0) state.scrollToItem(selectedIndex)
     }
     OverflowLazyColumn(
         modifier = modifier.testTag("alerts-popup-list"),
