@@ -61,7 +61,7 @@ internal data class StackSummary(
         service.containers.filter { it.ports.isNotBlank() && it.ports != "—" }
             .map { AppViewModel.PendingStackPortRow(service.name, it.name, it.ports) }
     }
-    val ports = services.flatMap { it.ports }.distinct()
+    val ports = services.flatMap { it.ports }.distinct().sortedBy { it.substringBefore('-').toIntOrNull() ?: Int.MAX_VALUE }
 }
 
 /** The host ports in [ports] as `docker ps` prints them: `0.0.0.0:8080->80/tcp, :::8080->80/tcp` is `8080`. */

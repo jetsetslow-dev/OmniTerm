@@ -2,8 +2,11 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -14,6 +17,8 @@ import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.ImageUpdates
@@ -103,7 +108,7 @@ class StackCardsRobolectricTest {
         val done = mutableListOf<String>()
         val callbacks = StackCardCallbacks({ done += it }, { done += "edit" }, { done += "forget" }, { done += "ports" }, {}, { done += "images" })
         var stack by mutableStateOf(downed)
-        compose.setContent { MyApplicationTheme { StackCard(stack, false, true, true, false, callbacks, updateAvailable = true) } }
+        compose.setContent { MyApplicationTheme { StackCard(stack, false, true, true, false, callbacks, updates = listOf(LONG_IMAGE)) } }
         val tag = "infra.stack.docker.media"
         for (action in listOf("up", "edit", "forget")) reach("$tag.$action", "$tag.more")
         assertEquals("a stack taken down", listOf("up", "edit", "forget"), done)
@@ -205,7 +210,7 @@ class StackCardsRobolectricTest {
         compose.waitForIdle()
         val layouts = compose.onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes().flatMap { it.textLayouts() }
         assertTrue("$what: only ${layouts.size} texts", layouts.size >= atLeast)
-        assertEquals(what, emptyList<String>(), layouts.filter { it.isCut() || it.didOverflowWidth }.map { it.layoutInput.text.text })
+        assertEquals(what, emptyList<String>(), layouts.filter { it.isCut() || it.runsPastItsWidth() }.map { it.layoutInput.text.text })
     }
 
     private fun nothingIsCut() {
@@ -217,7 +222,7 @@ class StackCardsRobolectricTest {
             MyApplicationTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     ImageUpdatesBanner(report) {}
-                    StackCard(shown, true, true, true, false, StackCardCallbacks({}, {}, {}, {}, {}), updateAvailable = true) {
+                    StackCard(shown, true, true, true, false, StackCardCallbacks({}, {}, {}, {}, {}), updates = listOf(LONG_IMAGE)) {
                         shown.services.forEach { StackServiceRows(it, "docker", true, true, none, listOf(LONG_IMAGE)) }
                     }
                 }
@@ -236,6 +241,22 @@ class StackCardsRobolectricTest {
         compose.onNodeWithTag("infra.service.docker.queue-worker.logs").tap()
         list = true
         assertNothingCut("the image list", 20)
+    }
+
+    /** The check above finds each way a text is cut, and only those: a short text in a wide row "overflows its width" for Compose. */
+    @Test fun theCutCheckFindsCutTextOnly() {
+        compose.setContent {
+            Column(Modifier.width(120.dp)) {
+                Text("short")
+                Text("wraps onto a second line when it has to")
+                Text("ends in an ellipsis because it is long", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("runs past the edge because it may not wrap", softWrap = false)
+                Text("shows its first line and loses the others", Modifier.height(20.dp))
+            }
+        }
+        val layouts = compose.onAllNodes(isRoot()).fetchSemanticsNodes().flatMap { it.textLayouts() }
+        assertTrue("Compose's own flag is set on a text that fits", layouts.first { it.layoutInput.text.text == "short" }.didOverflowWidth)
+        assertEquals(listOf("ends", "runs", "shows"), layouts.filter { it.isCut() || it.runsPastItsWidth() }.map { it.layoutInput.text.text.substringBefore(' ') })
     }
 
     @Test @Config(fontScale = 1.0f) fun nothingIsCutAtNormalScale() = nothingIsCut()

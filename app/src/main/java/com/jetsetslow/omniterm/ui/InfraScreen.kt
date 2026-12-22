@@ -399,40 +399,36 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
     val stackItems = mutableMapOf<String, Int>()
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), state = listState, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         var emitted = 0
-        // The last image check found updates: name them here too, and lead to the list of them.
-        if (imageUpdateReport != null) {
-            emitted++
-            item {
-                ImageUpdatesBanner(imageUpdateReport) { viewModel.imageUpdateListHostId = host }
-            }
-        }
-        if (editBuilderError != null) emitted++
-        editBuilderError?.let { msg ->
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(OmniTheme.status.error.copy(alpha = 0.12f))
-                        .padding(10.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    androidx.compose.foundation.text.selection.SelectionContainer(
-                        modifier = Modifier.weight(1f),
+        // One item, so an update or an error that appears pushes the list down. As items of their own
+        // they were added above the first one shown, out of sight of someone at the top of the list.
+        emitted++
+        item(key = "stacks-top") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // The last image check found updates: name them here too, and lead to the list of them.
+                imageUpdateReport?.let { ImageUpdatesBanner(it) { viewModel.imageUpdateListHostId = host } }
+                editBuilderError?.let { msg ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(OmniTheme.status.error.copy(alpha = 0.12f))
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.Top,
                     ) {
-                        Text(msg, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
-                    }
-                    IconButton(onClick = { copyToClipboard(msg) }) {
-                        Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy_error), modifier = Modifier.size(18.dp))
+                        Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        androidx.compose.foundation.text.selection.SelectionContainer(
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(msg, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                        IconButton(onClick = { copyToClipboard(msg) }) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy_error), modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
-            }
-        }
-        emitted++
-        item(key = "stacks-summary") {
-            StacksSummaryLine(stacks) { target ->
-                scope.launch { stackItems[target.key]?.let { listState.animateScrollToItem(it) } }
+                StacksSummaryLine(stacks) { target ->
+                    scope.launch { stackItems[target.key]?.let { listState.animateScrollToItem(it) } }
+                }
             }
         }
         if (streamsBlocked) {
@@ -471,7 +467,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                         onToggleServices = { viewModel.expandedStacks.toggle(host, stack.key) },
                         onImageUpdates = { viewModel.imageUpdateListHostId = host },
                     ),
-                    updateAvailable = imageUpdateReport?.updateNames(stack.containers).orEmpty().isNotEmpty(),
+                    updates = imageUpdateReport?.updateNames(stack.containers).orEmpty(),
                 ) {
                     if (servicesExpanded) {
                         if (stack.services.size > SERVICE_FILTER_THRESHOLD) {
@@ -764,16 +760,17 @@ private fun PruneListHeader(
                     colors = statusButtonColors(OmniTheme.status.error)
                 ) { Text(stringResource(R.string.delete_selected)) }
             }
-            Button(
-                enabled = mutatingEnabled,
-                onClick = {
-                    confirm.ask(confirm.str(pruneTitle), confirm.str(pruneMessage), confirmLabel = confirm.str(R.string.prune)) { onPrune() }
-                },
-                colors = statusButtonColors(OmniTheme.status.warn),
-            ) { Text(stringResource(R.string.prune_unused)) }
+            PruneButton(mutatingEnabled) {
+                confirm.ask(confirm.str(pruneTitle), confirm.str(pruneMessage), confirmLabel = confirm.str(R.string.prune)) { onPrune() }
+            }
         }
     }
 }
+
+/** Removes what nothing uses, after a question. Tinted, not filled: it is not what these lists are opened for. */
+@Composable
+private fun PruneButton(enabled: Boolean, onClick: () -> Unit) =
+    OmniActionButton(stringResource(R.string.prune_unused), onClick, enabled = enabled, role = OmniButtonRole.Tonal, containerColor = OmniTheme.status.warn)
 
 @Composable
 private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
@@ -1005,17 +1002,13 @@ private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Button(
-                    enabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
-                    onClick = {
-                        confirm.ask(
-                            confirm.str(R.string.prune_unused_networks),
-                            confirm.str(R.string.remove_all_networks_not_used_by),
-                            confirmLabel = confirm.str(R.string.prune),
-                        ) { viewModel.dockerPruneNetworks(expectedServerId = server?.id) }
-                    },
-                    colors = statusButtonColors(OmniTheme.status.warn),
-                ) { Text(stringResource(R.string.prune_unused)) }
+                PruneButton(!viewModel.actionStreamRunning && !viewModel.composeDeployRunning) {
+                    confirm.ask(
+                        confirm.str(R.string.prune_unused_networks),
+                        confirm.str(R.string.remove_all_networks_not_used_by),
+                        confirmLabel = confirm.str(R.string.prune),
+                    ) { viewModel.dockerPruneNetworks(expectedServerId = server?.id) }
+                }
             }
         }
         if (networks.isEmpty()) {
@@ -1058,7 +1051,7 @@ private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork
                     Spacer(Modifier.height(4.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(net.id.take(12), fontSize = 10.sp, color = MaterialTheme.colorScheme.outline, fontFamily = OmniFonts.mono)
+                            Text(net.id.take(12), fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, fontFamily = OmniFonts.mono)
                             Spacer(Modifier.width(6.dp))
                             RuntimeTag(net.runtime)
                         }
