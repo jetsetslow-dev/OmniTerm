@@ -203,6 +203,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
     // included — instead of stranding it invisibly behind a plain remember flag.
     val protocols = listOf("SMB", "FTP", "SFTP", "NFS", "WEBDAV", "CUSTOM")
     val confirm = rememberConfirm()
+    val deleteScope = rememberSafeCoroutineScope("ShareDelete")
     ConfirmHost(confirm)
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -295,15 +296,17 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
                             viewModel.beginShareDialog(share)
                         },
                         onDelete = {
-                            confirm.ask(
-                                confirm.str(R.string.delete_3, share.name),
-                                buildString {
-                                    append(confirm.str(R.string.removes_this_saved_share_profile_files))
-                                    val bookmarks = viewModel.allBookmarks.count { it.shareId == share.id }
-                                    if (bookmarks > 0) append("\n").append(confirm.str(R.string.share_delete_bookmarks, bookmarks))
-                                },
-                                confirmLabel = confirm.str(R.string.delete),
-                            ) { viewModel.deleteNetworkShare(share) }
+                            deleteScope.launch {
+                                val bookmarks = viewModel.shareBookmarkCount(share.id)
+                                confirm.ask(
+                                    confirm.str(R.string.delete_3, share.name),
+                                    buildString {
+                                        append(confirm.str(R.string.removes_this_saved_share_profile_files))
+                                        if (bookmarks > 0) append("\n").append(confirm.str(R.string.share_delete_bookmarks, bookmarks))
+                                    },
+                                    confirmLabel = confirm.str(R.string.delete),
+                                ) { viewModel.deleteNetworkShare(share) }
+                            }
                         },
                     )
                 }

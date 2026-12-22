@@ -22970,6 +22970,10 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /** How many folder bookmarks go with share [shareId]; read now, as [allBookmarks] fills only on the Bookmarks tab. */
+    suspend fun shareBookmarkCount(shareId: Int): Int =
+        decodeBookmarkPaths(repository.getSetting("share_bookmarks_$shareId")).size
+
     private fun loadShareBookmarks(shareId: Int) {
         shareBookmarksShareId = shareId
         shareBookmarks.clear()
