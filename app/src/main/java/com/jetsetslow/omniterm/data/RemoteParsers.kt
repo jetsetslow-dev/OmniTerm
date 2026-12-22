@@ -859,6 +859,8 @@ object RemoteCommands {
     /** Starts every section the process commands append after the list itself. */
     const val PROCESS_SECTION_PREFIX = "##OMNI-"
     const val PROCESS_SAMPLE_MARKER = "${PROCESS_SECTION_PREFIX}SAMPLE"
+    /** Then the host's core count on its own line: `ps` counts one core as 100%, so the parser divides by it. */
+    const val PROCESS_CORES_MARKER = "${PROCESS_SECTION_PREFIX}CORES"
     const val PROCESS_NVIDIA_MARKER = "${PROCESS_SECTION_PREFIX}NVIDIA"
     /**
      * NVIDIA's driver is loaded but nvidia-smi, the only source of its per-process use, is not
@@ -887,6 +889,7 @@ object RemoteCommands {
     const val PROCESSES =
         "P=\$(LANG=C ps -eo pid,user,%cpu,%mem,vsz,etime,stat,comm 2>/dev/null | sort -k3 -rn | head -n 80); " +
         "[ -n \"\$P\" ] || P=\$(LANG=C ps w 2>/dev/null | head -n 80); printf '%s\\n' \"\$P\"; " +
+        "echo '$PROCESS_CORES_MARKER'; { nproc || getconf _NPROCESSORS_ONLN; } 2>/dev/null; " +
         "D=''; for p in \$(printf '%s\\n' \"\$P\" | awk '{print \$1}'); do [ -d /proc/\$p ] && D=\"\$D /proc/\$p\"; done; " +
         "s(){ echo \"$PROCESS_SAMPLE_MARKER \$(date +%s%N 2>/dev/null)\"; [ -n \"\$D\" ] && " +
         "for d in \$D; do echo \$d/io; ls -d \$d/fdinfo/* 2>/dev/null; done | " +
@@ -897,7 +900,8 @@ object RemoteCommands {
 
     // FreeBSD/macOS BSD ps: same 8 columns via -axo (keywords differ slightly).
     const val PROCESSES_BSD =
-        "LANG=C ps -axo pid,user,pcpu,pmem,vsz,etime,state,comm 2>/dev/null | sort -k3 -rn | head -n 80"
+        "LANG=C ps -axo pid,user,pcpu,pmem,vsz,etime,state,comm 2>/dev/null | sort -k3 -rn | head -n 80; " +
+        "echo '$PROCESS_CORES_MARKER'; { sysctl -n hw.ncpu || getconf _NPROCESSORS_ONLN; } 2>/dev/null"
 
     // Windows: emulate the same 8 space-separated columns (pid user %cpu %mem vsz etime stat comm),
     // sorted by CPU. ProcessName has no spaces so the simple split holds.
@@ -914,6 +918,7 @@ object RemoteCommands {
             "Where-Object { \$_.IDProcess -ne 0 } | Sort-Object PercentProcessorTime -Descending | " +
             "Select-Object -First 80; \$p | ForEach-Object { \$_.IDProcess.ToString() + ' NA ' + " +
             "\$_.PercentProcessorTime + ' 0 ' + [int](\$_.WorkingSetPrivate/1024) + ' 00:00:00 R ' + \$_.Name }; " +
+            "'$PROCESS_CORES_MARKER'; \$env:NUMBER_OF_PROCESSORS; " +
             "'$PROCESS_RATES_MARKER'; \$p | ForEach-Object { \$_.IDProcess.ToString() + ' ' + " +
             "\$_.IOReadBytesPersec + ' ' + \$_.IOWriteBytesPersec }; " +
             "try { \$g = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction Stop; " +
@@ -1355,7 +1360,10 @@ object RemoteCommands {
 
     fun dockerStats(id: String, runtime: String = ""): String =
         "${runtimeCommand(runtime)} stats --no-stream --format " +
-            "'{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}\\t{{.PIDs}}' ${shellQuote(id)} 2>&1"
+            "'{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}\\t{{.PIDs}}' ${shellQuote(id)} 2>&1; " +
+            // The runtime counts one core as 100%; the host's core count turns it into a machine share
+            // ([RemoteParsers.formatContainerStats]).
+            "echo '$PROCESS_CORES_MARKER'; { nproc || getconf _NPROCESSORS_ONLN; } 2>/dev/null"
 
     /**
      * The shell to start inside a container: bash where the image has it, sh where it does not.
@@ -2319,7 +2327,23 @@ object RemoteParsers {
     // Columns: pid user %cpu %mem vsz etime stat comm (Linux/BSD/macOS and the Windows emulation),
     // or BusyBox's plain `ps w` 4-column form (PID USER TIME COMMAND) from the fallback path.
     // The `ps` header line is skipped because its first column ("PID") isn't an integer.
-    fun parseProcesses(output: String): List<SimProcess> =
+    fun parseProcesses(output: String): List<SimProcess> = parseProcesses(output, parseProcessCores(output))
+
+    /** The core count the process command appended after the list (see [RemoteCommands.PROCESS_CORES_MARKER]). */
+    fun parseProcessCores(output: String): Int? =
+        if (!output.contains(RemoteCommands.PROCESS_CORES_MARKER)) null
+        else UsageShare.parseCores(
+            output.substringAfter(RemoteCommands.PROCESS_CORES_MARKER)
+                .substringBefore(RemoteCommands.PROCESS_SECTION_PREFIX),
+        )
+
+    /**
+     * The processes in [output] with CPU as a share of the whole machine. `ps` and Windows' counters
+     * count one core as 100%, so a process on four threads reads 350%: it is divided by [cores]
+     * (see [UsageShare.cpuShare]). With no core count the raw per-core figure stays, marked
+     * [SimProcess.cpuNormalised] = false.
+     */
+    fun parseProcesses(output: String, cores: Int?): List<SimProcess> =
         output.substringBefore(RemoteCommands.PROCESS_SECTION_PREFIX)
             .lineSequence()
             .map { it.trim() }
@@ -2328,16 +2352,18 @@ object RemoteParsers {
                 val t = line.split(Regex("\\s+"), limit = 8)
                 val pid = t.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
                 when {
-                    t.size >= 8 -> SimProcess(
+                    t.size >= 8 -> UsageShare.cpuShare(t[2].toFloatOrNull() ?: 0f, cores).let { share -> SimProcess(
                         pid = pid,
                         owner = t[1],
-                        cpu = t[2].toFloatOrNull() ?: 0f,
-                        mem = t[3].toFloatOrNull() ?: 0f,
+                        cpu = share.percent,
+                        cpuCores = share.cores,
+                        cpuNormalised = share.normalised,
+                        mem = UsageShare.clamp(t[3].toFloatOrNull() ?: 0f),
                         vms = humanBytes((t[4].toLongOrNull() ?: 0L) * 1024L),
                         uptime = t[5],
                         state = t[6].take(1),
                         name = t[7],
-                    )
+                    ) }
                     // BusyBox: no per-process cpu/mem/vsz; TIME stands in for uptime and the
                     // command may itself contain spaces (re-join the split tail).
                     t.size >= 4 -> SimProcess(
@@ -2354,6 +2380,34 @@ object RemoteParsers {
                 }
             }
             .toList()
+
+    /**
+     * `docker stats` / `podman stats` output ([RemoteCommands.dockerStats]) made readable, with CPU as a
+     * share of the whole machine like every other CPU figure. The runtime reports one core as 100%,
+     * so a container on three of four cores reads 300% there. Memory is held to 0-100. Anything that is
+     * not a stats line (an error from the runtime) is returned as it came, minus the core-count trailer.
+     */
+    fun formatContainerStats(output: String): String {
+        val cores = parseProcessCores(output)
+        val body = output.substringBefore(RemoteCommands.PROCESS_CORES_MARKER).trim()
+        val t = body.lineSequence().map { it.trim('\r') }.firstOrNull { it.count { c -> c == '\t' } >= 5 }?.split('\t')
+            ?: return body
+        fun percent(text: String) = text.trim().removeSuffix("%").toFloatOrNull()
+        val cpu = percent(t[0])?.let { UsageShare.cpuShare(it, cores) }
+        return buildString {
+            append("CPU: ")
+            when {
+                cpu == null -> append(t[0].trim())
+                cpu.normalised -> append("${UsageShare.formatTenths(cpu.percent)}% of the machine (${UsageShare.formatTenths(cpu.cores)} of $cores cores)")
+                else -> append("${UsageShare.formatTenths(cpu.percent)}% of one core")
+            }
+            append("\nMemory: ${t[1].trim()}")
+            percent(t[2])?.let { append(" (${UsageShare.formatTenths(UsageShare.clamp(it))}%)") }
+            append("\nNetwork I/O: ${t[3].trim()}")
+            append("\nBlock I/O: ${t[4].trim()}")
+            append("\nProcesses: ${t[5].trim()}")
+        }
+    }
 
     /** OpenRC `rc-status -a` line: "  sshd  [  started  ]" (runlevel headers don't match). */
     private val OPENRC_SERVICE_RE = Regex("""^(\S+)\s*\[\s*(\w+)\s*\]""")

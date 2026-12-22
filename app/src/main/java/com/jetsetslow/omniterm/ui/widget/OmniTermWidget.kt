@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui.widget
 
+import com.jetsetslow.omniterm.data.UsageShare
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -408,10 +409,10 @@ private fun widgetMetricsText(
     } ?: "—"
     return context.getString(
         R.string.widget_metrics,
-        metric.cpuUsage.toInt(),
-        metric.ramUsage.toInt(),
+        UsageShare.clamp(metric.cpuUsage).toInt(),
+        UsageShare.clamp(metric.ramUsage).toInt(),
         temperature,
-        metric.diskUsage.toInt(),
+        UsageShare.clamp(metric.diskUsage).toInt(),
     )
 }
 

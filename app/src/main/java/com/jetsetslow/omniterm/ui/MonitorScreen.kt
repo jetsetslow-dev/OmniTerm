@@ -799,7 +799,7 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
                             )
                         }
                     }
-                    Text(if (metricsAvailable) "${m.cpuPercent.roundToInt()}%" else "—", fontSize = 28.sp, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurface)
+                    Text(if (metricsAvailable) "${UsageShare.clamp(m.cpuPercent).roundToInt()}%" else "—", fontSize = 28.sp, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurface)
                 }
                 Spacer(modifier = Modifier.height(12.dp))
                 MetricLineChart(
@@ -819,7 +819,8 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.padding(vertical = 2.dp),
                         ) {
-                            pair.forEachIndexed { colIndex, v ->
+                            pair.forEachIndexed { colIndex, reading ->
+                                val v = UsageShare.clamp(reading)
                                 MetricBar(
                                     value = "${v.roundToInt()}%",
                                     label = "c${rowIndex * 2 + colIndex}",
@@ -1094,8 +1095,21 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
                             }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ProcessStat("${proc.cpu}%", stringResource(R.string.cpu_2), busy = proc.cpu > 20f)
-                                ProcessStat("${proc.mem}%", stringResource(R.string.mem_2), busy = proc.mem > 20f)
+                                // A share of the whole machine, 0-100, like the host CPU card; the cores' worth
+                                // is the second line ("12% · 0.5 core"). Without a core count the raw
+                                // per-core figure says so ("350% of one core") rather than pass for a share.
+                                ProcessStat(
+                                    if (proc.cpuNormalised) "${UsageShare.formatTenths(proc.cpu)}%" else stringResource(R.string.process_cpu_of_one_core, proc.cpu.roundToInt()),
+                                    if (proc.cpuNormalised) {
+                                        val cores = UsageShare.formatTenths(proc.cpuCores)
+                                        stringResource(R.string.cpu_2) + " · " + stringResource(
+                                            if (proc.cpuCores > 1f) R.string.process_cpu_cores_many else R.string.process_cpu_cores,
+                                            cores,
+                                        )
+                                    } else stringResource(R.string.cpu_2),
+                                    busy = proc.cpu > 20f,
+                                )
+                                ProcessStat("${UsageShare.formatTenths(UsageShare.clamp(proc.mem))}%", stringResource(R.string.mem_2), busy = proc.mem > 20f)
                                 if (viewModel.processDiskReported) {
                                     ProcessStat(
                                         proc.disk?.let { "${RemoteParsers.humanBytes(it.totalBytesPerSecond)}/s" } ?: "—",

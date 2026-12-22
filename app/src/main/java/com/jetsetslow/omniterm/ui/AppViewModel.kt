@@ -4035,8 +4035,8 @@ class AppViewModel @JvmOverloads constructor(
             MetricHistoryEntity(
                 serverId = serverId,
                 timestamp = h.bucketStart,
-                cpuUsage = h.avgCpu,
-                ramUsage = h.avgRam,
+                cpuUsage = UsageShare.clamp(h.avgCpu),
+                ramUsage = UsageShare.clamp(h.avgRam),
                 diskUsage = 0f,
                 latency = 0,
                 networkIn = 0f,
@@ -6254,7 +6254,7 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 prevDiskByServer[srv.id] = now to curDisk
                 val m = parsed.copy(
-                    cpuPercent = aggregateCpu ?: parsed.cpuPercent,
+                    cpuPercent = UsageShare.clamp(aggregateCpu ?: parsed.cpuPercent),
                     perCoreCpu = perCore,
                     netInterfaces = ifaces,
                     diskReadPerSec = dRead, diskWritePerSec = dWrite,
@@ -6321,7 +6321,7 @@ class AppViewModel @JvmOverloads constructor(
             }
             hostMetricsById[srv.id] = metrics
             cpuSparklineCache[srv.id] =
-                (cpuSparklineCache[srv.id].orEmpty() + metrics.cpuPercent).takeLast(30)
+                (cpuSparklineCache[srv.id].orEmpty() + UsageShare.clamp(metrics.cpuPercent)).takeLast(30)
             ramSparklineCache[srv.id] =
                 (ramSparklineCache[srv.id].orEmpty() + metrics.memPercent).takeLast(30)
             sparklineTimestampCache[srv.id] =
@@ -17366,7 +17366,14 @@ class AppViewModel @JvmOverloads constructor(
     /** Show a one-shot resource-usage sample (CPU/mem/net/IO) for a container in the action panel. */
     fun dockerContainerStats(containerId: String, name: String, runtime: String = "", expectedServerId: Int? = null) {
         if (containerHostChanged("stats · $name", expectedServerId)) return
-        runStreamingAction("stats · $name", RemoteCommands.dockerStats(containerId, runtime), mutating = false)
+        val title = "stats · $name"
+        // The runtime counts one core as 100%; once the sample is in, the panel shows it as a share of
+        // the whole machine, like every other CPU figure.
+        runStreamingAction(title, RemoteCommands.dockerStats(containerId, runtime), mutating = false) {
+            if (actionStreamTitle == title && actionStreamOutput.contains(RemoteCommands.PROCESS_CORES_MARKER)) {
+                showActionMessage(title, RemoteParsers.formatContainerStats(actionStreamOutput))
+            }
+        }
     }
 
     /**

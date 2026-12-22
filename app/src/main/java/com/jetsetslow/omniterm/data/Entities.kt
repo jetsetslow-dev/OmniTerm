@@ -224,9 +224,9 @@ data class MetricHistoryEntity(
 fun HostMetrics.historyRow(serverId: Int, timestamp: Long, latency: Int): MetricHistoryEntity = MetricHistoryEntity(
     serverId = serverId,
     timestamp = timestamp,
-    cpuUsage = cpuPercent,
-    ramUsage = memPercent,
-    diskUsage = diskPercent,
+    cpuUsage = UsageShare.clamp(cpuPercent),
+    ramUsage = UsageShare.clamp(memPercent),
+    diskUsage = UsageShare.clamp(diskPercent),
     latency = latency,
     // The columns are KB/s and the interface rates are bytes/s. These were written as 0f on every
     // sample, so the retained history could only ever draw a flat network chart -- for data the
