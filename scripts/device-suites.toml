@@ -119,6 +119,13 @@ fixtures = ["omniterm-test-runtime-docker", "omniterm-test-direct"]
 lab_host = false
 seconds = 47
 
+[suite.history-retention]
+run = "E2eHistoryRetentionTest"
+args = ["omniterm_e2e_history_retention=yes", "host", "user", "pass", "second_port"]
+fixtures = ["omniterm-test-direct"]
+lab_host = false
+seconds = 17
+
 [suite.fleet-tags]
 run = "E2eFleetTagsTest"
 args = ["omniterm_e2e_fleet_tags=yes", "host"]
@@ -751,7 +758,7 @@ suites = ["fleet-tags", "host-sort", "bulk-host-edit", "ux-screens", "crash-smok
 suites = ["alert-pause", "crash-smoke", "alert-forwarding", "alert-lifecycle-stress", "alert-runbook"]
 
 [area.monitor]
-suites = ["auto-refresh", "host-sort", "bulk-host-edit", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
+suites = ["auto-refresh", "history-retention", "host-sort", "bulk-host-edit", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
 
 [area.smoke]
 suites = ["app-surfaces", "back-navigation", "crash-smoke", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
