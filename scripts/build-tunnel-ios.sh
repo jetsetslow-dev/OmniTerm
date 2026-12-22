@@ -80,26 +80,20 @@ if [[ ! -f "$tmp/Info.plist" ]]; then
   rm -rf "$tmp"
   exit 1
 fi
-check_slice() {
-  if ! grep -q "<string>$1</string>" "$tmp/Info.plist"; then
+check_slice() { # <slice name in Info.plist, as an extended regex> <what it is>
+  if ! grep -qE "<string>$1</string>" "$tmp/Info.plist"; then
     echo "build-tunnel-ios: $tmp is missing the $2 slice ($1 in Info.plist) for targets $TARGETS" >&2
-    rm -rf "$tmp"
     exit 1
   fi
 }
+# Both simulator architectures asked for together arrive as one slice, ios-arm64_x86_64-simulator.
 IFS=',' read -ra requested <<<"$TARGETS"
 for target in "${requested[@]}"; do
   case "$target" in
     ios|ios/arm64) check_slice "ios-arm64" "device" ;;
-    iossimulator/arm64) check_slice "ios-arm64-simulator" "simulator arm64" ;;
-    iossimulator/amd64) check_slice "ios-x86_64-simulator" "simulator amd64" ;;
-    iossimulator)
-      grep -qE '<string>ios-(arm64|x86_64)-simulator</string>' "$tmp/Info.plist" || {
-        echo "build-tunnel-ios: $tmp is missing a simulator slice in Info.plist for targets $TARGETS" >&2
-        rm -rf "$tmp"
-        exit 1
-      }
-      ;;
+    iossimulator/arm64) check_slice "ios-arm64(_x86_64)?-simulator" "simulator arm64" ;;
+    iossimulator/amd64) check_slice "ios-(arm64_)?x86_64-simulator" "simulator amd64" ;;
+    iossimulator) check_slice "ios-(arm64|x86_64|arm64_x86_64)-simulator" "simulator" ;;
     *) echo "build-tunnel-ios: unknown iOS target $target in $TARGETS" >&2; exit 1 ;;
   esac
 done
