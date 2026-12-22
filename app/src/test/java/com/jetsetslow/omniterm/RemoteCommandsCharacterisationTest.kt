@@ -55,12 +55,13 @@ class RemoteCommandsCharacterisationTest {
     @Test
     fun dockerStatsQuotesContainerIds() {
         val format = "'{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}\\t{{.PIDs}}'"
+        val cores = "echo '##OMNI-CORES'; { nproc || getconf _NPROCESSORS_ONLN; } 2>/dev/null"
         assertEquals(
-            "docker stats --no-stream --format $format 'web' 2>&1",
+            "docker stats --no-stream --format $format 'web' 2>&1; $cores",
             RemoteCommands.dockerStats("web", "docker"),
         )
         assertEquals(
-            "podman stats --no-stream --format $format $quotedHostileId 2>&1",
+            "podman stats --no-stream --format $format $quotedHostileId 2>&1; $cores",
             RemoteCommands.dockerStats(hostileId, "podman"),
         )
     }
