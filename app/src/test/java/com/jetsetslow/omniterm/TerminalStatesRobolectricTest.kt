@@ -285,6 +285,33 @@ class TerminalStatesRobolectricTest {
         )
     }
 
+    /**
+     * ST-TE-7: the split pane's BG/LEAVE chip stayed enabled while the header's identical action
+     * was disabled unless the session was persistent or connected. On a dead non-persistent
+     * session it confirmed that the SSH session would stay active in the background, which it
+     * would not.
+     */
+    @Test
+    fun aDeadNonPersistentPaneOffersNoBackgroundAction() = withShell { model, _, hosts ->
+        withContext(main) {
+            ShellSession(hosts.first(), "States A", IdleShell(), TerminalEmulator()).apply {
+                isConnected = false
+                persistent = false
+                TerminalSessionManager.addSession(this)
+                model.currentSessionId = id
+            }
+            model.enterMultiSsh()
+        }
+        show(model)
+        compose.waitForIdle()
+        compose.onNodeWithText("BG").performClick()
+        compose.waitForIdle()
+        assertTrue(
+            "no confirmation for a session that cannot go to the background",
+            compose.onAllNodesWithText("Send Session to Background?").fetchSemanticsNodes().isEmpty(),
+        )
+    }
+
     private fun openNewSessionPicker() {
         compose.onNodeWithContentDescription("Open or switch terminal session").performClick()
         compose.onNodeWithText("New session…").performClick()

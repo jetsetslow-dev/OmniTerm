@@ -2154,14 +2154,17 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
             } else {
                 stringResource(R.string.send_to_background_2, label)
             }
+            // Same gate as the header's chip: a dead non-persistent session cannot be kept
+            // in the background, so its confirmation would promise something untrue.
+            val canLeave = session.persistent || session.isConnected
             Text(
                 if (session.persistent) stringResource(R.string.leave) else stringResource(R.string.bg),
-                color = chrome.mutedText,
+                color = if (canLeave) chrome.mutedText else chrome.disabledText,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
-                    .clickable {
+                    .clickable(enabled = canLeave) {
                         confirm.askLeaveOrBackgroundSession(viewModel, session)
                     }
                     .heightIn(min = 28.dp)
