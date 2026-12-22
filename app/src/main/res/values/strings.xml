@@ -238,10 +238,11 @@
     <string name="fleet_2">"Fleet"</string>
     <string name="no_online_hosts_available_fleet_details">"No online hosts available. Fleet details appear when hosts come back online."</string>
     <string name="broadcast_controls">"Broadcast controls"</string>
+    <string name="fleet_broadcast_no_command">"no command"</string>
     <string name="presets">"Presets"</string>
     <string name="enter_bash_command_script_here">"Enter bash command script here..."</string>
     <string name="execution_outputs">"Execution outputs"</string>
-    <string name="clear_outputs">"Clear Outputs"</string>
+    <string name="clear_outputs">"Clear outputs"</string>
     <string name="choose_fleet_script">"Choose fleet script"</string>
     <string name="clear_broadcast_output">"Clear broadcast output?"</string>
     <string name="this_clears_the_visible_fleet_broadcast">"This clears the visible Fleet broadcast output history."</string>
@@ -2045,6 +2046,8 @@
     <string name="saved_targets_help">"Saving under a name that is taken replaces that set. A set picks the same hosts, groups or tags each time, so a group or tag still finds hosts added to it later."</string>
     <string name="saved_targets_save">"Save"</string>
     <string name="saved_targets_delete">"Delete %1$s"</string>
+    <string name="saved_targets_delete_title">"Delete this saved set?"</string>
+    <string name="saved_targets_delete_body">"Delete the saved set “%1$s”? Your current picks will not change."</string>
     <string name="saved_targets_no_hosts">"Its hosts are gone"</string>
     <string name="saved_targets_groups">"Groups: %1$s"</string>
     <string name="saved_targets_tags_any">"Hosts with any of: %1$s"</string>
@@ -2843,6 +2846,9 @@
     <string name="action_group_update">"Update"</string>
     <string name="action_group_run">"Run"</string>
     <string name="action_group_remove">"Remove"</string>
+    <string name="action_group_command">"Command"</string>
+    <string name="action_group_targets">"Targets"</string>
+    <string name="action_group_clear">"Clear"</string>
     <string name="container_pause">"Pause"</string>
     <string name="container_unpause">"Unpause"</string>
     <string name="container_action_title">"%1$s %2$s?"</string>
