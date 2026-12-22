@@ -126,6 +126,15 @@ fixtures = ["omniterm-test-direct"]
 lab_host = false
 seconds = 17
 
+[suite.host-power]
+# Dialogs, cancelling and refused sudo passwords only. The class's other test turns the bastion
+# fixture off, so it is run by hand (its doc comment says how).
+run = "E2eHostPowerTest#cancellingOrARefusedPasswordLeavesTheHostRunning"
+args = ["omniterm_e2e_host_power=yes", "host", "user", "pass", "second_port"]
+fixtures = ["omniterm-test-bastion", "omniterm-test-direct"]
+lab_host = false
+seconds = 27
+
 [suite.fleet-tags]
 run = "E2eFleetTagsTest"
 args = ["omniterm_e2e_fleet_tags=yes", "host"]
@@ -765,7 +774,7 @@ suites = ["fleet-tags", "host-sort", "bulk-host-edit", "ux-screens", "crash-smok
 suites = ["alert-pause", "crash-smoke", "alert-forwarding", "alert-lifecycle-stress", "alert-runbook"]
 
 [area.monitor]
-suites = ["auto-refresh", "history-retention", "host-sort", "bulk-host-edit", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
+suites = ["auto-refresh", "history-retention", "host-power", "host-sort", "bulk-host-edit", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
 
 [area.smoke]
 suites = ["app-surfaces", "back-navigation", "crash-smoke", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
