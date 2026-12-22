@@ -16591,7 +16591,11 @@ class AppViewModel @JvmOverloads constructor(
         pendingTerraformDelete = config
     }
 
+    /** Whether the delete dialog's destroy is running: it cannot be cancelled, so the dialog waits for its result. */
+    var terraformDestroying by mutableStateOf(false); private set
+
     fun cancelTerraformDelete() {
+        if (terraformDestroying) return
         pendingTerraformDelete = null
         terraformDeleteError = null
     }
@@ -16604,6 +16608,9 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun confirmTerraformDeleteChoice(destroyFirst: Boolean) {
         val config = pendingTerraformDelete ?: return
+        if (terraformDestroying) return
+        terraformDestroying = destroyFirst
+        terraformDeleteError = null
         safeScope.launch {
             try {
                 deleteTerraformConfig(config, destroyFirst = destroyFirst)
@@ -16617,6 +16624,8 @@ class AppViewModel @JvmOverloads constructor(
                     terraformDeleteError = e.message
                         ?: getApplication<Application>().getString(R.string.automation_delete_failed)
                 }
+            } finally {
+                terraformDestroying = false
             }
         }
     }
