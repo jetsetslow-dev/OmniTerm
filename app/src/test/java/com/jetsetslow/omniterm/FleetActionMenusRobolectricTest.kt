@@ -61,8 +61,8 @@ import java.util.concurrent.Executors
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-// No width/height qualifier: with one, a text field inside a dialog over a lazy list never idles
-// in Robolectric (robolectric/robolectric#8460).
+// No phone-size qualifier: on a screen wider than 320 dp, a dialog with a full-width text field never
+// idles in Robolectric (robolectric/robolectric#8460).
 @Config(sdk = [35])
 @OptIn(ExperimentalCoroutinesApi::class)
 class FleetActionMenusRobolectricTest {

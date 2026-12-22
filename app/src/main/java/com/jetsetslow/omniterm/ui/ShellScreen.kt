@@ -3766,6 +3766,7 @@ private fun PaneTerminalContent(
                                 testTag = "terminal.copyOptions.more",
                                 description = stringResource(R.string.more_actions),
                             )
+                            Spacer(Modifier.weight(1f))
                             TextButton(
                                 onClick = { currentSession.copyOptionsOpen = false },
                             ) {
