@@ -1895,6 +1895,7 @@ private fun presetOffMessage(confirm: ConfirmController, base: String, tokens: I
 @Composable
 fun QuickScriptsToolView(viewModel: AppViewModel) {
     val confirm = rememberConfirm()
+    val deleteScope = rememberSafeCoroutineScope("ScriptDelete")
     ConfirmHost(confirm)
     val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
     var showCreateScriptSheet by rememberSaveable { mutableStateOf(false) }
@@ -2082,9 +2083,7 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                                     }
                                                     IconButton(
                                                         onClick = {
-                                                            confirm.ask(confirm.str(R.string.delete_script), confirm.str(R.string.delete_quick_script, s.name), confirmLabel = confirm.str(R.string.delete)) {
-                                                                viewModel.deleteQuickScript(s)
-                                                            }
+                                                            deleteScope.launch { confirm.askDeleteScript(viewModel, s) }
                                                         },
                                                         modifier = Modifier.size(48.dp)
                                                     ) {
@@ -3923,10 +3922,8 @@ fun BackupToolView(viewModel: AppViewModel) {
     // A confirmed restore waiting on its App Lock check (U3-1): held here, between the
     // plain restore confirmation and the restore itself, only while this phone has a PIN.
     var pendingLockAuthenticatedRestore by remember { mutableStateOf<PendingAuthenticatedRestore?>(null) }
-    // While App Lock is on, an export first asks for App Lock / the device lock; this
-    // remembers that the check passed between the ask and the file being written.
+    // While App Lock is on, an export first asks for App Lock / the device lock.
     var showExportAuthDialog by remember { mutableStateOf(false) }
-    var exportAuthenticated by remember { mutableStateOf(false) }
     val exportSelection = viewModel.backupExportSelection
     fun setExportSelection(selection: BackupSelection) {
         viewModel.updateBackupExportSelection(selection)
@@ -3936,7 +3933,7 @@ fun BackupToolView(viewModel: AppViewModel) {
         showExportSelectionDialog = false
         showExportPasswordDialog = false
         showExportAuthDialog = false
-        exportAuthenticated = false
+        viewModel.clearPendingBackupExport()
         exportPassword = ""
         pendingExportPassword = ""
         pendingExportSelection = BackupSelection()
@@ -4031,18 +4028,25 @@ fun BackupToolView(viewModel: AppViewModel) {
                         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")
                     ) { uri ->
                         if (uri != null) {
-                            viewModel.exportBackup(
-                                uri, pendingExportPassword, context, pendingExportSelection,
-                                sensitiveActionAuthenticated = exportAuthenticated,
-                            ) { ok, msg ->
-                                viewModel.reportBackupFeedback(msg, ok)
-                                pendingExportPassword = ""
-                                pendingExportSelection = BackupSelection()
-                                exportAuthenticated = false
-                            }
+                            viewModel.exportStagedBackup(uri, context)
                         } else {
                             cancelExport()
                         }
+                    }
+
+                    // The choices go to the ViewModel for as long as the picker is open: this
+                    // screen's own state is gone if Android recreates it meanwhile.
+                    fun openExportPicker(authenticated: Boolean) {
+                        viewModel.stageBackupExport(
+                            AppViewModel.PendingBackupExport(pendingExportPassword, pendingExportSelection, authenticated),
+                        )
+                        pendingExportPassword = ""
+                        val opened = launcher.launchOrTell(
+                            "omniterm_backup_${System.currentTimeMillis() / 1000}.json",
+                            context,
+                            R.string.no_app_saves_files,
+                        )
+                        if (!opened) viewModel.clearPendingBackupExport()
                     }
 
                     // While App Lock is on the export asks for App Lock / the device
@@ -4051,11 +4055,7 @@ fun BackupToolView(viewModel: AppViewModel) {
                         if (viewModel.isAppLockEnabled) {
                             showExportAuthDialog = true
                         } else {
-                            launcher.launchOrTell(
-                                "omniterm_backup_${System.currentTimeMillis() / 1000}.json",
-                                context,
-                                R.string.no_app_saves_files,
-                            )
+                            openExportPicker(authenticated = false)
                         }
                     }
 
@@ -4225,12 +4225,7 @@ fun BackupToolView(viewModel: AppViewModel) {
                             onCancel = { cancelExport() },
                             onAuthenticated = {
                                 showExportAuthDialog = false
-                                exportAuthenticated = true
-                                launcher.launchOrTell(
-                                    "omniterm_backup_${System.currentTimeMillis() / 1000}.json",
-                                    context,
-                                    R.string.no_app_saves_files,
-                                )
+                                openExportPicker(authenticated = true)
                             },
                             confirmTag = "backup.export.confirm",
                         )
@@ -5925,6 +5920,8 @@ fun AboutToolView(viewModel: AppViewModel) {
  */
 @Composable
 private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
+    val confirm = rememberConfirm()
+    ConfirmHost(confirm)
     val context = LocalContext.current
     val resources = LocalResources.current
     val copyToClipboard = rememberClipboardCopy()
@@ -6091,11 +6088,17 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                 }
                 OutlinedButton(
                     onClick = {
-                        com.jetsetslow.omniterm.data.CrashLog.clear(context)
-                        entries = emptyList()
-                        expandedIndex = -1
-                        feedbackIsError = false
-                        feedback = "Crash history cleared."
+                        confirm.ask(
+                            confirm.str(R.string.clear_history_3),
+                            confirm.str(R.string.crash_history_clear_text),
+                            confirmLabel = confirm.str(R.string.clear),
+                        ) {
+                            com.jetsetslow.omniterm.data.CrashLog.clear(context)
+                            entries = emptyList()
+                            expandedIndex = -1
+                            feedbackIsError = false
+                            feedback = "Crash history cleared."
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -6901,4 +6904,16 @@ private fun TunnelEditorDialog(
         },
     )
     ConfirmHost(confirm)
+}
+
+/** Asks before deleting [script], naming the tokens, check rules and schedules that go with it. */
+private suspend fun ConfirmController.askDeleteScript(viewModel: AppViewModel, script: QuickScriptEntity) {
+    val impact = viewModel.scriptDeleteImpact(script.id)
+    val message = listOfNotNull(
+        str(R.string.delete_quick_script, script.name),
+        impact.tokens.takeIf { it > 0 }?.let { str(R.string.script_delete_tokens, it) },
+        impact.checkRules.takeIf { it > 0 }?.let { str(R.string.script_delete_checks, it) },
+        impact.schedules.takeIf { it > 0 }?.let { str(R.string.script_delete_schedules, it) },
+    ).joinToString("\n")
+    ask(str(R.string.delete_script), message, confirmLabel = str(R.string.delete)) { viewModel.deleteQuickScript(script) }
 }
