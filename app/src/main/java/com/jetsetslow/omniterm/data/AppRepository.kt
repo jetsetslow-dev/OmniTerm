@@ -415,8 +415,7 @@ class AppRepository(private val db: AppDatabase) {
         id, requireNotNull(SecretStore.encrypt(state)) { "The tunnel's state could not be encrypted on this phone." },
     )
     /**
-     * Deletes [id] unless a host, share, SNMP device or Proxmox server still goes through it, and
-     * returns those users. One whose tunnel is selected never goes direct, so the user picks another
+     * Deletes [id] unless something still goes through it ([ResourceUsage]), and returns those users. One whose tunnel is selected never goes direct, so the user picks another
      * tunnel or None for it first.
      */
     suspend fun deleteTunnel(id: Int): List<ResourceUser> = deleteUnlessUsed(SharedResource.Tunnel(id)) { db.tunnelDao().delete(id) }
@@ -429,12 +428,16 @@ class AppRepository(private val db: AppDatabase) {
 
     /** The rows [usageOf] reads, as a snapshot a screen can count many resources against. */
     val usageRowsFlow: Flow<UsageRows> = combine(
-        db.serverDao().getAllServersFlow(),
-        db.credentialProfileDao().getAllProfilesFlow(),
-        db.networkShareDao().getAllNetworkSharesFlow(),
-        db.snmpDeviceDao().getAllSnmpDevicesFlow(),
-        db.proxmoxServerDao().getAllFlow(),
-    ) { servers, profiles, shares, snmp, proxmox -> UsageRows(servers, profiles, shares, snmp, proxmox).referencesOnly() }
+        combine(
+            db.serverDao().getAllServersFlow(),
+            db.credentialProfileDao().getAllProfilesFlow(),
+            db.networkShareDao().getAllNetworkSharesFlow(),
+            db.snmpDeviceDao().getAllSnmpDevicesFlow(),
+            db.proxmoxServerDao().getAllFlow(),
+        ) { servers, profiles, shares, snmp, proxmox -> UsageRows(servers, profiles, shares, snmp, proxmox) },
+        db.kubeClusterDao().getAllKubeClustersFlow(),
+        db.telnetHostDao().getAllTelnetHostsFlow(),
+    ) { rows, kube, telnet -> rows.copy(kubeClusters = kube, telnetHosts = telnet).referencesOnly() }
         .flowOn(Dispatchers.Default)
 
     private suspend fun usageRows() = UsageRows(
@@ -443,6 +446,8 @@ class AppRepository(private val db: AppDatabase) {
         shares = db.networkShareDao().getAllNetworkShares(),
         snmpDevices = db.snmpDeviceDao().getAllSnmpDevices(),
         proxmoxServers = db.proxmoxServerDao().getAll(),
+        kubeClusters = db.kubeClusterDao().getAllKubeClusters(),
+        telnetHosts = db.telnetHostDao().getAllTelnetHosts(),
     )
 
     /** Runs [delete] in one transaction with the check, so nothing can start using [resource] in between. */
@@ -770,6 +775,7 @@ class AppRepository(private val db: AppDatabase) {
 
     val kubeClustersFlow: Flow<List<KubeClusterEntity>> =
         db.kubeClusterDao().getAllKubeClustersFlow().map { list -> list.map(::decryptKubeCluster) }.flowOn(Dispatchers.Default)
+    suspend fun getKubeCluster(id: Int): KubeClusterEntity? = db.kubeClusterDao().getById(id)?.let(::decryptKubeCluster)
     suspend fun getAllKubeClusters(): List<KubeClusterEntity> = db.kubeClusterDao().getAllKubeClusters().map(::decryptKubeCluster)
     suspend fun insertKubeCluster(cluster: KubeClusterEntity): Long =
         db.kubeClusterDao().insertKubeCluster(

@@ -120,7 +120,8 @@ internal fun NameAddressPortFields(
 }
 
 /**
- * "Reach it through": Direct or one of the saved VPN tunnels. Shown only when there are tunnels;
+ * "Reach it through": Direct or one of the saved VPN tunnels. Shown only when there are tunnels, or
+ * when it is set to one that no longer exists, so that can be changed;
  * [note] explains what a tunnel means for this kind of thing, under the chips while one is picked.
  */
 @Composable
@@ -133,14 +134,14 @@ internal fun TunnelChoice(
     use: TunnelUse? = null,
 ) {
     val tunnels by viewModel.tunnels.collectAsStateWithLifecycle()
-    if (tunnels.isEmpty()) return
+    if (tunnels.isEmpty() && tunnelId == null) return
     // A tunnel that cannot carry [use] (Cloudflare Access carries SSH only, TunnelRules) is not
     // offered; a previously saved selection is shown disabled with the note instead of vanishing
     // silently. No [use]: every tunnel is offered.
     fun carries(kind: String) = use == null || TunnelRules.carries(kind, use)
     val visible = tunnels.filter { carries(it.kind) }
     val selectedExcluded = tunnels.firstOrNull { it.id == tunnelId && !carries(it.kind) }
-    if (visible.isEmpty() && selectedExcluded == null) return
+    if (visible.isEmpty() && tunnelId == null) return
     Text(stringResource(R.string.snmp_tunnel), fontSize = 12.sp)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilterChip(tunnelId == null, { onChange(null) }, label = { Text(stringResource(R.string.snmp_direct)) }, modifier = Modifier.testTag("$tagPrefix.tunnel.none"))

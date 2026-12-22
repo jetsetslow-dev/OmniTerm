@@ -12742,18 +12742,20 @@ class AppViewModel @JvmOverloads constructor(
      * The tunnel a Telnet connection to [address]:[port] goes through: its saved connection's.
      * One typed by hand to a saved address takes that tunnel too, so a host with a tunnel is
      * never reached directly; with two saved (edited to the same address), the tunnel wins.
+     * [openedThrough] is the tunnel it had when it was opened: a retry after the saved connection
+     * was removed, or moved to another address, still goes through it.
      */
-    private suspend fun savedTelnetTunnel(address: String, port: Int): Int? =
-        repository.getAllTelnetHosts()
-            .filter { it.host.equals(address, ignoreCase = true) && it.port == port }
-            .firstNotNullOfOrNull { it.tunnelId }
+    internal suspend fun telnetTunnel(address: String, port: Int, openedThrough: Int?): Int? {
+        val saved = repository.getAllTelnetHosts().filter { it.host.equals(address, ignoreCase = true) && it.port == port }
+        return if (saved.isEmpty()) openedThrough else saved.firstNotNullOfOrNull { it.tunnelId }
+    }
 
     /**
      * Opens a Telnet terminal on [host]:[port], first saving it as [name] when [save] and it is
      * not saved already. Like Quick connect, it needs Unlock on the free Play build, whose
-     * connections all go through the limited host list.
+     * connections all go through the limited host list. [openedThrough]: see [telnetTunnel].
      */
-    fun connectTelnet(name: String, host: String, port: Int, save: Boolean, onValidationError: (String) -> Unit) {
+    fun connectTelnet(name: String, host: String, port: Int, save: Boolean, openedThrough: Int? = null, onValidationError: (String) -> Unit) {
         if (!isQuickConnectAvailable) {
             telnetSheetOpen = false
             onValidationError(quickConnectLockedMessage())
@@ -12774,14 +12776,15 @@ class AppViewModel @JvmOverloads constructor(
         }
         telnetSheetOpen = false
         val shown = ServerEntity(id = nextAdHocServerId--, name = label, host = address, port = port, username = "", status = "online")
+        var tunnelId = openedThrough
         connectStreamTerminal(
             shown, TerminalTransport.Telnet,
             failurePrefix = "Could not connect to $address:$port",
-            retry = { connectTelnet(label, address, port, save = false, onValidationError) },
+            retry = { connectTelnet(label, address, port, save = false, openedThrough = tunnelId, onValidationError) },
         ) { cols, rows ->
             // Through its saved tunnel only, or directly on a Wi-Fi the tunnel is not needed on.
-            val tunnelNow = HostRoute.routeNow(repository, savedTelnetTunnel(address, port))
-            TelnetSession.open(address, port, cols, rows, tunnelNow)
+            tunnelId = telnetTunnel(address, port, tunnelId)
+            TelnetSession.open(address, port, cols, rows, HostRoute.routeNow(repository, tunnelId))
         }
     }
 
@@ -17897,8 +17900,11 @@ class AppViewModel @JvmOverloads constructor(
     /**
      * [cluster]'s API client along its route now ([HostRoute.routeNow]): through its tunnel only,
      * or directly on a Wi-Fi the tunnel is not needed on. A client made for another route is not reused.
+     * The row is read again as stored: a tunnel just picked for it counts before the screen's list
+     * has caught up, so a reload right after the edit does not go direct.
      */
-    private suspend fun kubeApi(cluster: KubeClusterEntity): KubeApi {
+    internal suspend fun kubeApi(shown: KubeClusterEntity): KubeApi {
+        val cluster = repository.getKubeCluster(shown.id) ?: shown
         val tunnelNow = HostRoute.routeNow(repository, cluster.tunnelId)
         kubeApis[cluster.id]?.takeIf { it.first == cluster && it.second == tunnelNow }?.let { return it.third }
         return KubeApi(cluster, tunnelNow).also { kubeApis[cluster.id] = Triple(cluster, tunnelNow, it) }

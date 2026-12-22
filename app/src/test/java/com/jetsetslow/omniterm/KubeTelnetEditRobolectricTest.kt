@@ -29,6 +29,9 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
@@ -38,6 +41,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.SocketTimeoutException
 import java.util.concurrent.Executors
 
 /**
@@ -152,6 +158,68 @@ class KubeTelnetEditRobolectricTest {
         assertTrue(count("telnet.edit.save") == 1)
     }
 
+    /** One that points at a tunnel no longer there can be put back to Direct, with no tunnel left to pick. */
+    @Test
+    fun aMissingTunnelCanBeChangedToDirect() = withModel { model, _, repo ->
+        val id = repo.insertTelnetHost(TelnetHostEntity(name = "switch", host = "switch.lan", port = 23, tunnelId = GONE)).toInt()
+        val start = repo.getAllTelnetHosts().single()
+        var done = false
+        show(model) { TelnetHostEditDialog(model, start) { done = true } }
+
+        node("telnet.edit.tunnel.none").performClick()
+        compose.onNodeWithTag("telnet.edit.save").performClick()
+        compose.waitUntil(10_000) { done }
+        assertEquals(TelnetHostEntity(id = id, name = "switch", host = "switch.lan", port = 23), repo.getAllTelnetHosts().single())
+    }
+
+    /**
+     * A tunnel just picked for a cluster counts at once: the screen may still hold the row as it was,
+     * without a tunnel, and a load with that one must not go direct.
+     */
+    @Test
+    fun aClusterIsAskedThroughItsStoredTunnelNotTheScreensOlderRow() = withModel { model, main, repo ->
+        ServerSocket(0, 5, InetAddress.getLoopbackAddress()).use { direct ->
+            val stored = KubeClusterEntity(name = "lab", server = "https://127.0.0.1:${direct.localPort}", token = "t", tunnelId = GONE)
+            val shown = stored.copy(id = repo.insertKubeCluster(stored).toInt(), tunnelId = null)
+            val api = withContext(main) { model.kubeApi(shown) }
+            assertThrows(Exception::class.java) { runBlocking { api.namespaces() } }
+            assertNobodyCalled(direct)
+        }
+    }
+
+    /**
+     * Retry after the saved connection was removed still goes through the tunnel it was opened
+     * through; while one is saved, its own tunnel (or none) decides.
+     */
+    @Test
+    fun aTelnetRetryAfterTheSavedOneIsRemovedNeverGoesDirect() = withModel { model, main, repo ->
+        ServerSocket(0, 5, InetAddress.getLoopbackAddress()).use { direct ->
+            val port = direct.localPort
+            repo.insertTelnetHost(TelnetHostEntity(name = "switch", host = "127.0.0.1", port = port, tunnelId = GONE))
+            suspend fun failsWithoutGoingDirect(connect: () -> Unit) {
+                withContext(main) { connect() }
+                waitWhileOnMain(main, 10_000) { model.isTerminalConnecting }
+                assertNobodyCalled(direct)
+                assertNotNull(withContext(main) { model.terminalConnectionFailure })
+            }
+
+            failsWithoutGoingDirect { model.connectTelnet("switch", "127.0.0.1", port, save = false) {} }
+            repo.deleteTelnetHost(repo.getAllTelnetHosts().single())
+            failsWithoutGoingDirect { model.retryTerminalConnectError() }
+            failsWithoutGoingDirect { model.connectTelnet("switch", "127.0.0.1", port, save = false, openedThrough = GONE) {} }
+
+            assertEquals(GONE, model.telnetTunnel("127.0.0.1", port, openedThrough = GONE))
+            repo.insertTelnetHost(TelnetHostEntity(name = "switch", host = "127.0.0.1", port = port))
+            assertNull("saved as Direct now", model.telnetTunnel("127.0.0.1", port, openedThrough = GONE))
+        }
+    }
+
+    /** No connection waits at [direct], which never accepts one itself. */
+    private fun assertNobodyCalled(direct: ServerSocket) {
+        direct.soTimeout = 300
+        assertThrows("something connected directly", SocketTimeoutException::class.java) { direct.accept().close() }
+    }
+
     /** A WireGuard tunnel and a Cloudflare Access one, by id. */
     private suspend fun tunnels(repo: AppRepository): Pair<Int, Int> =
         repo.insertTunnel(TunnelEntity(name = "home-wg", kind = TunnelKinds.WIREGUARD, config = "conf-home")) to
@@ -193,5 +261,10 @@ class KubeTelnetEditRobolectricTest {
                 main.close()
             }
         }
+    }
+
+    private companion object {
+        /** The id of a tunnel that does not exist. */
+        const val GONE = 999
     }
 }

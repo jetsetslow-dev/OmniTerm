@@ -93,7 +93,7 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
                             Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    viewModel.connectTelnet(entry.name, entry.host, entry.port, save = false) { errorText = it }
+                                    viewModel.connectTelnet(entry.name, entry.host, entry.port, save = false, openedThrough = entry.tunnelId) { errorText = it }
                                 }
                                 .testTag("telnet.saved.${entry.id}"),
                             verticalAlignment = Alignment.CenterVertically,
