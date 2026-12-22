@@ -11,6 +11,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -99,11 +101,15 @@ class E2eTerminalCopyLinksTest {
                 vm.sendKey(TermKey.ENTER)
             }
             fence(vm, shell, "LINKS")
-            tapRowAndExpectOpen(shell, rowStartingWith(shell, "https://"), 3, "hard-wrapped URL, first row")
-            tapRowAndExpectOpen(shell, rowStartingWith(shell, "https://") + 1, 2, "hard-wrapped URL, second row")
-            tapRowAndExpectOpen(shell, rowStartingWith(shell, "LINKTEXT"), 3, "OSC 8 link")
+            // Read-only keeps the keyboard down, also on the way back from the browser: otherwise it
+            // opens and closes around every tap and each time moves the rows the test aims at.
+            composeRule.runOnUiThread { vm.updateTerminalReadOnly(true) }
+            tapRowAndExpectOpen(vm, shell, "https://", 0, 3, "hard-wrapped URL, first row")
+            tapRowAndExpectOpen(vm, shell, "https://", 1, 2, "hard-wrapped URL, second row")
+            tapRowAndExpectOpen(vm, shell, "LINKTEXT", 0, 3, "OSC 8 link")
         } finally {
             composeRule.runOnUiThread {
+                vm.updateTerminalReadOnly(false)
                 clipboard.clearPrimaryClip()
                 TerminalSessionManager.clearAll()
             }
@@ -120,14 +126,47 @@ class E2eTerminalCopyLinksTest {
         return row
     }
 
-    /** Taps column [col] of [row]; the activity must go to the background behind the opened link. */
-    private suspend fun tapRowAndExpectOpen(shell: ShellSession, row: Int, col: Int, label: String) {
-        val node = composeRule.onNodeWithTag("terminal.canvas.${shell.id}")
-        val bounds = node.fetchSemanticsNode().size
-        val snapshot = shell.terminalScreen
-        val x = (col + 0.5f) * bounds.width / snapshot.cols
-        val y = (row + 0.5f) * bounds.height / snapshot.rows.size
-        node.performTouchInput { click(Offset(x, y)) }
+    /**
+     * Waits until the keyboard is down, the canvas has stopped changing size and the terminal grid
+     * has the rows that canvas holds. The app resizes the grid a moment after the canvas, on the
+     * Compose clock, which this rule only moves when told to.
+     */
+    private suspend fun awaitSettledGrid(vm: AppViewModel, shell: ShellSession, label: String) {
+        val cellHeight = terminalCellPx(composeRule.activity, vm).second
+        var lastHeight = -1
+        var steadyReads = 0
+        var seen = ""
+        val deadline = System.currentTimeMillis() + 20_000
+        while (steadyReads < 5) {
+            if (System.currentTimeMillis() > deadline) throw AssertionError("$label: terminal grid never settled: $seen")
+            composeRule.mainClock.advanceTimeBy(100)
+            val height = canvas(shell).fetchSemanticsNode().size.height
+            val rows = shell.terminalScreen.rows.size
+            val keyboardUp = composeRule.runOnIdle {
+                ViewCompat.getRootWindowInsets(composeRule.activity.window.decorView)
+                    ?.isVisible(WindowInsetsCompat.Type.ime()) == true
+            }
+            seen = "canvas ${height}px, $rows rows of ${cellHeight}px, keyboard up $keyboardUp"
+            val settled = !keyboardUp && rows == (height / cellHeight).toInt() && height == lastHeight
+            steadyReads = if (settled) steadyReads + 1 else 0
+            lastHeight = height
+            delay(100)
+        }
+    }
+
+    private fun canvas(shell: ShellSession) = composeRule.onNodeWithTag("terminal.canvas.${shell.id}")
+
+    /**
+     * Taps column [col] of the row [below] the one starting with [prefix]; the activity must go to
+     * the background behind the opened link.
+     */
+    private suspend fun tapRowAndExpectOpen(
+        vm: AppViewModel, shell: ShellSession, prefix: String, below: Int, col: Int, label: String,
+    ) {
+        awaitSettledGrid(vm, shell, label)
+        val (cellWidth, cellHeight) = terminalCellPx(composeRule.activity, vm)
+        val row = rowStartingWith(shell, prefix) + below
+        canvas(shell).performTouchInput { click(Offset((col + 0.5f) * cellWidth, (row + 0.5f) * cellHeight)) }
         try {
             withTimeout(10_000) {
                 while (composeRule.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) delay(200)

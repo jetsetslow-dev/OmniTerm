@@ -121,6 +121,12 @@ Branch `oc-term-copy` (Lane: app). Three owner terminal bugs, reviewed and exten
 - Links: a URL hard-wrapped at the last column is detected across both rows; OSC 8 hyperlinks are parsed and tappable.
   Review fix: only http(s) OSC 8 URIs ever open (no intent:, file:, content:, tel:, javascript:).
 - New opt-in suite `E2eTerminalCopyLinksTest` (`terminal-copy-links` in `scripts/device-suites.toml`).
+  Its link taps run in read-only mode and wait until the terminal grid fits the canvas: the first version derived the row
+  height from a canvas and a grid of different sizes while the keyboard moved, and tapped one to three rows too low.
+- Reconnect: a line typed right after a terminal reconnected could go to the dropped channel's input queue and be lost,
+  because the session was published as connected before its new queue existed, and a running health check could stretch
+  that gap. Both now happen in one step (`reconnectSession`). Test:
+  `TerminalEndHealthRobolectricTest.aLineTypedAsSoonAsTheTerminalReconnectsReachesTheServer`, seen failing first.
 
 ## Validation
 

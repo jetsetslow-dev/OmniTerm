@@ -14558,6 +14558,10 @@ class AppViewModel @JvmOverloads constructor(
                     synchronized(shellSession.emulator) {
                         shellSession.emulator.feed("\r\n\u001B[32m-- reconnected --\u001B[0m\r\n".toByteArray())
                     }
+                    // Connected and its input queue are one step. Published first, a line typed
+                    // before the queue was replaced went to the dropped channel and was lost.
+                    // Cleanup shares this lock: either it wins and the check refuses to install
+                    // jobs, or wiring wins and cleanup then sees and cancels every new job.
                     withContext(Dispatchers.Main) {
                         synchronized(shellSession.sessionOwnershipLock) {
                             check(!shellSession.userClosed && shellSession.session === newSession) {
@@ -14566,36 +14570,21 @@ class AppViewModel @JvmOverloads constructor(
                             shellSession.isConnected = true
                             shellSession.reconnecting = false
                             shellSession.disconnectError = null
+                            // Clear the reconnect guard before starting output: a replacement that
+                            // dies immediately must be able to schedule another reconnect.
+                            shellSession.reconnectJob = null
+                            wireSessionIo(shellSession)
+                            // A resize while this channel was opening went to the dropped one.
+                            if (shellSession.lastCols != openedCols || shellSession.lastRows != openedRows) {
+                                requestRemoteResize(shellSession, shellSession.lastCols, shellSession.lastRows)
+                            }
+                            if (shellSession.controlMode) {
+                                // Output during the drop never streamed — the one gap control mode has.
+                                shellSession.scrollbackDirty = true
+                                initControlModeSession(shellSession, creds)
+                            }
                             TerminalSessionManager.updateKeepaliveCount()
                             TerminalSessionManager.startKeepAliveService()
-                        }
-                    }
-                    // The dropped channel may have made telemetry mark this host offline while the
-                    // reconnect loop was running. This newly authenticated channel is stronger and
-                    // must restore the visible state immediately.
-                    repository.getServerById(shellSession.serverId)?.let {
-                        markServerReachableAfterSsh(it)
-                    }
-                    currentCoroutineContext().ensureActive()
-                    // Cleanup and this handoff share the ownership lock. Either cleanup wins and
-                    // this check refuses to install jobs, or wiring wins and cleanup subsequently
-                    // sees/cancels every newly installed job before closing the adopted session.
-                    synchronized(shellSession.sessionOwnershipLock) {
-                        check(!shellSession.userClosed && shellSession.session === newSession) {
-                            "Session closed before reconnect I/O handoff"
-                        }
-                        // Clear the reconnect guard before starting output: a replacement that dies
-                        // immediately must be able to schedule another reconnect.
-                        shellSession.reconnectJob = null
-                        wireSessionIo(shellSession)
-                        // A resize while this channel was opening went to the dropped one.
-                        if (shellSession.lastCols != openedCols || shellSession.lastRows != openedRows) {
-                            requestRemoteResize(shellSession, shellSession.lastCols, shellSession.lastRows)
-                        }
-                        if (shellSession.controlMode) {
-                            // Output during the drop never streamed — the one gap control mode has.
-                            shellSession.scrollbackDirty = true
-                            initControlModeSession(shellSession, creds)
                         }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -14605,6 +14594,16 @@ class AppViewModel @JvmOverloads constructor(
                     runCatching { newSession.close() }
                     if (shellSession.userClosed) return@launch
                     continue
+                }
+                // The dropped channel may have made telemetry mark this host offline while the
+                // reconnect loop was running; this newly authenticated channel is stronger. Last,
+                // because it waits for a health probe of the host that is still running.
+                try {
+                    repository.getServerById(shellSession.serverId)?.let { markServerReachableAfterSsh(it) }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("OmniTermSession", "could not mark the host online after a reconnect", e)
                 }
                 return@launch
             }
