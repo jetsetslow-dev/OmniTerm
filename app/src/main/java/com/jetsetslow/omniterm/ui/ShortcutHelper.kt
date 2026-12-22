@@ -39,10 +39,12 @@ object ShortcutHelper {
         ShortcutManagerCompat.pushDynamicShortcut(context, buildServerShortcut(context, server))
     }
 
-    /** Offer to pin this host's shortcut to the home screen (no-op on unsupported launchers). */
+    /** Offer to pin this host's shortcut to the home screen, saying so when the launcher cannot. */
     fun pinServerShortcut(context: Context, server: ServerEntity) {
         if (ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
             ShortcutManagerCompat.requestPinShortcut(context, buildServerShortcut(context, server), null)
+        } else {
+            android.widget.Toast.makeText(context, context.getString(R.string.pin_shortcut_unsupported), android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
