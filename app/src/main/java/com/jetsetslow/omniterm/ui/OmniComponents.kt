@@ -1417,9 +1417,10 @@ data class OmniSection(val label: String, val testTag: String)
 fun OmniSectionChips(sections: List<OmniSection>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     val scroll = rememberScrollState()
     val selectedRequester = remember { BringIntoViewRequester() }
-    SafeLaunchedEffect(selected) { selectedRequester.bringIntoView() }
+    // Again once the row is laid out (its extent is unknown before) and when the text size changes it.
+    SafeLaunchedEffect(selected, scroll.maxValue) { selectedRequester.bringIntoView() }
     Row(
-        modifier.fillMaxWidth().selectableGroup().horizontalScrollWithIndicators(scroll),
+        modifier.fillMaxWidth().selectableGroup().horizontalScrollWithIndicators(scroll, arrowStrip = true),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         sections.forEachIndexed { index, section ->

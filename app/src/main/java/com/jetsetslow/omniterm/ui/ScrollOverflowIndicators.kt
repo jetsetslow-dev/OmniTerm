@@ -5,7 +5,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -37,16 +36,22 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.R
+import kotlin.math.roundToInt
 
 /**
  * A scroll state for streamed output: it stays at the end as output arrives, stops following while
@@ -93,6 +98,13 @@ fun rememberTailFollowingLazyListState(items: List<*>): LazyListState {
     // tapped again) has nothing new to follow and stays where the user was reading.
     var previousCount by rememberSaveable { mutableIntStateOf(0) }
     val returning = remember { booleanArrayOf(previousCount > 0) }
+    // Where this last scrolled to by itself: still there means the user has not scrolled since.
+    val followedTo = remember { arrayOfNulls<Pair<Int, Int>>(1) }
+    fun position() = state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset
+    suspend fun showEnd(last: Int) {
+        state.scrollToItem(last)
+        followedTo[0] = position()
+    }
     SafeLaunchedEffect(items) {
         val unchangedSinceLeft = returning[0] && items.size == previousCount
         returning[0] = false
@@ -100,8 +112,16 @@ fun rememberTailFollowingLazyListState(items: List<*>): LazyListState {
         // The layout still describes the previous list here, which is the one the user was reading.
         val lastVisible = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index
         val wasAtEnd = previousCount == 0 || lastVisible == null || lastVisible >= previousCount - 1
-        if (wasAtEnd && items.isNotEmpty()) state.scrollToItem(items.size - 1)
+        if (wasAtEnd && items.isNotEmpty()) showEnd(items.size - 1)
         previousCount = items.size
+    }
+    // A list that gets shorter afterwards (the strip for its labels, the keyboard) keeps its top
+    // line, which pushes the newest one out of sight: show the end again, unless the user moved.
+    SafeLaunchedEffect(state) {
+        snapshotFlow { state.layoutInfo.viewportSize.height }.collect {
+            val last = state.layoutInfo.totalItemsCount - 1
+            if (last >= 0 && followedTo[0] == position()) showEnd(last)
+        }
     }
     return state
 }
@@ -148,58 +168,103 @@ fun ScrollToTopOnChange(state: LazyListState, key: String) {
 
 /** Persistent viewport-edge cues, including before the first drag and after content changes. */
 fun Modifier.verticalScrollWithIndicators(state: ScrollState): Modifier =
-    scrollOverflowIndicators({ state.canScrollBackward }, { state.canScrollForward }).verticalScroll(state)
+    scrollOverflowIndicators(state).verticalScroll(state)
 
-fun Modifier.horizontalScrollWithIndicators(state: ScrollState): Modifier =
-    scrollOverflowIndicators({ state.canScrollBackward }, { state.canScrollForward }, horizontal = true).horizontalScroll(state)
+/** [arrowStrip] gives the cue a narrow strip of its own after the content (see [scrollOverflowIndicators]). */
+fun Modifier.horizontalScrollWithIndicators(state: ScrollState, arrowStrip: Boolean = false): Modifier =
+    scrollOverflowIndicators(state, horizontal = true, arrowStrip = arrowStrip).horizontalScroll(state)
 
+/** [scrollOverflowIndicators] for a [ScrollState], whose end is unknown (not "more below") until its first layout. */
+internal fun Modifier.scrollOverflowIndicators(
+    state: ScrollState,
+    horizontal: Boolean = false,
+    arrowStrip: Boolean = false,
+): Modifier = scrollOverflowIndicators(
+    aboveVisible = { state.canScrollBackward },
+    belowVisible = { state.maxValue != Int.MAX_VALUE && state.canScrollForward },
+    horizontal = horizontal,
+    arrowStrip = arrowStrip,
+    // The content's own length, so the strip goes again as soon as the content fits without it.
+    overflows = { available -> state.maxValue != Int.MAX_VALUE && state.maxValue + state.viewportSize > available },
+)
+
+/**
+ * Says at the edge of a scroller what lies out of sight. A vertical scroller that overflows keeps
+ * a strip under its content for the labels, so they never cover it. The strip depends on whether
+ * the content overflows, not on where it is scrolled to: the visible area keeps its size and place
+ * while the user scrolls. An area under three strips high has no room to give, and gets the labels
+ * drawn over its edges.
+ *
+ * Sideways the words are too wide to give up that much of a row, so they are drawn over its edges;
+ * with [arrowStrip] a row keeps a narrow strip after its content that holds only the arrows.
+ * [overflows] says whether the content is longer than the pixels it is given.
+ */
 internal fun Modifier.scrollOverflowIndicators(
     aboveVisible: () -> Boolean,
     belowVisible: () -> Boolean,
     horizontal: Boolean = false,
+    arrowStrip: Boolean = false,
+    overflows: (available: Int) -> Boolean = { aboveVisible() || belowVisible() },
 ): Modifier = composed {
     val measurer = rememberTextMeasurer()
     val colors = MaterialTheme.colorScheme
     val style = TextStyle(color = colors.onSecondaryContainer, fontSize = 12.sp)
     val beforeLabel = stringResource(if (horizontal) R.string.scroll_more_left else R.string.scroll_more_above)
     val afterLabel = stringResource(if (horizontal) R.string.scroll_more_right else R.string.scroll_more_below)
-    val above = measurer.measure(beforeLabel, style)
-    val below = measurer.measure(afterLabel, style)
-    // A label gets a strip of its own at the edge it points from, so it never covers the content
-    // under it; the strip is there exactly while the label is.
-    val aboveShown = aboveVisible()
-    val belowShown = belowVisible()
-    val density = LocalDensity.current
-    val padPx = with(density) { 4.dp.toPx() }
-    val aboveWidth = with(density) { (above.size.width + padPx * 2).toDp() }
-    val aboveHeight = with(density) { (above.size.height + padPx * 2).toDp() }
-    val belowWidth = with(density) { (below.size.width + padPx * 2).toDp() }
-    val belowHeight = with(density) { (below.size.height + padPx * 2).toDp() }
+    val before = measurer.measure(beforeLabel, style)
+    val after = measurer.measure(afterLabel, style)
+    val beforeArrow = measurer.measure(beforeLabel.take(1), style)
+    val afterArrow = measurer.measure(afterLabel.take(1), style)
+    val pad = with(LocalDensity.current) { 4.dp.roundToPx() }
+    val strip = when {
+        !horizontal -> maxOf(before.size.height, after.size.height) + pad * 2
+        arrowStrip -> beforeArrow.size.width + afterArrow.size.width + pad * 4
+        else -> 0
+    }
+    // Read while measuring and drawing, so scrolling recomposes nothing.
+    val room = { available: Int ->
+        if (strip > 0 && available != Constraints.Infinity && available >= strip * 3 && overflows(available)) strip else 0
+    }
     this.semantics {
         stateDescription = listOfNotNull(
-            beforeLabel.drop(2).takeIf { aboveShown },
-            afterLabel.drop(2).takeIf { belowShown },
+            beforeLabel.drop(2).takeIf { aboveVisible() },
+            afterLabel.drop(2).takeIf { belowVisible() },
         ).joinToString(", ")
     }.drawWithContent {
         drawContent()
-        val pad = 4.dp.toPx()
-        fun hint(top: Boolean) {
-            val text = if (top) above else below
-            val width = text.size.width + pad * 2
-            val height = text.size.height + pad * 2
-            val x = if (horizontal && top) 0f else (size.width - width).coerceAtLeast(0f)
-            val y = if (!horizontal && top) 0f else (size.height - height).coerceAtLeast(0f)
-            drawRect(colors.secondaryContainer, Offset(x, y), Size(width, height))
+        val above = aboveVisible()
+        val below = belowVisible()
+        fun hint(text: TextLayoutResult, x: Float, y: Float) {
+            drawRect(colors.secondaryContainer, Offset(x, y), Size(text.size.width + pad * 2f, text.size.height + pad * 2f))
             drawText(text, topLeft = Offset(x + pad, y + pad))
         }
-        if (aboveShown) hint(true)
-        if (belowShown) hint(false)
-    }.padding(
-        start = if (horizontal && aboveShown) aboveWidth else 0.dp,
-        top = if (!horizontal && aboveShown) aboveHeight else 0.dp,
-        end = if (horizontal && belowShown) belowWidth else 0.dp,
-        bottom = if (!horizontal && belowShown) belowHeight else 0.dp,
-    )
+        fun right(text: TextLayoutResult) = (size.width - text.size.width - pad * 2).coerceAtLeast(0f)
+        fun bottom(text: TextLayoutResult) = (size.height - text.size.height - pad * 2).coerceAtLeast(0f)
+        val inStrip = room((if (horizontal) size.width else size.height).roundToInt()) > 0
+        if (inStrip && horizontal) {
+            // After the content, which in a right-to-left row is on the left; "more" lies the other way there too.
+            val rtl = layoutDirection == LayoutDirection.Rtl
+            val start = if (rtl) 0f else size.width - strip
+            val moreLeft = if (rtl) below else above
+            val moreRight = if (rtl) above else below
+            if (moreLeft) hint(beforeArrow, start, bottom(beforeArrow) / 2)
+            if (moreRight) hint(afterArrow, start + beforeArrow.size.width + pad * 2, bottom(afterArrow) / 2)
+        } else if (inStrip) {
+            // Both labels share the strip; only the arrows do where both words do not fit.
+            val words = !(above && below) || before.size.width + after.size.width + pad * 4 <= size.width
+            if (above) (if (words) before else beforeArrow).let { hint(it, 0f, bottom(it)) }
+            if (below) (if (words) after else afterArrow).let { hint(it, right(it), bottom(it)) }
+        } else {
+            if (above) hint(before, if (horizontal) 0f else right(before), if (horizontal) bottom(before) else 0f)
+            if (below) hint(after, right(after), bottom(after))
+        }
+    }.layout { measurable, constraints ->
+        val kept = room(if (horizontal) constraints.maxWidth else constraints.maxHeight)
+        val content = measurable.measure(if (horizontal) constraints.offset(horizontal = -kept) else constraints.offset(vertical = -kept))
+        layout(content.width + if (horizontal) kept else 0, content.height + if (horizontal) 0 else kept) {
+            content.placeRelative(0, 0)
+        }
+    }
 }
 
 @Composable
@@ -301,7 +366,7 @@ fun OverflowDropdownMenu(
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
-        modifier = modifier.scrollOverflowIndicators({ scroll.canScrollBackward }, { scroll.canScrollForward }),
+        modifier = modifier.scrollOverflowIndicators(scroll),
         scrollState = scroll,
         content = content,
     )

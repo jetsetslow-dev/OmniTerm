@@ -54,20 +54,46 @@ class OmniSectionChipsRobolectricTest {
         OmniSection("Terraform", "infra.section.terraform"),
     )
 
-    @Test
-    fun theChipsStayInOneRowAndTheSelectedOneIsVisible() {
-        var selected by mutableIntStateOf(0)
+    private fun show(selected: () -> Int, onSelect: (Int) -> Unit = {}) {
         compose.setContent {
             val density = LocalDensity.current
             MyApplicationTheme {
                 CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1.8f)) {
-                    Box(Modifier.width(320.dp)) {
-                        OmniSectionChips(sections, selected, onSelect = { selected = it })
-                    }
+                    Box(Modifier.width(320.dp)) { OmniSectionChips(sections, selected(), onSelect) }
                 }
             }
         }
         compose.waitForIdle()
+    }
+
+    /** Whole, not merely touching the visible part: what is cut off is cut from boundsInRoot. */
+    private fun assertWhole(tag: String) {
+        val node = compose.onNodeWithTag(tag).fetchSemanticsNode()
+        assertEquals("$tag is cut off", node.size.width.toFloat(), node.boundsInRoot.width, 1f)
+    }
+
+    /** The screen can open on any section (a widget, a restored screen), before the row knows its own length. */
+    @Test
+    fun theChipSelectedOnOpeningIsWhole() {
+        show({ 3 })
+        assertWhole("infra.section.terraform")
+    }
+
+    @Test
+    fun everyChipIsWholeWhenSelected() {
+        var selected by mutableIntStateOf(0)
+        show({ selected })
+        for (index in listOf(1, 2, 3, 2, 1, 0)) {
+            selected = index
+            compose.waitForIdle()
+            assertWhole(sections[index].testTag)
+        }
+    }
+
+    @Test
+    fun theChipsStayInOneRowAndTheSelectedOneIsVisible() {
+        var selected by mutableIntStateOf(0)
+        show({ selected }, { selected = it })
         val tops = sections.mapNotNull { section ->
             compose.onAllNodesWithTag(section.testTag).fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
         }
