@@ -120,6 +120,7 @@
     <string name="networks">"Networks"</string>
     <string name="could_not_query_containers">"Could not query containers"</string>
     <string name="monitor_services_failed">"Could not load services"</string>
+    <string name="monitor_processes_failed">"Could not load processes"</string>
     <string name="monitor_logs_failed">"Could not load logs"</string>
     <string name="log_level_info">"Info"</string>
     <string name="log_level_warn">"Warn"</string>

@@ -1009,6 +1009,16 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
     val windows = RemoteCommands.normaliseOs(viewModel.knownOs(srv)) == "Windows"
 
     Column(modifier = Modifier.fillMaxSize()) {
+        val processesError = viewModel.processesError
+        if (processesError != null && simProcesses.isEmpty() && !viewModel.processesLoading) {
+            RemoteErrorPanel(
+                title = stringResource(R.string.monitor_processes_failed),
+                error = processesError,
+                hint = null,
+                onRetry = { viewModel.loadProcesses() },
+            )
+            return@Column
+        }
         // Until the first read lands, whether the host reports disk and GPU use is unknown: showing
         // the sort chips then would show CPU and MEM alone and add DISK and GPU a moment later.
         val firstRead = viewModel.processesLoading && simProcesses.isEmpty()

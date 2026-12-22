@@ -194,6 +194,35 @@ class MonitorActionsRobolectricTest {
     }
 
     @Test
+    fun aFailedProcessReadSaysSoAndRetryRecovers() {
+        transport.execHook = { command -> if (command == RemoteCommands.PROCESSES) "SSH Error: connect timed out" else null }
+        setContent { ProcessesTab(model, server) }
+        composeTestRule.waitUntil(10_000) {
+            composeTestRule.onAllNodesWithText("Could not load processes").fetchSemanticsNodes().isNotEmpty()
+        }
+        // The SSH error is shown, not the old "the list came back empty" guess.
+        composeTestRule.onNodeWithText("The process list came back empty", substring = true).assertDoesNotExist()
+
+        // A read that throws is the same failed state, not the previous screen left as it was.
+        transport.execHook = null
+        transport.execFailure = { command -> if (command == RemoteCommands.PROCESSES) IllegalStateException("socket closed") else null }
+        composeTestRule.onNodeWithText("Retry").performClick()
+        composeTestRule.waitUntil(10_000) {
+            composeTestRule.onAllNodesWithText("socket closed", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        transport.execFailure = null
+        transport.execHook = { command ->
+            if (command == RemoteCommands.PROCESSES) "PID USER %CPU %MEM VSZ ELAPSED STAT COMMAND\n101 root 12.0 1.5 2048 01:00 S rsync" else null
+        }
+        composeTestRule.onNodeWithText("Retry").performClick()
+        composeTestRule.waitUntil(10_000) {
+            composeTestRule.onAllNodesWithText("rsync").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithText("Could not load processes").assertDoesNotExist()
+    }
+
+    @Test
     fun anIdleProcessLeavesOutTheCoresPartAndBusyBoxShowsNoCpuReading() {
         transport.execHook = { command ->
             if (command == RemoteCommands.PROCESSES) """

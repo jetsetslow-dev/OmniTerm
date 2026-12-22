@@ -3964,6 +3964,8 @@ class AppViewModel @JvmOverloads constructor(
     /** A tool the host lacks that would add to the list, offered for install above it. */
     var processMissingTool by mutableStateOf<HostTool?>(null); private set
     var processesLoading by mutableStateOf(false); private set
+    /** Why the process read failed (SSH/auth), so the tab shows an error instead of an empty list. */
+    var processesError by mutableStateOf<String?>(null); private set
 
     var services by mutableStateOf<List<SimService>>(emptyList()); private set
     var servicesLoading by mutableStateOf(false); private set
@@ -18911,16 +18913,29 @@ class AppViewModel @JvmOverloads constructor(
             processesLoading = true
             try {
                 val output = executeSshCommand(srv, RemoteCommands.processesFor(hostOs(srv)))
+                if (srv.id != selectedServerId) return@launch
+                if (output.startsWith("SSH Error")) {
+                    processes = emptyList()
+                    processesError = cleanSshError(output)
+                    return@launch
+                }
                 val usage = RemoteParsers.parseProcessUsage(output)
                 val list = RemoteParsers.parseProcesses(output).map {
                     it.copy(disk = usage.disk[it.pid], gpu = usage.gpu[it.pid] ?: if (usage.gpuReported) 0f else null)
                 }
-                if (srv.id != selectedServerId) return@launch
                 processDiskReported = usage.disk.isNotEmpty()
                 processGpuReported = usage.gpuReported
                 processMissingTool = usage.missingTool
+                processesError = null
                 // A Disk or GPU sort chosen on another host may not apply to this one (shownProcessSort).
                 processes = sortProcesses(list, shownProcessSort, processSortDirection)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (srv.id == selectedServerId) {
+                    processes = emptyList()
+                    processesError = e.message ?: "Could not load processes"
+                }
             } finally {
                 if (processesJob == coroutineContext[Job]) processesLoading = false
             }
@@ -19050,6 +19065,7 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun clearMonitorHostData() {
         processes = emptyList()
+        processesError = null
         processDiskReported = false
         processGpuReported = false
         processMissingTool = null

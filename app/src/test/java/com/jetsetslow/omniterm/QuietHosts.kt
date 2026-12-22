@@ -13,9 +13,12 @@ internal class QuietHosts : SshTransport {
 
     /** Optional per-command reply override (tests driving a specific exec outcome); null = default. */
     @Volatile var execHook: ((String) -> String?)? = null
+    /** Optional per-command failure (tests driving a read's exception path); null = no failure. */
+    @Volatile var execFailure: ((String) -> Throwable?)? = null
 
     override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
         commands.add(command)
+        execFailure?.invoke(command)?.let { throw it }
         execHook?.invoke(command)?.let { return it }
         return if (command == "pwd") pwdReply else ""
     }
