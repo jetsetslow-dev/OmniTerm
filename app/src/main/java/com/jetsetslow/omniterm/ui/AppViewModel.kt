@@ -3973,7 +3973,6 @@ class AppViewModel @JvmOverloads constructor(
     var servicesUnsupported by mutableStateOf(false); private set
     /** Why the services read failed (SSH/auth), so the tab shows an error instead of a blank pane. */
     var servicesError by mutableStateOf<String?>(null); private set
-    var serviceActionFeedback by mutableStateOf<String?>(null)
 
     /** A privileged action waiting on the sudo check, and the name of the host it would run on. [onCancel], when set, runs instead of [run] when the check is abandoned (a confirmed Fleet run says so on its cards). */
     class PendingSudoAction(val hostName: String, val run: () -> Unit, val onCancel: (() -> Unit)? = null)
@@ -19080,7 +19079,6 @@ class AppViewModel @JvmOverloads constructor(
         expandedProcessPid = null
         services = emptyList()
         servicesUnsupported = false
-        serviceActionFeedback = null
         logs = emptyList()
         logsUnsupported = false
         cronText = ""

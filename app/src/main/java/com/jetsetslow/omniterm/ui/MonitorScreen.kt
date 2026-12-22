@@ -1216,7 +1216,6 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
 fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
     SafeLaunchedEffect(srv.id) { viewModel.loadServices() }
     val simServices = viewModel.services
-    val serviceOutputFeedback = viewModel.serviceActionFeedback
     // One stream at a time: a second tap superseded (cancelled and restarted) the command that
     // was still running, so the row's controls wait for it instead.
     val busy = viewModel.actionStreamRunning
@@ -1253,21 +1252,6 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             )
         }
-        serviceOutputFeedback?.let {
-            OmniCard(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(it, fontSize = 14.sp)
-                    IconButton(onClick = { viewModel.serviceActionFeedback = null }) {
-                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.dismiss))
-                    }
-                }
-            }
-        }
-
         OverflowLazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
