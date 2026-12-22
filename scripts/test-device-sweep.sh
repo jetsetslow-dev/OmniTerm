@@ -95,7 +95,7 @@ EOF
 chmod +x "$WORK/bin/adb" "$TREE/scripts/test-hosts.sh" "$TREE/gradlew" "$TREE/scripts/build-tunnel.sh"
 export CALLS="$LOG" OMNITERM_ADB="$WORK/bin/adb"
 ALL_UP="omniterm-test-runtime-docker omniterm-test-direct omniterm-test-runtime-podman omniterm-test-wireguard
-  omniterm-test-internal-a omniterm-test-cloudflare-access omniterm-test-shares"
+  omniterm-test-internal-a omniterm-test-bastion omniterm-test-cloudflare-access omniterm-test-shares"
 sweep() { (cd "$TREE" && UP="${UP:-$ALL_UP}" OMNITERM_GRADLEW= OMNITERM_TEST_HOSTS= ./scripts/device-sweep.sh "$@"); }
 
 # No serial: refused before any adb command.
@@ -147,7 +147,7 @@ grep -q '| app-surfaces | .* | passed |' <<<"$out" || fail "the suite after a hu
 : >"$LOG"
 rc=0; out="$(UP="omniterm-test-runtime-docker" ANDROID_SERIAL=emulator-5582 sweep --suite app-surfaces --suite vpn --no-build 2>&1)" || rc=$?
 [[ $rc -eq 2 ]] || fail "a suite left out must not pass the sweep (exit $rc)"
-grep -q '| vpn | .* | not run: fixture down: omniterm-test-wireguard omniterm-test-internal-a |' <<<"$out" ||
+grep -q '| vpn | .* | not run: fixture down: omniterm-test-wireguard omniterm-test-internal-a omniterm-test-bastion |' <<<"$out" ||
   fail "the fixture-down row: $out"
 grep -q '^suite E2eVpnTunnelTest' "$LOG" && fail "ran a suite whose fixture is down"
 

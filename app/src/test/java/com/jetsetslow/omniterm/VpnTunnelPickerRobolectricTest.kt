@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
+import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import com.jetsetslow.omniterm.ui.VpnTunnelPicker
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import org.junit.Assert.assertEquals
@@ -47,7 +48,7 @@ class VpnTunnelPickerRobolectricTest {
                         tunnels = listOf(edge), selected = picked, onSelect = { picked = it },
                         tunnelHost = tunnelHost, onTunnelHostChange = { tunnelHost = it },
                         accessHostnames = mapOf(1 to hostnames), ownAddress = own, onOwnAddress = { own = it },
-                        firstHop = hop ?: own,
+                        firstHop = TunnelRules.firstHop(if (hop == null) "none" else "ssh", hop.orEmpty(), own, tunnelHost),
                     )
                 }
             }

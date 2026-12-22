@@ -46,6 +46,8 @@ object HostCredentials {
         val password: String,
         val keyPem: String?,
         val certificate: String?,
+        /** Its address through the connecting host's tunnel ([SshCredentials.jumpTunnelHost]); null for manual fields. */
+        val tunnelHost: String? = null,
     )
 
     suspend fun build(repository: AppRepository, srv: ServerEntity, posixShell: Boolean): SshCredentials {
@@ -62,14 +64,14 @@ object HostCredentials {
             }
         }
         val signIn = signIn(repository, srv)
+        // Through its tunnel, or directly on a Wi-Fi the tunnel is not needed on: decided here, once, for
+        // every connection the app makes to the host, and for the address its jump host is dialled at.
+        val tunnelNow = com.jetsetslow.omniterm.data.tunnel.HostRoute.tunnelNow(repository, srv.tunnelId)
         val jump = if (linkedJump != null) {
-            linkedJumpHop(repository, srv.id, srv.name, linkedJump)
+            linkedJumpHop(repository, srv.id, srv.name, linkedJump, tunnelNow)
         } else {
             manualJumpHop(repository, srv)
         }
-        // Through its tunnel, or directly on a Wi-Fi the tunnel is not needed on: decided here, for
-        // every connection the app makes to the host.
-        val tunnelNow = com.jetsetslow.omniterm.data.tunnel.HostRoute.tunnelNow(repository, srv.tunnelId)
         if (tunnelNow != null) com.jetsetslow.omniterm.data.tunnel.TunnelManager.attach(repository)
         return SshCredentials(
             srv.host, srv.port, signIn.user, signIn.password, signIn.key?.privateKey,
@@ -87,6 +89,7 @@ object HostCredentials {
             posixShell = posixShell,
             tunnelId = tunnelNow,
             tunnelHost = srv.tunnelHost.takeIf { tunnelNow != null }.orEmpty(),
+            jumpTunnelHost = jump.tunnelHost,
         )
     }
 
@@ -107,9 +110,11 @@ object HostCredentials {
      * The jump hop through saved host [jumpHostId] for host [hostId] ([hostName]), read from the
      * jump host's row as it is now: its address, port, user, and its own password, key or credential
      * profile. Fails naming the problem when the jump host no longer exists, its links loop back, or
-     * its own sign-in cannot be built. Shared by [build] and the editor's connection test.
+     * its own sign-in cannot be built. [tunnelNow] is the tunnel the host goes through right now, null
+     * for none ([com.jetsetslow.omniterm.data.tunnel.HostRoute.tunnelNow]). Shared by [build] and the
+     * editor's connection test.
      */
-    suspend fun linkedJumpHop(repository: AppRepository, hostId: Int, hostName: String, jumpHostId: Int): JumpHop {
+    suspend fun linkedJumpHop(repository: AppRepository, hostId: Int, hostName: String, jumpHostId: Int, tunnelNow: Int?): JumpHop {
         val target = requireNotNull(repository.getServerById(jumpHostId)) { JumpHostLinks.missingTargetMessage(hostName) }
         val loop = JumpHostLinks.loopProblem(hostId, hostName, jumpHostId) { id ->
             if (id == target.id) target else repository.getServerById(id)
@@ -123,9 +128,10 @@ object HostCredentials {
         } catch (e: IllegalArgumentException) {
             throw IllegalArgumentException("\"$hostName\" goes through jump host \"${target.name}\". ${e.message}", e)
         }
+        val address = JumpHostLinks.addressFrom(target, tunnelNow)
         return JumpHop(
-            target.host.trim(), target.port, signIn.user, signIn.password.orEmpty(),
-            signIn.key?.privateKey, signIn.key?.certificate,
+            address.own, target.port, signIn.user, signIn.password.orEmpty(),
+            signIn.key?.privateKey, signIn.key?.certificate, address.through,
         )
     }
 

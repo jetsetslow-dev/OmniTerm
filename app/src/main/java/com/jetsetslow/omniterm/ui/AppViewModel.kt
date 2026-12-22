@@ -916,24 +916,24 @@ internal data class BulkHostEdit(
 /**
  * The Cloudflare Access tunnels a bulk edit cannot put all of [hosts] on. It picks no hostname, and one
  * of the tunnel's [accessHostnames] is one server, so each host must already start at one of them by
- * its own address (or its jump host's, as it is now among [servers]); any other would be left unable
- * to connect.
+ * its own address, or its jump host's as that is among [servers] once the edit is made; any other
+ * would be left unable to connect.
  */
 internal fun tunnelsNotForAll(
     tunnels: List<TunnelEntity>, accessHostnames: Map<Int, List<String>>?, hosts: List<ServerEntity>, servers: List<ServerEntity>,
-): List<TunnelEntity> = tunnels.filter { tunnel ->
-    TunnelRules.sshOnly(tunnel.kind) && hosts.any { it.copy(tunnelHost = "").accessDialled(accessHostnames?.get(tunnel.id).orEmpty(), servers) == null }
+): List<TunnelEntity> {
+    val picked = hosts.map { it.id }.toSet()
+    return tunnels.filter { tunnel ->
+        if (!TunnelRules.sshOnly(tunnel.kind)) return@filter false
+        fun ServerEntity.edited() = BulkHostEdit(tunnelTouched = true, tunnelId = tunnel.id).applyTo(this)
+        val after = servers.map { if (it.id in picked) it.edited() else it }
+        hosts.any { it.edited().accessDialled(accessHostnames?.get(tunnel.id).orEmpty(), after) == null }
+    }
 }
 
-/**
- * The one of [accessHosts] this host is dialled at through that tunnel, or null when it would be
- * refused. A linked jump host counts at its address now, looked up among all saved hosts ([servers]):
- * the address kept beside the link is the one it had when it was picked, and is not dialled.
- */
-internal fun ServerEntity.accessDialled(accessHosts: List<String>, servers: List<ServerEntity>): String? {
-    val jumpAddress = JumpHostLinks.shownJump(this, servers, emptyList()).host
-    return TunnelRules.accessDialled(accessHosts, TunnelRules.firstHop(proxyType, jumpAddress, host), host, tunnelHost)
-}
+/** The one of [accessHosts] this host is dialled at through its tunnel, or null when it would be refused ([JumpHostLinks.firstHop]). */
+internal fun ServerEntity.accessDialled(accessHosts: List<String>, servers: List<ServerEntity>): String? =
+    TunnelRules.accessDialled(accessHosts, JumpHostLinks.firstHop(this, servers))
 
 /** One host's outcome in a bulk connection test: [error] null means it authenticated. */
 data class BulkTestResult(val serverName: String, val error: String?)
@@ -12359,17 +12359,17 @@ class AppViewModel @JvmOverloads constructor(
                 onResult(missingMessage)
                 return@launch
             }
+            // As a connection would go right now: directly on a Wi-Fi the tunnel is not needed on.
+            val tunnelNow = HostRoute.tunnelNow(repository, tunnelId)
             // A linked jump host signs in as it does when connected to directly, read now.
             val jump = try {
-                linkedJump?.let { HostCredentials.linkedJumpHop(repository, hostId, displayName.ifBlank { host }, it) }
+                linkedJump?.let { HostCredentials.linkedJumpHop(repository, hostId, displayName.ifBlank { host }, it, tunnelNow) }
             } catch (e: IllegalArgumentException) {
                 isTestingConnection = false
                 onResult(e.message)
                 return@launch
             }
             jump?.let { SshHostKeyTrust.allowPromptAgain(it.host, it.port) }
-            // As a connection would go right now: directly on a Wi-Fi the tunnel is not needed on.
-            val tunnelNow = HostRoute.tunnelNow(repository, tunnelId)
             val err = sshTransport.testConnection(
                 SshCredentials(
                     host, port, user, pass, key?.privateKey,
@@ -12380,6 +12380,7 @@ class AppViewModel @JvmOverloads constructor(
                     proxyCertificate = if (jump != null) jump.certificate else proxyKey?.certificate,
                     tunnelId = tunnelNow,
                     tunnelHost = tunnelHost.trim().takeIf { tunnelNow != null }.orEmpty(),
+                    jumpTunnelHost = jump?.tunnelHost,
                 ).also { if (tunnelNow != null) TunnelManager.attach(repository) },
                 interactiveAuthFor(displayName.ifBlank { host }),
             )
@@ -27619,13 +27620,16 @@ class AppViewModel @JvmOverloads constructor(
      * a tunnel its hosts no longer go through ([nowDirect]) comes down.
      */
     private suspend fun leaveRouteOf(tunnelIds: Set<Int>, nowDirect: Boolean) {
-        for (server in repository.getAllServers().filter { it.tunnelId in tunnelIds }) {
+        val servers = repository.getAllServers()
+        for (server in servers.filter { it.tunnelId in tunnelIds }) {
             runCatching { buildCredentials(server) }.getOrNull()?.let { current ->
-                val left = if (nowDirect) {
-                    current.copy(tunnelId = server.tunnelId, tunnelHost = server.tunnelHost)
-                } else {
-                    current.copy(tunnelId = null, tunnelHost = "")
-                }
+                val leftTunnel = server.tunnelId.takeIf { nowDirect }
+                val left = current.copy(
+                    tunnelId = leftTunnel,
+                    tunnelHost = if (leftTunnel != null) server.tunnelHost else "",
+                    jumpTunnelHost = JumpHostLinks.linkedId(server)?.let { id -> servers.firstOrNull { it.id == id } }
+                        ?.let { JumpHostLinks.addressFrom(it, leftTunnel).through },
+                )
                 sshTransport.forgetCredentials(left)
                 JschSftp.forgetCredentials(left)
             }

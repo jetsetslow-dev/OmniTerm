@@ -407,8 +407,8 @@ services:
 
   # WireGuard peer for the VPN tunnel suites (E2eVpnTunnelTest, E2eShareTunnelTest): UDP 51820 on the
   # host's loopback, which the emulator reaches as 10.0.2.2:51820 (adb reverse carries TCP only).
-  # Inside the tunnel it is 10.77.0.1, the only route to internal-a, and the shares fixture's ports
-  # there too; see fixtures/wireguard/entrypoint.sh.
+  # Inside the tunnel it is 10.77.0.1, the only route to internal-a, and the bastion's (2203) and the
+  # shares fixture's ports there too; see fixtures/wireguard/entrypoint.sh.
   wireguard:
     build: ./fixtures/wireguard
     image: omniterm-test-wireguard:local
@@ -422,7 +422,7 @@ services:
     ports:
       - "127.0.0.1:51820:51820/udp"
     networks: [edge, internal]
-    depends_on: [internal-a, shares]
+    depends_on: [internal-a, bastion, shares]
 
   # The sanitized endpoint the Play-review recording flows point at.
   #

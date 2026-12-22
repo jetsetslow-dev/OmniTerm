@@ -21,6 +21,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsOff
@@ -290,6 +291,13 @@ class HostEditorActionsRobolectricTest {
                 "This host’s proxy or jump host, “moved.invalid”, is not one of this tunnel’s Access hostnames, so this cannot connect. " +
                     "Add it to the tunnel under Tools → VPN tunnels, or change the proxy or jump host.",
             )
+
+            // On the same tunnel it is dialled at the hostname it names there, and the form says so.
+            runBlocking {
+                repository().run { updateServer(getServerById(linked.jumpHostId!!)!!.copy(tunnelId = linked.tunnelId, tunnelHost = "ssh.example.com")) }
+            }
+            awaitAccessText("Reaches this host’s proxy or jump host, ssh.example.com, through Cloudflare Access.")
+            composeTestRule.onNodeWithTag("serverForm.jump.tunnelHost").assertTextEquals("Through the VPN tunnel it is reached at ssh.example.com.")
         }
     }
 

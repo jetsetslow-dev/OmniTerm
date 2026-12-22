@@ -351,6 +351,22 @@ class HostListTest {
         assertEquals("moved away from one", listOf(edge), withheld(kept = "ssh.example.com", now = "bastion.lan"))
     }
 
+    // Already on that tunnel, the jump host is dialled at the hostname it names there.
+    @Test
+    fun `bulk edit counts the hostname a jump host names on the same tunnel`() {
+        val edge = TunnelEntity(id = 1, name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = "")
+        val linked = host(2, "nas").copy(host = "nas.lan", proxyType = "ssh", proxyHost = "bastion.lan", jumpHostId = 1)
+        fun withheld(jumpTunnel: Int?, alsoTheJumpHost: Boolean = false): List<TunnelEntity> {
+            val jump = host(1, "bastion").copy(host = "bastion.lan", tunnelId = jumpTunnel, tunnelHost = "ssh.example.com")
+            val picked = if (alsoTheJumpHost) listOf(jump, linked) else listOf(linked)
+            return tunnelsNotForAll(listOf(edge), mapOf(1 to listOf("ssh.example.com")), picked, listOf(jump, linked))
+        }
+        assertEquals("on the same tunnel", emptyList<TunnelEntity>(), withheld(jumpTunnel = 1))
+        assertEquals("on another tunnel", listOf(edge), withheld(jumpTunnel = 2))
+        assertEquals("on none", listOf(edge), withheld(jumpTunnel = null))
+        assertEquals("the edit clears the hostname the jump host names", listOf(edge), withheld(jumpTunnel = 1, alsoTheJumpHost = true))
+    }
+
     @Test
     fun `bulk credential switch clears the host password, leaving credentials alone keeps it`() {
         val srv = host(1, "alpha").copy(authType = "password", authPassword = "fixturepass123")

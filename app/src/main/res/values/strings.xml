@@ -1889,6 +1889,7 @@
     <string name="n_jump_dependents_kept_manual">"%1$d other hosts go through it as their jump host. They keep its address as a manual jump host; its jump password is not copied, so type it there if one is needed."</string>
     <string name="jump_via_host">"Via %1$s"</string>
     <string name="jump_via_host_detail">"Its current address, user, key and password are used at each connection."</string>
+    <string name="jump_via_host_through_tunnel">"Through the VPN tunnel it is reached at %1$s."</string>
     <string name="jump_via_host_own_route_unused">"Its own jump host, proxy or VPN tunnel is not used to reach it."</string>
     <string name="jump_host_missing">"Its jump host no longer exists. Choose another one or unlink it."</string>
     <string name="jump_change">"Change"</string>

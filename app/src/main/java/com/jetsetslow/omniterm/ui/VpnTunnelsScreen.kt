@@ -56,6 +56,8 @@ import com.jetsetslow.omniterm.data.SharedResource
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
+import com.jetsetslow.omniterm.data.tunnel.FirstHop
+import com.jetsetslow.omniterm.data.tunnel.TunnelAddress
 import com.jetsetslow.omniterm.data.tunnel.TunnelProbe
 import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
@@ -936,12 +938,12 @@ internal data class TunnelPickerText(
 /**
  * Why a host or share draft cannot be saved with the Access tunnel picked, whose [hostnames] these are
  * (null when it is not one, or they are not read yet): it names none of them. Null too when it starts
- * at a proxy or jump host ([firstHop]), whose name, not its own, is what goes through Access.
+ * at a proxy or jump host ([viaHop]), whose name, not its own, is what goes through Access.
  */
 internal fun accessProblem(
-    hostnames: List<String>?, ownAddress: String, tunnelHost: String, text: TunnelPickerText, firstHop: String = ownAddress.trim(),
+    hostnames: List<String>?, ownAddress: String, tunnelHost: String, text: TunnelPickerText, viaHop: Boolean = false,
 ): UiText? = when {
-    hostnames == null || TunnelRules.viaHop(firstHop, ownAddress) || TunnelRules.accessHostFor(hostnames, ownAddress, tunnelHost) != null -> null
+    hostnames == null || viaHop || TunnelRules.accessHostFor(hostnames, ownAddress, tunnelHost) != null -> null
     hostnames.isEmpty() -> UiText.Res(R.string.vpn_access_no_hostname)
     tunnelHost.isNotBlank() -> UiText.Res(R.string.vpn_access_not_listed, listOf(tunnelHost.trim()))
     else -> UiText.Res(text.accessChoose)
@@ -972,8 +974,8 @@ internal fun VpnTunnelPicker(
     ownAddress: String = "",
     // Fills in the host's own address when it is empty or another of the tunnel's hostnames.
     onOwnAddress: (String) -> Unit = {},
-    // The proxy or jump host the connection starts at, when that is not the host itself.
-    firstHop: String = ownAddress.trim(),
+    // Where the connection starts: the host itself, or its proxy or jump host.
+    firstHop: FirstHop = FirstHop(TunnelAddress(ownAddress, tunnelHost), viaHop = false),
 ) {
     fun isAccess(id: Int?) = TunnelRules.sshOnly(tunnels.firstOrNull { it.id == id }?.kind)
     val access = isAccess(selected)
@@ -999,7 +1001,7 @@ internal fun VpnTunnelPicker(
                 onClick = {
                     // An address inside another kind of tunnel means nothing to Cloudflare Access, nor the other way round.
                     if (tunnel.id != selected && (access || isAccess(tunnel.id))) {
-                        val only = accessHostnames?.get(tunnel.id)?.singleOrNull()?.takeIf { !TunnelRules.viaHop(firstHop, ownAddress) }
+                        val only = accessHostnames?.get(tunnel.id)?.singleOrNull()?.takeIf { !firstHop.viaHop }
                         onTunnelHostChange(only.orEmpty())
                         if (only != null && ownAddress.isBlank()) onOwnAddress(only)
                     }
@@ -1062,19 +1064,19 @@ internal fun VpnTunnelPicker(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccessHostnameChoice(
-    hostnames: List<String>, firstHop: String, ownAddress: String, tunnelHost: String, text: TunnelPickerText, tagPrefix: String,
+    hostnames: List<String>, firstHop: FirstHop, ownAddress: String, tunnelHost: String, text: TunnelPickerText, tagPrefix: String,
     onPick: (String) -> Unit,
 ) {
-    val used = TunnelRules.accessDialled(hostnames, firstHop, ownAddress, tunnelHost)
-    val viaHop = TunnelRules.viaHop(firstHop, ownAddress)
-    if (viaHop && firstHop.isBlank()) return // The form asks for the proxy or jump host itself.
+    val used = TunnelRules.accessDialled(hostnames, firstHop)
+    val viaHop = firstHop.viaHop
+    if (viaHop && firstHop.dialled.isBlank()) return // The form asks for the proxy or jump host itself.
     if (used != null) {
         Text(
             stringResource(if (viaHop) R.string.vpn_access_hop_connects_to else R.string.vpn_access_connects_to, used),
             fontSize = 12.sp, modifier = Modifier.testTag("$tagPrefix.access.uses"),
         )
     } else {
-        val problem = accessProblem(hostnames, ownAddress, tunnelHost, text, firstHop) ?: UiText.Res(R.string.vpn_access_hop_not_listed, listOf(firstHop))
+        val problem = accessProblem(hostnames, ownAddress, tunnelHost, text, viaHop) ?: UiText.Res(R.string.vpn_access_hop_not_listed, listOf(firstHop.dialled))
         Text(
             problem.resolve(),
             fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("$tagPrefix.access.problem"),
