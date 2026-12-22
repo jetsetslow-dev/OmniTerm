@@ -2780,7 +2780,7 @@ class AppViewModel @JvmOverloads constructor(
      * Keeps [serverId] and deletes every other host. As with [deleteServer], the removed hosts'
      * tmux sessions keep running on their servers unless the user ticked [endTmuxSessions].
      * Nothing but the hosts and what belongs to them goes: SSH keys, credential profiles,
-     * tunnels and shares are kept, since the free build limits hosts and nothing else.
+     * tunnels and shares are kept. The credential limit only stops new ones being added.
      */
     fun keepOnlyHostAfterLimitChange(serverId: Int, endTmuxSessions: Boolean = false) {
         safeScope.launch {

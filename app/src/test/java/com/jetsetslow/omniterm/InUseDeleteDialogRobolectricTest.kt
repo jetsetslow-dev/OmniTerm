@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -8,7 +9,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -19,11 +19,15 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.NetworkShareEntity
+import com.jetsetslow.omniterm.data.ProxmoxServerEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.SharedResource
+import com.jetsetslow.omniterm.data.SnmpDeviceEntity
 import com.jetsetslow.omniterm.data.SshKeyEntity
+import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.DeleteSharedResourceDialog
+import com.jetsetslow.omniterm.ui.VpnTunnelsToolView
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -107,6 +111,22 @@ class InUseDeleteDialogRobolectricTest {
         assertFalse(deleted)
     }
 
+    /** The tunnel list and the refusal read the same count: a card never says "nothing" for a tunnel that can't be deleted. */
+    @Test
+    fun aTunnelCardNamesTheDevicesThatStopItsDelete() = withDialog(
+        seed = { repo ->
+            val id = repo.insertTunnel(TunnelEntity(name = "Lab tunnel", config = "[Interface]\n# fixture\n"))
+            repo.insertSnmpDevice(SnmpDeviceEntity(name = "Lab switch", host = "switch.invalid", tunnelId = id))
+            repo.insertProxmoxServer(ProxmoxServerEntity(name = "Lab cluster", host = "pve.invalid", tunnelId = id))
+            SharedResource.Tunnel(id) to "Lab tunnel"
+        },
+        content = { VpnTunnelsToolView(it, inPopup = true) },
+    ) { _, _ ->
+        composeTestRule.waitUntil(10_000) {
+            composeTestRule.onAllNodes(hasText("Used by Lab switch, Lab cluster")).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
     private fun awaitTag(tag: String) {
         composeTestRule.waitUntil(10_000) {
             composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
@@ -115,6 +135,7 @@ class InUseDeleteDialogRobolectricTest {
 
     private fun withDialog(
         seed: suspend (AppRepository) -> Pair<SharedResource, String>,
+        content: (@Composable (AppViewModel) -> Unit)? = null,
         body: (AppRepository, AppViewModel) -> Unit,
     ) {
         assumeFalse(
@@ -138,7 +159,9 @@ class InUseDeleteDialogRobolectricTest {
             composeTestRule.setContent {
                 MyApplicationTheme {
                     CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
-                        if (open) {
+                        if (content != null) {
+                            content(model)
+                        } else if (open) {
                             DeleteSharedResourceDialog(
                                 viewModel = model, resource = resource, name = name,
                                 title = "Delete $name?", body = "Nothing uses it.",

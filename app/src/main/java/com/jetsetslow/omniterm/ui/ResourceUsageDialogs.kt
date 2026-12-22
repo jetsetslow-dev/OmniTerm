@@ -14,7 +14,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -228,7 +227,7 @@ private class UsageEditors(private val viewModel: AppViewModel) {
             Open.Share -> {
                 ShareEditorDialog(viewModel)
                 val editing = viewModel.shareDialogDraft != null
-                LaunchedEffect(editing) { if (!editing) done() }
+                SafeLaunchedEffect(editing) { if (!editing) done() }
             }
             is Open.Snmp -> SnmpDeviceDialog(viewModel, now.draft, done)
             is Open.Proxmox -> ProxmoxServerDialog(viewModel, now.draft, done)
