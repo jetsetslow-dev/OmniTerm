@@ -857,6 +857,7 @@
     <string name="usb_serial_menu">"USB serial…"</string>
     <string name="telnet_is_not_encrypted">"Telnet is not encrypted: anything typed, passwords included, can be read on the network. Use it for gear that has no SSH."</string>
     <string name="remove_saved_telnet">"Remove %1$s"</string>
+    <string name="remove_saved_telnet_message">"Remove this saved Telnet connection from OmniTerm? The remote host is not touched."</string>
     <string name="save_this_connection">"Save this connection"</string>
     <string name="name_optional">"Name (optional)"</string>
     <string name="no_usb_serial_adapter">"No USB serial adapter is plugged in. Connect one with a USB OTG cable or adapter, then refresh."</string>

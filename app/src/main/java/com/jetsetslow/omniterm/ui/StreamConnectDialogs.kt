@@ -16,7 +16,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -63,6 +62,7 @@ import com.jetsetslow.omniterm.ui.theme.OmniFonts
 @Composable
 fun TelnetConnectDialog(viewModel: AppViewModel) {
     val saved by viewModel.telnetHosts.collectAsStateWithLifecycle()
+    val confirm = rememberVmConfirm(viewModel, "telnet.saved")
     var host by rememberSaveable { mutableStateOf("") }
     var port by rememberSaveable { mutableStateOf(TelnetSession.DEFAULT_PORT.toString()) }
     var name by rememberSaveable { mutableStateOf("") }
@@ -73,6 +73,7 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
         viewModel.telnetSheetOpen = false
     }
 
+    ConfirmHost(confirm)
     AlertDialog(
         onDismissRequest = ::dismiss,
         title = { Text(stringResource(R.string.telnet)) },
@@ -98,8 +99,27 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
                                 val address = if (entry.port == TelnetSession.DEFAULT_PORT) entry.host else "${entry.host}:${entry.port}"
                                 Text(HostDisplay.sensitive(address), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            IconButton(onClick = { viewModel.deleteTelnetHost(entry) }) {
-                                Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.remove_saved_telnet, entry.name))
+                            var open by remember { mutableStateOf(false) }
+                            Box {
+                                MoreIconButton("telnet.saved.${entry.id}.more", stringResource(R.string.more_actions_for, entry.name)) { open = true }
+                                ActionMenu(
+                                    expanded = open,
+                                    groups = listOf(
+                                        MenuGroup(
+                                            R.string.action_group_remove,
+                                            listOf(
+                                                MenuAction(stringResource(R.string.remove_saved_telnet, entry.name), "telnet.saved.${entry.id}.remove", destructive = true) {
+                                                    confirm.ask(
+                                                        confirm.str(R.string.remove_2, entry.name),
+                                                        confirm.str(R.string.remove_saved_telnet_message),
+                                                        confirmLabel = confirm.str(R.string.remove),
+                                                    ) { viewModel.deleteTelnetHost(entry) }
+                                                },
+                                            ),
+                                        ),
+                                    ),
+                                    onDismiss = { open = false },
+                                )
                             }
                         }
                     }
