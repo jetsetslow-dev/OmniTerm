@@ -500,7 +500,6 @@ class ComposeCommandTest {
         assertEquals("podman rmi 'nginx:latest' 2>&1", RemoteCommands.dockerImagesRemove(listOf(image)))
         assertEquals("podman rmi -f 'nginx:latest' 2>&1", RemoteCommands.dockerImagesRemove(listOf(image), force = true))
         assertValidShell(RemoteCommands.dockerImageUsers(listOf(image, image.copy(repository = "<none>", tag = "<none>", runtime = "docker"))))
-        assertTrue(RemoteCommands.dockerVolumeAction("data", "remove", runtime = "podman").startsWith("podman volume rm -f"))
         assertTrue(RemoteCommands.dockerNetworkAction("net", "remove", runtime = "podman").startsWith("podman network rm"))
     }
 

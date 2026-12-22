@@ -586,7 +586,7 @@
     <string name="volume_in_use">"Volume in use"</string>
     <string name="volume_used_by">"%1$s is used by: %2$s"</string>
     <string name="volume_in_use_hint">"Nothing was removed. A volume can only be removed after the containers that use it."</string>
-    <string name="volume_users_unknown">"Nothing was removed. OmniTerm could not confirm which containers use this volume. Refresh the list, then try again."</string>
+    <string name="volume_users_unknown">"Nothing was removed. The list showed this volume as in use, but OmniTerm found no container that uses it. The list is being refreshed. If it then shows the volume as unused, try again."</string>
     <string name="backup_export_start_again">"Android closed this screen while you chose where to save, so your backup choices are gone. No backup was written. Start the backup again."</string>
     <string name="backup_export_needs_app_lock">"Authenticate with App Lock before exporting a backup."</string>
     <string name="backup_restore_replaces_pin">"This backup would replace your App Lock PIN. Authenticate with App Lock, then restore again."</string>
