@@ -273,12 +273,17 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                                     SessionAgeLine(s.createdAt, s.backgroundedAt, ageNowMs, fontSize = 12.sp, color = chrome.mutedText)
                                     Text(stringResource(R.string.tap_to_reattach_tmux_session), fontSize = 12.sp, color = OmniTheme.status.warn)
                                 }
-                                IconButton(onClick = { viewModel.resumePersistentSession(s.serverId, s.tmuxName) }) {
-                                    Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.resume), tint = OmniTheme.status.info)
-                                }
-                                IconButton(onClick = { viewModel.requestRemoveSavedSession(s.serverId, s.tmuxName) }) {
-                                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.remove_saved_session), tint = OmniTheme.status.error)
-                                }
+                                ActionMenuButton(
+                                    actions = listOf(
+                                        MenuAction(
+                                            label = stringResource(R.string.remove_saved_session),
+                                            testTag = "term.savedSession.remove.${s.serverId}.${s.tmuxName}",
+                                            destructive = true,
+                                            onClick = { viewModel.requestRemoveSavedSession(s.serverId, s.tmuxName) },
+                                        ),
+                                    ),
+                                    testTag = "term.savedSession.actions.${s.serverId}.${s.tmuxName}",
+                                )
                             }
                         }
                     }

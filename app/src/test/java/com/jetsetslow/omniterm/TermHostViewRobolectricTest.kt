@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -113,6 +114,28 @@ class TermHostViewRobolectricTest {
         composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodesWithTag("term.newSession.host.$a").fetchSemanticsNodes().isNotEmpty() }
         assertTrue("no control-mode row in the picker", nodes(CHOICE).isEmpty())
         assertTrue("B's saved session is not A's to show", nodes(B_SESSION).isEmpty())
+    }
+
+    /** A saved session card resumes on tap; removal sits in its menu and queues the removal dialog. */
+    @Test
+    fun aSavedSessionCardHasNoResumeIconAndRemovesFromItsMenu() = withTerm(savedOnB = false, scope = TermSessionScope.ThisHost) { model, main, a, _ ->
+        show(model, main, a)
+        composeTestRule.waitUntil(10_000) { nodes(A_SESSION).isNotEmpty() }
+        assertTrue(
+            "no duplicate resume icon beside the tappable card",
+            composeTestRule.onAllNodesWithContentDescription("Resume").fetchSemanticsNodes().isEmpty(),
+        )
+        val actionsTag = "term.savedSession.actions.$a.${tmuxName(A_SESSION)}"
+        composeTestRule.onNodeWithTag(actionsTag).assertExists()
+        composeTestRule.onNodeWithTag(actionsTag).performClick()
+        composeTestRule.waitUntil(10_000) { nodes("Remove saved session").isNotEmpty() }
+        composeTestRule.onNodeWithText("Remove saved session").performClick()
+        waitWhileOnMain(main, 10_000) { model.savedSessionPendingRemoval == null }
+        assertEquals(
+            "removal queued for the removal dialog",
+            tmuxName(A_SESSION),
+            withContext(main) { model.savedSessionPendingRemoval?.tmuxName },
+        )
     }
 
     /**
