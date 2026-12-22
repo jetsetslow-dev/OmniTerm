@@ -279,6 +279,18 @@ class FleetActionMenusRobolectricTest {
         compose.onNodeWithTag("fleet.schedule.$id.run").assertIsNotEnabled()
     }
 
+    /** Run now's outcome shows at once, while the run is busy: it used to appear only after it ended. */
+    @Test
+    fun runNowSaysStartedWhileTheRunIsBusy() = withModel { model, _ ->
+        val script = addScript()
+        val id = addSchedule(script.id)
+        show { FleetSchedulesView(model, allHosts = emptyList()) }
+        awaitTag("fleet.schedule.$id")
+        compose.onNodeWithTag("fleet.schedule.$id.run").performClick()
+        awaitTag("fleet.schedule.$id.running")
+        compose.onNodeWithTag("fleet.schedule.$id.notice").assertExists()
+    }
+
     @Test
     fun aNewScheduleOpensWithItsTargetPickerShown() = withModel { model, main ->
         val host = addHost()

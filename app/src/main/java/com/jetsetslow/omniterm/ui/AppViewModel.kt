@@ -3065,7 +3065,7 @@ class AppViewModel @JvmOverloads constructor(
     /** Deletes schedule [id]; a run of it in progress stops. */
     fun deleteFleetSchedule(id: Int) {
         fleetScheduleRunNowBusy.remove(id)
-        fleetScheduleRunNowNotices.remove(id)
+        fleetScheduleRunNowOutcomes.remove(id)
         safeScope.launch {
             repository.deleteFleetSchedule(id)
             // With the schedule gone, its jobs go, in turn with the app start's reconcile.
@@ -3078,7 +3078,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Each schedule card's own last Run now outcome, said on its card. Held here (not in
      * the list's plain remember) so a rotation cannot vanish the notice from its card. */
-    val fleetScheduleRunNowNotices = mutableStateMapOf<Int, String>()
+    val fleetScheduleRunNowOutcomes = mutableStateMapOf<Int, FleetSchedules.RunNowOutcome>()
 
     /**
      * Runs schedule [id] once now, in the background; its run shows in Fleet's history. An
@@ -3087,13 +3087,7 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun runFleetScheduleNow(id: Int): FleetSchedules.RunNowOutcome {
         val outcome = FleetSchedules.runNow(getApplication(), id)
-        fleetScheduleRunNowNotices[id] = getApplication<Application>().getString(
-            when (outcome) {
-                FleetSchedules.RunNowOutcome.STARTED -> R.string.fleet_schedule_started
-                FleetSchedules.RunNowOutcome.ALREADY_RUNNING -> R.string.fleet_schedule_already_running
-                FleetSchedules.RunNowOutcome.REFUSED -> R.string.fleet_schedule_not_started
-            },
-        )
+        fleetScheduleRunNowOutcomes[id] = outcome
         if (outcome == FleetSchedules.RunNowOutcome.STARTED) {
             val before = fleetSchedules.value.firstOrNull { it.id == id }?.lastRunAt
             fleetScheduleRunNowBusy[id] = true
@@ -3108,6 +3102,8 @@ class AppViewModel @JvmOverloads constructor(
                     }
                 } finally {
                     fleetScheduleRunNowBusy.remove(id)
+                    // The card's last-run row says how it went now: the "Started" note would be stale.
+                    fleetScheduleRunNowOutcomes.remove(id)
                 }
             }
         }
