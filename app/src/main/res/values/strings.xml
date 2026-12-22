@@ -412,6 +412,7 @@
     <string name="go">"Go"</string>
     <string name="replace">"Replace"</string>
     <string name="all">"All"</string>
+    <string name="replace_with">"Replace with"</string>
     <string name="aa">"Aa"</string>
     <string name="active_sessions">"Active Sessions"</string>
     <string name="tap_a_session_to_resume_or">"Tap a session to resume, or start a new one."</string>
@@ -883,6 +884,7 @@
     <string name="data_bits">"Data bits"</string>
     <string name="parity">"Parity"</string>
     <string name="stop_bits">"Stop bits"</string>
+    <string name="line_settings">"Line settings"</string>
     <string name="not_saved">"not saved"</string>
     <string name="live_transport_session">"Live %1$s session"</string>
     <string name="quick_connect_to_another_host">"Quick connect to another host…"</string>

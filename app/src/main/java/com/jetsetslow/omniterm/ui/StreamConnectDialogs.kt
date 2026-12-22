@@ -2,7 +2,6 @@ package com.jetsetslow.omniterm.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -15,12 +14,10 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -167,7 +164,7 @@ fun SerialConnectDialog(viewModel: AppViewModel) {
     var dataBits by rememberSaveable { mutableStateOf(last.dataBits) }
     var parity by rememberSaveable { mutableStateOf(last.parity) }
     var stopBits by rememberSaveable { mutableStateOf(last.stopBits) }
-    var baudMenu by remember { mutableStateOf(false) }
+    var lineSettingsOpen by rememberSaveable { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     val baudRate = baud.toIntOrNull()?.takeIf { it in 50..12_000_000 }
     val adapter = adapters.find { it.device.deviceName == chosen }
@@ -217,44 +214,21 @@ fun SerialConnectDialog(viewModel: AppViewModel) {
                     }
                 }
                 HorizontalDivider()
-                Box {
-                    OutlinedTextField(
-                        value = baud,
-                        onValueChange = { baud = it.filter(Char::isDigit).take(8) },
-                        label = { Text(stringResource(R.string.baud_rate)) },
-                        singleLine = true,
-                        isError = baudRate == null,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        trailingIcon = {
-                            IconButton(onClick = { baudMenu = true }) {
-                                Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.common_baud_rates))
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("serial.baud"),
-                    )
-                    OverflowDropdownMenu(expanded = baudMenu, onDismissRequest = { baudMenu = false }) {
-                        SerialSettings.BAUD_RATES.forEach { rate ->
-                            DropdownMenuItem(text = { Text(rate.toString()) }, onClick = { baud = rate.toString(); baudMenu = false })
-                        }
-                    }
-                }
-                Text(stringResource(R.string.data_bits), fontSize = 12.sp)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    (5..8).forEach { bits ->
-                        FilterChip(selected = dataBits == bits, onClick = { dataBits = bits }, label = { Text("$bits") })
-                    }
-                }
-                Text(stringResource(R.string.parity), fontSize = 12.sp)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SerialParity.entries.forEach { option ->
-                        FilterChip(selected = parity == option, onClick = { parity = option }, label = { Text(option.name) })
-                    }
-                }
-                Text(stringResource(R.string.stop_bits), fontSize = 12.sp)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SerialStopBits.entries.forEach { option ->
-                        FilterChip(selected = stopBits == option, onClick = { stopBits = option }, label = { Text(option.label) })
-                    }
+                OutlinedTextField(
+                    value = baud,
+                    onValueChange = { baud = it.filter(Char::isDigit).take(8) },
+                    label = { Text(stringResource(R.string.baud_rate)) },
+                    singleLine = true,
+                    isError = baudRate == null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth().testTag("serial.baud"),
+                )
+                TextButton(
+                    onClick = { lineSettingsOpen = true },
+                    modifier = Modifier.fillMaxWidth().testTag("serial.line"),
+                ) {
+                    Text(stringResource(R.string.line_settings), Modifier.weight(1f))
+                    Text("$dataBits-${parity.name.first()}-${stopBits.label}", fontFamily = OmniFonts.mono)
                 }
                 errorText?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
             }
@@ -271,4 +245,37 @@ fun SerialConnectDialog(viewModel: AppViewModel) {
         },
         dismissButton = { TextButton(onClick = ::dismiss) { Text(stringResource(R.string.cancel)) } },
     )
+    if (lineSettingsOpen) {
+        AlertDialog(
+            onDismissRequest = { lineSettingsOpen = false },
+            title = { Text(stringResource(R.string.line_settings)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.data_bits), fontSize = 12.sp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        (5..8).forEach { bits ->
+                            FilterChip(selected = dataBits == bits, onClick = { dataBits = bits }, label = { Text("$bits") })
+                        }
+                    }
+                    Text(stringResource(R.string.parity), fontSize = 12.sp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SerialParity.entries.forEach { option ->
+                            FilterChip(selected = parity == option, onClick = { parity = option }, label = { Text(option.name) })
+                        }
+                    }
+                    Text(stringResource(R.string.stop_bits), fontSize = 12.sp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SerialStopBits.entries.forEach { option ->
+                            FilterChip(selected = stopBits == option, onClick = { stopBits = option }, label = { Text(option.label) })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { lineSettingsOpen = false }, modifier = Modifier.testTag("serial.line.done")) {
+                    Text(stringResource(R.string.done))
+                }
+            },
+        )
+    }
 }
