@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -158,7 +159,7 @@ private fun ProxmoxServerCard(
                 view?.error != null -> Text(view.error, fontSize = 12.sp, color = OmniTheme.status.error, modifier = Modifier.testTag("proxmox.status.${server.id}"))
                 view?.overview == null -> Text(stringResource(R.string.proxmox_loading), fontSize = 12.sp, modifier = Modifier.testTag("proxmox.status.${server.id}"))
             }
-            view?.overview?.let { ProxmoxOverviewView(server.id, it, onGuest) }
+            if (view?.error == null) view?.overview?.let { ProxmoxOverviewView(server.id, it, onGuest) }
         }
     }
 }
@@ -238,8 +239,9 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
     var reload by remember { mutableStateOf(0) }
     val doneText = stringResource(R.string.proxmox_done)
     SafeLaunchedEffect(guest.key, reload) {
+        snapshotsError = null
         viewModel.proxmoxSnapshots(server, guest) { r ->
-            r.onSuccess { snapshots = it; snapshotsError = null }.onFailure { snapshotsError = it.message }
+            r.onSuccess { snapshots = it; snapshotsError = null }.onFailure { snapshotsError = it.message ?: it.javaClass.simpleName }
         }
     }
     val busy = viewModel.proxmoxBusy
@@ -297,10 +299,21 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
                 }
                 Spacer(Modifier.size(4.dp))
                 Text(stringResource(R.string.proxmox_snapshots), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                snapshotsError?.let { Text(it, fontSize = 12.sp, color = OmniTheme.status.error, modifier = Modifier.testTag("proxmox.snap.error")) }
+                val snapshotError = snapshotsError
                 val list = snapshots
-                if (list != null && list.isEmpty()) Text(stringResource(R.string.proxmox_no_snapshots), fontSize = 12.sp)
-                list?.forEach { s ->
+                if (snapshotError != null) {
+                    Text(snapshotError, fontSize = 12.sp, color = OmniTheme.status.error, modifier = Modifier.testTag("proxmox.snap.error"))
+                    OmniActionButton(stringResource(R.string.retry), { reload++ }, small = true, modifier = Modifier.testTag("proxmox.snap.retry"))
+                } else if (list == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.size(6.dp))
+                        Text(stringResource(R.string.proxmox_loading), fontSize = 12.sp, modifier = Modifier.testTag("proxmox.snap.loading"))
+                    }
+                } else if (list.isEmpty()) {
+                    Text(stringResource(R.string.proxmox_no_snapshots), fontSize = 12.sp)
+                }
+                if (snapshotError == null) list?.forEach { s ->
                     val at = s.time?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it * 1000)) }.orEmpty()
                     Column(Modifier.fillMaxWidth().testTag("proxmox.snap.${s.name}")) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
