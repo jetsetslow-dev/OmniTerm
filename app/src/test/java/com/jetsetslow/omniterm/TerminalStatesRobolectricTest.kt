@@ -34,6 +34,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -64,7 +65,8 @@ class TerminalStatesRobolectricTest {
      * the connection, and its busy state disabled every host when the picker was reopened.
      */
     @Test
-    fun dismissingTheNewSessionPickerDropsItsPendingNameCheck() = withShell { model, transport, host ->
+    fun dismissingTheNewSessionPickerDropsItsPendingNameCheck() = withShell { model, transport, hosts ->
+        val host = hosts.first()
         show(model)
         openNewSessionPicker()
         compose.onNodeWithTag("term.newSession.nameField").performTextInput("checkme")
@@ -91,6 +93,35 @@ class TerminalStatesRobolectricTest {
         assertFalse("the dismissed check must not stay busy", busyAfterCancel)
     }
 
+    /**
+     * ST-TE-2: the host bar stays live during a connect, but with no session its handler did
+     * nothing: the header named the picked host while the connect kept its original target, and a
+     * failure was kept under the old host, so the shown host's card said nothing and had no Retry.
+     */
+    @Test
+    fun pickingAnotherHostDuringAConnectRetargetsIt() = withShell { model, transport, hosts ->
+        val second = hosts.last()
+        show(model)
+        transport.shellGate = CompletableDeferred()
+        compose.onNodeWithTag("terminal.connectCard.connect").performClick()
+        assertEquals(
+            "the first host connects",
+            "states-a.invalid",
+            withTimeoutOrNull(10_000) { transport.shellRequests.receive() },
+        )
+
+        compose.onNodeWithContentDescription("Switch host").performClick()
+        compose.onNodeWithText("States B", substring = true).performClick()
+
+        val retargeted = withTimeoutOrNull(10_000) { transport.shellRequests.receive() }
+        transport.shellGate?.complete(Unit)
+        assertEquals(
+            "the picked host is the one connecting, not the header only",
+            withContext(main) { model.servers.value.single { it.id == second }.host },
+            retargeted,
+        )
+    }
+
     private fun openNewSessionPicker() {
         compose.onNodeWithContentDescription("Open or switch terminal session").performClick()
         compose.onNodeWithText("New session…").performClick()
@@ -106,7 +137,7 @@ class TerminalStatesRobolectricTest {
     }
 
     private fun withShell(
-        block: suspend (AppViewModel, TerminalStatesTransport, Int) -> Unit,
+        block: suspend (AppViewModel, TerminalStatesTransport, List<Int>) -> Unit,
     ) = runBlocking {
         main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
@@ -117,21 +148,25 @@ class TerminalStatesRobolectricTest {
             TerminalSessionManager.clearAll()
             withContext(Dispatchers.IO) { db.clearAllTables() }
             val repo = AppRepository(db)
-            val host = repo.insertServer(
-                ServerEntity(name = "States A", host = "states-a.invalid", username = "fixture", persistentSession = true),
-            ).toInt()
+            val hosts = listOf("States A" to "states-a.invalid", "States B" to "states-b.invalid").map { (name, host) ->
+                repo.insertServer(
+                    ServerEntity(name = name, host = host, username = "fixture", persistentSession = true),
+                ).toInt()
+            }
             val transport = TerminalStatesTransport()
             val model = withContext(main) { AppViewModel(application, transport) }
             store.put("states", model)
             waitWhileOnMain(main, 10_000) {
-                val server = model.servers.value.firstOrNull { it.id == host }
-                server == null || server.status != "online"
+                hosts.any { id ->
+                    val server = model.servers.value.firstOrNull { it.id == id }
+                    server == null || server.status != "online"
+                }
             }
             withContext(main) {
                 model.saveTmuxControlMode(false)
-                model.selectedServerId = host
+                model.selectedServerId = hosts.first()
             }
-            block(model, transport, host)
+            block(model, transport, hosts)
         } finally {
             try {
                 clearViewModelsAndAwaitTerminalJobs(store, main)
@@ -150,6 +185,8 @@ class TerminalStatesRobolectricTest {
     private class TerminalStatesTransport : SshTransport {
         @Volatile var presenceGate: CompletableDeferred<Unit>? = null
         val presenceAsked = CompletableDeferred<Unit>()
+        @Volatile var shellGate: CompletableDeferred<Unit>? = null
+        val shellRequests = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
         val openedHosts = CopyOnWriteArrayList<String>()
         val execCommands = CopyOnWriteArrayList<String>()
 
@@ -187,6 +224,8 @@ class TerminalStatesRobolectricTest {
             onPhaseChange: ((String) -> Unit)?,
         ): TerminalSession {
             openedHosts += creds.host
+            shellRequests.send(creds.host)
+            shellGate?.await()
             return QuietShell()
         }
     }

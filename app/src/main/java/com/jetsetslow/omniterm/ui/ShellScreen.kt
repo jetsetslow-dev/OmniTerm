@@ -614,6 +614,12 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     viewModel.connectTerminal()
                                 }
                             }
+                        } else if (headerSession == null && viewModel.isTerminalConnecting) {
+                            // No session yet: the bar stays live during the connect, so follow the
+                            // pick instead of letting the header name one host while the connect
+                            // keeps its original one (its failure would be kept under that host).
+                            viewModel.cancelConnect()
+                            viewModel.connectTerminal()
                         }
                     },
                     allowSplitSelection = viewModel.isMultiSsh,
