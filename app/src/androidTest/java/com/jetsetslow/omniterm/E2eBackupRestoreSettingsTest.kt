@@ -12,7 +12,6 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -32,7 +31,6 @@ import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.BackupSelection
-import com.jetsetslow.omniterm.ui.CONTROL_MODE_ROW_TAG
 import com.jetsetslow.omniterm.ui.HostSort
 import com.jetsetslow.omniterm.ui.SortDirection
 import com.jetsetslow.omniterm.ui.TermSessionScope
@@ -115,7 +113,8 @@ class E2eBackupRestoreSettingsTest {
             backupFile.delete()
             val done = CompletableDeferred<Pair<Boolean, String>>()
             composeRule.runOnUiThread {
-                vm.exportBackup(Uri.fromFile(backupFile), PASSPHRASE, context, BackupSelection()) { ok, message -> done.complete(ok to message) }
+                // Stands in for the authenticated UI: while App Lock is on an export asks first.
+                vm.exportBackup(Uri.fromFile(backupFile), PASSPHRASE, context, BackupSelection(), sensitiveActionAuthenticated = true) { ok, message -> done.complete(ok to message) }
             }
             val (ok, message) = withTimeout(60_000) { done.await() }
             assertTrue(message, ok)
@@ -196,18 +195,23 @@ class E2eBackupRestoreSettingsTest {
         repo.updateConnectionState(host.id, "online", 100, 0)
         composeRule.waitUntil(15_000) { vm.servers.value.any { it.id == host.id && it.status == "online" } }
         composeRule.runOnUiThread { vm.selectedServerId = host.id; vm.navigateTo(Screen.Shell) }
-        // The choice shows on the new-session host picker's per-host rows (the connect card
-        // no longer carries it in this state); this host's row is on, as the VM state says.
+        // The restored choice is the host's own (its editor's switch); the new-session picker's menu
+        // offers the other mode, so a host restored with control mode on offers "normal".
         composeRule.onNodeWithText("New session…").performClick()
         composeRule.waitUntil(15_000) {
-            composeRule.onAllNodesWithTag(CONTROL_MODE_ROW_TAG).fetchSemanticsNodes().isNotEmpty()
+            composeRule.showsNode(hasTestTag("term.newSession.hostActions.${host.id}"))
         }
         assertEquals(
             "control mode is on for this host",
             true,
             vm.tmuxControlModeFor(checkNotNull(repo.getServerById(host.id))),
         )
+        composeRule.onNodeWithTag("term.newSession.hostActions.${host.id}").performScrollTo().performClick()
+        composeRule.waitUntil(5_000) { composeRule.showsNode(hasText("New session in normal mode")) }
         composeRule.saveScreen("$prefix-2-host-tmux-control-mode")
+        // The open menu is its own window, so Espresso has no focused root to press back on.
+        DeviceShell.run("input keyevent 4")
+        composeRule.waitUntil(5_000) { !composeRule.showsNode(hasText("New session in normal mode")) }
         composeRule.onNodeWithText("Cancel").performClick()
 
         // Tools: the Ping tab's count, and Host Scan's choices.

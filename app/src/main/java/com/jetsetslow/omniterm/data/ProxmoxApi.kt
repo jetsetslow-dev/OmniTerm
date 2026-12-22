@@ -258,7 +258,7 @@ interface ProxmoxTransport {
 }
 
 /** One Proxmox VE server's API, over [transport]. */
-class ProxmoxApi(private val transport: ProxmoxTransport) {
+class ProxmoxApi(private val transport: ProxmoxTransport, private val taskWaitMs: Long = TASK_WAIT_MS) {
     private suspend fun get(vararg path: String, query: Map<String, String> = emptyMap()) =
         transport.call(ProxmoxTransport.Method.GET, path.toList(), query = query)
 
@@ -330,13 +330,14 @@ class ProxmoxApi(private val transport: ProxmoxTransport) {
         finish(guest.node, delete("nodes", guest.node, guest.type, guest.vmid.toString(), "snapshot", snapshot))
 
     /**
-     * Waits for the task [upid] an action started, up to [TASK_WAIT_MS]; "OK", or why it failed
-     * (thrown), or that it still runs.
+     * Waits for the task [upid] an action started, up to [taskWaitMs]; "OK" or its warnings, or
+     * why it failed (thrown), or that it still runs (thrown too: an action still running is not
+     * a done one).
      */
     private suspend fun finish(node: String, upid: Any?): String {
         val id = upid?.toString().orEmpty().takeIf { it.startsWith("UPID:") } ?: return "OK"
         val started = TimeSource.Monotonic.markNow()
-        while (started.elapsedNow() < TASK_WAIT_MS.milliseconds) {
+        while (started.elapsedNow() < taskWaitMs.milliseconds) {
             val status = get("nodes", node, "tasks", id, "status")
             if (status.text("status") == "stopped") {
                 val exit = status.text("exitstatus")
@@ -345,7 +346,7 @@ class ProxmoxApi(private val transport: ProxmoxTransport) {
             }
             delay(TASK_POLL_MS)
         }
-        return "still running on the server"
+        throw ProxmoxException("still running on the server")
     }
 
     internal companion object {

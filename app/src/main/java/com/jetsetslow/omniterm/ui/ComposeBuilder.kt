@@ -639,11 +639,12 @@ fun validateComposeDraft(draft: ComposeStackDraft, baseline: ComposeStackDraft? 
     ) {
         issues += "Pod name has invalid characters. Use letters, numbers, dots, dashes, or underscores."
     }
-    // Compose project and stack names are lowercase-led words; an existing file's project name
-    // (usually its directory's) is left alone, but a new stack's is chosen here, so it must fit.
+    // Compose project and stack names are lowercase-led words; an existing file's names
+    // (its name: and usually its directory's) are left alone, but a new stack's are chosen
+    // here, so they must fit.
     val composeProjectName = Regex("""^[a-z0-9][a-z0-9_-]*$""")
     val stackName = draft.stackName.trim()
-    if (stackName.isNotEmpty() && !composeProjectName.matches(stackName)) {
+    if (baseline == null && stackName.isNotEmpty() && !composeProjectName.matches(stackName)) {
         issues += "Stack name $stackName is invalid. Use lowercase letters, numbers, dashes, or underscores, starting with a letter or number."
     }
     if (baseline == null) {
@@ -1128,6 +1129,12 @@ fun parseDockerComposeYaml(
                 if (key == "build" || key == "extends") svc.inheritsImage = true
                 if (key == "extends") extendsFromFile = false
             } else {
+                // A modeled list written flow-style (`ports: ["8080:80"]`, `environment: {A: b}`)
+                // cannot be held as rows: demote it like a block-spelled map, so a save never
+                // splices a second `ports:` key beside the original.
+                if (key in MODELED_ARRAY_KEYS && (value.startsWith("[") || value.startsWith("{"))) {
+                    svc.unmodeledArrayKeys += key
+                }
                 when (key) {
                     "image" -> { svc.image = value; svc.scalarLine["image"] = idx }
                     "container_name" -> { svc.containerName = value; svc.scalarLine["container_name"] = idx }
@@ -2189,12 +2196,11 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                             return@OmniActionButton
                         }
                         val yaml = yamlToDeploy()
-                        // The exact text being deployed names its profiles (visual draft or raw
-                        // edits alike): a profiled service starts only when Compose is told so.
-                        val deployProfiles = parseDockerComposeYaml(yaml, draft.projectName).services
-                            .filterNot { it.isCommentedOut }
-                            .flatMap { it.profiles }
-                            .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                        // A deploy enables no profile by default (U4-1): profiles are opt-in,
+                        // so every profiled service in the file stays down unless the user
+                        // starts it deliberately (e.g. over SSH with `--profile`). Passing
+                        // every declared profile here started `[gpu]` variants, one-shot
+                        // `[tools]` services and `[debug]` panels nobody asked for.
                     // Always operate on the EXACT absolute compose-file path (deployFilePath
                     // above): for an existing stack the running file Docker reported; for a
                     // new stack, ~/<project>/<file>.
@@ -2216,7 +2222,6 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                                 runtime = draft.runtime,
                                 expectedServerId = draftServerId,
                                 removeOrphans = dropsServices,
-                                profiles = deployProfiles,
                             ) { ok, out ->
                             viewModel.recordComposeDeployResult(draftServerId, ok to out, deployFilePath, deployProject)
                         }

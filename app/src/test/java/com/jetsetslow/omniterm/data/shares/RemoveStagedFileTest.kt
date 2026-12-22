@@ -137,13 +137,20 @@ class RemoveStagedFileTest {
 
     // ── Listing janitor: staging files a dead process left behind ──
 
-    private fun staged(name: String, ageSeconds: Long, isDirectory: Boolean = false, nowSeconds: Long): SftpFile =
+    private fun staged(
+        name: String,
+        ageSeconds: Long,
+        isDirectory: Boolean = false,
+        nowSeconds: Long,
+        encodedName: String? = null,
+    ): SftpFile =
         SftpFile(
             name = name,
             isDirectory = isDirectory,
             size = 1,
             modDate = "",
             modTimeSeconds = if (ageSeconds < 0L) 0L else nowSeconds - ageSeconds,
+            encodedName = encodedName,
         )
 
     @Test
@@ -209,6 +216,62 @@ class RemoveStagedFileTest {
             emptyList<String>(),
             knownStagedFilePaths("/fixture", entries, emptySet()),
         )
+    }
+
+    /**
+     * U2-5: pending cleanup paths carry the operation (encoded) segment, while a WebDAV
+     * listing entry's name is decoded — the known-name match must see through both forms or
+     * the pending staging file is never swept (and then dropped as "gone").
+     */
+    @Test
+    fun `known staging names match a webdav-shaped entry in encoded form`() {
+        val nowSeconds = 1_800_000_000L
+        val entries = listOf(
+            staged(
+                ".my notes.bin.omniterm-part-known", 5L, nowSeconds = nowSeconds,
+                encodedName = ".my%20notes.bin.omniterm-part-known",
+            ),
+            staged(
+                ".other bin.omniterm-part-other", 5L, nowSeconds = nowSeconds,
+                encodedName = ".other%20bin.omniterm-part-other",
+            ),
+        )
+        assertEquals(
+            listOf("/fixture/.my%20notes.bin.omniterm-part-known"),
+            knownStagedFilePaths("/fixture", entries, setOf(".my%20notes.bin.omniterm-part-known")),
+        )
+        // The decoded pending form matches too: one consistent comparison, either spelling.
+        assertEquals(
+            listOf("/fixture/.my%20notes.bin.omniterm-part-known"),
+            knownStagedFilePaths("/fixture", entries, setOf(".my notes.bin.omniterm-part-known")),
+        )
+    }
+
+    /**
+     * U2-5: an operation segment matches an entry by its DECODED name, in whatever spelling
+     * the listing used — another percent case or a %25 for a literal % must still match (the
+     * merge into the existing folder failed without it), and a literal % must never match a
+     * segment that decodes to a different name.
+     */
+    @Test
+    fun `a segment matches a webdav entry compared decoded with decoded`() {
+        // (name, encodedName, operation segment, expected). Every case is checked, so a failure
+        // lists each mismatch rather than stopping at the first.
+        val cases = listOf(
+            // SFTP->WebDAV: the dest segment escapes the plain % as %25, the listing spells %25%20.
+            listOf("50% off.txt", "50%25%20off.txt", "50%25 off.txt", true),
+            // The same name hex-escaped in different case by the other server.
+            listOf("Ü.md", "%c3%9c.md", "%C3%9C.md", true),
+            // The literal file a%20b (encoded a%2520b) is not the segment a%20b, which means "a b".
+            listOf("a%20b", "a%2520b", "a%20b", false),
+            // No encoded form recorded: the plain name is compared as before.
+            listOf("a%20b", null, "a%20b", true),
+        )
+        val mismatches = cases.filter { (name, encodedName, segment, expected) ->
+            SftpFile(name as String, false, 1, "", encodedName = encodedName as String?)
+                .matchesSegment(segment as String) != expected
+        }
+        assertEquals("cases that disagree: $mismatches", emptyList<List<Any?>>(), mismatches)
     }
 
     // ── Orphaned commit backups whose destination stands ──

@@ -32,9 +32,9 @@ internal data class PendingTerminalPaste(
     val text: String,
     val target: TerminalPasteTarget,
     /**
-     * True when [text] is a fetched tmux buffer shown only for preview: confirming execs
-     * host-side `paste-buffer` (the buffer may be host-writable by any client) and never sends
-     * [text] itself through the session queue.
+     * True when [text] is a fetched tmux buffer shown only for preview: confirming loads [text]
+     * into a private named buffer and paste-buffers from it host-side, so a default buffer
+     * changed since the preview cannot alter it; [text] is never sent through the session queue.
      */
     val tmuxBufferPaste: Boolean = false,
 )

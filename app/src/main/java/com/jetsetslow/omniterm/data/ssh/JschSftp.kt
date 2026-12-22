@@ -202,6 +202,35 @@ class JschSftp(
         runCatching { ch.stat(path).isDir }.getOrNull()
     }
 
+    /** The link's own attributes, or null when [path] does not exist. */
+    suspend fun lstatAttrs(path: String): SftpAttrsInfo? = attrsOrNull(path)
+
+    private suspend fun attrsOrNull(path: String): SftpAttrsInfo? = withChannel { ch ->
+        try {
+            val attrs = ch.lstat(path)
+            SftpAttrsInfo(attrs.permissions, attrs.getUId(), attrs.getGId(), attrs.isLink, attrs.isDir, attrs.isReg)
+        } catch (e: SftpException) {
+            if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) null else throw e
+        }
+    }
+
+    suspend fun chmod(path: String, permissions: Int) {
+        withChannel { ch -> ch.chmod(permissions and 0xFFF, path) }
+    }
+
+    suspend fun chown(path: String, uid: Int) {
+        withChannel { ch -> ch.chown(uid, path) }
+    }
+
+    suspend fun chgrp(path: String, gid: Int) {
+        withChannel { ch -> ch.chgrp(gid, path) }
+    }
+
+    /** The target stored in the symlink at [path], or null on any failure. */
+    suspend fun readLinkTarget(path: String): String? = withChannel { ch ->
+        runCatching { ch.readlink(path) }.getOrNull()
+    }
+
     /**
      * Read [path] as UTF-8 text, failing rather than truncating when it exceeds [maxBytes].
      * Callers that edit the result write it back over the original, so returning a silent prefix
@@ -355,6 +384,16 @@ class JschSftp(
         fun forgetCredentials(creds: SshCredentials) = pool.evict(creds)
     }
 }
+
+/** The mode, owner, group and kind bits of one SFTP entry that a save must preserve. */
+data class SftpAttrsInfo(
+    val permissions: Int,
+    val uid: Int,
+    val gid: Int,
+    val isLink: Boolean,
+    val isDir: Boolean,
+    val isReg: Boolean,
+)
 
 /**
  * Create the empty file [path] over [ch]. Anything already there is refused, never truncated: SFTP
