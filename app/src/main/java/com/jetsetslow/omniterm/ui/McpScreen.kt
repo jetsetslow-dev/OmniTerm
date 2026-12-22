@@ -54,7 +54,6 @@ fun McpToolView(viewModel: AppViewModel) {
     val calls by viewModel.mcpCalls.collectAsStateWithLifecycle()
     var turningOn by remember { mutableStateOf(false) }
     var makingToken by remember { mutableStateOf(false) }
-    var newToken by remember { mutableStateOf<String?>(null) }
     var revoking by remember { mutableStateOf(false) }
 
     ToolScaffold(viewModel, stringResource(R.string.tools_ai_assistants)) {
@@ -232,7 +231,7 @@ fun McpToolView(viewModel: AppViewModel) {
                 val enable = turningOn
                 turningOn = false
                 makingToken = false
-                if (needsToken) viewModel.makeMcpToken { token -> newToken = token; if (enable) viewModel.saveMcpEnabled(true) }
+                if (needsToken) viewModel.makeMcpToken { if (enable) viewModel.saveMcpEnabled(true) }
                 else if (enable) viewModel.saveMcpEnabled(true)
             },
             confirmTag = "mcp.confirm",
@@ -267,8 +266,8 @@ fun McpToolView(viewModel: AppViewModel) {
             confirmTag = "mcp.widen.confirm",
         )
     }
-    newToken?.let { token ->
-        TokenShownOnceDialog(token, onDone = { newToken = null }, onceText = stringResource(R.string.mcp_token_once), tag = "mcp.token")
+    viewModel.mcpShownOnceToken?.let { token ->
+        TokenShownOnceDialog(token, onDone = viewModel::clearMcpShownOnceToken, onceText = stringResource(R.string.mcp_token_once), tag = "mcp.token")
     }
     if (revoking) {
         AlertDialog(

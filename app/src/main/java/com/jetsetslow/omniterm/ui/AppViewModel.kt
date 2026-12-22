@@ -26846,12 +26846,23 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Makes the server's token and hands it to [onCreated], the only time it is shown: only its hash is kept. */
-    fun makeMcpToken(onCreated: (String) -> Unit) {
+    /** The server's new token until Done, in memory only: see [automationShownOnceToken]. */
+    var mcpShownOnceToken by mutableStateOf<String?>(null)
+        private set
+
+    fun clearMcpShownOnceToken() {
+        mcpShownOnceToken = null
+    }
+
+    /** Makes the server's token and puts it in [mcpShownOnceToken] for its one showing: only its hash is kept. */
+    fun makeMcpToken(onCreated: () -> Unit = {}) {
         val token = Automation.newToken()
         safeScope.launch {
             persistSettingNow(McpSettings.TOKEN_HASH, Automation.hash(token))
-            withContext(Dispatchers.Main) { onCreated(token) }
+            withContext(Dispatchers.Main) {
+                mcpShownOnceToken = token
+                onCreated()
+            }
         }
     }
 
