@@ -297,7 +297,11 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
                         onDelete = {
                             confirm.ask(
                                 confirm.str(R.string.delete_3, share.name),
-                                confirm.str(R.string.removes_this_saved_share_profile_files),
+                                buildString {
+                                    append(confirm.str(R.string.removes_this_saved_share_profile_files))
+                                    val bookmarks = viewModel.allBookmarks.count { it.shareId == share.id }
+                                    if (bookmarks > 0) append("\n").append(confirm.str(R.string.share_delete_bookmarks, bookmarks))
+                                },
                                 confirmLabel = confirm.str(R.string.delete),
                             ) { viewModel.deleteNetworkShare(share) }
                         },
