@@ -94,7 +94,7 @@ chmod +x "$WORK/bin/adb" "$TREE/scripts/test-hosts.sh" "$TREE/gradlew" "$TREE/sc
 export CALLS="$LOG" OMNITERM_ADB="$WORK/bin/adb"
 ALL_UP="omniterm-test-runtime-docker omniterm-test-direct omniterm-test-runtime-podman omniterm-test-wireguard
   omniterm-test-internal-a omniterm-test-cloudflare-access omniterm-test-shares"
-sweep() { (cd "$TREE" && UP="${UP:-$ALL_UP}" ./scripts/device-sweep.sh "$@"); }
+sweep() { (cd "$TREE" && UP="${UP:-$ALL_UP}" OMNITERM_GRADLEW= OMNITERM_TEST_HOSTS= ./scripts/device-sweep.sh "$@"); }
 
 # No serial: refused before any adb command.
 : >"$LOG"
@@ -210,7 +210,7 @@ mv "$TREE/scripts/test-hosts/.nebula/phone.json" "$TREE/scripts/test-hosts/.nebu
 # An expired CA (the negative control): not run, nothing sent to the device for it.
 nebula_config $((NOW - 3600)) $((NOW + 86400))
 : >"$LOG"
-rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite nebula --suite app-surfaces --no-build 2>&1)" || rc=$?
+rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 OMNITERM_RENEW_FIXTURES= sweep --suite nebula --suite app-surfaces --no-build 2>&1)" || rc=$?
 [[ $rc -eq 2 ]] || fail "a suite with an expired CA must leave the sweep incomplete, not failed (exit $rc): $out"
 grep -q '| nebula | .* | not run: fixture credentials expired — run ./scripts/test-hosts.sh nebula (nebula_config valid until [0-9-]* [0-9:]*) |' <<<"$out" ||
   fail "the expired-CA row: $out"
@@ -220,12 +220,12 @@ grep -q '^suite E2eNebulaTunnelTest' "$LOG" && fail "ran a suite whose CA expire
 grep -q '| app-surfaces | .* | passed |' <<<"$out" || fail "a suite without that credential did not run: $out"
 # A configuration whose certificates cannot be read is not run either, and says so.
 printf '{' >"$TREE/scripts/test-hosts/.nebula/phone.json"
-rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite nebula --no-build 2>&1)" || rc=$?
+rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 OMNITERM_RENEW_FIXTURES= sweep --suite nebula --no-build 2>&1)" || rc=$?
 [[ $rc -eq 2 && "$out" == *"not run: fixture credentials expired — run ./scripts/test-hosts.sh nebula (nebula_config unreadable)"* ]] ||
   fail "an unreadable Nebula configuration (exit $rc): $out"
 # A certificate that ends before the sweep could finish (its seconds and the build margin) counts too.
 nebula_config $((NOW + 86400)) $((NOW + 600))
-rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite nebula --no-build 2>&1)" || rc=$?
+rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 OMNITERM_RENEW_FIXTURES= sweep --suite nebula --no-build 2>&1)" || rc=$?
 [[ $rc -eq 2 && "$out" == *"not run: fixture credentials expired"* ]] || fail "a certificate ending mid-sweep (exit $rc): $out"
 # Fresh: it runs.
 nebula_config $((NOW + 86400)) $((NOW + 82800))
@@ -235,7 +235,7 @@ rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite nebula -
 # The tailnet key's recorded end: past, not run; ahead, run.
 printf 'OMNITERM_TEST_TS_PHONE_KEY_EXPIRES=%s\n' $((NOW - 60)) >"$TREE/scripts/test-hosts/.env"
 : >"$LOG"
-rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite tailscale --no-build 2>&1)" || rc=$?
+rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 OMNITERM_RENEW_FIXTURES= sweep --suite tailscale --no-build 2>&1)" || rc=$?
 [[ $rc -eq 2 ]] && grep -q '| tailscale | .* | not run: fixture credentials expired — run ./scripts/test-hosts.sh tailnet-phone (ts_key valid until ' <<<"$out" ||
   fail "an expired tailnet key (exit $rc): $out"
 grep -q '^suite E2eTailscaleTunnelTest' "$LOG" && fail "ran a suite whose tailnet key expired"
