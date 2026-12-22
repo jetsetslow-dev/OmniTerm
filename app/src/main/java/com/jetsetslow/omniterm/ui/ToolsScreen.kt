@@ -1668,7 +1668,7 @@ private fun deviceCheckHint(metricName: String): Int? = when (metricName) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DeviceRuleFields(
+internal fun DeviceRuleFields(
     viewModel: AppViewModel,
     metricName: String,
     subject: Int?,
@@ -1679,6 +1679,7 @@ private fun DeviceRuleFields(
     val snmpDevices by viewModel.snmpDevices.collectAsStateWithLifecycle()
     val proxmoxServers by viewModel.proxmoxServers.collectAsStateWithLifecycle()
     val snmp = DeviceChecks.isSnmp(metricName)
+    var reload by remember { mutableStateOf(0) }
     val devices = if (snmp) snmpDevices.map { AlertSubjects.snmp(it.id) to it.name } else proxmoxServers.map { AlertSubjects.proxmox(it.id) to it.name }
     Text(stringResource(R.string.alert_rule_device))
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.testTag("alertRule.devices")) {
@@ -1701,7 +1702,7 @@ private fun DeviceRuleFields(
         val v = viewModel.proxmoxViews[deviceId]
         v?.overview?.guests?.filter { !it.template }?.map { it.vmid.toString() to it.label } to (v?.error ?: v?.untrusted?.message ?: if (v?.loading == true) "" else null)
     }
-    SafeLaunchedEffect(subject) {
+    SafeLaunchedEffect(subject, reload) {
         if (items == null) {
             if (snmp) snmpDevices.find { it.id == deviceId }?.let(viewModel::pollSnmpDevice)
             else proxmoxServers.find { it.id == deviceId }?.let(viewModel::refreshProxmox)
@@ -1710,10 +1711,15 @@ private fun DeviceRuleFields(
     Text(stringResource(if (snmp) R.string.alert_rule_items_interfaces else R.string.alert_rule_items_guests))
     val shown = items.orEmpty() + picked.filter { p -> items.orEmpty().none { it.first == p } }.map { it to it }
     if (items == null) {
-        Text(
-            if (reading.isNullOrEmpty()) stringResource(R.string.alert_rule_device_reading) else stringResource(R.string.script_check_unknown, reading),
-            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (reading.isNullOrEmpty()) stringResource(R.string.alert_rule_device_reading) else stringResource(R.string.script_check_unknown, reading),
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f),
+            )
+            if (!reading.isNullOrEmpty()) {
+                OmniActionButton(stringResource(R.string.retry), { reload++ }, small = true, modifier = Modifier.testTag("alertRule.device.retry"))
+            }
+        }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.testTag("alertRule.items")) {
         shown.forEach { (key, label) ->
@@ -2041,6 +2047,11 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp)
                         ) {
+                            if (grouped.isEmpty() && viewModel.quickScriptsRead) {
+                                item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                                    EmptyState(stringResource(if (activeScriptTab == 0) R.string.no_quick_scripts_yet else R.string.no_fleet_commands_yet))
+                                }
+                            }
                             grouped.forEach { (category, items) ->
                                 item(key = "category-$category", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                                     Text(
@@ -2713,6 +2724,10 @@ private fun LanHostPickerDialog(
                 if (!isScanning && hosts.isEmpty()) {
                     Text(stringResource(R.string.no_hosts_yet_run_a_scan), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                val outcome = viewModel.lanScanOutcome
+                if (!isScanning && outcome is AppViewModel.LanScanOutcome.Refused) {
+                    Text(outcome.reason, fontSize = 12.sp, color = OmniTheme.status.error, modifier = Modifier.testTag("lanPicker.outcome"))
+                }
                 OverflowLazyColumn(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2950,8 +2965,15 @@ private fun PortScanTab(viewModel: AppViewModel) {
         }
 
         SelectionContainer(modifier = Modifier.weight(1f)) {
+            val results = viewModel.portScannerResults
             OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(viewModel.portScannerResults) { (port, status) ->
+                when {
+                    results.isEmpty() && !viewModel.isPortScannerScanning && viewModel.portScannerError == null ->
+                        item { EmptyState(stringResource(R.string.port_scan_prompt)) }
+                    viewModel.portScanFinished && results.isNotEmpty() && results.none { it.second.contains("Open") } ->
+                        item { EmptyState(stringResource(R.string.no_open_ports_found)) }
+                }
+                items(results) { (port, status) ->
                     OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -6406,6 +6428,9 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
 
         SelectionContainer(modifier = Modifier.weight(1f)) {
             OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (viewModel.dnsLookupResults.isEmpty() && !viewModel.isDnsLookupRunning && viewModel.dnsLookupError == null) {
+                    item { EmptyState(stringResource(R.string.dns_lookup_prompt)) }
+                }
                 items(viewModel.dnsLookupResults) { record ->
                     OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                         Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {

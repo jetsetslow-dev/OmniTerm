@@ -2534,7 +2534,11 @@ class AppViewModel @JvmOverloads constructor(
     val alertRules = repository.rulesFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val activeAlerts = repository.activeAlertsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val alertHistory = repository.alertHistoryFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val quickScripts = repository.scriptsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    /** False until the saved scripts were read once: before that an empty list does not mean none. */
+    var quickScriptsRead by mutableStateOf(false)
+        private set
+    val quickScripts = repository.scriptsFlow.onEach { quickScriptsRead = true }
+        .stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
     /** Fleet automation configs (Ansible playbooks, Terraform configs), newest edited first. */
     val ansiblePlaybooks = repository.ansiblePlaybooksFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val terraformConfigs = repository.terraformConfigsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -4246,6 +4250,9 @@ class AppViewModel @JvmOverloads constructor(
     var isPortScannerScanning by mutableStateOf(false)
     val portScannerResults = mutableStateListOf<Pair<Int, String>>()
     var portScannerError by mutableStateOf<String?>(null)
+    /** True once every port of the last scan was checked; a stopped scan cannot say nothing is open. */
+    var portScanFinished by mutableStateOf(false)
+        private set
     private var portScanJob: Job? = null
 
     /** Sockets a scan is blocked on right now; a stop closes them so no probe outlives it. */
@@ -11155,6 +11162,8 @@ class AppViewModel @JvmOverloads constructor(
         val error: String? = null,
         val untrusted: ProxmoxUntrusted? = null,
         val loading: Boolean = false,
+        /** When [overview] was read; a failed read keeps the older one, so the screen must date it. */
+        val readAt: Long? = null,
     )
 
     val proxmoxViews = mutableStateMapOf<Int, ProxmoxView>()
@@ -11198,9 +11207,10 @@ class AppViewModel @JvmOverloads constructor(
         val kept = withContext(Dispatchers.Main) { proxmoxViews[server.id]?.takeIf { it.error == null && it.untrusted == null }?.overview }
         if (kept != null && System.currentTimeMillis() - (proxmoxReadAt[server.id] ?: 0L) < maxAgeMs) return kept
         val overview = readProxmoxOverview(server)
-        proxmoxReadAt[server.id] = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        proxmoxReadAt[server.id] = now
         withContext(Dispatchers.Main) {
-            if (proxmoxViews[server.id]?.loading != true) proxmoxViews[server.id] = ProxmoxView(overview = overview)
+            if (proxmoxViews[server.id]?.loading != true) proxmoxViews[server.id] = ProxmoxView(overview = overview, readAt = now)
         }
         return overview
     }
@@ -11248,13 +11258,17 @@ class AppViewModel @JvmOverloads constructor(
         proxmoxViews[server.id] = (proxmoxViews[server.id] ?: ProxmoxView()).copy(loading = true)
         safeScope.launch {
             proxmoxViews[server.id] = try {
-                ProxmoxView(overview = readProxmoxOverview(server)).also { proxmoxReadAt[server.id] = System.currentTimeMillis() }
+                val overview = readProxmoxOverview(server)
+                val now = System.currentTimeMillis()
+                proxmoxReadAt[server.id] = now
+                ProxmoxView(overview = overview, readAt = now)
             } catch (e: ProxmoxUntrusted) {
                 ProxmoxView(untrusted = e)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                ProxmoxView(overview = proxmoxViews[server.id]?.overview, error = e.message ?: e.javaClass.simpleName)
+                val last = proxmoxViews[server.id]
+                ProxmoxView(overview = last?.overview, error = e.message ?: e.javaClass.simpleName, readAt = last?.readAt)
             }
         }
     }
@@ -26405,6 +26419,7 @@ class AppViewModel @JvmOverloads constructor(
         if (ports.isEmpty()) return
         if (isPortScannerScanning) return
         portScannerError = null
+        portScanFinished = false
         isPortScannerScanning = true
         portScannerResults.clear()
 
@@ -26455,6 +26470,7 @@ class AppViewModel @JvmOverloads constructor(
                     }.awaitAll()
                 }
                 portScannerResults.sortBy { it.first }
+                portScanFinished = true
                 succeeded = true
             } finally {
                 isPortScannerScanning = false
