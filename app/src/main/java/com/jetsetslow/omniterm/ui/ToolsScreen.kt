@@ -3311,8 +3311,8 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
     // What uses each key, for its "Used by N hosts" line (ResourceUsage, the same count every
     // delete is refused by). Null until read, so nothing claims "unused" before it knows.
     val usageRows by viewModel.usageRows.collectAsStateWithLifecycle()
-    var deletingProfile by remember { mutableStateOf<CredentialProfileEntity?>(null) }
-    var deletingKey by remember { mutableStateOf<SshKeyEntity?>(null) }
+    var deletingProfileId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var deletingKeyAlias by rememberSaveable { mutableStateOf<String?>(null) }
     var keyUsage by remember { mutableStateOf<SshKeyEntity?>(null) }
     var showCreateKey by remember { mutableStateOf(false) }
     var showCreateProfile by remember { mutableStateOf(false) }
@@ -3383,7 +3383,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                                 IconButton(modifier = Modifier.testTag("profile.edit.${profile.id}"), onClick = { editProfile = profile }) {
                                     Icon(Icons.Filled.Edit, stringResource(R.string.edit_profile_cd), tint = OmniTheme.status.info)
                                 }
-                                IconButton(modifier = Modifier.testTag("profile.delete.${profile.id}"), onClick = { deletingProfile = profile }) {
+                                IconButton(modifier = Modifier.testTag("profile.delete.${profile.id}"), onClick = { deletingProfileId = profile.id }) {
                                     Icon(Icons.Filled.Delete, stringResource(R.string.delete_profile_cd), tint = OmniTheme.status.error)
                                 }
                             }
@@ -3428,7 +3428,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                                 IconButton(onClick = { editKey = key }) {
                                     Icon(Icons.Filled.Edit, stringResource(R.string.edit_key_cd), tint = OmniTheme.status.accent)
                                 }
-                                IconButton(modifier = Modifier.testTag("authKeys.delete.${key.id}"), onClick = { deletingKey = key }) {
+                                IconButton(modifier = Modifier.testTag("authKeys.delete.${key.id}"), onClick = { deletingKeyAlias = key.alias }) {
                                     Icon(Icons.Filled.Delete, stringResource(R.string.delete_key_cd), tint = OmniTheme.status.error)
                                 }
                             }
@@ -3519,26 +3519,26 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
         )
     }
 
-    deletingProfile?.let { profile ->
+    deletingProfileId?.let { id -> profilesList.firstOrNull { it.id == id } }?.let { profile ->
         DeleteSharedResourceDialog(
             viewModel = viewModel,
             resource = SharedResource.Profile(profile.id),
             name = profile.profileName,
             title = stringResource(R.string.delete_profile),
             body = stringResource(R.string.delete_credential_profile_unused, profile.profileName),
-            onDismiss = { deletingProfile = null },
-            onDeleted = { deletingProfile = null },
+            onDismiss = { deletingProfileId = null },
+            onDeleted = { deletingProfileId = null },
         )
     }
-    deletingKey?.let { key ->
+    deletingKeyAlias?.let { alias -> keysList.firstOrNull { it.alias == alias } }?.let { key ->
         DeleteSharedResourceDialog(
             viewModel = viewModel,
             resource = SharedResource.Key(key.alias),
             name = key.alias,
             title = stringResource(R.string.delete_key),
             body = stringResource(R.string.delete_ssh_key_unused, key.alias),
-            onDismiss = { deletingKey = null },
-            onDeleted = { deletingKey = null },
+            onDismiss = { deletingKeyAlias = null },
+            onDeleted = { deletingKeyAlias = null },
         )
     }
     keyUsage?.let { key ->
@@ -3651,10 +3651,11 @@ internal fun EditCredentialProfileDialog(
     onDismiss: () -> Unit,
     onFinished: (ok: Boolean, message: String) -> Unit,
 ) {
-    var pName by remember(profile.id) { mutableStateOf(profile.profileName) }
-    var pUser by remember(profile.id) { mutableStateOf(profile.username) }
+    var pName by rememberSaveable(profile.id) { mutableStateOf(profile.profileName) }
+    var pUser by rememberSaveable(profile.id) { mutableStateOf(profile.username) }
+    // A typed password stays plain remember: saved instance state is persisted to disk.
     var pPass by remember(profile.id) { mutableStateOf("") }
-    var pKey by remember(profile.id) { mutableStateOf(profile.keyAlias) }
+    var pKey by rememberSaveable(profile.id) { mutableStateOf(profile.keyAlias) }
     val savedKeys by viewModel.keys.collectAsStateWithLifecycle()
     var saving by remember(profile.id) { mutableStateOf(false) }
     var saveError by remember(profile.id) { mutableStateOf<String?>(null) }
