@@ -21,6 +21,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -650,6 +651,7 @@ private fun shareAvailabilityUi(status: String, tunnelDown: Boolean): ShareAvail
 private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity) {
     val dismissKeyboard = rememberDismissKeyboard()
     val context = androidx.compose.ui.platform.LocalContext.current
+    val resources = LocalResources.current
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
 
@@ -986,7 +988,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                         confirmLabel = confirm.str(R.string.remove),
                     ) {
                         viewModel.removeShareBookmark(currentDir)
-                        viewModel.shareStatus = context.getString(R.string.bookmark_removed)
+                        viewModel.shareStatus = resources.getString(R.string.bookmark_removed)
                     }
                 } else {
                     viewModel.addShareBookmark(currentDir)
@@ -1273,7 +1275,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                                 add(MenuAction(stringResource(R.string.copy_path), "share.row.copyPath") {
                                                     val full = (viewModel.sharePath.ifBlank { "" } + "/" + file.name).replace("//", "/")
                                                     copyToClipboard(full)
-                                                    viewModel.shareStatus = context.getString(R.string.path_copied, full)
+                                                    viewModel.shareStatus = resources.getString(R.string.path_copied, full)
                                                 })
                                                 if (!file.isDirectory) {
                                                     add(
@@ -1970,6 +1972,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     PasteConflictDialog(viewModel)
     val coroutineScope = rememberSafeCoroutineScope("SftpScreen")
     val context = androidx.compose.ui.platform.LocalContext.current
+    val resources = LocalResources.current
 
     // Auto-clear transient status banners (save confirmed, copied, moved…) after a few seconds.
     viewModel.sftpStatus?.let { msg ->
@@ -2315,7 +2318,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                                         confirmLabel = confirm.str(R.string.remove),
                                                     ) {
                                                         viewModel.removeSftpBookmark(path)
-                                                        viewModel.sftpStatus = context.getString(R.string.bookmark_removed)
+                                                        viewModel.sftpStatus = resources.getString(R.string.bookmark_removed)
                                                     }
                                                 } else {
                                                     viewModel.addSftpBookmark(viewModel.sftpPath)
@@ -2916,7 +2919,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                                 selectedFileForOption = null
                                                 val fullPath = (viewModel.sftpPath.ifBlank { "" } + "/" + file.name).replace("//", "/")
                                                 copyToClipboard(fullPath)
-                                                viewModel.sftpStatus = context.getString(R.string.path_copied, fullPath)
+                                                viewModel.sftpStatus = resources.getString(R.string.path_copied, fullPath)
                                             })
                                             add(MenuAction(stringResource(R.string.compress_to_tar_gz), "sftp.file.compress", enabled = !viewModel.sftpOpRunning) {
                                                 selectedFileForOption = null

@@ -10,6 +10,8 @@ import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ExternalLaunchRequest
+import com.jetsetslow.omniterm.ui.INFRA_SECTION_CONTAINERS
+import com.jetsetslow.omniterm.ui.INFRA_SECTION_KUBERNETES
 import com.jetsetslow.omniterm.ui.Screen
 import com.jetsetslow.omniterm.ui.ShellSession
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
@@ -320,6 +322,7 @@ class TerminalNavigationRobolectricTest {
      */
     @Test
     fun backReturnsToThePreviousTabNotToHosts() {
+        startOnHosts()
         viewModel.navigateTo(Screen.Monitor)
         viewModel.navigateTo(Screen.SFTP)
         assertTrue(viewModel.navigateBack())
@@ -333,6 +336,7 @@ class TerminalNavigationRobolectricTest {
     /** A sub-tab change is a step: Back returns to the sub-page, and a tab left on a sub-page comes back on it. */
     @Test
     fun backReturnsToThePreviousSubPage() {
+        startOnHosts()
         viewModel.navigateTo(Screen.Monitor)
         viewModel.activeMonitorTab = 2
         viewModel.navigateTo(Screen.SFTP)
@@ -355,6 +359,7 @@ class TerminalNavigationRobolectricTest {
     /** A screen opened from a tab returns to that tab; Back does not push what it opens. */
     @Test
     fun aPushedScreenReturnsToItsTabAndBackAddsNothing() {
+        startOnHosts()
         viewModel.navigateTo(Screen.Tools)
         viewModel.navigateTo(Screen.Settings)
         assertTrue(viewModel.navigateBack())
@@ -366,6 +371,7 @@ class TerminalNavigationRobolectricTest {
     /** A redirect inside a screen (Files with no online host) is not a step. */
     @Test
     fun aRedirectedSubPageLeavesNoStepBehind() {
+        startOnHosts()
         viewModel.navigateTo(Screen.SFTP)
         viewModel.activeSftpTab = 1
         viewModel.noteLocation()
@@ -438,11 +444,12 @@ class TerminalNavigationRobolectricTest {
         viewModel.navigateTo(Screen.Infra)
         viewModel.activeInfraTab = 1
         viewModel.noteLocation()
-        viewModel.infraSection = 2
+        assertEquals("Containers opens on its own section", INFRA_SECTION_CONTAINERS, viewModel.infraSection)
+        viewModel.infraSection = INFRA_SECTION_KUBERNETES
         viewModel.noteLocation()
         assertTrue(viewModel.navigateBack())
         assertEquals(Screen.Infra, viewModel.currentScreen)
-        assertEquals(0, viewModel.infraSection)
+        assertEquals(INFRA_SECTION_CONTAINERS, viewModel.infraSection)
         assertEquals(1, viewModel.activeInfraTab)
     }
 
@@ -573,6 +580,12 @@ class TerminalNavigationRobolectricTest {
         viewModel.multiSshSessionId1 = first.id
         viewModel.multiSshSessionId2 = second.id
         viewModel.multiSshFocusedPane = 1
+    }
+
+    /** Every test begins on Term (see the setup); this one is about a user who begins on Hosts. */
+    private fun startOnHosts() {
+        assertTrue(viewModel.navigateBack())
+        assertEquals(listOf(Screen.Servers), viewModel.screenHistory)
     }
 
     private fun awaitSecuritySettings() {
