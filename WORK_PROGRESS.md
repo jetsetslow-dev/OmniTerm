@@ -2,7 +2,7 @@
 
 - Done: Kubernetes, Monitor and Containers rows with fewer buttons; an error per container list; Ansible check mode wording;
   Fleet and host bar at large text; 14 corrections in the docs. Empty, loading and failed states of Monitor, Files, Terminal,
-  Tools and Fleet are being merged.
+  Tools and Fleet say only what the app knows.
 - Not yet run at this commit: compile, unit suites, lint, device pass.
 - Open: Stats in the container menu; Kubernetes and Telnet route per host (its own branch, Room 39).
 - Validate: `./scripts/local-pr-check.sh`, then `ANDROID_SERIAL=<serial> ./scripts/device-sweep.sh`.
