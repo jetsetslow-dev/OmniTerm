@@ -237,6 +237,7 @@ class BackupCoverageTest {
             "pin_lockout_boot_count" to "the boot this phone's lockout deadline belongs to",
             "alert_runbook_cooldowns" to "when this phone last ran each alert runbook; a restored phone starts its own cooldown",
             "alert_forward_pending" to "this phone's in-flight alert-forwarding retry; a restored phone does not resume another phone's delivery",
+            "hosts_shut_down_here" to "the hosts just shut down from this phone, by this phone's ids; it only holds this phone's alerts and reconnects until they are back",
             "automation_enabled" to AUTOMATION,
             "background_checks" to "uses this phone's battery in the background, confirmed on each phone; a restore never turns it on without the warning",
             "mcp_enabled" to AUTOMATION,
