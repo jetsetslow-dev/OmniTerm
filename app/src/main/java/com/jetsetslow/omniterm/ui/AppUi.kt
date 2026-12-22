@@ -4687,6 +4687,14 @@ fun AddServerSheet(
                                 tagPrefix = "serverForm",
                                 ownTunnelId = tunnelId,
                             )
+                            if (linkedJump() != null) {
+                                Text(
+                                    stringResource(R.string.jump_unlink_keeps_plain_address),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("serverForm.jump.unlinkNote"),
+                                )
+                            }
                             Spacer(Modifier.height(4.dp))
                         }
                         if (proxyType != "none" && linkedJump() == null) {

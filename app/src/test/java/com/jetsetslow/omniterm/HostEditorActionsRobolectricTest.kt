@@ -301,6 +301,33 @@ class HostEditorActionsRobolectricTest {
         }
     }
 
+    /** Unlinking says the host keeps the jump host's plain address, so a tunnel address it was reached at may stop working. */
+    @Test
+    fun unlinkingSaysTheHostKeepsItsJumpHostsPlainAddress() {
+        val linked = runBlocking {
+            val repo = repository()
+            val jumpId = repo.insertServer(
+                ServerEntity(name = "Unlink bastion", host = "bastion.invalid", port = 2203, username = "fixture-user"),
+            ).toInt()
+            val id = repo.insertServer(
+                ServerEntity(
+                    name = "Unlink inner", host = "inner.invalid", username = "fixture-user",
+                    proxyType = "ssh", proxyHost = "bastion.invalid", proxyPort = 2203, jumpHostId = jumpId,
+                ),
+            ).toInt()
+            repo.getServerById(id)!!
+        }
+        withEditor(serverToEdit = linked) { _, _ ->
+            composeTestRule.onNodeWithText("Advanced").performClick()
+            composeTestRule.onNodeWithTag("serverForm.jump.unlinkNote").performScrollTo().assertExists()
+            composeTestRule.onNodeWithTag("serverForm.jump.unlink").performScrollTo().performClick()
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodes(hasTestTag("serverForm.jump.unlinkNote")).fetchSemanticsNodes().isEmpty()
+            }
+            composeTestRule.onNodeWithTag("serverForm.proxyHost.pick").performScrollTo().assertExists()
+        }
+    }
+
     /** The name label says unique: renaming onto another host's name, in any case, is refused. */
     @Test
     fun renamingAHostToAnotherHostsNameInAnotherCaseIsRefused() {
