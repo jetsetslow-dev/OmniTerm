@@ -132,6 +132,32 @@ class HostEditorActionsRobolectricTest {
         }
     }
 
+    /**
+     * BT-3: the tabs already navigate, so the action bar must not offer Next beside them, and the
+     * connection test's result and the jump-password label are string resources.
+     */
+    @Test
+    fun theEditorOffersNoNextAndShowsItsTestResultFromResources() = withEditor { _, _ ->
+        field("Display Name (Unique)").performTextInput("No next fixture")
+        field("IP Address / Hostname").performTextInput("nonext.invalid")
+        check(composeTestRule.onAllNodes(hasTestTag("editor.next")).fetchSemanticsNodes().isEmpty()) {
+            "the host editor still offers Next beside the tabs"
+        }
+
+        composeTestRule.onNodeWithTag("editor.test").performClick()
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val failed = app.getString(R.string.editor_test_failed, "")
+        composeTestRule.waitUntil(10_000) {
+            composeTestRule.onAllNodesWithTag("editor.test.result").fetchSemanticsNodes()
+                .flatMap { it.config[SemanticsProperties.Text] }
+                .any { it.text.startsWith(failed) }
+        }
+
+        composeTestRule.onNodeWithText("Advanced").performClick()
+        composeTestRule.onNodeWithText("SSH Jump").performScrollTo().performClick()
+        composeTestRule.onNodeWithText(app.getString(R.string.jump_password_optional)).assertExists()
+    }
+
     @Test
     fun backWithUnsavedChangesAsksBeforeItDiscardsThem() = withEditor { _, _ ->
         // Nothing typed: Back closes it straight away.

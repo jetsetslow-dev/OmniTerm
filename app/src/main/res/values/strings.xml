@@ -696,6 +696,8 @@
     <string name="editor_unsaved_changes">"Your changes here are not saved. Discard them?"</string>
     <string name="editor_test">"Test"</string>
     <string name="editor_testing">"Testing…"</string>
+    <string name="editor_test_ok">"Connection OK"</string>
+    <string name="editor_test_failed">"Connection failed: %1$s"</string>
     <string name="editor_tab_problem">"Needs attention"</string>
     <string name="authenticate_to_save">"Authenticate to save"</string>
     <string name="enter_your_app_pin_to_apply">"Enter your app PIN to apply these changes."</string>

@@ -4061,7 +4061,8 @@ fun AddServerSheet(
     var errorText by remember { mutableStateOf<String?>(null) }
     var savingServer by remember { mutableStateOf(false) }
     var testingConnection by remember { mutableStateOf(false) }
-    var testResultText by remember { mutableStateOf<String?>(null) }
+    var testResultError by remember { mutableStateOf<String?>(null) }
+    var testResultOk by remember { mutableStateOf(false) }
     var confirmDuplicateHost by remember { mutableStateOf<ServerEntity?>(null) }
     var confirmUnverifiedSave by remember { mutableStateOf(false) }
     // Hosts that go through this one and would stop reaching it through their Access tunnel.
@@ -4141,6 +4142,8 @@ fun AddServerSheet(
     var checkedTabs by remember { mutableStateOf(emptySet<Int>()) }
     // Why Test could not run; it goes once the problem is fixed.
     var testRefusal by remember { mutableStateOf<UiText?>(null) }
+    val testOkText = stringResource(R.string.editor_test_ok)
+    val testResultText = testResultError?.let { stringResource(R.string.editor_test_failed, it) } ?: testOkText.takeIf { testResultOk }
     val shownTestResult = testRefusal?.takeIf { refusal -> problems.any { it.message == refusal } }?.resolve() ?: testResultText
     val hasChanges = rememberEditorChanges {
         listOf(
@@ -4158,13 +4161,6 @@ fun AddServerSheet(
         activeTab = tab
     }
 
-    // Next, for a new host: on to the next tab once this one has no problem left.
-    fun next() {
-        checkedTabs = checkedTabs + activeTab
-        errorText = null
-        if (problems.none { it.tab.ordinal == activeTab }) activeTab += 1
-    }
-
     // A REAL SSH connection and credential test (not just a TCP ping) of the draft as it stands, from any tab.
     fun testDraft() {
         problems.firstOrNull { it.stopsTest }?.let { problem ->
@@ -4174,7 +4170,8 @@ fun AddServerSheet(
         }
         testRefusal = null
         testingConnection = true
-        testResultText = null
+        testResultError = null
+        testResultOk = false
         // Bind the eventual OK to the fields as they were when the test
         // started — edits made while it runs still require a retest.
         val signatureAtStart = connectionSignature()
@@ -4194,7 +4191,8 @@ fun AddServerSheet(
             hostId = serverToEdit?.id ?: 0,
         ) { err ->
             testingConnection = false
-            testResultText = err?.let { "Connection failed: $it" } ?: "Connection OK"
+            testResultError = err
+            testResultOk = err == null
             if (err == null) testedOkSignature = signatureAtStart
         }
     }
@@ -4405,13 +4403,8 @@ fun AddServerSheet(
                     onTest = { testDraft() },
                     running = testingConnection,
                     result = shownTestResult,
-                    passed = shownTestResult == "Connection OK",
+                    passed = shownTestResult == testOkText,
                 ),
-                onNext = if (serverToEdit == null && activeTab < HostEditorTab.entries.lastIndex) {
-                    { next() }
-                } else {
-                    null
-                },
             )
         },
         content = {
@@ -4798,7 +4791,7 @@ fun AddServerSheet(
                             StoredSecretField(
                                 value = proxyPassword,
                                 onValueChange = { proxyPassword = it },
-                                label = if (proxyType == "ssh") "Jump password (optional)" else "Proxy password (optional)",
+                                label = if (proxyType == "ssh") stringResource(R.string.jump_password_optional) else stringResource(R.string.proxy_password_optional),
                                 hasStored = hasStoredProxyPassword,
                                 forgetStored = forgetProxyPassword,
                                 onForgetStoredChange = { forgetProxyPassword = it },
@@ -4882,7 +4875,7 @@ fun AddServerSheet(
     }
 
     if (confirmUnverifiedSave) {
-        val failedCheck = testResultText != null && testResultText != "Connection OK"
+        val failedCheck = testResultError != null
         AlertDialog(
             onDismissRequest = { confirmUnverifiedSave = false },
             modifier = Modifier.testTag("serverForm.unverified.dialog"),
