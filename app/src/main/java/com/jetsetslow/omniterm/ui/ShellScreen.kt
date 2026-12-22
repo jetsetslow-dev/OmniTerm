@@ -231,8 +231,10 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                                     }
                                 )
                             }
-                            // Manual reconnect for a dropped session whose auto-retry gave up.
-                            if (!s.isConnected && !s.reconnecting && s.endedExitStatus == null) {
+                            // Manual reconnect for a dropped session whose auto-retry gave up. Not
+                            // for one whose tmux session is confirmed gone: there is nothing to
+                            // reattach, and the reconnect would return without a word.
+                            if (!s.isConnected && !s.reconnecting && s.endedExitStatus == null && !s.tmuxSessionMissing) {
                                 IconButton(onClick = { viewModel.retrySession(s.id) }) {
                                     Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reconnect), tint = OmniTheme.status.info)
                                 }
@@ -550,6 +552,26 @@ fun ShellScreen(viewModel: AppViewModel) {
             // Status bar is handled by the app bar above; only lift the key bar above the keyboard.
             .imePadding(),
     ) {
+        if (TerminalSessionManager.keepAliveServiceFailed) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.keep_alive_service_failed),
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    fontSize = 11.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { TerminalSessionManager.dismissKeepAliveServiceFailure() }) {
+                    Text(stringResource(R.string.dismiss), fontSize = 11.sp)
+                }
+            }
+        }
         if (viewModel.isTerminalConnecting && viewModel.isMultiSsh) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -619,6 +641,12 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     viewModel.connectTerminal()
                                 }
                             }
+                        } else if (headerSession == null && viewModel.isTerminalConnecting) {
+                            // No session yet: the bar stays live during the connect, so follow the
+                            // pick instead of letting the header name one host while the connect
+                            // keeps its original one (its failure would be kept under that host).
+                            viewModel.cancelConnect()
+                            viewModel.connectTerminal()
                         }
                     },
                     allowSplitSelection = viewModel.isMultiSsh,
@@ -743,8 +771,8 @@ fun ShellScreen(viewModel: AppViewModel) {
                             }
                             // A dropped session that isn't already retrying gets a manual reconnect
                             // here, so a stuck/exhausted auto-reconnect can be re-kicked without
-                            // leaving the terminal view.
-                            if (actionSession != null && !connected && !reconnecting && actionSession.endedExitStatus == null) {
+                            // leaving the terminal view. Not when its tmux session is gone.
+                            if (actionSession != null && !connected && !reconnecting && actionSession.endedExitStatus == null && !actionSession.tmuxSessionMissing) {
                                 CompactIconButton(
                                     onClick = { viewModel.retrySession(actionSession.id) },
                                     modifier = Modifier.testTag("term.quick.reconnect"),
@@ -1215,7 +1243,10 @@ internal fun TerminalOpenPicker(
                 )
             }
         }
-        if (showHostPicker) NewSessionHostPicker(viewModel) { showHostPicker = false }
+        if (showHostPicker) NewSessionHostPicker(viewModel) {
+            viewModel.cancelTmuxNameCheck()
+            showHostPicker = false
+        }
     }
 }
 
@@ -2097,14 +2128,17 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
             } else {
                 stringResource(R.string.send_to_background_2, label)
             }
+            // Same gate as the header's chip: a dead non-persistent session cannot be kept
+            // in the background, so its confirmation would promise something untrue.
+            val canLeave = session.persistent || session.isConnected
             Text(
                 if (session.persistent) stringResource(R.string.leave) else stringResource(R.string.bg),
-                color = chrome.mutedText,
+                color = if (canLeave) chrome.mutedText else chrome.disabledText,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
-                    .clickable {
+                    .clickable(enabled = canLeave) {
                         confirm.askLeaveOrBackgroundSession(viewModel, session)
                     }
                     .heightIn(min = 28.dp)
@@ -2275,7 +2309,7 @@ private fun MultiSshPanePicker(
 @Composable
 private fun MultiSshEmptyPane(viewModel: AppViewModel, paneIndex: Int) {
     val chrome = shellChromePalette()
-    if (viewModel.isTerminalConnecting && viewModel.multiSshFocusedPane == paneIndex) {
+    if (viewModel.isTerminalConnecting && viewModel.multiSshConnectingPane == paneIndex) {
         Column(
             Modifier.fillMaxSize().padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -2301,8 +2335,9 @@ private fun MultiSshEmptyPane(viewModel: AppViewModel, paneIndex: Int) {
     ) {
         Text(stringResource(R.string.empty_pane), color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         // A failed connect into this pane must not vanish with the connecting state — the single
-        // view surfaces it on ConnectPrompt; this is the split-view equivalent.
-        if (viewModel.multiSshFocusedPane == paneIndex) {
+        // view surfaces it on ConnectPrompt; this is the split-view equivalent. The pane that
+        // started the connect keeps it even when focus is on the other one.
+        if ((viewModel.multiSshConnectingPane ?: viewModel.multiSshFocusedPane) == paneIndex) {
             viewModel.terminalConnectError?.let {
                 Spacer(Modifier.height(8.dp))
                 Text(it, color = OmniTheme.status.error, fontSize = 11.sp, fontFamily = OmniFonts.mono, textAlign = TextAlign.Center)
@@ -3212,9 +3247,9 @@ private fun PaneTerminalContent(
                         // A message longer than the row wraps rather than pushing Retry off screen.
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (endedExitStatus != null) {
-                        // The shell exited on the server, so there is nothing to retry; the
-                        // scrollback stays until this dismisses it.
+                    if (endedExitStatus != null || (currentSession.tmuxSessionMissing && !reconnecting)) {
+                        // The shell exited on the server, or its tmux session is gone, so there is
+                        // nothing to retry; the scrollback stays until this dismisses it.
                         TextButton(
                             onClick = { viewModel.requestDisconnectSession(currentSession.id) },
                             modifier = Modifier.testTag("shell.dismiss"),

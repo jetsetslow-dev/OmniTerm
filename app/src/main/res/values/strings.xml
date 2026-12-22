@@ -657,6 +657,8 @@
     <string name="keep_cpu_awake_for_sessions_note">"Uses more battery: the CPU stays awake while a session runs in the background. Released after 15 minutes with the screen off and no output."</string>
     <string name="keep_alive_permissions_missing">"Notification access or the battery-optimization exemption is off, so Android may stop background sessions."</string>
     <string name="keep_alive_permissions_granted">"Notification access and the battery-optimization exemption are on."</string>
+    <string name="pane_already_connecting">"This pane is already connecting. Cancel that first, or pick the other pane."</string>
+    <string name="keep_alive_service_failed">"Background protection could not start: the session may stop in the background."</string>
     <string name="long_operation_not_protected_title">"Background protection was refused"</string>
     <string name="long_operation_not_protected_text">"Android would not let OmniTerm run this operation in the background. It continues only while the app is open."</string>
     <string name="background_checks">"Background checks"</string>

@@ -4609,6 +4609,14 @@ class AppViewModel @JvmOverloads constructor(
         set(value) { TerminalSessionManager.multiSshFocusedPane = value }
     private val pendingMultiSshConnections = ArrayDeque<Pair<Int, Int>>()
 
+    /**
+     * The split pane a connect in flight (or the failure it kept) belongs to, so that pane keeps
+     * showing its progress and Cancel even after focus moves to the other one. Null outside split
+     * view, once the attempt landed, or once it was cancelled.
+     */
+    var multiSshConnectingPane by mutableStateOf<Int?>(null)
+        private set
+
     val isMultiSsh: Boolean get() = activeSshTab == 1
     val focusedTerminalSession: ShellSession?
         get() = if (isMultiSsh) multiSshPaneSession(multiSshFocusedPane) else currentSession
@@ -4708,6 +4716,11 @@ class AppViewModel @JvmOverloads constructor(
     /** Assign an existing active session into a pane (used by the split-view session picker). */
     fun assignMultiSshPane(pane: Int, sessionId: String?) {
         if (pane != 1 && pane != 2) return
+        // A connect targeting this pane would overwrite the assignment when it lands.
+        if (sessionId != null && isTerminalConnecting && multiSshConnectingPane == pane) {
+            showTerminalNoticeToast(getApplication<Application>().getString(R.string.pane_already_connecting))
+            return
+        }
         val otherSessionId = if (pane == 1) multiSshSessionId2 else multiSshSessionId1
         // One PTY cannot own two independently sized/rendered panes. Keep the invariant in the
         // model as well as the picker so stale UI events cannot duplicate a session.
@@ -4810,6 +4823,10 @@ class AppViewModel @JvmOverloads constructor(
         val key = serverId?.takeIf { it > 0 } ?: APP_WIDE_ERROR
         if (message == null) connectErrors.remove(key) else connectErrors[key] = message
     }
+
+    /** Whether a failed connect to [serverId] is kept, under the key [setConnectError] gives it. */
+    private fun connectErrorKept(serverId: Int): Boolean =
+        (serverId.takeIf { it > 0 } ?: APP_WIDE_ERROR) in connectErrors
 
     /** Whether host [serverId] has its own failed connect kept. */
     fun hasOwnConnectError(serverId: Int): Boolean = serverId in connectErrors
@@ -12441,6 +12458,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun cancelConnect() {
         pendingMultiSshConnections.clear()
+        multiSshConnectingPane = null
         terminalConnectGeneration++
         terminalConnectJob?.cancel()
         terminalConnectJob = null
@@ -12940,6 +12958,7 @@ class AppViewModel @JvmOverloads constructor(
         // in flight; reading it only after SSH completes lets a harmless focus tap redirect the new
         // session into the wrong pane.
         val targetMultiSshPane = multiSshFocusedPane.takeIf { activeSshTab == 1 }
+        multiSshConnectingPane = targetMultiSshPane
         isTerminalConnecting = true
         setConnectError(srv.id, null)
         terminalConnectionFailure = null
@@ -13151,6 +13170,10 @@ class AppViewModel @JvmOverloads constructor(
                     isTerminalConnecting = false
                     terminalConnectJob = null
                     terminalConnectionPhase = R.string.ssh_phase_connecting
+                    // The pane keeps the target only while its failure is still shown there.
+                    if (multiSshConnectingPane != null && (setupComplete || !connectErrorKept(srv.id))) {
+                        multiSshConnectingPane = null
+                    }
                 }
                 // Fire even when superseded: onFinished is the split-view queue's advance, and
                 // skipping it here strands pending panes that no later attempt will start (the
@@ -13727,6 +13750,7 @@ class AppViewModel @JvmOverloads constructor(
         // its fingerprint, as a new connection asks (security fix, 2026-11-22).
         allowHostKeyPromptAgain(srv)
         val targetMultiSshPane = multiSshFocusedPane.takeIf { activeSshTab == 1 }
+        multiSshConnectingPane = targetMultiSshPane
         isTerminalConnecting = true
         setConnectError(srv.id, null)
         terminalConnectionFailure = null
@@ -13858,6 +13882,9 @@ class AppViewModel @JvmOverloads constructor(
                     isTerminalConnecting = false
                     terminalConnectJob = null
                     terminalConnectionPhase = R.string.ssh_phase_connecting
+                    if (multiSshConnectingPane != null && (setupComplete || !connectErrorKept(srv.id))) {
+                        multiSshConnectingPane = null
+                    }
                 }
             }
         }
@@ -14517,6 +14544,18 @@ class AppViewModel @JvmOverloads constructor(
     var tmuxNameCheckBusy by mutableStateOf(false)
         private set
 
+    /** Which typed-name check is current: a cancelled one's late answer must not act. */
+    private var tmuxNameCheckGeneration = 0L
+
+    /**
+     * Drops a running typed-name check: its answer is ignored, so a dismissed picker cannot
+     * start a connection, and the busy state clears at once for a reopened picker.
+     */
+    fun cancelTmuxNameCheck() {
+        tmuxNameCheckGeneration++
+        tmuxNameCheckBusy = false
+    }
+
     /** A host-side tmux rename is running; the rename dialog shows it as busy. */
     var tmuxRenameBusy by mutableStateOf(false)
         private set
@@ -14548,6 +14587,7 @@ class AppViewModel @JvmOverloads constructor(
         }
         if (tmuxNameCheckBusy) return
         tmuxNameCheckBusy = true
+        val generation = ++tmuxNameCheckGeneration
         safeScope.launch {
             val result = try {
                 val presence = withContext(Dispatchers.IO) {
@@ -14559,11 +14599,12 @@ class AppViewModel @JvmOverloads constructor(
                     null -> TmuxNameAvailability.Unreachable(null)
                 }
             } catch (e: CancellationException) {
-                tmuxNameCheckBusy = false
+                if (generation == tmuxNameCheckGeneration) tmuxNameCheckBusy = false
                 throw e
             } catch (e: Exception) {
                 TmuxNameAvailability.Unreachable(e.message ?: e.javaClass.simpleName)
             }
+            if (generation != tmuxNameCheckGeneration) return@launch
             tmuxNameCheckBusy = false
             onResult(result)
         }
@@ -16656,8 +16697,11 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun requestDisconnectSession(sessionId: String) {
-        // An ended terminal has nothing left to disconnect or terminate: closing it dismisses it.
-        activeSessions.find { it.id == sessionId && it.endedExitStatus != null }?.let { ended ->
+        // An ended terminal, or one whose tmux session the host said is gone, has nothing left to
+        // disconnect or terminate: closing it dismisses it.
+        activeSessions.find {
+            it.id == sessionId && (it.endedExitStatus != null || (it.tmuxSessionMissing && !it.isConnected))
+        }?.let { ended ->
             cleanupSession(ended)
             return
         }
