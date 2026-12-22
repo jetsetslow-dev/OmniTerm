@@ -81,7 +81,7 @@ internal class SshSessionPool(
             "|cert=${fingerprint(c.certificate)}" +
             "|proxy=${c.proxyType}:${c.proxyUser}@${c.proxyHost}:${c.proxyPort}:${fingerprint(c.proxyPassword)}" +
             ":${fingerprint(c.proxyKeyPem)}:${fingerprint(c.proxyCertificate)}|ka=${c.keepAliveSeconds}|z=${c.compression}" +
-            "|tun=${c.tunnelId}:${c.tunnelHost}"
+            "|tun=${c.tunnelId}:${c.tunnelHost}|jump=${c.jumpTunnelHost}"
 
     private fun fingerprint(secret: String?): String {
         if (secret.isNullOrEmpty()) return "empty"

@@ -1,7 +1,9 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.ui.HostEditorTab
+import com.jetsetslow.omniterm.ui.TunnelPickerText
 import com.jetsetslow.omniterm.ui.UiText
+import com.jetsetslow.omniterm.ui.accessProblem
 import com.jetsetslow.omniterm.ui.hostDraftProblems
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -21,7 +23,30 @@ class HostDraftCheckTest {
         proxyType: String = "none",
         proxyHost: String = "",
         proxyPort: String = "",
-    ) = hostDraftProblems(name, host, port, user, authType, profileId, keyAlias, proxyType, proxyHost, proxyPort)
+        accessProblem: UiText? = null,
+    ) = hostDraftProblems(name, host, port, user, authType, profileId, keyAlias, proxyType, proxyHost, proxyPort, accessProblem)
+
+    // The host form refuses what the share form does: an Access tunnel with no hostname named.
+    @Test
+    fun `a host on an Access tunnel must name one of its hostnames`() {
+        val one = listOf("ssh.example.com")
+        fun access(own: String, picked: String, hostnames: List<String>? = one, viaHop: Boolean = false, text: TunnelPickerText = TunnelPickerText.HOST) =
+            accessProblem(hostnames, own, picked, text, viaHop)
+        val unchosen = UiText.Res(R.string.vpn_access_host_choose)
+        assertEquals(unchosen, access("nas.lan", ""))
+        assertEquals(UiText.Res(R.string.vpn_access_share_choose), access("nas.lan", "", text = TunnelPickerText.SHARE))
+        assertEquals(UiText.Res(R.string.vpn_access_not_listed, listOf("old.example.com")), access("nas.lan", "old.example.com"))
+        assertEquals(UiText.Res(R.string.vpn_access_no_hostname), access("nas.lan", "", hostnames = emptyList()))
+        assertEquals(null, access("nas.lan", "ssh.example.com"))
+        assertEquals(null, access("SSH.example.com", ""))
+        assertEquals("another kind of tunnel, or not read yet", null, access("nas.lan", "", hostnames = null))
+        assertEquals("a jump host's own name goes through Access", null, access("nas.lan", "", viaHop = true))
+
+        val problem = problems(accessProblem = unchosen).single()
+        assertEquals(HostEditorTab.Advanced, problem.tab)
+        assertEquals(unchosen, problem.message)
+        assertTrue("Test would be refused as well", problem.stopsTest)
+    }
 
     @Test
     fun `a plain valid draft has no problems`() {

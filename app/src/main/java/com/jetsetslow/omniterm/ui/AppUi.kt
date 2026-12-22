@@ -75,6 +75,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.res.Configuration
 import com.jetsetslow.omniterm.billing.LicenseController
+import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import com.jetsetslow.omniterm.billing.LicenseState
 
 import com.jetsetslow.omniterm.billing.createLicenseController
@@ -86,6 +87,7 @@ import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.JumpHostLinks
 import com.jetsetslow.omniterm.data.jumpHostFields
 import com.jetsetslow.omniterm.data.missingCredentialMessage
 import com.jetsetslow.omniterm.data.SshConfigFile
@@ -3331,7 +3333,11 @@ fun ServersMainView(viewModel: AppViewModel) {
         if (viewModel.bulkEditDialogOpen) {
             val bulkKeys by viewModel.keys.collectAsStateWithLifecycle()
             val bulkProfiles by viewModel.profiles.collectAsStateWithLifecycle()
-            val bulkTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
+            val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
+            val accessHostnames by viewModel.accessHostnames.collectAsStateWithLifecycle()
+            val bulkHosts by viewModel.servers.collectAsStateWithLifecycle()
+            val withheldTunnels = tunnelsNotForAll(savedTunnels, accessHostnames, bulkHosts.filter { it.id in viewModel.selectedServerIdsForBulk }, bulkHosts)
+            val bulkTunnels = savedTunnels - withheldTunnels.toSet()
             val draft = checkNotNull(viewModel.bulkEditDrafts.current) { "the bulk-edit dialog is open without its draft" }
             var groupText by draft.groupTextState
             var tagsText by draft.tagsTextState
@@ -3502,6 +3508,14 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 tagPrefix = "bulk",
                                 showTunnelHost = false,
                             )
+                            if (withheldTunnels.isNotEmpty()) {
+                                Text(
+                                    stringResource(R.string.bulk_tunnel_access_withheld, withheldTunnels.joinToString(", ") { it.name }),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("bulk.tunnel.withheld"),
+                                )
+                            }
                             Text(stringResource(R.string.bulk_tunnel_note), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Text(stringResource(R.string.keep_alive_interval))
@@ -4036,11 +4050,15 @@ fun AddServerSheet(
 
     // Every problem in the draft, by tab: Save and the tabs run this one check. A tab's problems
     // show once the user has left it, and every tab's once Save was pressed.
-    // A linked jump host is checked on its own saved address, not the copy kept beside the link.
+    // A linked jump host is dialled, so checked and shown, at its own saved address, not the copy
+    // kept beside the link, or at its address through the tunnel when it is on the one picked here.
     val linkedJumpRow = linkedJump()?.let { id -> allServers.firstOrNull { it.id == id } }
+    val jumpAddress = linkedJumpRow?.host ?: proxyHost
+    val firstHop = TunnelRules.firstHop(proxyType, proxyHost, host, tunnelHost, linkedJumpRow?.let { JumpHostLinks.addressFrom(it, tunnelId) })
     val problems = hostDraftProblems(
         name, host, port, user, authType, selectedProfileId, selectedKey, proxyType,
-        linkedJumpRow?.host ?: proxyHost, linkedJumpRow?.port?.toString() ?: proxyPort,
+        jumpAddress, linkedJumpRow?.port?.toString() ?: proxyPort,
+        accessProblem = accessProblem(accessHostnames?.get(tunnelId), host, tunnelHost, TunnelPickerText.HOST, firstHop.viaHop),
     )
     var checkedTabs by remember { mutableStateOf(emptySet<Int>()) }
     // Why Test could not run; it goes once the problem is fixed.
@@ -4601,6 +4619,7 @@ fun AddServerSheet(
                             accessHostnames = accessHostnames,
                             ownAddress = host,
                             onOwnAddress = { host = it },
+                            firstHop = firstHop,
                         )
 
                         Spacer(Modifier.height(12.dp))

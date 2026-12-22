@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm.data.tunnel
 
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import com.jetsetslow.omniterm.data.TunnelKinds
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -46,10 +47,48 @@ class TunnelRulesTest {
     fun anAccessHostIsDialledAtAHostnameOfTheTunnel() {
         assertThat(dial("nas.lan", "nas.lan", " NAS.Example.com ")).isEqualTo("nas.example.com")
         assertThat(dial("NAS.example.com", "nas.example.com", "")).isEqualTo("nas.example.com")
-        // The only hostname there is needs no choosing.
-        assertThat(dial("nas.lan", "nas.lan", "", listOf("ssh.example.com"))).isEqualTo("ssh.example.com")
-        val unchosen = assertThrows(IOException::class.java) { dial("nas.lan", "nas.lan", " ") }
-        assertThat(unchosen.message).contains("choose which one it uses")
+    }
+
+    // Each hostname is one server. A host that names none may be another one (bulk edited, imported,
+    // cloned), so it is refused, a tunnel with a single hostname included.
+    @Test
+    fun anAccessHostThatNamesNoHostnameIsRefusedEvenWhenThereIsOnlyOne() {
+        for (hosts in listOf(listOf("ssh.example.com"), several)) {
+            val e = assertThrows(IOException::class.java) { dial("nas.lan", "nas.lan", " ", hosts) }
+            assertThat(e.message).isEqualTo(
+                "No Access hostname of tunnel \"Edge\" is chosen for \"nas.lan\", so nothing was sent. Edit the host or share and choose one.",
+            )
+        }
+    }
+
+    // A host set up before this rule, whose own address is the hostname, connects as it did.
+    @Test
+    fun anAccessHostWhoseOwnAddressIsTheHostnameNeedsNoChoice() {
+        assertThat(dial("SSH.example.com", "ssh.example.com", "", listOf("ssh.example.com"))).isEqualTo("ssh.example.com")
+    }
+
+    @Test
+    fun whatAFormSaysIsWhatIsDialledBehindAJumpHostToo() {
+        fun says(type: String, hop: String, own: String, through: String = "", linked: TunnelAddress? = null) =
+            TunnelRules.accessDialled(several, TunnelRules.firstHop(type, hop, own, through, linked))
+        assertThat(says("ssh", " SSH.example.com ", "10.0.0.5", "nas.example.com")).isEqualTo("ssh.example.com")
+        assertThat(says("ssh", "bastion.lan", "nas.example.com")).isNull()
+        assertThat(says("none", "bastion.lan", "nas.example.com")).isEqualTo("nas.example.com")
+        // A linked jump host counts at the hostname it names itself, never at the host's.
+        assertThat(says("ssh", "old.lan", "10.0.0.5", linked = TunnelAddress("bastion.lan", "ssh.example.com"))).isEqualTo("ssh.example.com")
+        assertThat(says("ssh", "ssh.example.com", "10.0.0.5", "nas.example.com", TunnelAddress("bastion.lan", ""))).isNull()
+        assertThat(says("socks5", "bastion.lan", "10.0.0.5", linked = TunnelAddress("bastion.lan", "ssh.example.com"))).isNull()
+    }
+
+    @Test
+    fun aLinkedJumpHostsTunnelAddressCountsOnlyOnTheSameTunnel() {
+        fun through(tunnel: Int?, jumpTunnel: Int?) = TunnelRules.linkedJumpAddress(tunnel, " bastion.lan ", jumpTunnel, " 10.9.0.7 ")
+        assertThat(through(1, 1)).isEqualTo(TunnelAddress("bastion.lan", "10.9.0.7"))
+        val plain = TunnelAddress("bastion.lan", "")
+        assertWithMessage("another tunnel").that(through(1, 2)).isEqualTo(plain)
+        assertWithMessage("the jump host has none").that(through(1, null)).isEqualTo(plain)
+        assertWithMessage("the host goes directly").that(through(null, 1)).isEqualTo(plain)
+        assertWithMessage("neither has one").that(through(null, null)).isEqualTo(plain)
     }
 
     // The token's destinations are the tunnel's alone: a typo or an imported host adds none.
@@ -85,13 +124,16 @@ class TunnelRulesTest {
         fun rehomed(before: List<String>, after: List<String>, through: String, renames: Map<String, String> = emptyMap(), own: String = "nas.lan") =
             TunnelRules.rehomed(before, after, renames, own, through)
         assertThat(rehomed(one, one, "")).isNull()
-        // A second hostname: the host that named none stays on the first.
-        assertThat(rehomed(one, several, "")).isEqualTo("ssh.example.com")
+        // A host that names none uses none: it is given none, and keeps none from being removed.
+        assertThat(rehomed(one, several, "")).isNull()
+        assertThat(rehomed(one, listOf("new.example.com"), "", mapOf("ssh.example.com" to "new.example.com"))).isNull()
+        assertThat(rehomed(one, listOf("nas.example.com"), "")).isNull()
+        // Its own address names one, which it then keeps when that is retyped.
+        assertThat(rehomed(one, listOf("new.example.com"), "", mapOf("ssh.example.com" to "new.example.com"), own = "ssh.example.com")).isEqualTo("new.example.com")
         assertThat(rehomed(one, several, "", own = "ssh.example.com")).isNull()
         // A retyped one: its hosts follow.
         assertThat(rehomed(several, listOf("ssh.example.com", "files.example.com"), "nas.example.com", mapOf("nas.example.com" to "files.example.com")))
             .isEqualTo("files.example.com")
-        assertThat(rehomed(one, listOf("new.example.com"), "", mapOf("ssh.example.com" to "new.example.com"))).isNull()
         // Order alone changes nothing.
         assertThat(rehomed(several, several.reversed(), "nas.example.com", mapOf("ssh.example.com" to "nas.example.com", "nas.example.com" to "ssh.example.com"))).isNull()
         assertThat(assertThrows(AccessHostInUse::class.java) { rehomed(several, one, "nas.example.com") }.hostname).isEqualTo("nas.example.com")

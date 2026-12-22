@@ -1,6 +1,9 @@
 package com.jetsetslow.omniterm.data
 
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.jetsetslow.omniterm.data.tunnel.FirstHop
+import com.jetsetslow.omniterm.data.tunnel.TunnelAddress
+import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import java.util.Locale
 
 /**
@@ -185,6 +188,20 @@ object JumpHostLinks {
         val target = linkedId(srv)?.let { id -> servers.firstOrNull { it.id == id } }
         return target?.let { jumpHostFields(it, profiles) }
             ?: JumpHostFields(srv.proxyHost, srv.proxyPort, srv.proxyUser, srv.proxyKeyAlias.orEmpty())
+    }
+
+    /** Where a host going through tunnel [tunnelId] (null: directly) dials its linked jump host [jump] ([TunnelRules.linkedJumpAddress]). */
+    fun addressFrom(jump: ServerEntity, tunnelId: Int?): TunnelAddress =
+        TunnelRules.linkedJumpAddress(tunnelId, jump.host, jump.tunnelId, jump.tunnelHost)
+
+    /**
+     * Where [srv]'s connection starts through its tunnel: at its linked jump host as it is now among
+     * [servers] (the address kept beside the link is an old copy and is not dialled), its typed proxy
+     * or jump host, or itself.
+     */
+    fun firstHop(srv: ServerEntity, servers: List<ServerEntity>): FirstHop {
+        val jump = linkedId(srv)?.let { id -> servers.firstOrNull { it.id == id } }
+        return TunnelRules.firstHop(srv.proxyType, srv.proxyHost, srv.host, srv.tunnelHost, jump?.let { addressFrom(it, srv.tunnelId) })
     }
 
     /**

@@ -10,8 +10,9 @@ import java.util.Locale
  *
  * A Cloudflare Access tunnel is a service token and the Access hostnames the user set it up for,
  * each of which Cloudflare connects to one SSH service. The token goes to those hostnames and
- * nowhere else; a host or SFTP share only picks the tunnel, and one of its hostnames when there
- * are several. Nothing but SSH goes through it.
+ * nowhere else. Each is a different server, so a host or SFTP share reaches one only by naming it:
+ * the forms store the hostname picked, and one that names none is refused, never sent to whichever
+ * hostname there is. Nothing but SSH goes through it.
  */
 object TunnelRules {
     /** Whether a tunnel of [kind] carries only SSH sessions ([TunnelUse.SSH]): Cloudflare Access. */
@@ -41,38 +42,70 @@ object TunnelRules {
      * Access: always one of [accessHosts], else an error saying what to change. A host address, a
      * mistyped or imported name, a proxy or a jump host that is not in that list never gets the token.
      */
-    fun dialHost(kind: String, dialled: String, ownAddress: String, tunnelAddress: String, accessHosts: List<String>, tunnelName: String): String {
+    fun dialHost(
+        kind: String, dialled: String, ownAddress: String, tunnelAddress: String, accessHosts: List<String>, tunnelName: String,
+        // [ownAddress] and [tunnelAddress] are a linked jump host's, not the host's.
+        jumpHost: Boolean = false,
+    ): String {
         if (!sshOnly(kind)) return renamed(dialled, ownAddress, tunnelAddress)
-        if (!dialled.equals(ownAddress.trim(), ignoreCase = true)) {
-            // The connection's first hop is a proxy or jump host: it may be an Access hostname itself.
-            return hostname(dialled).takeIf { it in accessHosts } ?: throw TunnelCannotCarry(
+        val another = !dialled.equals(ownAddress.trim(), ignoreCase = true)
+        val hop = FirstHop(if (another) TunnelAddress(dialled, "") else TunnelAddress(ownAddress, tunnelAddress), viaHop = another || jumpHost)
+        return accessDialled(accessHosts, hop) ?: throw when {
+            hop.viaHop -> TunnelCannotCarry(
                 "\"$tunnelName\" is a Cloudflare Access tunnel: it reaches only its own Access hostnames, and the proxy or " +
-                    "jump host \"$dialled\" is not one of them.",
+                    "jump host \"${hop.dialled}\" is not one of them.",
+            )
+            tunnelAddress.isBlank() -> IOException(
+                "No Access hostname of tunnel \"$tunnelName\" is chosen for \"${ownAddress.trim()}\", so nothing was sent. " +
+                    "Edit the host or share and choose one.",
+            )
+            else -> IOException(
+                "\"${tunnelAddress.trim()}\" is not one of the Access hostnames of tunnel \"$tunnelName\", so nothing was sent to it. " +
+                    "Edit this host and choose a listed one, or add it to the tunnel under Tools, VPN tunnels.",
             )
         }
-        return accessHostFor(accessHosts, ownAddress, tunnelAddress) ?: throw IOException(
-            if (tunnelAddress.isBlank()) "Tunnel \"$tunnelName\" has several Access hostnames. Edit this host and choose which one it uses."
-            else "\"${tunnelAddress.trim()}\" is not one of the Access hostnames of tunnel \"$tunnelName\", so nothing was sent to it. " +
-                "Edit this host and choose a listed one, or add it to the tunnel under Tools, VPN tunnels.",
-        )
     }
 
     /**
-     * Which of an Access tunnel's [accessHosts] a host uses: the one it picked ([tunnelAddress]), else
-     * its [ownAddress] when that is one of them, else the only one there is. Null when it picked a
-     * name that is not listed, or picked none and there are several.
+     * Where a host's connection starts: at its linked jump host ([jumpHost], from [linkedJumpAddress]),
+     * at the proxy or jump host typed in its form, or at the host itself. A typed hop named like the
+     * host itself is dialled as the host is, at its tunnel address.
      */
-    fun accessHostFor(accessHosts: List<String>, ownAddress: String, tunnelAddress: String): String? {
-        val asked = hostname(tunnelAddress.ifBlank { ownAddress })
-        return asked.takeIf { it in accessHosts } ?: accessHosts.singleOrNull().takeIf { tunnelAddress.isBlank() }
+    fun firstHop(proxyType: String, proxyHost: String, ownAddress: String, tunnelAddress: String, jumpHost: TunnelAddress? = null): FirstHop = when {
+        proxyType == "ssh" && jumpHost != null -> FirstHop(jumpHost, viaHop = true)
+        proxyType == "none" || proxyHost.trim().equals(ownAddress.trim(), ignoreCase = true) ->
+            FirstHop(TunnelAddress(ownAddress.trim(), tunnelAddress.trim()), viaHop = false)
+        else -> FirstHop(TunnelAddress(proxyHost.trim(), ""), viaHop = true)
     }
+
+    /**
+     * Where a host going through tunnel [tunnelId] (null: directly) dials its linked jump host. Only
+     * when the jump host is on that same tunnel does its own tunnel address count, as when connecting
+     * to the jump host itself; on another tunnel, or directly, it is dialled at its own [address].
+     * The one rule for the dial, the host form, bulk edit and a change of an Access tunnel's hostnames.
+     */
+    fun linkedJumpAddress(tunnelId: Int?, address: String, jumpTunnelId: Int?, jumpTunnelHost: String): TunnelAddress =
+        TunnelAddress(address.trim(), if (tunnelId != null && jumpTunnelId == tunnelId) jumpTunnelHost.trim() else "")
+
+    /** The one of an Access tunnel's [accessHosts] a connection that starts at [firstHop] is dialled at, or null when it is refused. */
+    fun accessDialled(accessHosts: List<String>, firstHop: FirstHop): String? =
+        accessHostFor(accessHosts, firstHop.address.own, firstHop.address.through)
+
+    /**
+     * Which of an Access tunnel's [accessHosts] a host names: the one it picked ([tunnelAddress]), or its
+     * [ownAddress] when it picked none and that is one of them. Null otherwise, even when the tunnel has
+     * a single hostname: that is one particular server, and this host (bulk edited, imported, cloned)
+     * may be another, whose login and commands would go to the wrong machine.
+     */
+    fun accessHostFor(accessHosts: List<String>, ownAddress: String, tunnelAddress: String): String? =
+        hostname(tunnelAddress.ifBlank { ownAddress }).takeIf { it in accessHosts }
 
     /**
      * What a host's or share's [tunnelAddress] becomes when its Access tunnel's hostnames go from
      * [before] to [after], so it keeps reaching the same Access application: null leaves it as it is.
-     * [renames] maps a hostname the user retyped to what it is now. A host that named none because
-     * there was one is given that one's name when there are several. Throws [AccessHostInUse] when the
-     * hostname it uses is gone.
+     * [renames] maps a hostname the user retyped to what it is now. A host that names none of them
+     * ([accessHostFor]) uses none, so it neither moves nor keeps one from being removed. Throws
+     * [AccessHostInUse] when the hostname it uses is gone.
      */
     fun rehomed(before: List<String>, after: List<String>, renames: Map<String, String>, ownAddress: String, tunnelAddress: String): String? {
         val used = accessHostFor(before, ownAddress, tunnelAddress) ?: return null
@@ -101,3 +134,9 @@ class AccessHostInUse(val hostname: String) : Exception(hostname)
  * name with it ([TunnelRules.dialHost]), once it knows the tunnel's kind and Access hostnames.
  */
 data class TunnelAddress(val own: String, val through: String)
+
+/** Where a connection starts: [address] is the host's own, or its proxy's or jump host's when [viaHop]. */
+data class FirstHop(val address: TunnelAddress, val viaHop: Boolean) {
+    /** The name it is dialled at through the tunnel. */
+    val dialled: String get() = address.through.ifBlank { address.own }.trim()
+}

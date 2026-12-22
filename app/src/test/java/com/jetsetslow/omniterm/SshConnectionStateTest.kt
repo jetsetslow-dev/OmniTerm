@@ -1,12 +1,14 @@
 package com.jetsetslow.omniterm
 
 import com.google.common.truth.Truth.assertThat
+import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.SshConnectionFailure
 import com.jetsetslow.omniterm.ui.SshConnectionPhase
 import com.jetsetslow.omniterm.ui.TerminalConnectionState
 import com.jetsetslow.omniterm.ui.classifySshConnectionFailure
 import com.jetsetslow.omniterm.ui.classifySshConnectionPhase
 import com.jetsetslow.omniterm.ui.parseRemoteTmuxSessionPresence
+import com.jetsetslow.omniterm.ui.reachabilityAfterCancelledProbe
 import com.jetsetslow.omniterm.ui.shouldProbeSshPortDirectly
 import com.jetsetslow.omniterm.ui.sshFailureProvesEndpointUnreachable
 import com.jetsetslow.omniterm.ui.sshFailureShouldMarkHostOffline
@@ -123,5 +125,24 @@ class SshConnectionStateTest {
                 hasLiveSshSession = false,
             ),
         ).isTrue()
+    }
+
+    @Test
+    fun aCancelledProbePutsBackTheStoredStatusAndNeverLeavesConnecting() {
+        fun row(status: String, latency: Int) =
+            ServerEntity(name = "fixture", host = "fixture.invalid", username = "fixture", status = status, lastLatency = latency)
+        fun after(stored: ServerEntity, copy: ServerEntity, wasOnline: Boolean = false) =
+            reachabilityAfterCancelledProbe(stored, copy, wasOnline)
+
+        // The stored row wins over the caller's older copy, whichever way they differ.
+        assertThat(after(stored = row("online", 12), copy = row("offline", 0))).isEqualTo("online" to 12)
+        assertThat(after(stored = row("offline", 0), copy = row("online", 12))).isEqualTo("offline" to 0)
+        // A row a refresh marked as being checked: what it was before that, as far as it is known.
+        assertThat(after(stored = row("connecting", 0), copy = row("online", 12), wasOnline = true)).isEqualTo("online" to 12)
+        assertThat(after(stored = row("connecting", 0), copy = row("connecting", 0), wasOnline = true)).isEqualTo("online" to 0)
+        assertThat(after(stored = row("connecting", 0), copy = row("online", 12))).isEqualTo("online" to 12)
+        assertThat(after(stored = row("connecting", 0), copy = row("offline", 0))).isEqualTo("offline" to 0)
+        assertThat(after(stored = row("connecting", 0), copy = row("connecting", 0))).isEqualTo("offline" to 0)
+        assertThat(after(stored = row("online", -1), copy = row("online", -1))).isEqualTo("online" to 0)
     }
 }

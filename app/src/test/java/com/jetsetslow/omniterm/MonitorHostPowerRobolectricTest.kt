@@ -7,7 +7,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.filter
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -27,6 +31,7 @@ import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.HostPowerButtons
 import com.jetsetslow.omniterm.ui.MonitorScreen
+import com.jetsetslow.omniterm.ui.MonitorTab
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.CoroutineDispatcher
@@ -54,7 +59,8 @@ import java.util.concurrent.Executors
 
 /**
  * Monitor's host bar offers Shut down beside Reboot: both are for an online host only, both ask
- * first, and the dialog names and runs on the host it opened for even if the selection moves.
+ * first, and the dialog names and runs on the host it opened for even if the selection moves. A check
+ * that finds the host on screen offline never puts another one under them.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -203,6 +209,54 @@ class MonitorHostPowerRobolectricTest {
         return withContext(main) { model.actionStreamOutput }
     }
 
+    /**
+     * Monitor used to move to the first online host once a check read the one on screen as not
+     * online, so a tap meant for one host's Shut down could land on another's. CRON is open because
+     * its page names the host as well as the bar does.
+     */
+    @Test
+    fun aHostThatGoesOfflineStaysOnScreenUntilItIsBack() = withMonitor(hosts = twoHosts()) {
+        // No automatic check may answer in between: the statuses are the ones written here.
+        model.setTelemetryProbingStopped(true)
+        withContext(main) {
+            model.selectedServerId = ids[1]
+            model.activeMonitorTab = MonitorTab.Cron.ordinal
+        }
+        checkOnlyTheOtherHostShows("online")
+        for (status in listOf("connecting", "offline")) {
+            repository.updateReachability(ids[1], status, 0)
+            checkOnlyTheOtherHostShows(status)
+        }
+        restart()
+        checkOnlyTheOtherHostShows("offline")
+        repository.updateReachability(ids[1], "online", 1)
+        checkOnlyTheOtherHostShows("online")
+        compose.onNodeWithContentDescription("Shut down host").performClick()
+        compose.onNodeWithText("Shut down other fixture?").assertExists()
+    }
+
+    /** The second host is [status]: the bar and the page name it, and both buttons are for an online host only. */
+    private suspend fun MonitorHarness.checkOnlyTheOtherHostShows(status: String) {
+        waitWhileOnMain(main, 10_000) { model.servers.value.single { it.id == ids[1] }.status != status }
+        val other = listOf("other fixture", "other fixture")
+        val online = status == "online"
+        compose.waitUntil(10_000) {
+            namesOnScreen().let { it.size == 2 && (it != other || powerButtonsEnabled() == online) }
+        }
+        assertEquals("the host in the bar and on the page while it is $status", other, namesOnScreen())
+        for (button in listOf("Reboot host", "Shut down host")) {
+            compose.onNodeWithContentDescription(button).run { if (online) assertIsEnabled() else assertIsNotEnabled() }
+        }
+    }
+
+    private fun namesOnScreen(): List<String> = twoHosts().map { it.name }.flatMap { name ->
+        compose.onAllNodesWithText(name, useUnmergedTree = true).fetchSemanticsNodes().map { name }
+    }
+
+    private fun powerButtonsEnabled(): Boolean = listOf("Reboot host", "Shut down host").all { button ->
+        compose.onAllNodesWithContentDescription(button).filter(isEnabled()).fetchSemanticsNodes().isNotEmpty()
+    }
+
     private fun twoHosts() = listOf(
         ServerEntity(name = "power fixture", host = "power.invalid", username = "fixture"),
         ServerEntity(name = "other fixture", host = "other.invalid", username = "fixture"),
@@ -237,6 +291,9 @@ class MonitorHostPowerRobolectricTest {
         val transport: RecordingPowerTransport,
         val main: CoroutineDispatcher,
         val ids: List<Int>,
+        val repository: AppRepository,
+        /** Rebuilds the screen from its saved state, as a rotation does. */
+        val restart: () -> Unit,
     )
 
     /** Saves [hosts] (and what [seed] adds), opens Monitor on the first of them, runs [body], cleans up. */
@@ -261,7 +318,8 @@ class MonitorHostPowerRobolectricTest {
             store.put("monitor", model)
             waitWhileOnMain(main, 15_000) { model.servers.value.count { it.status == "online" && it.id in ids } < ids.size }
             withContext(main) { model.selectedServerId = ids.first() }
-            compose.setContent {
+            val restoration = StateRestorationTester(compose)
+            restoration.setContent {
                 MyApplicationTheme {
                     CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
                         Box(Modifier.width(360.dp).height(720.dp)) { MonitorScreen(model) }
@@ -272,7 +330,7 @@ class MonitorHostPowerRobolectricTest {
                 compose.onAllNodesWithContentDescription("Shut down host").fetchSemanticsNodes().isNotEmpty()
             }
             compose.waitForIdle()
-            MonitorHarness(model, transport, main, ids).body()
+            MonitorHarness(model, transport, main, ids, repository, restoration::emulateSavedInstanceStateRestore).body()
         } finally {
             try {
                 clearViewModelsAndAwaitTerminalJobs(store, main)

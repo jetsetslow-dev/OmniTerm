@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -20,6 +21,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsOff
@@ -41,9 +43,12 @@ import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.SshKeyEntity
+import com.jetsetslow.omniterm.data.TunnelEntity
+import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
+import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
 import com.jetsetslow.omniterm.ui.AddServerSheet
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.INFO_HINT_TAG
@@ -252,6 +257,47 @@ class HostEditorActionsRobolectricTest {
         awaitText("Proxy host is required.")
         check(model.servers.value.none { it.name == "Proxy draft fixture" }) {
             "a host with an incomplete proxy was saved"
+        }
+    }
+
+    /**
+     * A linked host keeps the address its jump host had when it was picked. What the form says goes
+     * through Cloudflare Access must be the jump host's address now, which is what is dialled.
+     */
+    @Test
+    fun aLinkedHostShowsItsJumpHostsAddressNowForAccess() {
+        val linked = runBlocking {
+            val repo = repository()
+            val settings = CloudflareAccessSettings("ssh.example.com", "fixture-id", "fixture-value")
+            val tunnel = repo.insertTunnel(TunnelEntity(name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = settings.toConfig()))
+            val jump = repo.insertServer(ServerEntity(name = "Access bastion", host = "bastion.invalid", username = "fixture-user")).toInt()
+            val id = repo.insertServer(
+                ServerEntity(
+                    name = "Behind the bastion", host = "inner.invalid", username = "fixture-user", tunnelId = tunnel,
+                    proxyType = "ssh", proxyHost = "bastion.invalid", proxyPort = 22, proxyUser = "fixture-user", jumpHostId = jump,
+                ),
+            ).toInt()
+            repo.updateServer(repo.getServerById(jump)!!.copy(host = "ssh.example.com"))
+            repo.getServerById(id)!!
+        }
+        withEditor(serverToEdit = linked) { model, _ ->
+            composeTestRule.onNodeWithText("Advanced").performClick()
+            awaitAccessText("Reaches this host’s proxy or jump host, ssh.example.com, through Cloudflare Access.")
+
+            // Moved away again while the form is open: that address is not in the tunnel.
+            runBlocking { repository().run { updateServer(getServerById(linked.jumpHostId!!)!!.copy(host = "moved.invalid")) } }
+            composeTestRule.waitUntil(10_000) { model.servers.value.any { it.host == "moved.invalid" } }
+            awaitAccessText(
+                "This host’s proxy or jump host, “moved.invalid”, is not one of this tunnel’s Access hostnames, so this cannot connect. " +
+                    "Add it to the tunnel under Tools → VPN tunnels, or change the proxy or jump host.",
+            )
+
+            // On the same tunnel it is dialled at the hostname it names there, and the form says so.
+            runBlocking {
+                repository().run { updateServer(getServerById(linked.jumpHostId!!)!!.copy(tunnelId = linked.tunnelId, tunnelHost = "ssh.example.com")) }
+            }
+            awaitAccessText("Reaches this host’s proxy or jump host, ssh.example.com, through Cloudflare Access.")
+            composeTestRule.onNodeWithTag("serverForm.jump.tunnelHost").assertTextEquals("Through the VPN tunnel it is reached at ssh.example.com.")
         }
     }
 
@@ -468,6 +514,17 @@ class HostEditorActionsRobolectricTest {
     private fun awaitText(text: String) {
         composeTestRule.waitUntil(10_000) {
             composeTestRule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    /** Waits for what the form says about the Access tunnel picked, and on a timeout names what it says instead. */
+    private fun awaitAccessText(expected: String) {
+        fun shown() = composeTestRule.onAllNodes(hasTestTag("host.access.uses") or hasTestTag("host.access.problem"))
+            .fetchSemanticsNodes().flatMap { it.config[SemanticsProperties.Text] }.map { it.text }
+        try {
+            composeTestRule.waitUntil(10_000) { shown() == listOf(expected) }
+        } catch (e: ComposeTimeoutException) {
+            throw AssertionError("the form should say \"$expected\" but says ${shown()}", e)
         }
     }
 

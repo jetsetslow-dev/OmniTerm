@@ -71,8 +71,17 @@ internal fun SavedJumpHostPicker(
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    // One hop: the linked host is dialled at its address through this host's own tunnel
-                    // ([ownTunnelId]), as a typed jump host is.
+                    // On this host's own tunnel ([ownTunnelId]) it is dialled at its address through that tunnel.
+                    val through = JumpHostLinks.addressFrom(linked, ownTunnelId).through
+                    if (through.isNotEmpty()) {
+                        Text(
+                            stringResource(R.string.jump_via_host_through_tunnel, through),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("$tagPrefix.jump.tunnelHost"),
+                        )
+                    }
+                    // One hop, through this host's own tunnel: another route of the linked host's is not used.
                     if (linked.proxyType != "none" || (linked.tunnelId != null && linked.tunnelId != ownTunnelId)) {
                         Text(
                             stringResource(R.string.jump_via_host_own_route_unused),

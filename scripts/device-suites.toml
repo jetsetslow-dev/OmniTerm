@@ -119,6 +119,22 @@ fixtures = ["omniterm-test-runtime-docker", "omniterm-test-direct"]
 lab_host = false
 seconds = 47
 
+[suite.history-retention]
+run = "E2eHistoryRetentionTest"
+args = ["omniterm_e2e_history_retention=yes", "host", "user", "pass", "second_port"]
+fixtures = ["omniterm-test-direct"]
+lab_host = false
+seconds = 17
+
+[suite.host-power]
+# Dialogs, cancelling and refused sudo passwords only. The class's other test turns the bastion
+# fixture off, so it is run by hand (its doc comment says how).
+run = "E2eHostPowerTest#cancellingOrARefusedPasswordLeavesTheHostRunning"
+args = ["omniterm_e2e_host_power=yes", "host", "user", "pass", "second_port"]
+fixtures = ["omniterm-test-bastion", "omniterm-test-direct"]
+lab_host = false
+seconds = 27
+
 [suite.fleet-tags]
 run = "E2eFleetTagsTest"
 args = ["omniterm_e2e_fleet_tags=yes", "host"]
@@ -226,9 +242,9 @@ seconds = 30
 [suite.vpn]
 run = "E2eVpnTunnelTest"
 args = ["omniterm_e2e_vpn=yes", "wg_client_key", "wg_server_pub", "user", "pass"]
-fixtures = ["omniterm-test-wireguard", "omniterm-test-internal-a"]
+fixtures = ["omniterm-test-wireguard", "omniterm-test-internal-a", "omniterm-test-bastion"]
 lab_host = true
-seconds = 130
+seconds = 160
 
 [suite.tailscale]
 run = "E2eTailscaleTunnelTest"
@@ -733,7 +749,7 @@ suites = ["proxmox", "proxmox-tailnet", "discovery", "crash-smoke"]
 suites = ["terminal", "paste-confirm", "terminal-copy-links", "term-hosts", "app-surfaces", "crash-smoke", "term-scope", "terminal-lifecycle-stress", "terminal-navigation-matrix", "terminal-network-recovery-stress", "terminal-options", "terminal-paste-ownership", "terminal-repaint", "terminal-scroll-history-repro", "terminal-typing", "tmux-recovery-retention"]
 
 [area.jump-host]
-suites = ["jump-host-link", "terminal-network-recovery-stress", "app-surfaces", "crash-smoke"]
+suites = ["jump-host-link", "vpn", "terminal-network-recovery-stress", "app-surfaces", "crash-smoke"]
 
 [area.ping]
 suites = ["ping", "crash-smoke"]
@@ -751,7 +767,7 @@ suites = ["fleet-tags", "host-sort", "bulk-host-edit", "ux-screens", "crash-smok
 suites = ["alert-pause", "crash-smoke", "alert-forwarding", "alert-lifecycle-stress", "alert-runbook"]
 
 [area.monitor]
-suites = ["auto-refresh", "host-sort", "bulk-host-edit", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
+suites = ["auto-refresh", "history-retention", "host-power", "host-sort", "bulk-host-edit", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
 
 [area.smoke]
 suites = ["app-surfaces", "back-navigation", "crash-smoke", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]

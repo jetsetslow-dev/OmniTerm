@@ -35,8 +35,8 @@ object HostRoute {
     }
 
     /** JSch's dialer for a host, or null when it has no tunnel and dials as before. */
-    internal fun socketFactory(host: String, tunnelId: Int?, tunnelHost: String, owner: TunnelOwner = TunnelOwner.HOST): SocketFactory? =
-        tunnelId?.let { TunnelSocketFactory(it, TunnelAddress(host, tunnelHost), owner = owner) }
+    internal fun socketFactory(host: String, tunnelId: Int?, tunnelHost: String, owner: TunnelOwner = TunnelOwner.HOST, jumpHost: Boolean = false): SocketFactory? =
+        tunnelId?.let { TunnelSocketFactory(it, TunnelAddress(host, tunnelHost), owner = owner, jumpHost = jumpHost) }
 
     /** Maps the host's own name to its tunnel address; anything else (a proxy, a jump host) keeps its name. */
     internal fun rename(host: String, tunnelHost: String): (String) -> String = { dialled -> TunnelRules.renamed(dialled, host, tunnelHost) }
@@ -44,17 +44,19 @@ object HostRoute {
 
 /**
  * JSch's dialer through tunnel [tunnelId]. Proxies and jump hosts are dialled through it too. The
- * host's own name is dialled at its tunnel address ([address], see [TunnelRules.dialHost]).
+ * host's own name is dialled at its tunnel address ([address], see [TunnelRules.dialHost]), and so
+ * is a linked jump host's when [jumpHost] says the address is that one's.
  */
 internal class TunnelSocketFactory(
     private val tunnelId: Int,
     private val address: TunnelAddress? = null,
     private val timeoutMs: Int = TunnelSocket.DEFAULT_TIMEOUT_MS,
     private val owner: TunnelOwner = TunnelOwner.HOST,
+    private val jumpHost: Boolean = false,
 ) : SocketFactory {
     override fun createSocket(host: String, port: Int): Socket {
         // JSch dials the host's SSH session, and its jump host or proxy, through here.
-        val socket = javaSocket(tunnelId, TunnelUse.SSH, owner, address)
+        val socket = javaSocket(tunnelId, TunnelUse.SSH, owner, address, jumpHost)
         try {
             socket.connect(InetSocketAddress.createUnresolved(host, port), timeoutMs)
         } catch (e: IOException) {
@@ -72,8 +74,8 @@ internal class TunnelSocketFactory(
          * An unconnected socket that connects through tunnel [tunnelId] for [use], for clients that
          * connect it themselves; to [address]'s tunnel address when it connects to its own name.
          */
-        fun javaSocket(tunnelId: Int, use: TunnelUse, owner: TunnelOwner = TunnelOwner.HOST, address: TunnelAddress? = null): Socket =
-            TunnelSocket { host, port, timeout -> TunnelManager.dial(tunnelId, host, port, timeout, use, owner, address ?: TunnelAddress(host, "")) }
+        fun javaSocket(tunnelId: Int, use: TunnelUse, owner: TunnelOwner = TunnelOwner.HOST, address: TunnelAddress? = null, jumpHost: Boolean = false): Socket =
+            TunnelSocket { host, port, timeout -> TunnelManager.dial(tunnelId, host, port, timeout, use, owner, address ?: TunnelAddress(host, ""), jumpHost) }
     }
 }
 

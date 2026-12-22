@@ -58,6 +58,7 @@ import com.jetsetslow.omniterm.data.tunnel.TunnelCannotCarry
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
 import com.jetsetslow.omniterm.data.tunnel.TunnelNetworks
 import com.jetsetslow.omniterm.data.tunnel.TunnelRules
+import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import com.jetsetslow.omniterm.mcp.McpApprovals
 import com.jetsetslow.omniterm.mcp.McpConfig
 import com.jetsetslow.omniterm.mcp.McpServerState
@@ -912,6 +913,28 @@ internal data class BulkHostEdit(
     }
 }
 
+/**
+ * The Cloudflare Access tunnels a bulk edit cannot put all of [hosts] on. It picks no hostname, and one
+ * of the tunnel's [accessHostnames] is one server, so each host must already start at one of them by
+ * its own address, or its jump host's as that is among [servers] once the edit is made; any other
+ * would be left unable to connect.
+ */
+internal fun tunnelsNotForAll(
+    tunnels: List<TunnelEntity>, accessHostnames: Map<Int, List<String>>?, hosts: List<ServerEntity>, servers: List<ServerEntity>,
+): List<TunnelEntity> {
+    val picked = hosts.map { it.id }.toSet()
+    return tunnels.filter { tunnel ->
+        if (!TunnelRules.sshOnly(tunnel.kind)) return@filter false
+        fun ServerEntity.edited() = BulkHostEdit(tunnelTouched = true, tunnelId = tunnel.id).applyTo(this)
+        val after = servers.map { if (it.id in picked) it.edited() else it }
+        hosts.any { it.edited().accessDialled(accessHostnames?.get(tunnel.id).orEmpty(), after) == null }
+    }
+}
+
+/** The one of [accessHosts] this host is dialled at through its tunnel, or null when it would be refused ([JumpHostLinks.firstHop]). */
+internal fun ServerEntity.accessDialled(accessHosts: List<String>, servers: List<ServerEntity>): String? =
+    TunnelRules.accessDialled(accessHosts, JumpHostLinks.firstHop(this, servers))
+
 /** One host's outcome in a bulk connection test: [error] null means it authenticated. */
 data class BulkTestResult(val serverName: String, val error: String?)
 
@@ -1297,6 +1320,23 @@ internal fun sshFailureShouldMarkHostOffline(
     failure: SshConnectionFailure,
     hasLiveSshSession: Boolean,
 ): Boolean = !hasLiveSshSession && sshFailureProvesEndpointUnreachable(failure)
+
+/**
+ * The status and latency a cancelled probe puts back: what the host's row said when the probe
+ * started ([stored]). A row that said "connecting" was being checked, which no cancelled probe may
+ * leave behind: the host is online if it was before its refresh began ([wasOnline]), else what the
+ * caller's [copy] says, else offline. The latency then comes from [copy], since a refresh clears it.
+ */
+internal fun reachabilityAfterCancelledProbe(stored: ServerEntity, copy: ServerEntity, wasOnline: Boolean): Pair<String, Int> {
+    val status = when {
+        stored.status != "connecting" -> stored.status
+        wasOnline -> "online"
+        copy.status != "connecting" -> copy.status
+        else -> "offline"
+    }
+    val latency = if (stored.status != "connecting") stored.lastLatency else copy.lastLatency
+    return status to latency.coerceAtLeast(0)
+}
 
 /**
  * A target behind any configured proxy/jump host must not be judged by a direct socket probe. Nor
@@ -2757,7 +2797,7 @@ class AppViewModel @JvmOverloads constructor(
      * Keeps [serverId] and deletes every other host. As with [deleteServer], the removed hosts'
      * tmux sessions keep running on their servers unless the user ticked [endTmuxSessions].
      * Nothing but the hosts and what belongs to them goes: SSH keys, credential profiles,
-     * tunnels and shares are kept, since the free build limits hosts and nothing else.
+     * tunnels and shares are kept. The credential limit only stops new ones being added.
      */
     fun keepOnlyHostAfterLimitChange(serverId: Int, endTmuxSessions: Boolean = false) {
         safeScope.launch {
@@ -6124,19 +6164,25 @@ class AppViewModel @JvmOverloads constructor(
      * refresh is off; what it finds still raises no alert ([evaluateAlertRules] re-reads the
      * choice under the alert lock). The sample is gated again in [recordTelemetrySample], because
      * an automatic probe already in flight when the choice flips must not land its reading either.
+     *
+     * What the host's status was before the probe is read from its row too, once the lock is held:
+     * another probe may have finished while this one waited, and [srv] still says what was true
+     * before that. Everything that is dialled comes from [srv].
      */
     private suspend fun probeServer(srv: ServerEntity, manual: Boolean = false) {
         telemetryProbeMutexes.computeIfAbsent(srv.id) { Mutex() }.withLock {
-            if (!manual) {
-                val current = repository.getServerById(srv.id) ?: return@withLock
-                if (!current.autoRefresh) return@withLock
+            // NonCancellable: a probe cancelled here would leave a row a refresh marked "connecting".
+            val (before, wasOnline) = withContext(NonCancellable) {
+                val row = repository.getServerById(srv.id)
+                row to (row?.status == "connecting" && withContext(Dispatchers.Main) { srv.id in recheckingOnlineIds })
             }
+            if (before == null || (!manual && !before.autoRefresh)) return@withLock
             var completed = false
             val revisionAtStart = sshRevision(srv.id)
             try {
                 // Make the periodic retry visible: an offline host shows "connecting" while its
                 // direct and configured-SSH routes are checked instead of silently sitting Offline.
-                if (srv.status == "offline") {
+                if (before.status == "offline") {
                     repository.updateReachability(srv.id, "connecting", 0)
                 }
                 val directRtt = if (shouldProbeSshPortDirectly(srv.proxyType, HostRoute.tunnelNow(repository, srv.tunnelId))) {
@@ -6190,9 +6236,8 @@ class AppViewModel @JvmOverloads constructor(
                 // the old `finally`) simply never ran. Restore what was known before this probe
                 // rather than inventing an Offline we never observed, and deliberately leave the
                 // host unprobed so the next polling pass checks it again.
-                withContext(NonCancellable) {
-                    repository.updateReachability(srv.id, srv.status, srv.lastLatency.coerceAtLeast(0))
-                }
+                val (status, latency) = reachabilityAfterCancelledProbe(before, srv, wasOnline)
+                withContext(NonCancellable) { repository.updateReachability(srv.id, status, latency) }
                 throw e
             } catch (e: Exception) {
                 markServerOfflineUnlessConnected(srv, revisionAtStart)
@@ -11106,7 +11151,7 @@ class AppViewModel @JvmOverloads constructor(
         val clean = server.copy(name = server.name.trim(), host = server.host.trim(), tokenId = server.tokenId.trim(), tokenSecret = server.tokenSecret.trim(), tunnelHost = server.tunnelHost.trim())
         Proxmox.problem(clean)?.let { onResult(Result.failure(IllegalArgumentException(it))); return }
         val tunnel = clean.tunnelId?.let { id -> tunnels.value.firstOrNull { it.id == id } }
-        com.jetsetslow.omniterm.data.tunnel.TunnelRules.cannotCarry(tunnel?.kind, com.jetsetslow.omniterm.data.tunnel.TunnelUse.OTHER, tunnel?.name.orEmpty(), "Proxmox VE")?.let {
+        TunnelRules.cannotCarry(tunnel?.kind, TunnelUse.OTHER, tunnel?.name.orEmpty(), "Proxmox VE")?.let {
             onResult(Result.failure(IllegalArgumentException(it)))
             return
         }
@@ -12339,17 +12384,17 @@ class AppViewModel @JvmOverloads constructor(
                 onResult(missingMessage)
                 return@launch
             }
+            // As a connection would go right now: directly on a Wi-Fi the tunnel is not needed on.
+            val tunnelNow = HostRoute.tunnelNow(repository, tunnelId)
             // A linked jump host signs in as it does when connected to directly, read now.
             val jump = try {
-                linkedJump?.let { HostCredentials.linkedJumpHop(repository, hostId, displayName.ifBlank { host }, it) }
+                linkedJump?.let { HostCredentials.linkedJumpHop(repository, hostId, displayName.ifBlank { host }, it, tunnelNow) }
             } catch (e: IllegalArgumentException) {
                 isTestingConnection = false
                 onResult(e.message)
                 return@launch
             }
             jump?.let { SshHostKeyTrust.allowPromptAgain(it.host, it.port) }
-            // As a connection would go right now: directly on a Wi-Fi the tunnel is not needed on.
-            val tunnelNow = HostRoute.tunnelNow(repository, tunnelId)
             val err = sshTransport.testConnection(
                 SshCredentials(
                     host, port, user, pass, key?.privateKey,
@@ -12360,6 +12405,7 @@ class AppViewModel @JvmOverloads constructor(
                     proxyCertificate = if (jump != null) jump.certificate else proxyKey?.certificate,
                     tunnelId = tunnelNow,
                     tunnelHost = tunnelHost.trim().takeIf { tunnelNow != null }.orEmpty(),
+                    jumpTunnelHost = jump?.tunnelHost,
                 ).also { if (tunnelNow != null) TunnelManager.attach(repository) },
                 interactiveAuthFor(displayName.ifBlank { host }),
             )
@@ -27458,11 +27504,12 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun addHostThroughTunnel(tunnel: TunnelEntity) {
         val hostnames = accessHostnames.value?.get(tunnel.id).orEmpty()
-        val used = servers.value.filter { it.tunnelId == tunnel.id }
-            .mapNotNull { TunnelRules.accessHostFor(hostnames, it.host, it.tunnelHost) }
+        val saved = servers.value
+        val used = saved.filter { it.tunnelId == tunnel.id }
+            .mapNotNull { it.accessDialled(hostnames, saved) }
         val next = TunnelRules.nextAccessHost(hostnames, used)
         pendingNewServerPrefill = NewServerPrefill(
-            host = next, suggestedName = next, tunnelId = tunnel.id, tunnelHost = next.takeIf { hostnames.size > 1 }.orEmpty(),
+            host = next, suggestedName = next, tunnelId = tunnel.id, tunnelHost = next,
         )
         requestAddServerFromShortcut()
     }
@@ -27608,13 +27655,16 @@ class AppViewModel @JvmOverloads constructor(
      * a tunnel its hosts no longer go through ([nowDirect]) comes down.
      */
     private suspend fun leaveRouteOf(tunnelIds: Set<Int>, nowDirect: Boolean) {
-        for (server in repository.getAllServers().filter { it.tunnelId in tunnelIds }) {
+        val servers = repository.getAllServers()
+        for (server in servers.filter { it.tunnelId in tunnelIds }) {
             runCatching { buildCredentials(server) }.getOrNull()?.let { current ->
-                val left = if (nowDirect) {
-                    current.copy(tunnelId = server.tunnelId, tunnelHost = server.tunnelHost)
-                } else {
-                    current.copy(tunnelId = null, tunnelHost = "")
-                }
+                val leftTunnel = server.tunnelId.takeIf { nowDirect }
+                val left = current.copy(
+                    tunnelId = leftTunnel,
+                    tunnelHost = if (leftTunnel != null) server.tunnelHost else "",
+                    jumpTunnelHost = JumpHostLinks.linkedId(server)?.let { id -> servers.firstOrNull { it.id == id } }
+                        ?.let { JumpHostLinks.addressFrom(it, leftTunnel).through },
+                )
                 sshTransport.forgetCredentials(left)
                 JschSftp.forgetCredentials(left)
             }

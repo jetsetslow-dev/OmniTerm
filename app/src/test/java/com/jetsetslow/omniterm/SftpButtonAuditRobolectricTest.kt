@@ -252,8 +252,8 @@ class SftpButtonAuditRobolectricTest {
                 model,
                 "pasteConflicts",
                 listOf(
-                    TransferConflict(name = "a.txt", verdict = ConflictVerdict.DIFFERENT, sourceSize = 3, destSize = 5),
-                    TransferConflict(name = "b.txt", verdict = ConflictVerdict.DIFFERENT, sourceSize = 7, destSize = 9),
+                    TransferConflict(name = "a.txt", verdict = ConflictVerdict.DIFFERENT, sourceSize = 3, destSize = 5, sourceMtimeSeconds = 20, destMtimeSeconds = 10),
+                    TransferConflict(name = "b.txt", verdict = ConflictVerdict.DIFFERENT, sourceSize = 7, destSize = 9, sourceMtimeSeconds = 20, destMtimeSeconds = 10),
                 ),
             )
         },
