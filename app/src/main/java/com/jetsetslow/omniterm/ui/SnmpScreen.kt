@@ -80,27 +80,26 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
             delay(SNMP_SCREEN_POLL_MS)
         }
     }
-    Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.snmp_intro), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OmniActionButton(
-                    label = stringResource(R.string.snmp_add),
-                    onClick = { viewModel.openSnmpDeviceEditor(SnmpDeviceEntity(name = "", host = "")) },
-                    small = true,
-                    modifier = Modifier.testTag("snmp.add"),
-                )
-                // Host Scan, here, where a scan the user starts finds the devices on this network.
-                OmniActionButton(
-                    label = stringResource(R.string.snmp_find),
-                    onClick = {
-                        viewModel.hostScanSnmp = true
-                        finding = true
-                    },
-                    small = true,
-                    modifier = Modifier.testTag("snmp.find"),
-                )
-            }
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp).padding(top = 8.dp)) {
+        Text(stringResource(R.string.snmp_intro), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.size(8.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            OmniActionButton(
+                label = stringResource(R.string.snmp_add),
+                onClick = { viewModel.openSnmpDeviceEditor(SnmpDeviceEntity(name = "", host = "")) },
+                small = true,
+                modifier = Modifier.testTag("snmp.add"),
+            )
+            // Host Scan, here, where a scan the user starts finds the devices on this network.
+            OmniActionButton(
+                label = stringResource(R.string.snmp_find),
+                onClick = {
+                    viewModel.hostScanSnmp = true
+                    finding = true
+                },
+                small = true,
+                modifier = Modifier.testTag("snmp.find"),
+            )
         }
         Spacer(Modifier.size(8.dp))
         if (devices.isEmpty()) {

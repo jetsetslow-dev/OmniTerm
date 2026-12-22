@@ -14,3 +14,6 @@ internal fun SemanticsNode.textLayouts(): List<TextLayoutResult> {
 
 /** Text really cut: a line ends in an ellipsis, or the text runs past its height. (hasVisualOverflow alone also trips on a fitting middle-ellipsis chip.) */
 internal fun TextLayoutResult.isCut() = didOverflowHeight || (0 until lineCount).any { isLineEllipsized(it) }
+
+/** A line is wider than the space the text got. (didOverflowWidth compares the paragraph's limit instead, so it is true for a short text in a wide row.) */
+internal fun TextLayoutResult.runsPastItsWidth() = (0 until lineCount).any { getLineRight(it) - getLineLeft(it) > size.width + 1 }

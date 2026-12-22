@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
@@ -76,7 +77,13 @@ class E2eImageUpdatesTest {
                 // Stacks: the image by name, and a tap opens the list of them here.
                 composeRule.runOnUiThread { vm.activeInfraTab = 0 }
                 composeRule.waitForIdle()
-                composeRule.onNodeWithTag("stacks.imageUpdates").assertTextEquals("1 image has an update", APP).performClick()
+                // A result that arrives while the list is at its top is in view, not above it.
+                val report = vm.imageUpdateReports.getValue(host.id)
+                composeRule.runOnUiThread { vm.imageUpdateReports.remove(host.id) }
+                composeRule.waitForIdle()
+                composeRule.runOnUiThread { vm.imageUpdateReports[host.id] = report }
+                composeRule.waitForIdle()
+                composeRule.onNodeWithTag("stacks.imageUpdates").assertIsDisplayed().assertTextEquals("1 image has an update", APP).performClick()
                 composeRule.waitUntil(5_000) { vm.imageUpdateListHostId == host.id }
                 composeRule.onNodeWithTag("imageUpdates.$APP").assertExists()
                 composeRule.onNode(hasText("ot-e2e-img-app"), useUnmergedTree = true).assertExists()

@@ -63,11 +63,14 @@ internal fun imageSections(images: List<SimDockerImage>, report: ImageUpdates.Re
     return ImageSections(updates, report?.let(ImageUpdates::names).orEmpty().filter { it !in shown }, others)
 }
 
-/** The first [MAX_NAMES] of [names], then how many more there are. */
+/** [name] without its registry and folder, short enough for a stack's card: `ghcr.io/immich-app/immich-server:v2` is `immich-server:v2`. */
+internal fun shortImageName(name: String): String = name.substringBefore('@').substringAfterLast('/').ifEmpty { name }
+
+/** The first [max] of [names], then how many more there are. */
 @Composable
-private fun someNames(names: List<String>): String {
-    val shown = names.take(MAX_NAMES).joinToString(", ")
-    val more = names.size - MAX_NAMES
+internal fun someNames(names: List<String>, max: Int = MAX_NAMES): String {
+    val shown = names.take(max).joinToString(", ")
+    val more = names.size - max
     return if (more > 0) stringResource(R.string.image_updates_names_more, shown, more) else shown
 }
 

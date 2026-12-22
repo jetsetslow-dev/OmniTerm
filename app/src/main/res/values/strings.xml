@@ -135,7 +135,7 @@
     <string name="delete_selected">"Delete Selected"</string>
     <string name="no_compose_stacks_found">"No compose stacks found."</string>
     <string name="down">"Down"</string>
-    <string name="taken_down_its_containers_and_networks">"Taken down — its containers and networks no longer exist. OmniTerm recorded this stack while it was up; the compose file stays on the host."</string>
+    <string name="taken_down_its_containers_and_networks">"Its containers and networks are gone; the compose file is still on the host."</string>
     <string name="run_compose_down">"Run compose down?"</string>
     <string name="remove_orphans">"--remove-orphans"</string>
     <string name="also_removes_containers_for_services_no">"Also removes containers for services no longer defined in the compose file. Use with care."</string>
@@ -143,7 +143,7 @@
     <string name="scale">"Scale"</string>
     <string name="no_published_ports_were_reported_for">"No published ports were reported for this stack."</string>
     <string name="close">"Close"</string>
-    <string name="prune_unused">"Prune Unused"</string>
+    <string name="prune_unused">"Prune unused"</string>
     <string name="no_images_found_on_this_host">"No images found on this host."</string>
     <string name="no_volumes_found_on_this_host">"No volumes found on this host."</string>
     <string name="no_networks_found_on_this_host">"No networks found on this host."</string>
@@ -1161,6 +1161,7 @@
     <string name="image_changed_since_check">"an update or a pull ran since the last check"</string>
     <string name="image_not_in_last_check">"it was not part of the last check"</string>
     <string name="image_no_container_uses_it">"no container uses it"</string>
+    <string name="image_update_short">"Update for %1$s"</string>
     <string name="image_update_for">"Update available: %1$s"</string>
     <string name="image_update_stack">"Update %1$s"</string>
     <plurals name="image_used_by_services">

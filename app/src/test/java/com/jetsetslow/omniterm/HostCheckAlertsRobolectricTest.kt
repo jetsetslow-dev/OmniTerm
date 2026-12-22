@@ -724,7 +724,9 @@ class HostCheckAlertsRobolectricTest {
             assertEquals("the rule check reuses the fresh report within its interval", 3, host.registryChecks.get())
 
             // An update or a pull ran since: the report no longer holds, however fresh it is.
+            // Host checks run at most once a minute; adding a rule makes them due at once.
             withContext(main) { model.imageUpdateReports[hostId] = model.imageUpdateReports.getValue(hostId).copy(outdated = true) }
+            withContext(main) { model.addAlertRule(hostId, HostChecks.REBOOT_REQUIRED, "/", 0f, "WARNING", "0m") }
             withTimeout(15_000) {
                 while (host.registryChecks.get() < 4) {
                     withContext(main) { model.refreshServer(hostId) }

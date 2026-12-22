@@ -93,15 +93,15 @@ internal fun StackCard(
     editEnabled: Boolean,
     editLoading: Boolean,
     callbacks: StackCardCallbacks,
-    /** Whether an image of one of its containers has an update. */
-    updateAvailable: Boolean = false,
+    /** The images of its containers that have an update, by name. */
+    updates: List<String> = emptyList(),
     content: @Composable ColumnScope.() -> Unit = {},
 ) {
     val tag = "infra.stack.${stack.runtime}.${stack.name}"
     OmniCard(modifier = Modifier.fillMaxWidth().testTag(tag)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             StackHeading(stack)
-            StackFacts(stack, tag, callbacks.onPorts, callbacks.onImageUpdates.takeIf { updateAvailable })
+            StackFacts(stack, tag, updates, callbacks)
             if (stack.canCompose) StackActions(stack, tag, actionsEnabled, editEnabled, editLoading, callbacks)
             if (stack.services.isNotEmpty()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -146,9 +146,9 @@ private fun StackHeading(stack: StackSummary) {
     }
 }
 
-/** An image update and ports to open, restarts when there were any, and the age. Nothing is shown for a zero. */
+/** Which image has an update and the ports, both to open, and restarts when there were any. Nothing is shown for a zero. */
 @Composable
-private fun StackFacts(stack: StackSummary, tag: String, onPorts: () -> Unit, onImageUpdates: (() -> Unit)?) {
+private fun StackFacts(stack: StackSummary, tag: String, updates: List<String>, callbacks: StackCardCallbacks) {
     if (stack.down != null) {
         Text(
             stringResource(R.string.taken_down_its_containers_and_networks),
@@ -156,9 +156,13 @@ private fun StackFacts(stack: StackSummary, tag: String, onPorts: () -> Unit, on
         )
         return
     }
+    if (updates.isEmpty() && stack.portRows.isEmpty() && stack.restarts <= 0) return
     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-        if (onImageUpdates != null) {
-            FactChip(stringResource(R.string.image_update_available), Modifier.testTag("$tag.imageUpdate"), color = MaterialTheme.colorScheme.primary, onClick = onImageUpdates)
+        if (updates.isNotEmpty()) {
+            FactChip(
+                stringResource(R.string.image_update_short, someNames(updates.map(::shortImageName), max = 1)),
+                Modifier.testTag("$tag.imageUpdate"), color = MaterialTheme.colorScheme.primary, onClick = callbacks.onImageUpdates,
+            )
         }
         if (stack.portRows.isNotEmpty()) {
             val shown = stack.ports.take(MAX_PORTS_SHOWN).joinToString(", ")
@@ -169,14 +173,11 @@ private fun StackFacts(stack: StackSummary, tag: String, onPorts: () -> Unit, on
                     more > 0 -> stringResource(R.string.stack_ports_more, shown, more)
                     else -> stringResource(R.string.stack_ports, shown)
                 },
-                Modifier.testTag("$tag.ports"), onClick = onPorts,
+                Modifier.testTag("$tag.ports"), onClick = callbacks.onPorts,
             )
         }
         if (stack.restarts > 0) {
             OmniBadge(pluralStringResource(R.plurals.stack_restarts, stack.restarts, stack.restarts), color = OmniTheme.status.warn, singleLine = false)
-        }
-        stack.createdOn?.let {
-            Text(stringResource(R.string.stack_created_on, it), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -274,10 +275,16 @@ private fun StackServicesToggle(stack: StackSummary, expanded: Boolean, onToggle
             tint = MaterialTheme.colorScheme.primary,
         )
         val count = stack.services.size
-        Text(
-            pluralStringResource(if (stack.isStandalone) R.plurals.stack_containers else R.plurals.stack_services, count, count),
-            fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f),
-        )
+        // The age is the least urgent fact, so it shares this line; it goes under the count when both do not fit.
+        FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+            Text(
+                pluralStringResource(if (stack.isStandalone) R.plurals.stack_containers else R.plurals.stack_services, count, count),
+                fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(end = 10.dp),
+            )
+            stack.createdOn?.let {
+                Text(stringResource(R.string.stack_created_on, it), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }
 
