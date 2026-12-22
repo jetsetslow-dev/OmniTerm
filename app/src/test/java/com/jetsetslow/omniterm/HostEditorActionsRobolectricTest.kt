@@ -348,7 +348,10 @@ class HostEditorActionsRobolectricTest {
                 ),
             )
             val host = repo.getServerById(hostId.toInt())!!
-            repo.deleteProfile(repo.getCredentialProfileById(profileId)!!)
+            // The repository refuses to delete a profile a host uses; the dangling state comes only
+            // from data saved before that (or a partial restore), so it is made under the repository.
+            val db = AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>())
+            db.credentialProfileDao().deleteProfile(db.credentialProfileDao().getProfileById(profileId)!!)
             host
         }
         withEditor(serverToEdit = dangling) { model, _ ->

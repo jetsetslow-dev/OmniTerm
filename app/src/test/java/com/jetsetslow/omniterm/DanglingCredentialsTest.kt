@@ -3,8 +3,6 @@ package com.jetsetslow.omniterm
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.SshKeyEntity
-import com.jetsetslow.omniterm.data.hostsUsingKeyCount
-import com.jetsetslow.omniterm.data.hostsUsingProfileCount
 import com.jetsetslow.omniterm.data.jumpHostFields
 import com.jetsetslow.omniterm.data.missingCredentialMessage
 import org.junit.Assert.assertEquals
@@ -14,8 +12,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The pure halves of the dangling-credential guards: the delete dialogs' dependent-host counts,
- * the save refusal for a key/profile that no longer exists, and the jump pickers' field
+ * The pure halves of the dangling-credential guards (what uses a key or profile is
+ * ResourceUsageTest's): the save refusal for a key/profile that no longer exists, and the jump pickers' field
  * resolution through a candidate's credential profile. The database-backed halves (building
  * credentials, the host editor) are covered in HostCredentialsRobolectricTest and
  * HostEditorActionsRobolectricTest.
@@ -48,33 +46,6 @@ class DanglingCredentialsTest {
         proxyType = if (proxyKeyAlias != null) "ssh" else "none",
         proxyKeyAlias = proxyKeyAlias,
     )
-
-    @Test
-    fun keyCountCoversDirectProfileAndJumpUses() {
-        val servers = listOf(
-            server(1, authType = "key", authKeyAlias = "fixturekey"),
-            server(2, authType = "key", authKeyAlias = "otherkey"),
-            server(3, authType = "profile", authProfileId = 7),
-            server(4, authType = "profile", authProfileId = 8),
-            server(5, proxyKeyAlias = "fixturekey"),
-            server(6),
-        )
-        assertEquals(3, hostsUsingKeyCount(servers, profiles, "fixturekey"))
-        assertEquals(0, hostsUsingKeyCount(servers, profiles, "unusedkey"))
-    }
-
-    @Test
-    fun profileCountCoversOnlyItsHosts() {
-        val servers = listOf(
-            server(1, authType = "profile", authProfileId = 7),
-            server(2, authType = "profile", authProfileId = 7),
-            server(3, authType = "profile", authProfileId = 8),
-            server(4, authType = "key", authKeyAlias = "fixturekey"),
-        )
-        assertEquals(2, hostsUsingProfileCount(servers, 7))
-        assertEquals(1, hostsUsingProfileCount(servers, 8))
-        assertEquals(0, hostsUsingProfileCount(servers, 99))
-    }
 
     @Test
     fun jumpFieldsResolveThroughAKeyProfile() {

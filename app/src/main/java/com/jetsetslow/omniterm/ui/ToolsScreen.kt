@@ -3309,15 +3309,12 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
     ConfirmHost(confirm)
     val keysList by viewModel.keys.collectAsStateWithLifecycle()
     val profilesList by viewModel.profiles.collectAsStateWithLifecycle()
-    // For the delete dialogs' dependent-host counts: deleting stays allowed after the warning,
-    // and the hosts left behind then fail naming the missing credential (HostCredentials.build).
-    val serversList by viewModel.servers.collectAsStateWithLifecycle()
-    val authResources = LocalResources.current
-    fun usingSuffix(count: Int): String = when (count) {
-        0 -> authResources.getString(R.string.no_saved_host_uses_it)
-        1 -> authResources.getString(R.string.one_saved_host_uses_it)
-        else -> authResources.getString(R.string.saved_hosts_use_it_count, count)
-    }
+    // What uses each key, for its "Used by N hosts" line (ResourceUsage, the same count every
+    // delete is refused by). Null until read, so nothing claims "unused" before it knows.
+    val usageRows by viewModel.usageRows.collectAsStateWithLifecycle()
+    var deletingProfile by remember { mutableStateOf<CredentialProfileEntity?>(null) }
+    var deletingKey by remember { mutableStateOf<SshKeyEntity?>(null) }
+    var keyUsage by remember { mutableStateOf<SshKeyEntity?>(null) }
     var showCreateKey by remember { mutableStateOf(false) }
     var showCreateProfile by remember { mutableStateOf(false) }
     var showImportKeyDialog by remember { mutableStateOf(false) }
@@ -3387,13 +3384,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                                 IconButton(modifier = Modifier.testTag("profile.edit.${profile.id}"), onClick = { editProfile = profile }) {
                                     Icon(Icons.Filled.Edit, stringResource(R.string.edit_profile_cd), tint = OmniTheme.status.info)
                                 }
-                                IconButton(onClick = {
-                                    val detail = confirm.str(R.string.delete_credential_profile_hosts_using_it, profile.profileName) +
-                                        usingSuffix(hostsUsingProfileCount(serversList, profile.id))
-                                    confirm.ask(confirm.str(R.string.delete_profile), detail, confirmLabel = confirm.str(R.string.delete)) {
-                                        viewModel.deleteProfile(profile)
-                                    }
-                                }) {
+                                IconButton(modifier = Modifier.testTag("profile.delete.${profile.id}"), onClick = { deletingProfile = profile }) {
                                     Icon(Icons.Filled.Delete, stringResource(R.string.delete_profile_cd), tint = OmniTheme.status.error)
                                 }
                             }
@@ -3413,6 +3404,15 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(key.alias, fontWeight = FontWeight.Bold)
                                 Text(stringResource(R.string.crypto_fingerprint, key.keyType, key.fingerprint), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                usageRows?.let { rows ->
+                                    val hosts = ResourceUsage.hostCount(SharedResource.Key(key.alias), rows)
+                                    Text(
+                                        pluralStringResource(R.plurals.used_by_hosts, hosts, hosts),
+                                        fontSize = 11.sp,
+                                        color = OmniTheme.status.info,
+                                        modifier = Modifier.clickable { keyUsage = key }.testTag("authKeys.usedBy.${key.id}"),
+                                    )
+                                }
                                 certificateSummary(key.certificate)?.let { (summary, problem) ->
                                     Text(
                                         summary,
@@ -3429,13 +3429,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                                 IconButton(onClick = { editKey = key }) {
                                     Icon(Icons.Filled.Edit, stringResource(R.string.edit_key_cd), tint = OmniTheme.status.accent)
                                 }
-                                IconButton(onClick = {
-                                    val detail = confirm.str(R.string.delete_ssh_key_from_omniterm_hosts, key.alias) +
-                                        usingSuffix(hostsUsingKeyCount(serversList, profilesList, key.alias))
-                                    confirm.ask(confirm.str(R.string.delete_key), detail, confirmLabel = confirm.str(R.string.delete)) {
-                                        viewModel.deleteKey(key)
-                                    }
-                                }) {
+                                IconButton(modifier = Modifier.testTag("authKeys.delete.${key.id}"), onClick = { deletingKey = key }) {
                                     Icon(Icons.Filled.Delete, stringResource(R.string.delete_key_cd), tint = OmniTheme.status.error)
                                 }
                             }
@@ -3515,146 +3509,50 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
     }
 
     if (showImportKeyDialog) {
-        var importAlias by remember { mutableStateOf("") }
-        var importedPrivateKey by remember { mutableStateOf("") }
-        var importedPublicKey by remember { mutableStateOf("") }
-        var importPassphrase by remember { mutableStateOf("") }
-        var importedCertificate by remember { mutableStateOf("") }
-        // Shown inside the dialog: the screen's feedback line sits behind it, so a failed import
-        // otherwise looked like a Save button that did nothing.
-        var importError by remember { mutableStateOf<String?>(null) }
-        val pickPrivateKey = rememberTextFilePicker { importedPrivateKey = it }
-        val pickPublicKey = rememberTextFilePicker { importedPublicKey = it }
-        val pickCertificate = rememberTextFilePicker { importedCertificate = it }
-        val discardSubject = stringResource(R.string.discard_subject_key)
-        val importDirty = importAlias.isNotBlank() || importedPrivateKey.isNotBlank() ||
-            importedPublicKey.isNotBlank() || importPassphrase.isNotBlank() || importedCertificate.isNotBlank()
-        fun attemptDismissImport() {
-            if (importDirty) {
-                confirm.askDiscardUnsavedEdits(discardSubject) { showImportKeyDialog = false }
-            } else {
+        ImportKeyDialog(
+            viewModel = viewModel,
+            onDismiss = { showImportKeyDialog = false },
+            onImported = { _, msg ->
+                authFeedbackOk = true
+                authFeedback = msg
                 showImportKeyDialog = false
-            }
-        }
-
-        AlertDialog(
-            onDismissRequest = { attemptDismissImport() },
-            title = { Text(stringResource(R.string.import_existing_ssh_key)) },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
-                ) {
-                    Text(
-                        stringResource(R.string.only_the_private_key_is_required),
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(value = importAlias, onValueChange = { importAlias = it }, label = { Text(stringResource(R.string.key_custom_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-
-                    KeyTextField(
-                        title = stringResource(R.string.private_key_required),
-                        value = importedPrivateKey,
-                        onValueChange = { importedPrivateKey = it },
-                        label = stringResource(R.string.begin_private_key),
-                        height = 130.dp,
-                        maxLines = 6,
-                        pickLabel = stringResource(R.string.load_private_key_from_file),
-                        pick = pickPrivateKey,
-                    )
-
-                    KeyTextField(
-                        title = stringResource(R.string.public_key_optional),
-                        value = importedPublicKey,
-                        onValueChange = { importedPublicKey = it },
-                        label = stringResource(R.string.ssh_rsa_aaaa_leave_blank_to),
-                        height = 90.dp,
-                        maxLines = 3,
-                        pickLabel = stringResource(R.string.load_public_key_pub_from_file),
-                        pick = pickPublicKey,
-                    )
-                    KeyPassphraseField(importPassphrase, { importPassphrase = it }, "authKeys.import.passphrase")
-                    CertificateField(importedCertificate, { importedCertificate = it }, pickCertificate, "authKeys.import.certificate")
-                    importError?.let { message ->
-                        Text(
-                            message,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.testTag("authKeys.import.error"),
-                        )
-                    }
-                }
             },
-            confirmButton = {
-                Button(
-                    enabled = importAlias.isNotBlank() && importedPrivateKey.isNotBlank(),
-                    onClick = {
-                        importError = null
-                        viewModel.addSshKey(importAlias, "", importedPrivateKey, importedPublicKey, importPassphrase, importedCertificate) { ok, msg ->
-                            authFeedbackOk = ok
-                            authFeedback = msg
-                            if (ok) showImportKeyDialog = false else importError = msg
-                        }
-                    }
-                ) {
-                    Text(stringResource(R.string.save_key))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { attemptDismissImport() }) { Text(stringResource(R.string.cancel)) }
-            }
         )
+    }
+
+    deletingProfile?.let { profile ->
+        DeleteSharedResourceDialog(
+            viewModel = viewModel,
+            resource = SharedResource.Profile(profile.id),
+            name = profile.profileName,
+            title = stringResource(R.string.delete_profile),
+            body = stringResource(R.string.delete_credential_profile_unused, profile.profileName),
+            onDismiss = { deletingProfile = null },
+            onDeleted = { deletingProfile = null },
+        )
+    }
+    deletingKey?.let { key ->
+        DeleteSharedResourceDialog(
+            viewModel = viewModel,
+            resource = SharedResource.Key(key.alias),
+            name = key.alias,
+            title = stringResource(R.string.delete_key),
+            body = stringResource(R.string.delete_ssh_key_unused, key.alias),
+            onDismiss = { deletingKey = null },
+            onDeleted = { deletingKey = null },
+        )
+    }
+    keyUsage?.let { key ->
+        ResourceUsageDialog(viewModel, SharedResource.Key(key.alias), key.alias) { keyUsage = null }
     }
 
     // Edit an existing credential profile (name / username / password).
     editProfile?.let { profile ->
-        var pName by remember(profile.id) { mutableStateOf(profile.profileName) }
-        var pUser by remember(profile.id) { mutableStateOf(profile.username) }
-        var pPass by remember(profile.id) { mutableStateOf("") }
-        var saving by remember(profile.id) { mutableStateOf(false) }
-        var saveError by remember(profile.id) { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { if (!saving) editProfile = null },
-            title = { Text(stringResource(R.string.edit_credential_profile)) },
-            text = {
-                Column(modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(value = pName, onValueChange = { pName = it }, enabled = !saving, label = { Text(stringResource(R.string.profile_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = pUser, onValueChange = { pUser = it }, enabled = !saving, label = { Text(stringResource(R.string.username)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    if (profile.authType == "password") {
-                        OmniPasswordField(
-                            value = pPass,
-                            onValueChange = { if (!saving) pPass = it },
-                            label = stringResource(R.string.password_leave_blank_to_keep_current),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    } else {
-                        Text(stringResource(R.string.key_profile_bound_to_key, profile.keyAlias ?: "?"), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    saveError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("profile.save.error")) }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !saving && pName.isNotBlank() && pUser.isNotBlank(),
-                    onClick = {
-                    saving = true
-                    saveError = null
-                    viewModel.updateCredentialProfile(profile, pName, pUser, pPass) { ok, msg ->
-                        saving = false
-                        saveError = if (ok) null else msg
-                        authFeedbackOk = ok
-                        authFeedback = msg
-                        if (ok) editProfile = null
-                    }
-                }) {
-                    if (saving) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(stringResource(if (saving) R.string.saving else R.string.save_changes))
-                }
-            },
-            dismissButton = { TextButton(enabled = !saving, onClick = { editProfile = null }) { Text(stringResource(R.string.cancel)) } }
-        )
+        EditCredentialProfileDialog(viewModel, profile, onDismiss = { editProfile = null }) { ok, msg ->
+            authFeedbackOk = ok
+            authFeedback = msg
+            if (ok) editProfile = null
+        }
     }
 
     // Edit an existing SSH key: rename and/or replace the key material.
@@ -3742,6 +3640,178 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
 }
 
 /** A key's passphrase, asked for when importing it: OmniTerm stores the key opened, encrypted on the phone. */
+/**
+ * Edit a saved credential profile's name, username and (password profiles) password: from Tools >
+ * Auth & keys, or from a "Used by" list naming it. [onFinished] gets each save's outcome; the
+ * caller closes the dialog on success.
+ */
+@Composable
+internal fun EditCredentialProfileDialog(
+    viewModel: AppViewModel,
+    profile: CredentialProfileEntity,
+    onDismiss: () -> Unit,
+    onFinished: (ok: Boolean, message: String) -> Unit,
+) {
+    var pName by remember(profile.id) { mutableStateOf(profile.profileName) }
+    var pUser by remember(profile.id) { mutableStateOf(profile.username) }
+    var pPass by remember(profile.id) { mutableStateOf("") }
+    var pKey by remember(profile.id) { mutableStateOf(profile.keyAlias) }
+    val savedKeys by viewModel.keys.collectAsStateWithLifecycle()
+    var saving by remember(profile.id) { mutableStateOf(false) }
+    var saveError by remember(profile.id) { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text(stringResource(R.string.edit_credential_profile)) },
+        text = {
+            Column(modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(value = pName, onValueChange = { pName = it }, enabled = !saving, label = { Text(stringResource(R.string.profile_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = pUser, onValueChange = { pUser = it }, enabled = !saving, label = { Text(stringResource(R.string.username)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (profile.authType == "password") {
+                    OmniPasswordField(
+                        value = pPass,
+                        onValueChange = { if (!saving) pPass = it },
+                        label = stringResource(R.string.password_leave_blank_to_keep_current),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    Text(stringResource(R.string.key_profile_bound_to_key, pKey ?: "?"), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // Another key can be chosen here, so a key only this profile uses can be let go of.
+                    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        savedKeys.forEach { key ->
+                            FilterChip(
+                                selected = pKey == key.alias,
+                                enabled = !saving,
+                                onClick = { pKey = key.alias },
+                                label = { Text(key.alias) },
+                                modifier = Modifier.testTag("profile.key.${key.id}"),
+                            )
+                        }
+                    }
+                }
+                saveError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("profile.save.error")) }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !saving && pName.isNotBlank() && pUser.isNotBlank(),
+                onClick = {
+                saving = true
+                saveError = null
+                viewModel.updateCredentialProfile(profile, pName, pUser, pPass, pKey) { ok, msg ->
+                    saving = false
+                    saveError = if (ok) null else msg
+                    onFinished(ok, msg)
+                }
+            }) {
+                if (saving) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(stringResource(if (saving) R.string.saving else R.string.save_changes))
+            }
+        },
+        dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text(stringResource(R.string.cancel)) } }
+    )
+}
+
+/**
+ * Import an existing private key (pasted or from a file), shared by Tools > Auth & keys and the
+ * host editor's key picker. [onImported] gets the saved alias and the result message; a failure
+ * stays inside the dialog. The key text lives only in this dialog's memory, never in saved state.
+ */
+@Composable
+internal fun ImportKeyDialog(viewModel: AppViewModel, onDismiss: () -> Unit, onImported: (alias: String, message: String) -> Unit) {
+    val confirm = rememberConfirm()
+    ConfirmHost(confirm)
+    var importAlias by remember { mutableStateOf("") }
+    var importedPrivateKey by remember { mutableStateOf("") }
+    var importedPublicKey by remember { mutableStateOf("") }
+    var importPassphrase by remember { mutableStateOf("") }
+    var importedCertificate by remember { mutableStateOf("") }
+    // Shown inside the dialog: the screen's feedback line sits behind it, so a failed import
+    // otherwise looked like a Save button that did nothing.
+    var importError by remember { mutableStateOf<String?>(null) }
+    val pickPrivateKey = rememberTextFilePicker { importedPrivateKey = it }
+    val pickPublicKey = rememberTextFilePicker { importedPublicKey = it }
+    val pickCertificate = rememberTextFilePicker { importedCertificate = it }
+    val discardSubject = stringResource(R.string.discard_subject_key)
+    val importDirty = importAlias.isNotBlank() || importedPrivateKey.isNotBlank() ||
+        importedPublicKey.isNotBlank() || importPassphrase.isNotBlank() || importedCertificate.isNotBlank()
+    fun attemptDismissImport() {
+        if (importDirty) {
+            confirm.askDiscardUnsavedEdits(discardSubject) { onDismiss() }
+        } else {
+            onDismiss()
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { attemptDismissImport() },
+        title = { Text(stringResource(R.string.import_existing_ssh_key)) },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
+            ) {
+                Text(
+                    stringResource(R.string.only_the_private_key_is_required),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(value = importAlias, onValueChange = { importAlias = it }, label = { Text(stringResource(R.string.key_custom_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                KeyTextField(
+                    title = stringResource(R.string.private_key_required),
+                    value = importedPrivateKey,
+                    onValueChange = { importedPrivateKey = it },
+                    label = stringResource(R.string.begin_private_key),
+                    height = 130.dp,
+                    maxLines = 6,
+                    pickLabel = stringResource(R.string.load_private_key_from_file),
+                    pick = pickPrivateKey,
+                )
+
+                KeyTextField(
+                    title = stringResource(R.string.public_key_optional),
+                    value = importedPublicKey,
+                    onValueChange = { importedPublicKey = it },
+                    label = stringResource(R.string.ssh_rsa_aaaa_leave_blank_to),
+                    height = 90.dp,
+                    maxLines = 3,
+                    pickLabel = stringResource(R.string.load_public_key_pub_from_file),
+                    pick = pickPublicKey,
+                )
+                KeyPassphraseField(importPassphrase, { importPassphrase = it }, "authKeys.import.passphrase")
+                CertificateField(importedCertificate, { importedCertificate = it }, pickCertificate, "authKeys.import.certificate")
+                importError?.let { message ->
+                    Text(
+                        message,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("authKeys.import.error"),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = importAlias.isNotBlank() && importedPrivateKey.isNotBlank(),
+                onClick = {
+                    importError = null
+                    viewModel.addSshKey(importAlias, "", importedPrivateKey, importedPublicKey, importPassphrase, importedCertificate) { ok, msg ->
+                        if (ok) onImported(importAlias, msg) else importError = msg
+                    }
+                }
+            ) {
+                Text(stringResource(R.string.save_key))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { attemptDismissImport() }) { Text(stringResource(R.string.cancel)) }
+        }
+    )
+}
+
 @Composable
 private fun KeyPassphraseField(value: String, onValueChange: (String) -> Unit, tag: String) {
     Text(stringResource(R.string.key_passphrase_optional), fontWeight = FontWeight.Bold, fontSize = 14.sp)

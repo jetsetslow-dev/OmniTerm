@@ -106,9 +106,9 @@ class VpnTunnelBackupRobolectricTest {
             assertEquals("a missing tunnel stays missing, never direct", MISSING_TUNNEL_ID, servers.getValue("stranded").tunnelId)
 
             // A tunnel a host goes through cannot be deleted; one no host uses can.
-            assertEquals(listOf("nas"), repo.deleteTunnel(restoredHome.id))
+            assertEquals(listOf("nas"), repo.deleteTunnel(restoredHome.id).map { it.name })
             assertTrue(repo.getTunnel(restoredHome.id) != null)
-            assertEquals(emptyList<String>(), repo.deleteTunnel(otherHome))
+            assertEquals(emptyList<String>(), repo.deleteTunnel(otherHome).map { it.name })
             assertNull(repo.getTunnel(otherHome))
         } finally {
             try {

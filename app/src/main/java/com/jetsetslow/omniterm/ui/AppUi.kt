@@ -3945,7 +3945,9 @@ fun AddServerSheet(
     var showSavedProxyHostPicker by remember { mutableStateOf(false) }
     var proxyHostPickedId by remember { mutableStateOf<Int?>(null) }
     var showGenerateKeyForHost by remember { mutableStateOf(false) }
+    var showImportKeyForHost by remember { mutableStateOf(false) }
     var showGenerateJumpKey by remember { mutableStateOf(false) }
+    var showImportJumpKey by remember { mutableStateOf(false) }
     var showCreateProfileForHost by remember { mutableStateOf(false) }
     var generatedForHost by remember { mutableStateOf<GeneratedKey?>(null) }
     var tunnelId by rememberSaveable { mutableStateOf(src?.tunnelId) }
@@ -4424,9 +4426,19 @@ fun AddServerSheet(
                                 )
                             }
                         } else if (authType == "key") {
+                            // Generate or import a key right here (the same dialogs as Tools > Auth
+                            // & keys); either becomes this host's key.
+                            val keyActions = @Composable {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick = { showGenerateKeyForHost = true }) { Text(stringResource(R.string.host_generate_key)) }
+                                    TextButton(onClick = { showImportKeyForHost = true }, modifier = Modifier.testTag("host.key.import")) {
+                                        Text(stringResource(R.string.host_import_key))
+                                    }
+                                }
+                            }
                             if (savedKeys.isEmpty()) {
                                 Text(stringResource(R.string.no_ssh_keys_saved_yet_go), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                                TextButton(onClick = { showGenerateKeyForHost = true }) { Text(stringResource(R.string.host_generate_key)) }
+                                keyActions()
                             } else {
                                 Text(stringResource(R.string.select_keypair_alias))
                                 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
@@ -4442,6 +4454,7 @@ fun AddServerSheet(
                                         )
                                     }
                                 }
+                                keyActions()
                             }
                         } else if (authType == "profile") {
                             if (savedProfiles.isEmpty()) {
@@ -4591,7 +4604,10 @@ fun AddServerSheet(
                                 Text(stringResource(R.string.jump_host_key_optional), fontSize = 12.sp)
                                 if (savedKeys.isEmpty()) {
                                     Text(stringResource(R.string.no_ssh_keys_saved_yet_go), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                                    TextButton(onClick = { showGenerateJumpKey = true }) { Text(stringResource(R.string.host_generate_key)) }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(onClick = { showGenerateJumpKey = true }) { Text(stringResource(R.string.host_generate_key)) }
+                                        TextButton(onClick = { showImportJumpKey = true }) { Text(stringResource(R.string.host_import_key)) }
+                                    }
                                 } else {
                                     @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
                                     androidx.compose.foundation.layout.FlowRow(
@@ -4655,6 +4671,17 @@ fun AddServerSheet(
             onGenerated = { generated ->
                 if (showGenerateJumpKey) proxyKeyAlias = generated.alias else selectedKey = generated.alias
                 generatedForHost = generated
+            },
+        )
+    }
+    if (showImportKeyForHost || showImportJumpKey) {
+        ImportKeyDialog(
+            viewModel = viewModel,
+            onDismiss = { showImportKeyForHost = false; showImportJumpKey = false },
+            onImported = { alias, _ ->
+                if (showImportJumpKey) proxyKeyAlias = alias else selectedKey = alias
+                showImportKeyForHost = false
+                showImportJumpKey = false
             },
         )
     }
