@@ -2809,7 +2809,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                     ) {
                         val isArchive = !file.isDirectory && viewModel.isArchiveFile(file.name)
                         val isImage = !file.isDirectory && viewModel.isImageFile(file.name)
-                        val editFile = {
+                        val editFile: () -> Unit = {
                             selectedFileForOption = null
                             viewModel.openSftpFileForEdit(file)
                         }
