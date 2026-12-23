@@ -73,7 +73,7 @@ class ScrollOverflowIndicatorsRobolectricTest {
      * Measures what follows at each of [widths] in turn, as a dialog's window does in every frame, and
      * fails a screen that never stops asking for another measure: waiting for it to be idle would not end.
      */
-    private fun Modifier.measuredAt(vararg widths: Dp): Modifier {
+    private fun Modifier.measuredAt(widths: List<Dp> = emptyList()): Modifier {
         var passes = 0
         return layout { measurable, constraints ->
             check(++passes < 200) { "the scroller asks for another measure without end" }
@@ -241,7 +241,7 @@ class ScrollOverflowIndicatorsRobolectricTest {
             scroll = rememberScrollState()
             MyApplicationTheme {
                 Box(Modifier.heightIn(max = 200.dp)) {
-                    Column(remember { Modifier.measuredAt(150.dp, 300.dp) }.verticalScrollWithIndicators(scroll)) {
+                    Column(remember { Modifier.measuredAt(listOf(150.dp, 300.dp)) }.verticalScrollWithIndicators(scroll)) {
                         Box(
                             Modifier.layout { measurable, constraints ->
                                 val height = if (constraints.maxWidth < 300.dp.roundToPx()) 600.dp else atFullWidth.dp
