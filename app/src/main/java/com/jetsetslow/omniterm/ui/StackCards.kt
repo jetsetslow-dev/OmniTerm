@@ -380,8 +380,10 @@ private fun ContainerRow(
         MenuGroup(StackActionGroup.VIEW.titleRes, buildList {
             if (primary != null) add(MenuAction(logs, "$tag.logs", enabled) { callbacks.onContainerLogs(container) })
             add(MenuAction(stringResource(R.string.stack_action_follow), "$tag.follow", enabled) { callbacks.onContainerFollow(container) })
-            add(MenuAction(stringResource(R.string.stats), "$tag.stats", enabled) { callbacks.onContainerStats(container) })
-            if (container.status == "running") add(MenuAction(stringResource(R.string.shell), "$tag.shell") { callbacks.onShell(container) })
+            if (container.status == "running") {
+                add(MenuAction(stringResource(R.string.stats), "$tag.stats", enabled) { callbacks.onContainerStats(container) })
+                add(MenuAction(stringResource(R.string.shell), "$tag.shell") { callbacks.onShell(container) })
+            }
         }),
         MenuGroup(StackActionGroup.RUN.titleRes, buildList { addAll(StackActionGroup.RUN, labels::getValue); addAll(extra) }),
         MenuGroup(StackActionGroup.REMOVE.titleRes, buildList { addAll(StackActionGroup.REMOVE, labels::getValue) }),
