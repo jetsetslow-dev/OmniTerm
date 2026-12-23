@@ -10,8 +10,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
@@ -210,8 +212,7 @@ class HostEditorActionsRobolectricTest {
             }
         }
         labels.forEach { label ->
-            val text = composeTestRule.onNode(hasText(label) and hasAnyAncestor(hasTestTag("tab.$label")), useUnmergedTree = true)
-                .fetchSemanticsNode()
+            val text = placed(hasText(label) and hasAnyAncestor(hasTestTag("tab.$label")))
             val layouts = mutableListOf<TextLayoutResult>()
             text.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
             val layout = layouts.single()
@@ -220,17 +221,22 @@ class HostEditorActionsRobolectricTest {
                 "the $label tab's label takes ${layout.lineCount} lines, ending at ${layout.getLineRight(0)} of ${layout.size.width}px"
             }
             // The marker covers none of the letters and stays on its own tab.
-            val marker = composeTestRule.onNode(
-                hasContentDescription("Needs attention") and hasAnyAncestor(hasTestTag("tab.$label")),
-                useUnmergedTree = true,
-            ).fetchSemanticsNode().boundsInRoot
+            val marker = placed(hasContentDescription("Needs attention") and hasAnyAncestor(hasTestTag("tab.$label"))).boundsInRoot
             val letters = text.boundsInRoot.left + layout.getLineRight(0)
-            val tab = composeTestRule.onNode(hasTestTag("tab.$label")).fetchSemanticsNode().boundsInRoot
+            val tab = placed(hasTestTag("tab.$label")).boundsInRoot
             check(marker.left >= letters && marker.right <= tab.right) {
                 "the $label tab's marker spans ${marker.left}..${marker.right}: letters end at $letters, the tab at ${tab.right}"
             }
         }
     }
+
+    /**
+     * The one copy of [matcher]'s node that is placed: EditorTabRow also measures its tabs to
+     * decide whether they overflow, and that measuring copy is never placed.
+     */
+    private fun placed(matcher: SemanticsMatcher): SemanticsNode =
+        composeTestRule.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes()
+            .single { it.layoutInfo.isPlaced && it.size.width > 0 && it.size.height > 0 }
 
     /** A password typed under password sign-in must not be stored when the host switches to a key. */
     @Test
