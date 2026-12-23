@@ -24,6 +24,7 @@ import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ComposeStackDraft
 import com.jetsetslow.omniterm.ui.INFRA_TAB_IMAGES
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -319,6 +320,25 @@ class ContainerHostScopeRobolectricTest {
         delay(300)
         assertTrue("nothing streamed to either host", transport.streamed.isEmpty())
         assertTrue(model.actionStreamOutput, model.actionStreamOutput.contains("Action skipped"))
+    }
+
+    /**
+     * IN-5: a container's Stats runs one sample in the action panel, and closing the panel stops
+     * the command on the host instead of leaving it running.
+     */
+    @Test
+    fun closingThePanelStopsTheContainerStatsCommand() = withHosts { model, transport, a, _ ->
+        val gate = CompletableDeferred<Unit>()
+        transport.streamGate = gate
+        withContext(main) { model.dockerContainerStats("c0ffee000001", "web", "docker", expectedServerId = a) }
+        withTimeout(5_000) { while (!transport.streamStarted.isCompleted) delay(10) }
+        assertTrue(model.actionStreamRunning)
+        val command = transport.streamed.single().second
+        assertTrue(command, command.startsWith("docker stats --no-stream"))
+        withContext(main) { model.closeActionStream() }
+        withTimeout(5_000) { transport.streamCancelled.await() }
+        assertFalse("the panel is closed", model.actionStreamRunning)
+        assertEquals("", model.actionStreamOutput)
     }
 
     /**
@@ -1351,6 +1371,8 @@ class ContainerHostScopeRobolectricTest {
         /** When set, a streamed action waits on it (and signals [streamStarted]) before finishing. */
         @Volatile var streamGate: CompletableDeferred<Unit>? = null
         val streamStarted = CompletableDeferred<Unit>()
+        /** Completed when a streamed action was cancelled while held on [streamGate]. */
+        val streamCancelled = CompletableDeferred<Unit>()
         /** What `compose config --profiles` answers, and how often it was asked. */
         @Volatile var profilesOutput = ""
         val profileExecs = java.util.concurrent.atomic.AtomicInteger(0)
@@ -1408,7 +1430,12 @@ class ContainerHostScopeRobolectricTest {
                 terraformInitStarted.complete(Unit)
                 terraformInitGate?.await()
             }
-            streamGate?.await()
+            try {
+                streamGate?.await()
+            } catch (e: CancellationException) {
+                streamCancelled.complete(Unit)
+                throw e
+            }
             if ("terraform destroy" in command) {
                 onChunk(destroyOutput)
                 return destroyOutput

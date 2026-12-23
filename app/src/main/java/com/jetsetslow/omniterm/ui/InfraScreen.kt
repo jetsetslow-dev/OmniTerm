@@ -789,6 +789,7 @@ internal fun serviceCallbacks(
         },
         onContainerLogs = { viewModel.dockerContainerLogs(it.id, it.name, stack.runtime, expectedServerId = expectedServerId) },
         onContainerFollow = { viewModel.dockerContainerFollowLogs(it.id, it.name, stack.runtime, expectedServerId = expectedServerId) },
+        onContainerStats = { viewModel.dockerContainerStats(it.id, it.name, stack.runtime, expectedServerId = expectedServerId) },
         onShell = { viewModel.openDockerExecShell(it.id, stack.runtime, expectedServerId = expectedServerId) },
         onLogs = { follow ->
             viewModel.dockerStackServiceAction(
