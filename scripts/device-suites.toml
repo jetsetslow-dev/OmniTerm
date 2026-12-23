@@ -45,14 +45,13 @@ setup_failures = [
 # does not run a suite that takes `arg` when the credential ends before the sweep could finish (the
 # suites' `seconds` and a build margin from now): the table says "not run: fixture credentials
 # expired" with that command, never an app failure. When it ends is read, never guessed from the
-# app's output: `env:<NAME>` is a time scripts/test-hosts/.env records (Unix seconds; without it,
-# the file's age against `fallback_hours`), `nebula:<file>` the earliest NotAfter of the CA and
-# certificate in that Nebula configuration.
+# app's output: `env:<NAME>` is a time scripts/test-hosts/.env records (Unix seconds; with no
+# recorded end the credential counts as missing, never guessed from the file's age),
+# `nebula:<file>` the earliest NotAfter of the CA and certificate in that Nebula configuration.
 [[short_lived]]
 # The phone's Headscale key: minted for 24 hours (test-hosts.sh, TS_KEY_HOURS).
 arg = "ts_key"
 expires = "env:OMNITERM_TEST_TS_PHONE_KEY_EXPIRES"
-fallback_hours = 24
 renew = "./scripts/test-hosts.sh tailnet-phone"
 
 [[short_lived]]
@@ -146,7 +145,7 @@ seconds = 16
 # The same-screen popups (runbook, VPN tunnels, SNMP's Find devices), Include in Fleet, and the sort
 # menus, in both themes and in landscape; pictures ux-* in the app's files folder.
 run = "E2eUxScreensTest"
-args = ["omniterm_e2e_ux_screens=yes", "host"]
+args = ["omniterm_e2e_ux_screens=yes"]
 fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 95
@@ -189,6 +188,14 @@ args = ["omniterm_e2e_copy_links=yes"]
 fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 60
+
+[suite.terminal-ui-regressions]
+# The host bar's full name, and taps, drags and arrow keys in a terminal behind the WireGuard fixture.
+run = "E2eTerminalUiRegressionsTest"
+args = ["omniterm_e2e_ui_regressions=yes", "wg_client_key", "wg_server_pub", "user", "pass"]
+fixtures = ["omniterm-test-wireguard", "omniterm-test-internal-a"]
+lab_host = false
+seconds = 120
 
 [suite.term-hosts]
 run = "E2eTermHostErrorsTest"
@@ -296,6 +303,13 @@ fixtures = ["omniterm-test-cloudflare-access", "omniterm-test-direct"]
 lab_host = true
 tunnel_library = "access-fixture"
 seconds = 130
+
+[suite.crash-capture]
+run = "E2eCrashCaptureStressTest"
+args = ["omniterm_e2e_crash_capture=yes"]
+fixtures = []
+lab_host = false
+seconds = 60
 
 [suite.crash-smoke]
 # The crash sweep's smoke: fixed monkey seeds, the surface stress, predictive back, rotation, font
@@ -429,7 +443,7 @@ seconds = 180
 
 [suite.compose-deploy-stress]
 run = "E2eComposeDeployStressTest"
-args = ["omniterm_e2e_compose_deploy=yes", "host", "port", "user", "pass"]
+args = ["omniterm_e2e_compose_deploy=yes", "host", "user", "pass"]
 fixtures = ["omniterm-test-runtime-docker", "omniterm-test-runtime-podman"]
 lab_host = true
 seconds = 300
@@ -584,7 +598,7 @@ seconds = 60
 [suite.network-tools]
 run = "E2eNetworkToolsTest"
 args = ["omniterm_e2e_network=yes", "host", "network_host", "user", "pass"]
-fixtures = ["omniterm-test-runtime-docker"]
+fixtures = ["omniterm-test-runtime-docker", "omniterm-test-proxy", "omniterm-test-shares", "omniterm-test-direct"]
 lab_host = true
 seconds = 60
 
@@ -684,7 +698,7 @@ seconds = 60
 [suite.terminal-network-recovery-stress]
 run = "E2eTerminalNetworkRecoveryStressTest"
 args = ["omniterm_e2e_terminal_network=yes", "network_host", "port", "user", "pass"]
-fixtures = ["omniterm-test-shares", "omniterm-test-runtime-docker"]
+fixtures = ["omniterm-test-runtime-docker", "omniterm-test-proxy", "omniterm-test-bastion", "omniterm-test-internal-a"]
 lab_host = false
 seconds = 120
 
@@ -768,7 +782,7 @@ suites = ["snmp", "discovery", "crash-smoke"]
 suites = ["proxmox", "proxmox-tailnet", "discovery", "crash-smoke"]
 
 [area.terminal]
-suites = ["terminal", "paste-confirm", "terminal-copy-links", "term-hosts", "app-surfaces", "crash-smoke", "term-scope", "terminal-lifecycle-stress", "terminal-navigation-matrix", "terminal-network-recovery-stress", "terminal-options", "terminal-paste-ownership", "terminal-repaint", "terminal-scroll-history-repro", "terminal-typing", "tmux-recovery-retention"]
+suites = ["terminal", "paste-confirm", "terminal-copy-links", "term-hosts", "app-surfaces", "crash-smoke", "term-scope", "terminal-lifecycle-stress", "terminal-navigation-matrix", "terminal-network-recovery-stress", "terminal-options", "terminal-paste-ownership", "terminal-repaint", "terminal-scroll-history-repro", "terminal-typing", "terminal-ui-regressions", "tmux-recovery-retention"]
 
 [area.jump-host]
 suites = ["jump-host-link", "jump-host-screens", "vpn", "terminal-network-recovery-stress", "app-surfaces", "crash-smoke"]
@@ -795,7 +809,7 @@ suites = ["alert-pause", "crash-smoke", "alert-forwarding", "alert-lifecycle-str
 suites = ["auto-refresh", "history-retention", "host-power", "host-sort", "bulk-host-edit", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
 
 [area.smoke]
-suites = ["app-surfaces", "back-navigation", "crash-smoke", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
+suites = ["app-surfaces", "back-navigation", "crash-smoke", "crash-capture", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
 
 [area.containers]
 suites = ["compose-builder-ui-stress", "compose-builder-back-navigation", "compose-builder-state-sync", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke", "ansible-playbook", "terraform-plan", "automation-editors", "data-safety"]
@@ -828,7 +842,6 @@ paths = [
   "scripts/build-tunnel.sh",
   "scripts/go-toolchain.sh",
   "scripts/test-hosts/fixtures/wireguard/**",
-  "scripts/test-hosts/fixtures/tailnet*/**",
   "scripts/test-hosts/fixtures/headscale/**",
   "scripts/test-hosts/fixtures/nebula/**",
   "scripts/test-hosts/fixtures/cloudflare-access/**",
@@ -842,12 +855,14 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/tunnel/**",
   "app/src/main/java/com/jetsetslow/omniterm/ui/VpnTunnelsScreen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/NebulaConfigTest.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/incoming/IncomingActivity.kt",
 ]
 areas = ["tunnels", "smoke"]
 
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/shares/**",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/SftpScreen.kt",
   "scripts/test-hosts/fixtures/shares/**",
 ]
 areas = ["shares"]
@@ -928,12 +943,25 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/theme/**",
   "app/src/main/java/com/jetsetslow/omniterm/ui/HostColorPicker.kt",
 ]
-areas = ["theme"]
+areas = ["theme", "screenshots"]
+
+[[rule]]
+paths = [
+  "app/src/androidTest/java/com/jetsetslow/omniterm/E2eScreenshots.kt",
+  "app/src/androidTest/java/com/jetsetslow/omniterm/E2eDocsScreenshotsTest.kt",
+  "app/src/androidTest/java/com/jetsetslow/omniterm/E2ePlayStoreScreenshotFixture.kt",
+]
+areas = ["screenshots"]
 
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/Fleet*.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/HostTags.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/mcp/**",
+  "app/src/main/java/com/jetsetslow/omniterm/data/mcp/**",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/McpScreen.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/KeyInstall.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/ScriptChecks.kt",
 ]
 areas = ["fleet"]
 
@@ -985,9 +1013,29 @@ areas = ["alerts"]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/Monitor*.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/MetricHistoryCard.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/RefreshOutcome.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/RefreshOutcome.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/HostChecks.kt",
 ]
 areas = ["monitor"]
+
+[[rule]]
+paths = ["shared/**"]
+areas = ["monitor", "terminal", "containers", "shares"]
+
+[[rule]]
+paths = ["scripts/test-hosts/docker-compose.yml"]
+areas = ["tunnels", "shares", "snmp", "proxmox"]
+
+[[rule]]
+# The harness that selects and runs the suites: changing it selects smoke (and, in
+# change-scope.py's HARNESS_LOGIC, invalidates recorded suite passes).
+paths = [
+  "scripts/device-suites.toml",
+  "scripts/change-scope.py",
+  "scripts/test-hosts.sh",
+  "scripts/device-sweep.sh",
+]
+areas = ["smoke"]
 
 [[rule]]
 # Nothing a device suite covers: documentation, the site, CI and repository tooling, JVM-only tests,
@@ -1057,6 +1105,7 @@ areas = ["kubernetes"]
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/BackupHistory.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/BackupChecks.kt",
 ]
 areas = ["backup"]
 

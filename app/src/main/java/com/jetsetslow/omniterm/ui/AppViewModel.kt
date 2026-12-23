@@ -8966,6 +8966,9 @@ class AppViewModel @JvmOverloads constructor(
             appLockGrace.clock.bootCount(),
         )
 
+    /** Test read: whether the throttle is armed right now, as the lock screen sees it. */
+    internal val pinThrottledForTest: Boolean get() = pinThrottledNow
+
     /** Failed attempts and lockout from a stored-settings [list], shared by both start-up reads. */
     private fun applyStoredPinThrottle(list: List<AppSettingEntity>) {
         failedPinAttempts = list.find { it.key == "pin_failed_attempts" }
@@ -20066,6 +20069,13 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
+     * Test seam: awaited in [persistSettingNow] after its restore-epoch check, before the
+     * insert lands. A test holds it to keep one write provably in flight while it cancels
+     * the write's caller or runs a restore's drain over it.
+     */
+    internal var settingPersistGate: suspend (String) -> Unit = {}
+
+    /**
      * [saveSetting]'s write, awaited: registers the overlay value, writes it (unless a restore
      * discarded pending writes after [epoch] was taken — its values win), and releases the
      * overlay. The PIN throttle persists through here so a failure count is durable before the
@@ -20076,6 +20086,7 @@ class AppViewModel @JvmOverloads constructor(
         var failed = true
         try {
             if (settingWrites.discardEpoch() == epoch) {
+                settingPersistGate(key)
                 repository.insertSetting(key, value)
                 failed = false
             }

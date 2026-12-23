@@ -339,25 +339,23 @@ class Round2FilesFixesTest {
 
     // ── N8: a pre-planted destination symlink is refused fail-closed ──
 
-    private fun shAvailable(): Boolean =
-        runCatching { ProcessBuilder("sh", "-c", "true").start().waitFor() == 0 }.getOrDefault(false)
+    private val tar: File? = TestShell.find("tar")
 
     private fun runSh(script: String, cwd: File): Pair<Int, String> {
-        val process = ProcessBuilder("sh", "-c", script).directory(cwd).redirectErrorStream(true).start()
+        val process = ProcessBuilder(TestShell.sh!!.absolutePath, "-c", script).directory(cwd).redirectErrorStream(true).start()
         val out = process.inputStream.readBytes().toString(Charsets.UTF_8)
         return process.waitFor() to out
     }
 
     @Test
     fun archiveExtractRefusesAPrePlantedDestinationSymlink() {
-        assumeTrue("needs sh and tar", shAvailable() &&
-            runCatching { ProcessBuilder("tar", "--version").start().waitFor() == 0 }.getOrDefault(false))
+        assumeTrue("needs sh and tar", TestShell.sh != null && tar != null)
         val dir = Files.createTempDirectory("archivegate").toFile()
         val outside = Files.createTempDirectory("outside").toFile()
         try {
             File(dir, "payload.txt").writeText("kept")
             // Build a real .tar of payload.txt, then plant dest "a" as a symlink outside.
-            val tarRun = ProcessBuilder("tar", "-cf", "a.tar", "payload.txt")
+            val tarRun = ProcessBuilder(tar!!.absolutePath, "-cf", "a.tar", "payload.txt")
                 .directory(dir).redirectErrorStream(true).start()
             tarRun.inputStream.readBytes()
             assertEquals(0, tarRun.waitFor())
@@ -380,9 +378,9 @@ class Round2FilesFixesTest {
      */
     @Test
     fun generatedFindScriptPassesDashSyntaxCheck() {
-        assumeTrue("needs sh", shAvailable())
+        assumeTrue("needs sh", TestShell.sh != null)
         val script = com.jetsetslow.omniterm.ui.sftpFindSearchScript("/tmp/x", "*.txt")
-        val process = ProcessBuilder("sh", "-n").redirectErrorStream(true).start()
+        val process = ProcessBuilder(TestShell.sh!!.absolutePath, "-n").redirectErrorStream(true).start()
         process.outputStream.use { it.write(script.toByteArray(Charsets.UTF_8)) }
         val out = process.inputStream.readBytes().toString(Charsets.UTF_8)
         assertEquals("sh -n rejected the generated script: $out", 0, process.waitFor())
@@ -390,12 +388,11 @@ class Round2FilesFixesTest {
 
     @Test
     fun archiveExtractStillWorksIntoARealDestinationFolder() {
-        assumeTrue("needs sh and tar", shAvailable() &&
-            runCatching { ProcessBuilder("tar", "--version").start().waitFor() == 0 }.getOrDefault(false))
+        assumeTrue("needs sh and tar", TestShell.sh != null && tar != null)
         val dir = Files.createTempDirectory("archiveok").toFile()
         try {
             File(dir, "payload.txt").writeText("kept")
-            val tarRun = ProcessBuilder("tar", "-cf", "a.tar", "payload.txt")
+            val tarRun = ProcessBuilder(tar!!.absolutePath, "-cf", "a.tar", "payload.txt")
                 .directory(dir).redirectErrorStream(true).start()
             tarRun.inputStream.readBytes()
             assertEquals(0, tarRun.waitFor())
@@ -411,7 +408,7 @@ class Round2FilesFixesTest {
 
     @Test
     fun sudoInstallThroughASymlinkReplacesTheTargetNotTheLink() {
-        assumeTrue("needs sh", shAvailable())
+        assumeTrue("needs sh", TestShell.sh != null)
         val dir = Files.createTempDirectory("sudoinstall").toFile()
         try {
             val real = File(dir, "real.conf")
@@ -442,7 +439,7 @@ class Round2FilesFixesTest {
     fun sudoInstallRefusesASymlinkItCannotResolve() {
         // A host whose readlink cannot follow links (macOS before 12.3, minimal hosts) must not
         // get its link replaced by a regular file: the install refuses and changes nothing.
-        assumeTrue("needs sh", shAvailable())
+        assumeTrue("needs sh", TestShell.sh != null)
         val dir = Files.createTempDirectory("sudounresolved").toFile()
         val shim = Files.createTempDirectory("readlinkshim").toFile()
         try {

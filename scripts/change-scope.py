@@ -59,6 +59,17 @@ BUILD_LOGIC = [
     "gradle/**", "*.gradle.kts", "**/*.gradle.kts", "gradle.properties", "gradlew", "gradlew.bat",
     "app/proguard-rules.pro", "tunnel/go.mod", "tunnel/go.sum",
 ]
+# E2e*Test classes no suite runs, on purpose: E2eLabSeedTest seeds a physical lab by hand, and
+# E2eBackupRestoreSettingsTest is a documented multi-step procedure the sweep cannot express.
+UNMAPPED_E2E_TESTS = {"E2eBackupRestoreSettingsTest", "E2eLabSeedTest"}
+# Whatever selects and runs the suites: a change here after a suite passed invalidates that
+# pass (its definition may be what changed), like BUILD_LOGIC does for the build itself.
+HARNESS_LOGIC = [
+    "scripts/device-suites.toml", "scripts/change-scope.py", "scripts/test-hosts.sh",
+    "scripts/device-sweep.sh",
+    ANDROID_TEST + "E2e*.kt", ANDROID_TEST + "E2e*.java",
+    ANDROID_TEST + "AutomationProbe.kt", ANDROID_TEST + "TunnelDeviceActions.kt",
+]
 
 
 def git(*args, check=True):
@@ -225,7 +236,9 @@ def credential_end(entry):
             name, _, value = line.partition("=")
             if name.strip() == where and value.strip().isdigit():
                 return int(value.strip())
-        return int(env.stat().st_mtime) + 3600 * entry["fallback_hours"] if "fallback_hours" in entry else None
+        # No recorded end counts as missing, never as the file's age: set_env rewrites .env
+        # after minting, so mtime + lifetime can outlive the real key.
+        return None
     if kind == "nebula":
         config = ROOT / where
         if not config.exists():
@@ -395,7 +408,8 @@ def since_last_pass(names, state, config):
             keep.append(name)
             continue
         changed = differing(now, before)
-        if selected(changed, BUILD_LOGIC) or name in suites_for(areas_for(changed, [], config), config):
+        if selected(changed, BUILD_LOGIC) or selected(changed, HARNESS_LOGIC) or \
+                name in suites_for(areas_for(changed, [], config), config):
             keep.append(name)
         else:
             print(f"{name}: passed on {state.when(f'suite:{name}')}, and nothing it covers changed since",
@@ -476,15 +490,32 @@ def map_problems(config, dependabot=None):
         if "#" in suite["run"] and f"fun {suite['run'].split('#')[1]}(" not in text:
             problems.append(f"suite {name}: {cls} has no test {suite['run'].split('#')[1]}")
         for arg in suite["args"]:
-            key, _, value = arg.partition("=")
-            if value and key.startswith("omniterm_e2e_") and f'"{key}"' not in text:
+            key, sep, value = arg.partition("=")
+            if f'"{key}"' not in text:
                 problems.append(f"suite {name}: {cls} never reads {key}")
-            if not value and key not in known:
+            if sep and re.search(rf'(?:getString\("{re.escape(key)}"\)\s*==\s*"yes"|\.on\("{re.escape(key)}"\))', text) \
+                    and value != "yes":
+                problems.append(f"suite {name}: {key} must be exactly yes (the class compares it to \"yes\"), not {value}")
+            if not sep and key not in known:
                 problems.append(f"suite {name}: test-hosts.sh suite does not fill in {key}")
+    runs = {s["run"].split("#")[0] for s in config["suite"].values() if "run" in s}
+    for source in sorted((ROOT / ANDROID_TEST).glob("E2e*Test.*")):
+        if source.suffix in (".kt", ".java") and source.stem not in runs and source.stem not in UNMAPPED_E2E_TESTS:
+            problems.append(f"{source.stem}: an E2e test class no suite runs (add a suite, or allowlist it in change-scope.py)")
     for area, entry in config["area"].items():
         problems += [f"area {area}: no suite {s}" for s in entry["suites"] if s not in config["suite"]]
     for rule in config["rule"] + config["library"]:
         problems += [f"a rule names no such area {a}" for a in rule["areas"] if a not in config["area"]]
+    named = {a for rule in config["rule"] + config["library"] for a in rule["areas"]}
+    for area in config["area"]:
+        if area != "smoke" and area not in named:
+            problems.append(f"area {area}: no rule or library names it, so only --area reaches it")
+    tracked = set(git("ls-files").splitlines()) - set(git("ls-files", "-d").splitlines())
+    tracked |= set(git("ls-files", "--others", "--exclude-standard").splitlines())
+    for rule in config["rule"]:
+        for pattern in rule["paths"]:
+            if not any(glob_regex(pattern).match(path) for path in tracked):
+                problems.append(f"a rule pattern {pattern} matches no tracked file")
     for entry in config.get("short_lived", []):
         kind = entry.get("expires", "").partition(":")[0]
         if entry.get("arg") not in known or kind not in ("env", "nebula") or \

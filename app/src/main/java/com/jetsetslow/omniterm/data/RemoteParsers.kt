@@ -2976,7 +2976,7 @@ object RemoteParsers {
             ?.mapNotNull { it.trim().toLongOrNull() }
             ?.maxOrNull()
             ?.let { if (it > 1000) it / 1000f else it.toFloat() }
-            ?.takeIf { it > 0f && it != -100f }
+            ?.takeIf { it > 0f }
 
         val tcpConnections = sections["TCP"]?.trim()?.lines()?.lastOrNull()?.trim()?.toIntOrNull() ?: 0
 

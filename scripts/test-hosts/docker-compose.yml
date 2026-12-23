@@ -57,7 +57,7 @@ volumes:
     name: omniterm-test-runtime-podman-data
 
 x-ssh-common: &ssh-common
-  image: lscr.io/linuxserver/openssh-server:latest
+  image: lscr.io/linuxserver/openssh-server:latest@sha256:8cdd15198d23b44b2d5f2c229927f02f02a4cdce2e11cb430d0ef406160fb210
   environment: &ssh-env
     PUID: "1000"
     PGID: "1000"
@@ -114,7 +114,7 @@ services:
   # (127.0.0.1:8080) and the dynamic SOCKS tunnel (CONNECT 127.0.0.1:8080) both dial. See
   # fixtures/lab-http/nginx.conf.
   labhttp:
-    image: nginx:alpine
+    image: nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
     container_name: omniterm-test-labhttp
     network_mode: "service:direct"
     depends_on: [direct]
@@ -148,7 +148,7 @@ services:
   # An engine whose storage and socket are both fixture-owned. The SSH gateway below sees only this
   # socket, so destructive container actions can never reach the developer's personal daemon.
   runtime-docker-engine:
-    image: docker:29-dind
+    image: docker:29-dind@sha256:ff6bd2b68a433ad63bb88db1db2087d0e6d1a5a913b3ca42dfe3cb3bd6475881
     container_name: omniterm-test-runtime-docker-engine
     privileged: true
     environment:
@@ -455,7 +455,7 @@ services:
   # One container serving both proxy protocols the app supports, so http and socks5 can be tested
   # without a second image. On both networks: reachable from the emulator, can dial internal-a.
   proxy:
-    image: ginuerzh/gost:latest
+    image: ginuerzh/gost:latest@sha256:2295c686e0fc2c2130b302fd3f711eeff2bebb9809a24f15bc608d48a2071478
     container_name: omniterm-test-proxy
     command: -L socks5://:1080 -L http://:8888
     ports:

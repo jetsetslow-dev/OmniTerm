@@ -10,6 +10,7 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.mcp.McpSettings
 import com.jetsetslow.omniterm.mcp.McpService
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -83,8 +84,9 @@ class McpServiceRobolectricTest {
             assertThat(state.problem).isNull()
             assertThat(service.liveServerCount).isEqualTo(1)
 
-            // And it stays exactly one when the retry loop also fires during the backoff window.
-            delay(2_500)
+            // And it stays exactly one when the retry loop also fires after that bind: the loop
+            // ends at its next wake-up, once its recheck sees the healthy bind.
+            withTimeout(15_000) { checkNotNull(service.listenRetryJob).join() }
             assertThat(service.liveServerCount).isEqualTo(1)
             assertThat(McpService.state.value.port).isEqualTo(freePort)
         } finally {
@@ -180,6 +182,14 @@ class McpServiceRobolectricTest {
 
         val controller = Robolectric.buildService(McpService::class.java)
         val service = controller.create().get()
+        // Parks the retry loop at its recheck until the test releases it, so a wake-up is
+        // provably pending while the held socket below is open (not by phase luck).
+        val retryEntered = CompletableDeferred<Unit>()
+        val retryRelease = CompletableDeferred<Unit>()
+        service.listenRetryGate = {
+            retryEntered.complete(Unit)
+            retryRelease.await()
+        }
         var held: Socket? = null
         try {
             service.onStartCommand(null, 0, 1)
@@ -189,8 +199,9 @@ class McpServiceRobolectricTest {
             assertThat(McpService.state.value.running).isFalse()
             assertThat(service.liveServerCount).isEqualTo(0)
 
-            // While the retry loop backs off (1s, then 2s, …), a port change binds the free
-            // port through the settings collector instead.
+            // Retry parked first: the port change then binds the free port through the settings
+            // collector while it waits, before the held socket opens and releases it.
+            withTimeout(15_000) { retryEntered.await() }
             repository.insertSetting(McpSettings.PORT, freePort.toString())
             withTimeout(15_000) {
                 while (!McpService.state.value.running) delay(50)
@@ -198,11 +209,14 @@ class McpServiceRobolectricTest {
             assertThat(McpService.state.value.port).isEqualTo(freePort)
             assertThat(service.liveServerCount).isEqualTo(1)
 
-            // Held open across the remaining backoff windows: if the retry loop listened
-            // again anyway, closing the healthy server would kill this connection.
+            // Held open while the gated retry wake-up runs its recheck: had the loop listened
+            // again, the healthy server this connection is on would have been replaced.
             val heldSocket = Socket("127.0.0.1", freePort).apply { soTimeout = 10_000 }
             held = heldSocket
-            delay(4_000)
+            retryRelease.complete(Unit)
+            // The loop ends at this wake-up (a rebind, had there been one, completes first):
+            // once it has, the request below meets whichever server the wake-up left live.
+            withTimeout(15_000) { checkNotNull(service.listenRetryJob).join() }
             assertThat(service.liveServerCount).isEqualTo(1)
             assertThat(McpService.state.value.port).isEqualTo(freePort)
 

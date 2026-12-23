@@ -219,7 +219,8 @@ class RemoteParsersTest {
 
     @Test
     fun tempIoErrorSentinelIsMissing() {
-        val out = """
+        fun metrics(tempLines: String) = RemoteParsers.parseMetrics(
+            """
             @CPU
             %Cpu(s):  3.4 us,  1.0 sy,  0.0 ni, 95.6 id,  0.0 wa
             @MEM
@@ -233,11 +234,19 @@ class RemoteParsersTest {
             @PROC
             297
             @TEMP
-            -100000
-            -100
-        """.trimIndent()
-        val m = RemoteParsers.parseMetrics(out)
-        assertNull(m.cpuTempC)
+            $tempLines
+            """.trimIndent(),
+        )
+        // Each sentinel alone (millidegrees and degrees), and together: missing, and not
+        // reported unavailable (that is the missing-file path, asserted separately below).
+        for (lines in listOf("-100000", "-100", "-100000\n            -100")) {
+            val m = metrics(lines)
+            assertNull("sentinel $lines", m.cpuTempC)
+            assertNull("sentinel $lines is not the unavailable path", m.unavailable["TEMP"])
+        }
+        val unavailable = metrics("!UNAVAILABLE this host exposes no thermal sensors")
+        assertNull(unavailable.cpuTempC)
+        assertEquals("this host exposes no thermal sensors", unavailable.unavailable["TEMP"])
     }
 
     @Test
