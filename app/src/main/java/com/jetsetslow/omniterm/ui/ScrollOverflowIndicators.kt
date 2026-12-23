@@ -358,8 +358,9 @@ private fun Modifier.scrollOverflowIndicators(
             if (above) (if (words) before else beforeArrow).let { hint(it, 0f, bottom(it), ownStrip = true) }
             if (below) (if (words) after else afterArrow).let { hint(it, right(it), bottom(it), ownStrip = true) }
         } else if (horizontal) {
-            if (beforeVisible()) hint(before, 0f, bottom(before))
-            if (afterVisible()) hint(after, right(after), bottom(after))
+            // Sideways there is no strip: the words would cover the row's content, so only the arrows.
+            if (beforeVisible()) hint(beforeArrow, 0f, bottom(beforeArrow))
+            if (afterVisible()) hint(afterArrow, right(afterArrow), bottom(afterArrow))
         } else {
             // The words would lie over half of what little there is, and take the taps meant for its buttons.
             if (above) hint(beforeArrow, right(beforeArrow), 0f)

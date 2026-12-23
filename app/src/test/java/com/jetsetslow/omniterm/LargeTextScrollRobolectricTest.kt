@@ -2,7 +2,9 @@ package com.jetsetslow.omniterm
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
@@ -23,6 +25,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import com.jetsetslow.omniterm.ui.EditorTabRow
 import com.jetsetslow.omniterm.ui.OverflowDialogBody
+import com.jetsetslow.omniterm.ui.horizontalScrollWithIndicators
 import com.jetsetslow.omniterm.ui.verticalScrollWithIndicators
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import org.junit.Assert.assertTrue
@@ -114,6 +117,34 @@ class LargeTextScrollRobolectricTest {
 
         compose.onNode(hasStateDescription("More below")).assertExists()
         val pixels = compose.onNodeWithTag("rail").captureToImage().toPixelMap()
+        val row = pixels.height - 2
+        val hint = (0 until pixels.width).filter { x -> near(pixels[x, row], hintColor) }
+        val hintWidth = if (hint.isEmpty()) 0 else hint.max() - hint.min() + 1
+        val limit = with(compose.density) { 40.dp.roundToPx() }
+        assertTrue("the hint is $hintWidth px wide, wider than an arrow", hintWidth in 1..limit)
+    }
+
+    /** Sideways the words take most of a row: only the arrow is drawn, over the edge it points from. */
+    @Test
+    fun aSidewaysLabelDrawsOnlyItsArrow() {
+        var hintColor = Color.Unspecified
+        compose.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                hintColor = MaterialTheme.colorScheme.secondaryContainer
+                Row(
+                    Modifier
+                        .width(200.dp)
+                        .height(48.dp)
+                        .testTag("row")
+                        .horizontalScrollWithIndicators(rememberScrollState()),
+                ) {
+                    Box(Modifier.size(600.dp, 48.dp))
+                }
+            }
+        }
+
+        compose.onNode(hasStateDescription("More right")).assertExists()
+        val pixels = compose.onNodeWithTag("row").captureToImage().toPixelMap()
         val row = pixels.height - 2
         val hint = (0 until pixels.width).filter { x -> near(pixels[x, row], hintColor) }
         val hintWidth = if (hint.isEmpty()) 0 else hint.max() - hint.min() + 1
