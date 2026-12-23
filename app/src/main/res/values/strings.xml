@@ -635,7 +635,11 @@
     <string name="choose_what_to_restore_from_this">"Choose what to restore from this backup."</string>
     <string name="sensitive_selecting_forces_an_encrypted_backup">"* Sensitive — selecting forces an encrypted backup."</string>
     <string name="alert_rules_and_history_include_servers">"Alert rules and history include Servers. Active alerts also include Alert rules. SSH tunnels and Monitoring history include Servers. Automation &amp; AI assistants (with Fleet's schedules) include Servers and Scripts, and restore switched off."</string>
-    <string name="backup_servers_include">"With their VPN tunnels, Telnet connections, Kubernetes clusters, tmux sessions and Compose stacks."</string>
+    <string name="backup_servers_include">"With their VPN tunnels, Telnet connections, Kubernetes clusters, SNMP devices, Proxmox servers, tmux sessions, Compose stacks, Ansible playbooks, Terraform configurations and Fleet target sets."</string>
+    <string name="backup_settings_include">"With the bookmarks in Files."</string>
+    <string name="backup_nothing_selected">"Nothing is selected. Pick at least one section."</string>
+    <string name="backup_is_empty">"There is nothing to restore in this backup."</string>
+    <string name="restore_hosts_left_out">"Left out: %1$s."</string>
     <string name="backup_servers_bring">"With %1$s."</string>
     <string name="hosts_to_restore">"Hosts to restore"</string>
     <string name="require_pin_to_unlock">"Require PIN to unlock"</string>
@@ -1292,7 +1296,7 @@
     <string name="generated_key">"Generated Key: %1$s"</string>
     <string name="the_server_only_accepts_this_key">"The server only accepts this key after the PUBLIC key is added to ~/.ssh/authorized_keys for the user you log in as. While password login still works, the easiest way is to run this in any terminal on this host:"</string>
     <string name="remembering_backup_selection">"Remembering backup selection…"</string>
-    <string name="exports_omniterm_s_own_configuration_saved">"Exports OmniTerm's own configuration — saved hosts, keys, scripts and settings. It does NOT back up any files or data on your servers."</string>
+    <string name="exports_omniterm_s_own_configuration_saved">"Exports OmniTerm's own configuration — saved hosts and devices, keys, scripts, alerts, history and settings. It does NOT back up any files or data on your servers."</string>
     <string name="last_backup">"Last backup: %1$s"</string>
     <string name="this_may_take_a_little_while">"This may take a little while. Please wait."</string>
     <string name="free_play_store_restore_is_limited">"Free Play Store restore is limited to %1$s host%2$s."</string>

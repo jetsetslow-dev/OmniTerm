@@ -1732,6 +1732,9 @@ internal fun BackupSelection.withReferentialClosure(): BackupSelection = copy(
     scripts = scripts || automation,
 )
 
+/** Whether no section at all is ticked: such an export would be an empty file, such a restore would do nothing. */
+internal fun BackupSelection.selectsNothing(): Boolean = this == BackupSelection.NONE
+
 internal fun BackupSelection.withServersSelected(enabled: Boolean): BackupSelection =
     if (enabled) copy(servers = true)
     else copy(
@@ -1827,6 +1830,7 @@ data class BackupContents(
     val fleetSchedules: Int = 0,
     val ansiblePlaybooks: Int = 0,
     val terraformConfigs: Int = 0,
+    val fleetTargetSets: Int = 0,
 )
 
 data class BackupHostOption(
@@ -10703,27 +10707,33 @@ class AppViewModel @JvmOverloads constructor(
                 sameKey.drop(1).forEach { deleteScriptLocked(it, postCommit = postCommit) }
                 continue
             }
-            val saved = tombstones[key]
-            val idTaken = saved != null && repository.getAllScripts().any { it.id == saved.scriptId }
-            if (saved != null && !idTaken) {
-                repository.insertScript(preset.copy(id = saved.scriptId))
-                rearm += saved.enabledScheduleIds
-            } else {
-                repository.insertScript(preset)
-                if (saved != null) {
-                    val newId = repository.getAllScripts().firstOrNull { it.presetKey == key }?.id
-                    if (newId != null) {
-                        saved.grantIds.forEach { repository.setAutomationGrantScript(it, newId) }
-                        saved.scheduleIds.forEach { scheduleId ->
-                            repository.fleetSchedule(scheduleId)?.let { repository.saveFleetSchedule(it.copy(scriptId = newId)) }
-                        }
-                        rearm += saved.enabledScheduleIds
-                    }
-                }
-            }
+            rearm += insertMissingPreset(preset, tombstones[key])
         }
         repository.deleteSetting(tombstoneKey)
         return rearm
+    }
+
+    /**
+     * Adds a built-in script that has no row, under its old id when [saved] remembers one that is
+     * still free; otherwise its remembered tokens and schedules are pointed at the new row. Returns
+     * the schedules that were on.
+     */
+    private suspend fun insertMissingPreset(preset: QuickScriptEntity, saved: PresetTombstone?): List<Int> {
+        if (saved == null) {
+            repository.insertScript(preset)
+            return emptyList()
+        }
+        if (repository.getAllScripts().none { it.id == saved.scriptId }) {
+            repository.insertScript(preset.copy(id = saved.scriptId))
+            return saved.enabledScheduleIds
+        }
+        repository.insertScript(preset)
+        val newId = repository.getAllScripts().firstOrNull { it.presetKey == preset.presetKey }?.id ?: return emptyList()
+        saved.grantIds.forEach { repository.setAutomationGrantScript(it, newId) }
+        saved.scheduleIds.forEach { scheduleId ->
+            repository.fleetSchedule(scheduleId)?.let { repository.saveFleetSchedule(it.copy(scriptId = newId)) }
+        }
+        return saved.enabledScheduleIds
     }
 
     /**
@@ -29353,6 +29363,7 @@ class AppViewModel @JvmOverloads constructor(
             fleetSchedules = root.optJSONArray("fleetSchedules")?.length() ?: 0,
             ansiblePlaybooks = root.optJSONArray("ansiblePlaybooks")?.length() ?: 0,
             terraformConfigs = root.optJSONArray("terraformConfigs")?.length() ?: 0,
+            fleetTargetSets = root.optJSONArray("fleetTargetSets")?.length() ?: 0,
         )
     }
 
@@ -29421,6 +29432,10 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun exportBackup(uri: android.net.Uri, passphrase: String, context: android.content.Context, selection: BackupSelection, sensitiveActionAuthenticated: Boolean = false, onResult: (Boolean, String) -> Unit) {
         val closedSelection = selection.withReferentialClosure()
+        if (closedSelection.selectsNothing()) {
+            onResult(false, getApplication<Application>().getString(R.string.backup_nothing_selected))
+            return
+        }
         if (closedSelection.hasSensitiveData() && passphrase.length < BACKUP_PASSPHRASE_MIN_LENGTH) {
             onResult(false, "Passphrase must be at least $BACKUP_PASSPHRASE_MIN_LENGTH characters for backups.")
             return
@@ -29714,6 +29729,8 @@ class AppViewModel @JvmOverloads constructor(
         var skippedHostKeysByLimit = 0
         var pendingKnownHosts: Map<String, String> = emptyMap()
         var divergentScriptKeys = mutableSetOf<Pair<String, String>>()
+        /** The built-in scripts this phone had before the restore, by preset key. */
+        var presetKeysBefore: Set<String> = emptySet()
         var skippedExistingScripts = mutableListOf<String>()
         var importedScripts = 0
         var automationConfigLines: List<String> = emptyList()
@@ -29787,7 +29804,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     private fun restoredScriptId(state: BackupRestoreTxnState, ref: org.json.JSONObject?): Int? = ref?.let {
-        val key = it.optString("category", "General").ifBlank { "General" } to it.optString("name")
+        val key = backupScriptKey(it)
         // A divergent script (above) binds nothing: a Script Check rule
         // keeps an unknown target, a runbook offer clears, a grant is
         // dropped and named, a schedule is left out — never the local
@@ -29815,6 +29832,7 @@ class AppViewModel @JvmOverloads constructor(
         restoreBackupTunnels(root, closedSelection, state)
         restoreBackupServers(root, closedSelection, state)
         restoreBackupScripts(root, closedSelection, state)
+        restoreBuiltInScripts(root, closedSelection, state)
 
         // Ansible playbooks and Terraform configs, with their control hosts
         // (in a function of its own: this restore method has hit the JVM limit).
@@ -30366,6 +30384,7 @@ class AppViewModel @JvmOverloads constructor(
             .groupBy { it.category to it.name }
             .mapValues { (_, same) -> same.toMutableList() }
             .toMutableMap()
+        state.presetKeysBefore = existingScriptsByKey.values.flatten().mapNotNullTo(mutableSetOf()) { it.presetKey }
         val knownScriptIds = existingScriptsByKey.values.flatten().mapTo(mutableSetOf()) { it.id }
         state.scriptIdsByKey = mutableMapOf()
         state.skippedExistingScripts = mutableListOf<String>()
@@ -30420,6 +30439,54 @@ class AppViewModel @JvmOverloads constructor(
             state.importedScripts++
         }
     }
+
+    /**
+     * A backup leaves out the built-in scripts nobody edited, so a restored switch that is on may
+     * have no scripts behind it. Adds a family that had no row here before this restore, except the
+     * scripts the backup itself brought back edited; a family already here is left as it is, single
+     * scripts deleted from it included. Then finds, for what the backup names by category and name,
+     * the unedited built-in script here: a rule, token or schedule may use it only when the backup
+     * carries no script of its own under that name.
+     */
+    private suspend fun restoreBuiltInScripts(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
+        val settings = root.optJSONObject("settings")?.takeIf { closedSelection.settings }
+        for (family in listOf(
+            Triple("fleet_presets", builtInFleetPresets, FLEET_PRESET_TOMBSTONES),
+            Triple("homelab_presets", homelabPresetScripts, HOMELAB_PRESET_TOMBSTONES),
+        )) {
+            val (setting, presets, tombstoneKey) = family
+            val on = (jsonNullableString(settings ?: org.json.JSONObject(), setting) ?: repository.getSetting(setting)) == "true"
+            if (!on || presets.any { it.presetKey in state.presetKeysBefore }) continue
+            val here = repository.getAllScripts()
+            val tombstones = decodePresetTombstones(repository.getSetting(tombstoneKey))
+            for (preset in presets) {
+                if (here.any { it.presetKey == preset.presetKey || (it.category == preset.category && it.name == preset.name) }) continue
+                // Schedules the switch had paused stay paused: a restore starts nothing by itself.
+                insertMissingPreset(preset, tombstones[preset.presetKey])
+            }
+            repository.deleteSetting(tombstoneKey)
+        }
+
+        // Without a script, a token or a schedule (these two bring the scripts along), the backup may
+        // have been made without its scripts: a name in it could be one the user had edited.
+        val contents = backupContents(root)
+        if (contents.scripts + contents.automationGrants + contents.fleetSchedules == 0) return
+        val scriptArr = root.optJSONArray("quickScripts") ?: org.json.JSONArray()
+        val inBackup = (0 until scriptArr.length()).mapTo(HashSet()) { backupScriptKey(scriptArr.getJSONObject(it)) }
+        val builtIn = builtInFleetPresets + homelabPresetScripts
+        val rows = repository.getAllScripts()
+        // A backup from an older version may use the name a built-in script had then.
+        for (named in retiredPresetScripts + builtIn) {
+            val key = named.category to named.name
+            if (key in inBackup) continue
+            val command = builtIn.firstOrNull { it.presetKey == named.presetKey }?.command
+            rows.firstOrNull { it.presetKey == named.presetKey && it.command == command }?.let { state.scriptIdsByKey[key] = it.id }
+        }
+    }
+
+    /** The category and name a backup knows a script by. */
+    private fun backupScriptKey(o: org.json.JSONObject): Pair<String, String> =
+        o.optString("category", "General").ifBlank { "General" } to o.optString("name")
 
     private suspend fun restoreBackupRules(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
         // Alert rules (re-point serverId; dedup by server+metric+threshold+window+target).
@@ -30958,6 +31025,10 @@ class AppViewModel @JvmOverloads constructor(
         onResult: (Boolean, String) -> Unit,
     ) {
         val closedSelection = selection.withReferentialClosure()
+        if (closedSelection.selectsNothing()) {
+            onResult(false, getApplication<Application>().getString(R.string.backup_nothing_selected))
+            return
+        }
         // As in export: fail through the callback instead of stranding the caller silently.
         if (backupRestoreRunning) {
             onResult(false, "A backup restore is already running. Wait for it to finish and try again.")

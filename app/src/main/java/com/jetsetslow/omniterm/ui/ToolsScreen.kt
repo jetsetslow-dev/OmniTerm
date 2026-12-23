@@ -4043,7 +4043,7 @@ fun BackupToolView(viewModel: AppViewModel) {
                                                     importInspecting = false
                                                     if (hostsOk) {
                                                         restoreHosts = hosts
-                                                        selectedRestoreHostIds = hosts.map { it.oldId }.toSet()
+                                                        selectedRestoreHostIds = preselectedRestoreHosts(hosts, viewModel)
                                                         showRestoreSelectionDialog = true
                                                     } else {
                                                         viewModel.reportBackupFeedback(hostsMsg, false)
@@ -4200,6 +4200,8 @@ fun BackupToolView(viewModel: AppViewModel) {
                             },
                             confirmButton = {
                                 TextButton(
+                                    enabled = !pendingExportSelection.selectsNothing(),
+                                    modifier = Modifier.testTag("backup.export.continue"),
                                     onClick = {
                                         showExportSelectionDialog = false
                                         if (pendingExportSelection.hasSensitiveData()) {
@@ -4315,7 +4317,7 @@ fun BackupToolView(viewModel: AppViewModel) {
                                             importInspecting = false
                                             if (hostsOk) {
                                                 restoreHosts = hosts
-                                                selectedRestoreHostIds = hosts.map { it.oldId }.toSet()
+                                                selectedRestoreHostIds = preselectedRestoreHosts(hosts, viewModel)
                                                 showRestoreSelectionDialog = true
                                             } else {
                                                 pendingImportContent = ""
@@ -4376,6 +4378,8 @@ fun BackupToolView(viewModel: AppViewModel) {
                     },
                     confirmButton = {
                         TextButton(
+                            enabled = !restoreSelection.selectsNothing(),
+                            modifier = Modifier.testTag("backup.restore.start"),
                             onClick = {
                                 val content = pendingImportContent
                                 val pwd = pendingRestorePassword
@@ -4485,7 +4489,7 @@ internal fun BackupReadProgressDialog(decrypting: Boolean) {
     )
 }
 
-private fun backupSelectionFromContents(contents: BackupContents): BackupSelection {
+internal fun backupSelectionFromContents(contents: BackupContents): BackupSelection {
     val hasServers = contents.servers > 0
     val hasAlertRules = contents.alertRules > 0
     return BackupSelection(
@@ -4503,8 +4507,30 @@ private fun backupSelectionFromContents(contents: BackupContents): BackupSelecti
         fleetHistory = contents.fleetRuns > 0,
         monitoringHistory = contents.monitoringPoints > 0 && hasServers,
         assistantLog = contents.assistantCalls > 0,
-        automation = contents.automationGrants + contents.assistantSettings > 0 && hasServers,
+        automation = backupAutomationCount(contents) > 0 && hasServers,
     ).withReferentialClosure()
+}
+
+/** What the Automation & AI assistants row counts, and what ticks it: tokens, the assistant's settings and Fleet's schedules. */
+private fun backupAutomationCount(contents: BackupContents): Int =
+    contents.automationGrants + contents.assistantSettings + contents.fleetSchedules
+
+private fun preselectedRestoreHosts(hosts: List<BackupHostOption>, viewModel: AppViewModel): Set<Int> =
+    preselectedRestoreHosts(
+        hosts,
+        if (viewModel.hasHostLimit) viewModel.hostLimit else Int.MAX_VALUE,
+        viewModel.servers.value.map { it.host to it.port },
+    )
+
+/**
+ * The hosts a restore starts with ticked: every one of [hosts] without a limit, otherwise no more
+ * than [limit] allows. A host saved here already ([saved], address and port) needs no free place, so
+ * it comes first; a new one is ticked only while a place is free, as the restore itself counts.
+ */
+internal fun preselectedRestoreHosts(hosts: List<BackupHostOption>, limit: Int, saved: List<Pair<String, Int>>): Set<Int> {
+    if (limit == Int.MAX_VALUE) return hosts.mapTo(mutableSetOf()) { it.oldId }
+    val (known, new) = hosts.partition { (it.host to it.port) in saved }
+    return (known + new.take((limit - saved.size).coerceAtLeast(0))).take(limit.coerceAtLeast(1)).mapTo(mutableSetOf()) { it.oldId }
 }
 
 /** What travels with the servers in [contents], such as "2 VPN tunnels, 1 Telnet connection"; null with none. */
@@ -4516,12 +4542,15 @@ internal fun backupServerExtras(contents: BackupContents): String? = listOf(
     contents.proxmoxServers to "Proxmox server",
     contents.tmuxSessions to "tmux session",
     contents.composeStacks to "Compose stack",
+    contents.ansiblePlaybooks to "Ansible playbook",
+    contents.terraformConfigs to "Terraform configuration",
+    contents.fleetTargetSets to "Fleet target set",
 ).filter { it.first > 0 }
     .joinToString(", ") { (count, what) -> "$count $what" + if (count == 1) "" else "s" }
     .ifEmpty { null }
 
 @Composable
-private fun BackupSelectionList(
+internal fun BackupSelectionList(
     title: String,
     selection: BackupSelection,
     contents: BackupContents?,
@@ -4553,12 +4582,26 @@ private fun BackupSelectionList(
         BackupSelectionRow("Network shares *", contents?.networkShares, selection.networkShares, { onChange(selection.copy(networkShares = it)) }, contents == null || contents.networkShares > 0)
         BackupSelectionRow("SSH tunnels *", contents?.portForwards, selection.portForwards, { onChange(selection.withPortForwardsSelected(it)) }, contents == null || (contents.portForwards > 0 && contents.servers > 0))
         BackupSelectionRow("Settings & customizations *", contents?.settings, selection.settings, { onChange(selection.copy(settings = it)) }, contents == null || contents.settings > 0)
+        Text(
+            stringResource(R.string.backup_settings_include),
+            fontSize = 10.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 48.dp),
+        )
         BackupSelectionRow("Fleet history *", contents?.fleetRuns, selection.fleetHistory, { onChange(selection.copy(fleetHistory = it)) }, contents == null || contents.fleetRuns > 0)
         BackupSelectionRow("Monitoring history *", contents?.monitoringPoints, selection.monitoringHistory, { onChange(selection.withMonitoringHistorySelected(it)) }, contents == null || (contents.monitoringPoints > 0 && contents.servers > 0))
         BackupSelectionRow("AI assistant log *", contents?.assistantCalls, selection.assistantLog, { onChange(selection.copy(assistantLog = it)) }, contents == null || contents.assistantCalls > 0)
-        val automationCount = contents?.let { it.automationGrants + it.assistantSettings + it.fleetSchedules }
+        val automationCount = contents?.let(::backupAutomationCount)
         BackupSelectionRow("Automation & AI assistants *", automationCount, selection.automation, { onChange(selection.withAutomationSelected(it)) }, contents == null || ((automationCount ?: 0) > 0 && contents.servers > 0))
         BackupSelectionRow("Crash logs *", contents?.crashLogs, selection.crashLogs, { onChange(selection.copy(crashLogs = it)) }, contents == null || contents.crashLogs > 0)
+        if (selection.selectsNothing()) {
+            Text(
+                stringResource(if (contents == BackupContents()) R.string.backup_is_empty else R.string.backup_nothing_selected),
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("backup.nothingSelected"),
+            )
+        }
         Text(stringResource(R.string.sensitive_selecting_forces_an_encrypted_backup),
             fontSize = 10.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -4587,7 +4630,7 @@ private fun BackupSelectionRow(
 }
 
 @Composable
-private fun BackupHostSelectionList(
+internal fun BackupHostSelectionList(
     hosts: List<BackupHostOption>,
     selectedIds: Set<Int>,
     onChange: (Set<Int>) -> Unit,
@@ -4601,6 +4644,15 @@ private fun BackupHostSelectionList(
                 stringResource(R.string.free_play_store_restore_is_limited, effectiveMax, if (effectiveMax == 1) "" else "s"),
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        val leftOut = hosts.filter { it.oldId !in selectedIds }
+        if (maxSelected != Int.MAX_VALUE && leftOut.isNotEmpty()) {
+            Text(
+                stringResource(R.string.restore_hosts_left_out, leftOut.joinToString(", ") { it.name }),
+                fontSize = 11.sp,
+                color = OmniTheme.status.warn,
+                modifier = Modifier.testTag("backup.restore.leftOut"),
             )
         }
         hosts.forEach { host ->

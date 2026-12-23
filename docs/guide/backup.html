@@ -29,7 +29,7 @@
 <li><strong>Servers</strong>: your hosts, with their VPN tunnels, saved Telnet connections, Kubernetes clusters, SNMP devices (with communities and passwords), Proxmox servers (with API tokens and the certificate you trusted), tmux sessions, Compose stacks, saved Fleet target sets, and the Ansible playbooks and Terraform configs kept for them. Pinned SSH host keys travel too.</li>
 <li><strong>SSH keys</strong> (with certificates), <strong>credential profiles</strong>, <strong>scripts</strong>, <strong>alert rules</strong>, <strong>active alerts</strong> and <strong>alert history</strong>.</li>
 <li><strong>Wake on LAN</strong> targets, <strong>network shares</strong> (with their VPN tunnels) and <strong>SSH tunnels</strong>.</li>
-<li><strong>Settings &amp; customizations</strong>, App Lock included.</li>
+<li><strong>Settings &amp; customizations</strong>, App Lock and the bookmarks in Files included.</li>
 <li><strong>Fleet history</strong>, <strong>monitoring history</strong> and the <strong>AI assistant log</strong>.</li>
 <li><strong>Automation &amp; AI assistants</strong>: automation tokens with their uses, Fleet schedules, and the AI assistant's settings and token.</li>
 <li><strong>Crash logs</strong>, only if you tick them.</li>
@@ -40,7 +40,7 @@
 <li>Settings that belong to this phone, such as whether biometrics or the automation, AI assistant and background checks are on, failed PIN attempts and lockout, and Files' last folder on each host.</li>
 <li>A Tailscale tunnel's device keys stay on this phone; a restored tunnel signs in again as a new device.</li>
 <li>The values you typed for a script's <code>{{placeholders}}</code> are not kept in Fleet history.</li>
-<li>Built-in scripts and default alert rules you never changed are not copied. After a restore the default alert rules are added again if you had them on. The built-in scripts are not: turn their switch under <strong>Tools &rarr; Scripts</strong> off and on again to get them back (this also resets built-in scripts you edited). An automation token's script or a schedule that uses an unchanged built-in script is left out if the phone you restore to does not have that script.</li>
+<li>Built-in scripts and default alert rules you never changed are not copied, but a restore adds them again if you had them on. Built-in scripts the phone already has stay as they are. An automation token or a schedule that uses an unchanged built-in script keeps it; it is left out, and named, if the phone does not have that script or has an edited copy of it.</li>
 </ul>
 <h2>Protection</h2>
 <ul>
