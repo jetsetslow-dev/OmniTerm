@@ -26,7 +26,7 @@ class KubeTelnetTunnelMigrationTest {
         val entity = database.getValue("entities").jsonArray.map { it.jsonObject }.single { it.text("tableName") == table }
         return entity.getValue("fields").jsonArray.associate { f ->
             val field = f.jsonObject
-            field.text("columnName") to (field.getValue("notNull").jsonPrimitive.boolean to field.text("affinity"))
+            field.text("columnName") to ((field["notNull"]?.jsonPrimitive?.boolean ?: false) to field.text("affinity"))
         }
     }
 
