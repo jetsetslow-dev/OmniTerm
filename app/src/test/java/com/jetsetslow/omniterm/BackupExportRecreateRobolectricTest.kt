@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -10,6 +11,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import com.jetsetslow.omniterm.ui.BackupContents
 import com.jetsetslow.omniterm.ui.BackupSelection
+import com.jetsetslow.omniterm.ui.Screen
 import java.io.ByteArrayOutputStream
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -90,10 +92,39 @@ class BackupExportRecreateRobolectricTest {
         assertEquals(app.application.getString(R.string.backup_export_start_again), restored.model.backupFeedback)
     }
 
+    @Test
+    fun backFromTheReopenedBackupScreenReturnsToWhereTheUserWas() {
+        val screen = app.openScreen()
+        screen.model.navigateTo(Screen.Fleet)
+        screen.model.fleetTabIndex = 1
+        screen.model.navigateTo(Screen.Tools)
+        val requestCode = openPicker(screen)
+        val walked = listOf(Screen.Fleet, Screen.Tools, Screen.Backup)
+        assertEquals("the way to Backup", walked, screen.model.screenHistory.takeLast(3))
+
+        val restored = screen.restoredAfterSystemKill()
+        answerPicker(restored, requestCode)
+
+        assertEquals(app.application.getString(R.string.backup_export_start_again), restored.model.backupFeedback)
+        assertEquals("the way to Backup, after the restart", walked, restored.model.screenHistory.takeLast(3))
+        assertTrue(restored.model.navigateBack())
+        assertEquals(Screen.Tools, restored.model.currentScreen)
+        assertTrue(restored.model.navigateBack())
+        assertEquals(Screen.Fleet to 1, restored.model.currentScreen to restored.model.fleetTabIndex)
+    }
+
+    @Test
+    fun backupReopensEvenWhenNoPlacesWereSaved() {
+        val restored = app.openScreen(Bundle().apply { putBoolean(MainActivity.STATE_BACKUP_PICKER_OPEN, true) })
+        compose.waitForIdle()
+        assertEquals(listOf(Screen.Servers, Screen.Backup), restored.model.screenHistory)
+        assertEquals(Screen.Backup, restored.model.currentScreen)
+    }
+
     /** Asks for an encrypted backup of the Wake-on-LAN section only, up to the open picker. */
     private fun openPicker(screen: MainActivityHarness.Screen): Int {
         screen.model.updateBackupExportSelection(BackupSelection.NONE.copy(wolTargets = true))
-        screen.model.navigateTo(com.jetsetslow.omniterm.ui.Screen.Backup)
+        screen.model.navigateTo(Screen.Backup)
         app.idleUntil("the selection was saved") { !screen.model.backupSelectionSaving }
         compose.waitForIdle()
         compose.onNodeWithText(text(R.string.backup)).performScrollTo().performClick()

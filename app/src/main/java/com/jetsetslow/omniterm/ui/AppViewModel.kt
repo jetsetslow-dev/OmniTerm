@@ -8529,16 +8529,35 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     private var navRestoreOffered = false
+    private var reopenBackupNext = false
+
+    /**
+     * Opens Backup once [restoreNav] has put the user's places back, so that Back from it returns
+     * to them. Opened before, it would look like a place the user chose, and nothing is restored.
+     */
+    fun reopenBackup() {
+        reopenBackupNext = true
+    }
 
     /**
      * Reopens the tabs and subtabs [saved] by [navSnapshot] when this view model is new and still
      * on Hosts: after a process restart, never over a rotation, and never over a notification or
      * shortcut that already opened something. A restore is not something the user did, so it
-     * replaces the history instead of adding to it.
+     * replaces the history instead of adding to it. A [reopenBackup] is carried out here even when
+     * there is nothing to restore.
      */
     fun restoreNav(saved: String?) {
-        if (navRestoreOffered) return
-        navRestoreOffered = true
+        if (!navRestoreOffered) {
+            navRestoreOffered = true
+            restorePlaces(saved)
+        }
+        if (reopenBackupNext) {
+            reopenBackupNext = false
+            commitNavigation(Screen.Backup)
+        }
+    }
+
+    private fun restorePlaces(saved: String?) {
         if (backHistory.entries != listOf(NavLocation(Screen.Servers))) return
         val snapshot = NavSnapshot.decode(saved) ?: return
         val places = snapshot.places.filter { it.screen in swipeNavOrder }

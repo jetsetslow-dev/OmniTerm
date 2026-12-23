@@ -40,7 +40,7 @@ class MainActivity : AppCompatActivity() {
     const val crashTimeKey = "last_crash_time"
     const val crashTtlMs = 7 * 24 * 60 * 60 * 1000L
 
-    private const val STATE_BACKUP_PICKER_OPEN = "backup_picker_open"
+    internal const val STATE_BACKUP_PICKER_OPEN = "backup_picker_open"
 
     // The navigation bar's scrims under three-button navigation, as enableEdgeToEdge() draws them.
     private val NAVIGATION_BAR_LIGHT_SCRIM = android.graphics.Color.argb(0xe6, 0xFF, 0xFF, 0xFF)
@@ -96,7 +96,7 @@ class MainActivity : AppCompatActivity() {
           // Android dropped the screen behind the save picker: only the backup screen takes the
           // picker's answer, and only there does the user read that nothing was written.
           if (savedInstanceState?.getBoolean(STATE_BACKUP_PICKER_OPEN) == true && !model.backupExportPickerOpen) {
-            model.navigateTo(com.jetsetslow.omniterm.ui.Screen.Backup)
+            model.reopenBackup()
           }
         }
         handleIntent(intent)

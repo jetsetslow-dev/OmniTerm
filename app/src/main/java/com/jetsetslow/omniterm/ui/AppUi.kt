@@ -902,7 +902,7 @@ fun MainAppScreen(viewModel: AppViewModel) {
     // background reopens it there, not on Hosts. Read before anything returns early.
     rememberSaveable(
         saver = Saver<AppViewModel, String>(save = { it.navSnapshot() }, restore = { viewModel.also { vm -> vm.restoreNav(it) } }),
-    ) { viewModel }
+    ) { viewModel.also { it.restoreNav(null) } }
     // Sub-tabs are assigned from many places; one observer gives each change its step in the Back history.
     SafeLaunchedEffect(viewModel) {
         snapshotFlow { viewModel.shownLocation() }.collect { viewModel.noteLocation() }
