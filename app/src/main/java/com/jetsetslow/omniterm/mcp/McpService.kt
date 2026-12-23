@@ -148,6 +148,13 @@ class McpService : Service() {
     internal var listenRetryGate: suspend () -> Unit = {}
 
     /**
+     * Test seam: awaited by the settings collector after a bind returns, before its result
+     * is recorded in [listenFailed]. A test holds it there to prove the retry loop cannot
+     * rebind the server that bind just made healthy while the result is still unrecorded.
+     */
+    internal var listenSettledGate: suspend () -> Unit = {}
+
+    /**
      * Serialises [listen]: the settings collector and the bind-retry loop both bind, and two
      * binds racing (a settings change landing while a backoff retry fires) could each close the
      * other's predecessor, register two live servers, and publish whichever state landed last.
@@ -215,7 +222,11 @@ class McpService : Service() {
                 // the next settings change), when the port may have freed, instead of waiting
                 // for a port change or a restart: distinctUntilChanged alone meant a freed port
                 // was never retried while the settings stood still.
-                if (previous == null || next.port != previous.port || listenFailed) listenFailed = !listen(next)
+                if (previous == null || next.port != previous.port || listenFailed) {
+                    val bound = listen(next)
+                    listenSettledGate()
+                    listenFailed = !bound
+                }
                 if (listenFailed) scheduleListenRetry()
                 if (previous == null || next.port != previous.port ||
                     next.tunnelHostId != previous.tunnelHostId || next.tunnelPort != previous.tunnelPort
@@ -265,6 +276,9 @@ class McpService : Service() {
      */
     private suspend fun listen(next: McpConfig): Boolean = listenMutex.withLock {
         if (destroyed) return@withLock false
+        // A live server already on this port (a settings change landed while the retry loop
+        // was waking, or the reverse) is kept: rebinding would drop its connections for nothing.
+        if (server?.port == next.port) return@withLock true
         server?.let { previous ->
             previous.close()
             synchronized(liveServers) { liveServers.remove(previous) }

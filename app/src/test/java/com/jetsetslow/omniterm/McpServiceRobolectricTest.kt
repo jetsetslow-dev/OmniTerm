@@ -242,4 +242,86 @@ class McpServiceRobolectricTest {
         }
         Unit
     }
+
+    /**
+     * The settings collector records a bind's result only after the bind returns, and the
+     * retry loop decides from that record: released in between, it must not close the server
+     * the bind just made healthy. The collector is held right after the bind (its result not
+     * yet recorded), the retry is released and joined, and the connection held on that
+     * server still answers.
+     */
+    @Test
+    fun aRetryReleasedBeforeTheBindIsRecordedDoesNotRebindTheHealthyServer() = runBlocking {
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        val repository = AppRepository(db)
+        val token = "omt_retry-token-for-the-test"
+        val tokenHash = MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+        val holder = ServerSocket(0)
+        val busyPort = holder.localPort
+        val freePort = ServerSocket(0).use { it.localPort }
+        repository.insertSetting(McpSettings.ENABLED, "true")
+        repository.insertSetting(McpSettings.TOKEN_HASH, tokenHash)
+        repository.insertSetting(McpSettings.PORT, busyPort.toString())
+        repository.insertSetting(McpSettings.HOSTS, "")
+
+        val controller = Robolectric.buildService(McpService::class.java)
+        val service = controller.create().get()
+        val retryEntered = CompletableDeferred<Unit>()
+        val retryRelease = CompletableDeferred<Unit>()
+        service.listenRetryGate = {
+            retryEntered.complete(Unit)
+            retryRelease.await()
+        }
+        val settled = CompletableDeferred<Unit>()
+        val settleRelease = CompletableDeferred<Unit>()
+        service.listenSettledGate = {
+            // The freed port's bind; the failed one before it has no port to show.
+            if (McpService.state.value.port == freePort) {
+                settled.complete(Unit)
+                settleRelease.await()
+            }
+        }
+        var held: Socket? = null
+        try {
+            service.onStartCommand(null, 0, 1)
+            withTimeout(15_000) {
+                while (McpService.state.value.problem == null) delay(50)
+            }
+            withTimeout(15_000) { retryEntered.await() }
+            repository.insertSetting(McpSettings.PORT, freePort.toString())
+            // Bound, but not recorded yet: a retry released here still reads the old failure.
+            withTimeout(15_000) { settled.await() }
+            assertThat(McpService.state.value.running).isTrue()
+
+            val heldSocket = Socket("127.0.0.1", freePort).apply { soTimeout = 10_000 }
+            held = heldSocket
+            retryRelease.complete(Unit)
+            // Joined before the record is cleared, so the retry has made its decision.
+            withTimeout(15_000) { checkNotNull(service.listenRetryJob).join() }
+            settleRelease.complete(Unit)
+
+            val body = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}"""
+            val head = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:$freePort\r\nAuthorization: Bearer $token\r\n" +
+                "Content-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n"
+            heldSocket.getOutputStream().write((head + body).toByteArray(Charsets.ISO_8859_1))
+            heldSocket.getOutputStream().flush()
+            val text = heldSocket.getInputStream().readBytes().toString(Charsets.ISO_8859_1)
+            assertWithMessage("the held connection still answers on the same server: $text")
+                .that(text.lineSequence().first()).contains("200")
+        } finally {
+            runCatching { held?.close() }
+            runCatching { holder.close() }
+            settleRelease.complete(Unit)
+            controller.destroy()
+            withTimeout(5_000) {
+                while (McpService.state.value.running) delay(50)
+            }
+            assertThat(service.liveServerCount).isEqualTo(0)
+        }
+        Unit
+    }
 }
