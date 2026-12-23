@@ -580,9 +580,17 @@ private fun CronLineCard(line: CronLine, onEdit: () -> Unit, onDelete: () -> Uni
             IconButton(onClick = onEdit, enabled = line.editable, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit_cron_entry), modifier = Modifier.size(18.dp))
             }
-            IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_cron_entry), tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
-            }
+            ActionMenuButton(
+                testTag = "monitor.cron.${line.index}.menu",
+                actions = listOf(
+                    MenuAction(
+                        label = stringResource(R.string.delete_cron_entry),
+                        testTag = "monitor.cron.${line.index}.delete",
+                        destructive = true,
+                        onClick = onDelete,
+                    ),
+                ),
+            )
         }
     }
 }
@@ -666,15 +674,7 @@ private fun CronScheduleDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(stringResource(R.string.schedule), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    listOf("hourly" to stringResource(R.string.cron_preset_hourly), "daily" to stringResource(R.string.cron_preset_daily), "weekly" to stringResource(R.string.cron_preset_weekly), "monthly" to stringResource(R.string.cron_preset_monthly), "custom" to stringResource(R.string.cron_preset_custom)).forEach { (key, label) ->
-                        FilterChip(
-                            selected = preset == key,
-                            onClick = { applyPreset(key) },
-                            label = { Text(label, fontSize = 11.sp) },
-                        )
-                    }
-                }
+                CronPresetChips(preset) { applyPreset(it) }
                 CronPartField(stringResource(R.string.cron_field_minute), minute, { minute = it; preset = "custom" }, "0-59, *, */5")
                 CronPartField(stringResource(R.string.cron_field_hour), hour, { hour = it; preset = "custom" }, "0-23, *, */2")
                 CronPartField(stringResource(R.string.cron_field_day), day, { day = it; preset = "custom" }, "1-31 or *")
@@ -710,6 +710,31 @@ private fun CronScheduleDialog(
         },
         dismissButton = { TextButton(onClick = { attemptDismiss() }) { Text(stringResource(R.string.cancel)) } },
     )
+}
+
+@Composable
+internal fun CronPresetChips(preset: String, onPreset: (String) -> Unit) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        listOf(
+            "hourly" to stringResource(R.string.cron_preset_hourly),
+            "daily" to stringResource(R.string.cron_preset_daily),
+            "weekly" to stringResource(R.string.cron_preset_weekly),
+            "monthly" to stringResource(R.string.cron_preset_monthly),
+        ).forEach { (key, label) ->
+            FilterChip(
+                selected = preset == key,
+                onClick = { onPreset(key) },
+                label = { Text(label, fontSize = 11.sp) },
+            )
+        }
+    }
+    if (preset == "custom") {
+        Text(stringResource(R.string.cron_preset_custom), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 @Composable

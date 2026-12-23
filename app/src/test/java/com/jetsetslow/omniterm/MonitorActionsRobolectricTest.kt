@@ -3,13 +3,19 @@ package com.jetsetslow.omniterm
 import android.app.Application
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -22,6 +28,7 @@ import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.CronMonitorTab
+import com.jetsetslow.omniterm.ui.CronPresetChips
 import com.jetsetslow.omniterm.ui.LogsTab
 import com.jetsetslow.omniterm.ui.MonitorTab
 import com.jetsetslow.omniterm.ui.ProcessesTab
@@ -210,6 +217,41 @@ class MonitorActionsRobolectricTest {
         runBlocking { waitWhileOnMain(main, 10_000) { !model.cronStatus.contains("socket closed") } }
         composeTestRule.onNodeWithText("socket closed", substring = true).assertExists()
         composeTestRule.onNodeWithText("Add").assertIsNotEnabled()
+    }
+
+    @Test
+    fun aCronLineKeepsEditAndPutsDeleteInTheMenu() {
+        transport.execHook = { command ->
+            if (command == RemoteCommands.CRON_READ_COMMAND) "0 2 * * * /usr/bin/backup\n${RemoteCommands.CRON_EXIT_MARKER}0\n" else null
+        }
+        setContent { CronMonitorTab(model, server) }
+        runBlocking { waitWhileOnMain(main, 10_000) { model.cronText.isEmpty() } }
+
+        // Edit stays on the row; Delete is not a second icon beside it any more.
+        composeTestRule.onNodeWithContentDescription("Edit cron entry").assertExists()
+        composeTestRule.onNodeWithContentDescription("Delete cron entry").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("monitor.cron.0.menu", useUnmergedTree = true).performClick()
+        composeTestRule.onNodeWithTag("monitor.cron.0.delete", useUnmergedTree = true).performClick()
+        // It still asks before deleting.
+        composeTestRule.onNodeWithText("Delete cron entry?").assertExists()
+        composeTestRule.onNodeWithTag("confirm.cancel").performClick()
+    }
+
+    @Test
+    fun theCronEditorOffersFourPresetChipsAndShowsCustomAsTheState() {
+        setContent {
+            var preset by remember { mutableStateOf("custom") }
+            CronPresetChips(preset) { preset = it }
+        }
+
+        for (label in listOf("Hourly", "Daily", "Weekly", "Monthly")) composeTestRule.onNodeWithText(label).assertExists()
+        // "Custom" is what is in use, not a fifth choice to press.
+        composeTestRule.onNodeWithText("Custom").assertHasNoClickAction()
+
+        composeTestRule.onNodeWithText("Daily").performClick()
+        composeTestRule.onNodeWithText("Daily").assertIsSelected()
+        composeTestRule.onNodeWithText("Custom").assertDoesNotExist()
     }
 
     @Test
