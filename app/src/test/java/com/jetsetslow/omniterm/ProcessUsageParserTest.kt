@@ -204,6 +204,37 @@ class ProcessUsageParserTest {
     }
 
     @Test
+    fun `busybox ps w time format is not read as eight columns`() {
+        // Alpine's BusyBox (DESKTOP and FEATURE_PS_TIME) prints PID USER TIME COMMAND. A command
+        // of five or more words used to fill the eight-column format.
+        val busybox = """
+            PID   USER     TIME  COMMAND
+                1 root      0:04 sshd -D -p 2222 -o PasswordAuthentication=yes
+              201 root      0:00 ps w
+        """.trimIndent()
+        val procs = RemoteParsers.parseProcesses(busybox)
+        assertEquals("sshd -D -p 2222 -o PasswordAuthentication=yes", procs[0].name)
+        assertEquals("0:04", procs[0].uptime)
+        assertEquals("", procs[0].state)
+        assertTrue("no CPU column, so no reading: ${procs[0].cpu}", procs[0].cpu.isNaN())
+    }
+
+    @Test
+    fun `busybox ps w vsz stat format is not read as eight columns`() {
+        // BusyBox without DESKTOP prints PID USER VSZ STAT COMMAND (from this machine's
+        // busybox ps -o pid,user,vsz,stat,args). Column 3 is a size, which can be a plain
+        // number, so only column 4 (STAT, never a number) tells it from the eight-column ps.
+        val busybox = """
+            PID   USER     VSZ  STAT COMMAND
+             1597 root      2888 S    {chronyd-starter} /bin/sh /usr/lib/systemd/scripts/chronyd-starter.sh -n -F 1
+        """.trimIndent()
+        val proc = RemoteParsers.parseProcesses(busybox).single()
+        assertEquals(1597, proc.pid)
+        assertTrue("no CPU column, so no reading: ${proc.cpu}", proc.cpu.isNaN())
+        assertEquals("—", proc.vms)
+    }
+
+    @Test
     fun `a cpu sort puts an unreported process last both ways`() {
         // The old 0 put it first when the sort was turned round, claiming it was idler than all.
         val mixed = """
