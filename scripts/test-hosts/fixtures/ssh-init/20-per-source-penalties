@@ -1,0 +1,15 @@
+#!/usr/bin/with-contenv bash
+# Set sshd's PerSourcePenalties to $SSHD_PER_SOURCE_PENALTIES, for a host that names it.
+#
+# OpenSSH 9.8+ turns an address away for a while after failed sign-ins. Every emulator connection
+# comes from one address, so a suite that fails a sign-in on purpose would lose its next, correct one.
+# Both sshd_config copies are rewritten, for the reason 10-allow-tcp-forwarding gives.
+set -euo pipefail
+
+[ -n "${SSHD_PER_SOURCE_PENALTIES:-}" ] || exit 0
+for config in /config/sshd/sshd_config /etc/ssh/sshd_config; do
+  [ -f "$config" ] || continue
+  sed -i -E '/^[[:space:]]*PerSourcePenalties[[:space:]]/d' "$config"
+  printf '\nPerSourcePenalties %s\n' "$SSHD_PER_SOURCE_PENALTIES" >>"$config"
+  echo "[omniterm-fixture] $config -> PerSourcePenalties $SSHD_PER_SOURCE_PENALTIES"
+done
