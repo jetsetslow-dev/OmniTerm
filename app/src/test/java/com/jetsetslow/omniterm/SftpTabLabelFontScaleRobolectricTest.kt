@@ -10,8 +10,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -35,6 +39,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
@@ -43,6 +48,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 /**
  * At 360 dp and font scale 2.0 the Bookmarks tab label stays on one line: the row gives it the
@@ -59,12 +65,61 @@ class SftpTabLabelFontScaleRobolectricTest {
     private val fontScale = mutableFloatStateOf(2f)
 
     @Test
-    fun bookmarksTabLabelStaysOnOneLineAtFontScale2() {
+    fun bookmarksTabLabelStaysOnOneLineAtFontScale2() = withSftpScreenAtFontScale(2f) {
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText("Bookmarks").fetchSemanticsNode().config[
+            SemanticsActions.GetTextLayoutResult,
+        ].action?.invoke(layouts)
+        val layout = layouts.single()
+        assertEquals(
+            "the Bookmarks label keeps every letter on one line " +
+                "(lines=${(0 until layout.lineCount).map { layout.getLineStart(it)..layout.getLineEnd(it) }})",
+            1,
+            layout.lineCount,
+        )
+    }
+
+    @Test
+    fun tabsHaveEqualWidthAndFillTheRowAtFontScale1() = withSftpScreenAtFontScale(1f) {
+        val rootWidth = compose.onRoot().fetchSemanticsNode().boundsInRoot.width
+        val tabs = listOf("Bookmarks", "SFTP", "Shares", "Transfers").map {
+            compose.onNodeWithText(it).fetchSemanticsNode().boundsInRoot
+        }
+        val width = tabs.first().width
+        assertTrue("the four tabs have equal width: $tabs", tabs.all { abs(it.width - width) <= 2f })
+        assertTrue("the first tab starts at the row's start: ${tabs.first()}", abs(tabs.first().left) <= 2f)
+        for (index in 1 until tabs.size) {
+            assertTrue(
+                "tab $index follows tab ${index - 1} with no gap: $tabs",
+                abs(tabs[index].left - tabs[index - 1].right) <= 2f,
+            )
+        }
+        assertTrue(
+            "the last tab ends at the row's end ($rootWidth): ${tabs.last()}",
+            abs(tabs.last().right - rootWidth) <= 2f,
+        )
+    }
+
+    @Test
+    fun lastTabCanBeScrolledToAtFontScale2() = withSftpScreenAtFontScale(2f) {
+        compose.onNodeWithText("Bookmarks").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        val rootWidth = compose.onRoot().fetchSemanticsNode().boundsInRoot.width
+        val transfers = compose.onNodeWithText("Transfers").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "the Transfers tab is fully on screen after scrolling the row: $transfers of $rootWidth",
+            transfers.left >= -2f && transfers.right <= rootWidth + 2f,
+        )
+        compose.onNodeWithText("Transfers").assertIsDisplayed()
+    }
+
+    private fun withSftpScreenAtFontScale(scale: Float, block: () -> Unit) {
         assumeFalse(
             "Robolectric native runtime is not available on Linux aarch64 hosts.",
             System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
                 System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
         )
+        fontScale.floatValue = scale
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
@@ -92,18 +147,7 @@ class SftpTabLabelFontScaleRobolectricTest {
                 compose.onAllNodesWithText("Bookmarks", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
             compose.waitForIdle()
-
-            val layouts = mutableListOf<TextLayoutResult>()
-            compose.onNodeWithText("Bookmarks", useUnmergedTree = true).fetchSemanticsNode().config[
-                SemanticsActions.GetTextLayoutResult,
-            ].action?.invoke(layouts)
-            val layout = layouts.single()
-            assertEquals(
-                "the Bookmarks label keeps every letter on one line " +
-                    "(lines=${(0 until layout.lineCount).map { layout.getLineStart(it)..layout.getLineEnd(it) }})",
-                1,
-                layout.lineCount,
-            )
+            block()
         } finally {
             runBlocking {
                 try {
