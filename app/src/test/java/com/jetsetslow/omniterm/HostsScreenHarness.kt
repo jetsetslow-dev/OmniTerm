@@ -6,6 +6,7 @@ import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
@@ -38,13 +39,17 @@ internal class HostsScreen(
     val back: OnBackPressedDispatcher,
 )
 
-/** Saves [host] (and what [seed] adds), opens the app on Hosts, runs [body] once the host shows, and cleans up. */
+/**
+ * Saves [host] (and what [seed] adds), opens the app on Hosts (or [content] instead of the app),
+ * runs [body] once the host shows, and cleans up.
+ */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal fun withHostsScreen(
     compose: ComposeContentTestRule,
     host: ServerEntity,
     transport: SshTransport,
     seed: suspend (AppRepository) -> Unit = {},
+    content: @Composable (AppViewModel) -> Unit = { MainAppScreen(it) },
     body: suspend HostsScreen.() -> Unit,
 ) = runBlocking {
     val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
@@ -67,7 +72,7 @@ internal fun withHostsScreen(
             dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
             MyApplicationTheme {
                 CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
-                    Box(Modifier.fillMaxSize()) { MainAppScreen(model) }
+                    Box(Modifier.fillMaxSize()) { content(model) }
                 }
             }
         }
