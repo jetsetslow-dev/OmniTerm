@@ -3559,6 +3559,8 @@ private fun PaneTerminalContent(
         } // end if (isFocused) — hidden input sink
 
         if (currentSession.copyOptionsOpen) {
+            // The window covers text and buttons; the keyboard would lie over them both.
+            SafeLaunchedEffect(Unit) { keyboard?.hide() }
             val wideLayout = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
             fun openSelectableText(kind: CopyDialogKind, text: String) {
                 currentSession.copyCaptureError = null
