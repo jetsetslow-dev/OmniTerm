@@ -2,14 +2,22 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -25,6 +33,8 @@ import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ShellScreen
+import com.jetsetslow.omniterm.ui.StickyModifierState
+import com.jetsetslow.omniterm.ui.TerminalKeyBar
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import com.jetsetslow.omniterm.ui.theme.OmniSpace
@@ -35,6 +45,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import io.mockk.every
+import io.mockk.mockk
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -181,10 +193,65 @@ class ShellKeysFitRobolectricTest {
         }
     }
 
+    /**
+     * BT-11: the compact bar's SYM layer carries the same 20 symbols as the full bar, and its FN
+     * layer repeats no key the base layer already has. No key becomes unreachable: the union of
+     * the compact layers still covers every key the old layers offered.
+     */
+    @Test
+    fun theCompactLayersKeepEveryKeyReachable() {
+        val functionVisible = mutableStateOf(false)
+        val model = mockk<AppViewModel>(relaxed = true) {
+            every { keyModifierState(any()) } returns StickyModifierState.OFF
+            every { isFunctionSetVisible } answers { functionVisible.value }
+            every { isFunctionSetVisible = any() } answers { functionVisible.value = firstArg() }
+        }
+        compose.setContent {
+            MyApplicationTheme {
+                Column {
+                    Box(Modifier.testTag("fullBar")) { TerminalKeyBar(model) }
+                    Box(Modifier.testTag("compactBar")) { TerminalKeyBar(model, compact = true) }
+                }
+            }
+        }
+
+        fun labels(tag: String): List<String> = compose.onAllNodes(
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.Text) and hasAnyAncestor(hasTestTag(tag)),
+            useUnmergedTree = true,
+        ).fetchSemanticsNodes().flatMap { node -> node.config[SemanticsProperties.Text].map { it.text } }
+
+        fun click(tag: String, label: String) {
+            compose.onNode(hasText(label) and hasAnyAncestor(hasTestTag(tag))).performClick()
+            compose.waitForIdle()
+        }
+
+        val compactBase = labels("compactBar")
+        click("fullBar", "SYM")
+        val fullSymbols = labels("fullBar") - setOf("SYM", "FN")
+        click("fullBar", "SYM")
+        click("compactBar", "SYM")
+        val compactSymbols = labels("compactBar") - setOf("SYM", "FN")
+        click("compactBar", "FN")
+        val compactFunction = labels("compactBar") - setOf("SYM", "NAV")
+
+        assertEquals("the compact SYM layer must carry the full bar's symbols", fullSymbols.toSet(), compactSymbols.toSet())
+        assertTrue(
+            "the FN layer repeats base-layer keys: ${compactFunction.intersect(compactBase.toSet())}",
+            compactFunction.intersect(compactBase.toSet()).isEmpty(),
+        )
+        val reachable = compactBase.toSet() + compactSymbols + compactFunction
+        val before = compactBase.toSet() + OLD_COMPACT_SYMBOLS + OLD_COMPACT_FN
+        assertTrue("keys no longer reachable: ${before - reachable}", reachable.containsAll(before))
+    }
+
     private companion object {
         val DEFAULT_LABELS = listOf(
             "ESC", "CTRL", "HOME", "END", "PGUP", "PGDN", "TAB", "ALT", "SHFT",
             "DEL", "SYM", "FN", "←", "↑", "↓", "→", "⌫", "↵",
         )
+        val OLD_COMPACT_SYMBOLS = listOf(
+            "~", "_", ".", ":", ";", "'", "\"", "`", "\$", "&", "*", "(", ")", "[", "]", "{", "}", "|",
+        )
+        val OLD_COMPACT_FN = (1..12).map { "F$it" } + listOf("PGUP", "PGDN", "HOME", "END", "ESC", "⌫")
     }
 }

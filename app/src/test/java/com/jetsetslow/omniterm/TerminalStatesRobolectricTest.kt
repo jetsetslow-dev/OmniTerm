@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -324,6 +325,54 @@ class TerminalStatesRobolectricTest {
             "no confirmation for a session that cannot go to the background",
             compose.onAllNodesWithText("Send Session to Background?").fetchSemanticsNodes().isEmpty(),
         )
+    }
+
+    /**
+     * The per-session disconnect dialog is composed inside AppCoreScaffold, which has no
+     * isolated entry point to render it from a test, so its moved text is checked at the
+     * resource: the same sentences the literals had.
+     */
+    @Test
+    fun theSingleSessionDisconnectTextsAreResources() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        assertEquals(
+            "Disconnect States A and stop anything running in that terminal? Use Background in the terminal session menu to keep it connected.",
+            app.getString(R.string.terminal_disconnect_session_body, "States A"),
+        )
+        assertEquals(
+            "This disconnects the local SSH session and terminates its remote tmux session, stopping anything running inside it. Use Leave in the terminal session menu when you want to resume it later.",
+            app.getString(R.string.terminal_disconnect_persistent_session_body),
+        )
+    }
+
+    /**
+     * BT-13: an empty pane's label is the string resource, and the pane header separates the
+     * disconnect chip from the Leave/Background action.
+     */
+    @Test
+    fun thePaneHeaderSeparatesDisconnectAndNamesAnEmptyPaneFromResources() = withShell { model, _, hosts ->
+        withContext(main) {
+            ShellSession(hosts.first(), "States A", IdleShell(), TerminalEmulator()).apply {
+                isConnected = true
+                persistent = true
+                TerminalSessionManager.addSession(this)
+                model.currentSessionId = id
+            }
+            model.enterMultiSsh()
+        }
+        show(model)
+        compose.waitForIdle()
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        assertTrue(
+            "an empty pane is labelled",
+            compose.onAllNodesWithText(app.getString(R.string.empty_pane)).fetchSemanticsNodes().isNotEmpty(),
+        )
+        val leave = compose.onNodeWithText(app.getString(R.string.leave), useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val divider = compose.onNodeWithTag("term.paneHeader.divider", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val disconnect = compose.onNodeWithText("✕", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("the divider comes after Leave", divider.left >= leave.right)
+        assertTrue("Disconnect comes after the divider", disconnect.left >= divider.right)
     }
 
     private fun openNewSessionPicker() {
