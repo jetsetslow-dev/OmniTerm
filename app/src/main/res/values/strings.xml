@@ -850,9 +850,9 @@
     <string name="driver_2">"Driver: %1$s"</string>
     <string name="subnet">"Subnet: %1$s"</string>
     <string name="gw">"GW: %1$s"</string>
-    <plurals name="container_count">
-        <item quantity="one">%1$d container</item>
-        <item quantity="other">%1$d containers</item>
+    <plurals name="network_running_containers">
+        <item quantity="one">%1$d running container</item>
+        <item quantity="other">%1$d running containers</item>
     </plurals>
     <string name="reboot_2">"Reboot %1$s?"</string>
     <string name="reboot_runs_on">"This runs `%1$s` on %2$s. The host will drop offline until it comes back up."</string>

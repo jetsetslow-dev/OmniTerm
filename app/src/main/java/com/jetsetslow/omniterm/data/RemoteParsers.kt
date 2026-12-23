@@ -2850,12 +2850,12 @@ object RemoteParsers {
                 (t[1] to t[2]) to Triple(
                     t.getOrElse(4) { "" }.trim(),
                     t.getOrElse(5) { "" }.trim(),
-                    t[3].trim().toIntOrNull() ?: 0,
+                    t[3].trim().toIntOrNull(),
                 )
             }
         return runtimeRows(output, fields = 3)
             .map { (runtime, t) ->
-                val (subnet, gateway, containers) = details[runtime to t[1]] ?: Triple("", "", 0)
+                val (subnet, gateway, containers) = details[runtime to t[1]] ?: Triple("", "", null)
                 SimDockerNetwork(
                     id = t[0].take(12),
                     name = t[1],

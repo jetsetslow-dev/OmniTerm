@@ -50,7 +50,8 @@ data class SimDockerNetwork(
     val driver: String,
     val subnet: String = "",
     val gateway: String = "",
-    val containerCount: Int = 0,
+    /** Running containers attached to it; null when the host's inspect did not say. */
+    val containerCount: Int? = null,
     val runtime: String = "docker",
 )
 

@@ -17649,6 +17649,7 @@ class AppViewModel @JvmOverloads constructor(
             dockerListErrors = emptyMap()
             try {
                 if (!requireUnixShell(srv, "Container management") { if (srv.id == selectedServerId) showDockerError(it) }) return@launch
+                var listedNetworks = ""
                 coroutineScope {
                     val outAsync = async { executeSshCommand(srv, RemoteCommands.DOCKER_PS) }
                     val restartsAsync = async { executeSshCommand(srv, RemoteCommands.DOCKER_RESTARTS) }
@@ -17687,22 +17688,15 @@ class AppViewModel @JvmOverloads constructor(
 
                         val netOut = networksAsync.await()
                         if (srv.id != selectedServerId) return@coroutineScope
-                        val listedNetworks = listedOrNone(INFRA_TAB_NETWORKS, netOut)
-                        val networks = RemoteParsers.parseDockerNetworks(listedNetworks)
-                        // One bounded inspect per runtime fills in each network's subnet, gateway
-                        // and container count. A failed inspect keeps the plain listing.
-                        val inspectCommand = RemoteCommands.dockerNetworkInspect(networks)
-                        val inspectOut = if (inspectCommand.isEmpty()) "" else try {
-                            executeSshCommand(srv, inspectCommand)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            ""
+                        listedNetworks = listedOrNone(INFRA_TAB_NETWORKS, netOut)
+                        // Shown at once. What the last inspect said of the same network stays until
+                        // the next one answers, so a reload does not make the rows jump.
+                        val before = dockerNetworks.associateBy { it.runtime to it.id }
+                        dockerNetworks = RemoteParsers.parseDockerNetworks(listedNetworks).map { net ->
+                            before[net.runtime to net.id]?.let {
+                                net.copy(subnet = it.subnet, gateway = it.gateway, containerCount = it.containerCount)
+                            } ?: net
                         }
-                        if (srv.id != selectedServerId) return@coroutineScope
-                        dockerNetworks = RemoteParsers.parseDockerNetworks(
-                            if (inspectOut.isBlank()) listedNetworks else listedNetworks + "\n" + inspectOut,
-                        )
 
                         val runtimesOut = runtimesAsync.await()
                         if (srv.id != selectedServerId) return@coroutineScope
@@ -17710,6 +17704,9 @@ class AppViewModel @JvmOverloads constructor(
                         if (!runtimesOut.startsWith("SSH Error")) availableContainerRuntimes = RemoteParsers.parseRuntimeList(runtimesOut)
                     }
                 }
+                // Every list is in; the details must not hold the spinner or the Reload button.
+                dockerLoading = false
+                fillNetworkDetails(srv, listedNetworks)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -17718,6 +17715,24 @@ class AppViewModel @JvmOverloads constructor(
                 if (dockerJob == coroutineContext[Job]) dockerLoading = false
             }
         }
+    }
+
+    /**
+     * Adds each network's subnet, gateway and container count to the networks [listed] on [srv], with
+     * one bounded inspect per runtime. Nothing is asked when no network was listed, and a failed inspect
+     * leaves the plain list. It runs in [dockerJob], which a host switch and the next load cancel.
+     */
+    private suspend fun fillNetworkDetails(srv: ServerEntity, listed: String) {
+        val command = RemoteCommands.dockerNetworkInspect(RemoteParsers.parseDockerNetworks(listed))
+        if (command.isEmpty() || srv.id != selectedServerId) return
+        val details = try {
+            executeSshCommand(srv, command)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            ""
+        }
+        if (srv.id == selectedServerId) dockerNetworks = RemoteParsers.parseDockerNetworks(listed + "\n" + details)
     }
 
     /** [output] to parse, or nothing when the command failed: that error is then shown on [tab] alone. */

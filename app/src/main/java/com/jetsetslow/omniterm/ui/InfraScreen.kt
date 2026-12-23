@@ -1164,9 +1164,9 @@ internal fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwor
                             if (net.gateway.isNotBlank()) Text(stringResource(R.string.gw, net.gateway), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.mono)
                         }
                     }
-                    if (net.containerCount > 0) {
+                    net.containerCount?.let { running ->
                         Spacer(Modifier.height(2.dp))
-                        Text(pluralStringResource(R.plurals.container_count, net.containerCount, net.containerCount), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(pluralStringResource(R.plurals.network_running_containers, running, running), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Spacer(Modifier.height(4.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

@@ -156,6 +156,7 @@ class RemoteParsersTest {
         assertEquals("172.17.0.0/16", bridge.subnet)
         assertEquals("172.17.0.1", bridge.gateway)
         assertEquals(2, bridge.containerCount)
+        assertEquals("a real zero is kept", 0, RemoteParsers.parseDockerNetworks(out.replace("\t2\t", "\t0\t")).single().containerCount)
     }
 
     /** A failed inspect prints no detail rows: every network is still listed, just without them. */
@@ -165,7 +166,7 @@ class RemoteParsersTest {
         assertEquals(listOf("bridge"), listed.map { it.name })
         assertEquals("", listed.single().subnet)
         assertEquals("", listed.single().gateway)
-        assertEquals(0, listed.single().containerCount)
+        assertNull(listed.single().containerCount)
     }
 
     /** Details belong to one runtime's network of that name; a missing field stays empty, never filled in. */
@@ -177,10 +178,10 @@ class RemoteParsersTest {
         val (docker, podman) = RemoteParsers.parseDockerNetworks(out)
         assertEquals("", docker.subnet)
         assertEquals("", docker.gateway)
-        assertEquals(0, docker.containerCount)
+        assertNull(docker.containerCount)
         assertEquals("10.88.0.0/16", podman.subnet)
         assertEquals("10.88.0.1", podman.gateway)
-        assertEquals(0, podman.containerCount)
+        assertNull("a blank count is unknown, not zero", podman.containerCount)
         // A detail row is never a network of its own.
         assertEquals(
             emptyList<Any>(),

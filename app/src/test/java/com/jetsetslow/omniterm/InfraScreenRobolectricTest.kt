@@ -91,11 +91,15 @@ class InfraScreenRobolectricTest {
         networks = listOf(
             SimDockerNetwork(id = "aaaaaaaaaaaa", name = "one", driver = "bridge", containerCount = 1),
             SimDockerNetwork(id = "bbbbbbbbbbbb", name = "two", driver = "bridge", containerCount = 2),
+            SimDockerNetwork(id = "cccccccccccc", name = "three", driver = "bridge", containerCount = 0),
+            SimDockerNetwork(id = "dddddddddddd", name = "unknown", driver = "bridge"),
         )
         compose.waitForIdle()
         compose.onNodeWithText("Prune unused").assertExists()
-        compose.onNodeWithText("1 container").assertExists()
-        compose.onNodeWithText("2 containers").assertExists()
+        compose.onNodeWithText("1 running container").assertExists()
+        compose.onNodeWithText("2 running containers").assertExists()
+        // Zero is said only for the network the host answered zero for, not for the one it said nothing about.
+        compose.onAllNodesWithText("0 running containers").assertCountEquals(1)
     }
 
     /** Each runtime's default network is not removable; a custom network on either runtime is. */
