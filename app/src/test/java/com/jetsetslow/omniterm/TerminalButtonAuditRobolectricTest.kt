@@ -153,10 +153,13 @@ class TerminalButtonAuditRobolectricTest {
     fun copyDialogKeepsItsMenuAndCancelOnScreenWithLargeText() = withTerminal { _, shell, main ->
         withContext(main) { shell.copyOptionsOpen = true }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Cancel").assertIsDisplayed()
+        // A squeezed button still counts as displayed, so its height on screen is what tells.
+        val heights = listOf(composeRule.onNodeWithTag("terminal.copyOptions.more"), composeRule.onNodeWithText("Cancel"))
+            .map { it.fetchSemanticsNode().boundsInWindow.height / composeRule.density.density }
+        assertTrue("menu and Cancel are cut, heights on screen: $heights dp", heights.all { it >= 36f })
         // Unmerged: the card takes taps, so in the merged tree it stands in for the list inside it.
         composeRule.onNodeWithTag("terminal.clipboard.fullBuffer", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("terminal.copyOptions.more").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("terminal.copyOptions.more").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("terminal.clipboard.pasteHost").assertExists()
         val split = composeRule.onNodeWithTag("terminal.clipboard.fullBuffer", useUnmergedTree = true).fetchSemanticsNode().textLayouts().filter { it.splitsAWord() }
