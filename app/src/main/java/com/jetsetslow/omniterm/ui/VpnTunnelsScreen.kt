@@ -21,6 +21,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
@@ -399,8 +401,30 @@ internal fun TunnelCard(
                 if (status != null) {
                     TextButton(onClick = onStop, modifier = Modifier.testTag("vpn.stop.${tunnel.id}")) { Text(stringResource(R.string.vpn_stop)) }
                 }
-                TextButton(onClick = onDelete, modifier = Modifier.testTag("vpn.delete.${tunnel.id}")) {
-                    Text(stringResource(R.string.vpn_delete), color = MaterialTheme.colorScheme.error)
+                var moreOpen by remember(tunnel.id) { mutableStateOf(false) }
+                Box {
+                    MoreIconButton("vpn.more.${tunnel.id}", stringResource(R.string.more_actions_for, tunnel.name)) { moreOpen = true }
+                    ActionMenu(
+                        expanded = moreOpen,
+                        groups = listOf(
+                            MenuGroup(
+                                null,
+                                listOf(
+                                    MenuAction(
+                                        label = stringResource(R.string.vpn_delete),
+                                        testTag = "vpn.delete.${tunnel.id}",
+                                        enabled = status == null,
+                                        destructive = true,
+                                        onClick = onDelete,
+                                    ),
+                                ),
+                            ),
+                        ),
+                        details = if (status == null) null else {
+                            { Text(stringResource(R.string.vpn_delete_running), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        },
+                        onDismiss = { moreOpen = false },
+                    )
                 }
             }
             signInError?.let {
@@ -528,11 +552,13 @@ private fun TunnelEditDialog(
                 Text(stringResource(if (existing != null) R.string.vpn_config_keep else if (kind == TunnelKinds.NEBULA) R.string.vpn_nebula_config_hint else R.string.vpn_config_hint), fontSize = 12.sp)
             },
             textStyle = TextStyle(fontFamily = OmniFonts.mono, fontSize = 11.sp),
+            trailingIcon = {
+                IconButton(onClick = { importLauncher.launchOrTell(arrayOf("*/*"), context) }, modifier = Modifier.testTag("vpn.import")) {
+                    Icon(Icons.Filled.FileOpen, contentDescription = stringResource(R.string.vpn_import))
+                }
+            },
             modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 260.dp).testTag("vpn.config"),
         )
-        TextButton(onClick = { importLauncher.launchOrTell(arrayOf("*/*"), context) }, modifier = Modifier.testTag("vpn.import")) {
-            Text(stringResource(R.string.vpn_import))
-        }
         checkMessage?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("vpn.check")) }
         problem?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("vpn.problem")) }
         TunnelDirectWifiEditor(directWifi, knownWifiNames) { directWifi = it }
@@ -874,13 +900,21 @@ private fun TunnelDirectWifiEditor(
                 onValueChange = { typed = it },
                 label = { Text(stringResource(R.string.vpn_direct_wifi_name)) },
                 singleLine = true,
-                trailingIcon = if (suggestions.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { knownOpen = !knownOpen }, modifier = Modifier.testTag("vpn.wifi.known")) {
-                            Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.vpn_direct_wifi_known))
+                trailingIcon = {
+                    Row {
+                        if (suggestions.isNotEmpty()) {
+                            IconButton(onClick = { knownOpen = !knownOpen }, modifier = Modifier.testTag("vpn.wifi.known")) {
+                                Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.vpn_direct_wifi_known))
+                            }
+                        }
+                        IconButton(
+                            onClick = { if (mayRead) addCurrent() else askPermission.launch(permissions) },
+                            modifier = Modifier.testTag("vpn.wifi.current"),
+                        ) {
+                            Icon(Icons.Filled.Wifi, contentDescription = stringResource(R.string.vpn_direct_wifi_add_current))
                         }
                     }
-                } else null,
+                },
                 modifier = Modifier.fillMaxWidth().testTag("vpn.wifi.name"),
             )
             OverflowDropdownMenu(expanded = knownOpen && suggestions.isNotEmpty(), onDismissRequest = { knownOpen = false }) {
@@ -902,10 +936,6 @@ private fun TunnelDirectWifiEditor(
             modifier = Modifier.testTag("vpn.wifi.add"),
         ) { Text(stringResource(R.string.vpn_direct_wifi_add)) }
     }
-    TextButton(
-        onClick = { if (mayRead) addCurrent() else askPermission.launch(permissions) },
-        modifier = Modifier.testTag("vpn.wifi.current"),
-    ) { Text(stringResource(R.string.vpn_direct_wifi_add_current)) }
     note?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("vpn.wifi.note")) }
     if (names.isNotEmpty()) {
         when {
