@@ -27,20 +27,51 @@ import com.jetsetslow.omniterm.ui.theme.OmniFonts
  */
 @Composable
 internal fun RunNotifyPicker(current: String, onPick: (String) -> Unit, tag: String) {
+    val permission = rememberRunNotifyPermission()
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(stringResource(R.string.run_notify_title), fontWeight = FontWeight.Bold, fontSize = 13.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (choice in RunNotify.ALL) {
                 FilterChip(
                     selected = RunNotify.of(current) == choice,
-                    onClick = { onPick(choice) },
+                    onClick = {
+                        onPick(choice)
+                        permission.askFor(choice)
+                    },
                     label = { Text(runNotifyLabel(choice), fontSize = 12.sp) },
                     modifier = Modifier.testTag("$tag.$choice"),
                 )
             }
         }
         Text(stringResource(R.string.run_notify_help), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        RunNotifyBlockedNote(current, permission, tag)
     }
+}
+
+/** Whether Android shows OmniTerm's notifications, and the question to allow them, for a run-notify choice. */
+internal class RunNotifyPermission(val allowed: Boolean, private val ask: () -> Unit) {
+    /** Asks Android, as the Alerts switch does, when [choice] wants notifications it would not show. */
+    fun askFor(choice: String) {
+        if (RunNotify.of(choice) != RunNotify.OFF && !allowed) ask()
+    }
+}
+
+@Composable
+internal fun rememberRunNotifyPermission(): RunNotifyPermission {
+    val (allowed, ask) = rememberNotificationAccess()
+    return RunNotifyPermission(allowed, ask)
+}
+
+/** Says that nothing will be shown while the choice [current] wants notifications Android does not allow. */
+@Composable
+internal fun RunNotifyBlockedNote(current: String, permission: RunNotifyPermission, tag: String) {
+    if (permission.allowed || RunNotify.of(current) == RunNotify.OFF) return
+    Text(
+        stringResource(R.string.run_notify_blocked),
+        fontSize = 11.sp,
+        color = OmniTheme.status.warn,
+        modifier = Modifier.testTag("$tag.blocked"),
+    )
 }
 
 @Composable

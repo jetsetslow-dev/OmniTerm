@@ -22,7 +22,12 @@ internal fun rememberTextFilePicker(maxChars: Int = TEXT_FILE_MAX_CHARS, onRead:
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try {
-                context.contentResolver.openInputStream(uri)?.use { onRead(readTextLimited(it, maxChars)) }
+                val input = context.contentResolver.openInputStream(uri)
+                if (input == null) {
+                    android.widget.Toast.makeText(context, resources.getString(R.string.could_not_read_file, uri.lastPathSegment ?: uri.toString()), android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    input.use { onRead(readTextLimited(it, maxChars)) }
+                }
             } catch (e: Exception) {
                 android.util.Log.w("TextFilePicker", "Failed to read the picked file", e)
                 android.widget.Toast.makeText(context, resources.getString(R.string.could_not_read_file, e.message), android.widget.Toast.LENGTH_SHORT).show()

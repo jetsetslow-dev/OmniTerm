@@ -438,6 +438,7 @@ fun AlertsPopup(
                         deviceNames = rememberDeviceNames(viewModel),
                         measurementSystem = viewModel.measurementSystem,
                         modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                        selectedId = viewModel.alertsPopupSelectedId,
                         onAcknowledge = viewModel::acknowledgeAlert,
                         onMute = viewModel::muteAlertForOneHour,
                         onUnmute = viewModel::unmuteAlert,
@@ -509,14 +510,25 @@ fun AlertPopupIncidentList(
     onRefresh: (Int) -> Unit,
     modifier: Modifier = Modifier,
     deviceNames: Map<Int, String> = emptyMap(),
+    selectedId: Int? = null,
 ) {
+    val state = rememberTopAnchoredLazyListState(
+        order = Unit,
+        keys = active.map { "active-${it.id}" } + muted.map { "muted-${it.id}" } + paused.map { "paused-${it.id}" },
+    )
+    // A notification's incident is brought into view once, as soon as it is listed. Later changes to
+    // the list leave the user where they scrolled, and without a selection nothing scrolls.
+    val shownIds = active.map { it.id } +
+        (if (muted.isNotEmpty()) listOf(null) else emptyList()) + muted.map { it.id } +
+        (if (paused.isNotEmpty()) listOf(null) else emptyList()) + paused.map { it.id }
+    val selectedIndex = if (selectedId == null) -1 else shownIds.indexOf(selectedId)
+    SafeLaunchedEffect(selectedId, selectedIndex >= 0) {
+        if (selectedIndex >= 0) state.scrollToItem(selectedIndex)
+    }
     OverflowLazyColumn(
         modifier = modifier.testTag("alerts-popup-list"),
         // An alert that fires while the list is open joins it at the top: shown there, not above.
-        state = rememberTopAnchoredLazyListState(
-            order = Unit,
-            keys = active.map { "active-${it.id}" } + muted.map { "muted-${it.id}" } + paused.map { "paused-${it.id}" },
-        ),
+        state = state,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         uniqueItems(active, key = { "active-${it.id}" }) { alert ->
@@ -723,6 +735,32 @@ internal fun AlertNotificationBlockedNote(alertsEnabled: Boolean, notificationsA
 internal fun alertNotificationsAllowed(context: android.content.Context): Boolean =
     androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
 
+/**
+ * Whether Android shows OmniTerm's notifications now, read again on every return to the app, and the
+ * question to allow them: Android 13 and later asks once it is missing, older versions have none.
+ */
+@Composable
+internal fun rememberNotificationAccess(): Pair<Boolean, () -> Unit> {
+    val context = LocalContext.current
+    var allowed by remember { mutableStateOf(alertNotificationsAllowed(context)) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) allowed = alertNotificationsAllowed(context)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { allowed = alertNotificationsAllowed(context) }
+    return allowed to {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU && !alertNotificationsAllowed(context)) {
+            launcher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+}
+
 /** The alert rule editor's work, held by the ViewModel across rotation (see [KeyedEditorDraftSlot]). */
 @Stable
 class AlertRuleDraft(val initial: AlertRuleEntity?, measurementSystem: MeasurementSystem) {
@@ -808,20 +846,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
     // Rules still fire with notifications blocked, but nothing reaches the shade — a working feature
     // the user cannot see. Re-read on every resume so returning from system settings updates it.
     val context = LocalContext.current
-    var notificationsAllowed by remember { mutableStateOf(alertNotificationsAllowed(context)) }
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                notificationsAllowed = alertNotificationsAllowed(context)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    val notificationPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
-    ) { notificationsAllowed = alertNotificationsAllowed(context) }
+    val (notificationsAllowed, askForNotifications) = rememberNotificationAccess()
     // A mute can expire without a database emission (for example while the host is offline), so a
     // lightweight minute tick keeps the Active/Muted partition honest even with no telemetry.
     val now by rememberResumedMinuteTick()
@@ -856,11 +881,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                                 viewModel.saveAlertsEnabled(enabled)
                                 // Asked when alerts are turned on, so the system prompt arrives with
                                 // the context that explains it. Turning alerts off asks nothing.
-                                if (enabled && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
-                                    !alertNotificationsAllowed(context)
-                                ) {
-                                    notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                                }
+                                if (enabled) askForNotifications()
                             },
                         )
                     }
@@ -1668,7 +1689,7 @@ private fun deviceCheckHint(metricName: String): Int? = when (metricName) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DeviceRuleFields(
+internal fun DeviceRuleFields(
     viewModel: AppViewModel,
     metricName: String,
     subject: Int?,
@@ -1679,6 +1700,7 @@ private fun DeviceRuleFields(
     val snmpDevices by viewModel.snmpDevices.collectAsStateWithLifecycle()
     val proxmoxServers by viewModel.proxmoxServers.collectAsStateWithLifecycle()
     val snmp = DeviceChecks.isSnmp(metricName)
+    var reload by remember { mutableStateOf(0) }
     val devices = if (snmp) snmpDevices.map { AlertSubjects.snmp(it.id) to it.name } else proxmoxServers.map { AlertSubjects.proxmox(it.id) to it.name }
     Text(stringResource(R.string.alert_rule_device))
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.testTag("alertRule.devices")) {
@@ -1701,7 +1723,7 @@ private fun DeviceRuleFields(
         val v = viewModel.proxmoxViews[deviceId]
         v?.overview?.guests?.filter { !it.template }?.map { it.vmid.toString() to it.label } to (v?.error ?: v?.untrusted?.message ?: if (v?.loading == true) "" else null)
     }
-    SafeLaunchedEffect(subject) {
+    SafeLaunchedEffect(subject, reload) {
         if (items == null) {
             if (snmp) snmpDevices.find { it.id == deviceId }?.let(viewModel::pollSnmpDevice)
             else proxmoxServers.find { it.id == deviceId }?.let(viewModel::refreshProxmox)
@@ -1710,10 +1732,15 @@ private fun DeviceRuleFields(
     Text(stringResource(if (snmp) R.string.alert_rule_items_interfaces else R.string.alert_rule_items_guests))
     val shown = items.orEmpty() + picked.filter { p -> items.orEmpty().none { it.first == p } }.map { it to it }
     if (items == null) {
-        Text(
-            if (reading.isNullOrEmpty()) stringResource(R.string.alert_rule_device_reading) else stringResource(R.string.script_check_unknown, reading),
-            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (reading.isNullOrEmpty()) stringResource(R.string.alert_rule_device_reading) else stringResource(R.string.script_check_unknown, reading),
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f),
+            )
+            if (!reading.isNullOrEmpty()) {
+                OmniActionButton(stringResource(R.string.retry), { reload++ }, small = true, modifier = Modifier.testTag("alertRule.device.retry"))
+            }
+        }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.testTag("alertRule.items")) {
         shown.forEach { (key, label) ->
@@ -2041,6 +2068,11 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp)
                         ) {
+                            if (grouped.isEmpty() && viewModel.quickScriptsRead) {
+                                item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                                    EmptyState(stringResource(if (activeScriptTab == 0) R.string.no_quick_scripts_yet else R.string.no_fleet_commands_yet))
+                                }
+                            }
                             grouped.forEach { (category, items) ->
                                 item(key = "category-$category", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                                     Text(
@@ -2713,6 +2745,10 @@ private fun LanHostPickerDialog(
                 if (!isScanning && hosts.isEmpty()) {
                     Text(stringResource(R.string.no_hosts_yet_run_a_scan), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                val outcome = viewModel.lanScanOutcome
+                if (!isScanning && outcome is AppViewModel.LanScanOutcome.Refused) {
+                    Text(outcome.reason, fontSize = 12.sp, color = OmniTheme.status.error, modifier = Modifier.testTag("lanPicker.outcome"))
+                }
                 OverflowLazyColumn(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2950,8 +2986,15 @@ private fun PortScanTab(viewModel: AppViewModel) {
         }
 
         SelectionContainer(modifier = Modifier.weight(1f)) {
+            val results = viewModel.portScannerResults
             OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(viewModel.portScannerResults) { (port, status) ->
+                when {
+                    results.isEmpty() && !viewModel.isPortScannerScanning && viewModel.portScannerError == null ->
+                        item { EmptyState(stringResource(R.string.port_scan_prompt)) }
+                    viewModel.portScanFinished && results.isNotEmpty() && results.none { it.second.contains("Open") } ->
+                        item { EmptyState(stringResource(R.string.no_open_ports_found)) }
+                }
+                items(results) { (port, status) ->
                     OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -3311,9 +3354,9 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
     // What uses each key, for its "Used by N hosts" line (ResourceUsage, the same count every
     // delete is refused by). Null until read, so nothing claims "unused" before it knows.
     val usageRows by viewModel.usageRows.collectAsStateWithLifecycle()
-    var deletingProfile by remember { mutableStateOf<CredentialProfileEntity?>(null) }
-    var deletingKey by remember { mutableStateOf<SshKeyEntity?>(null) }
-    var keyUsage by remember { mutableStateOf<SshKeyEntity?>(null) }
+    var deletingProfileId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var deletingKeyAlias by rememberSaveable { mutableStateOf<String?>(null) }
+    var usageKeyAlias by rememberSaveable { mutableStateOf<String?>(null) }
     var showCreateKey by remember { mutableStateOf(false) }
     var showCreateProfile by remember { mutableStateOf(false) }
     var showImportKeyDialog by remember { mutableStateOf(false) }
@@ -3383,7 +3426,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                                 IconButton(modifier = Modifier.testTag("profile.edit.${profile.id}"), onClick = { editProfile = profile }) {
                                     Icon(Icons.Filled.Edit, stringResource(R.string.edit_profile_cd), tint = OmniTheme.status.info)
                                 }
-                                IconButton(modifier = Modifier.testTag("profile.delete.${profile.id}"), onClick = { deletingProfile = profile }) {
+                                IconButton(modifier = Modifier.testTag("profile.delete.${profile.id}"), onClick = { deletingProfileId = profile.id }) {
                                     Icon(Icons.Filled.Delete, stringResource(R.string.delete_profile_cd), tint = OmniTheme.status.error)
                                 }
                             }
@@ -3409,7 +3452,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                                         pluralStringResource(R.plurals.used_by_hosts, hosts, hosts),
                                         fontSize = 11.sp,
                                         color = OmniTheme.status.info,
-                                        modifier = Modifier.clickable { keyUsage = key }.testTag("authKeys.usedBy.${key.id}"),
+                                        modifier = Modifier.clickable { usageKeyAlias = key.alias }.testTag("authKeys.usedBy.${key.id}"),
                                     )
                                 }
                                 certificateSummary(key.certificate)?.let { (summary, problem) ->
@@ -3428,7 +3471,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                                 IconButton(onClick = { editKey = key }) {
                                     Icon(Icons.Filled.Edit, stringResource(R.string.edit_key_cd), tint = OmniTheme.status.accent)
                                 }
-                                IconButton(modifier = Modifier.testTag("authKeys.delete.${key.id}"), onClick = { deletingKey = key }) {
+                                IconButton(modifier = Modifier.testTag("authKeys.delete.${key.id}"), onClick = { deletingKeyAlias = key.alias }) {
                                     Icon(Icons.Filled.Delete, stringResource(R.string.delete_key_cd), tint = OmniTheme.status.error)
                                 }
                             }
@@ -3519,30 +3562,30 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
         )
     }
 
-    deletingProfile?.let { profile ->
+    deletingProfileId?.let { id -> profilesList.firstOrNull { it.id == id } }?.let { profile ->
         DeleteSharedResourceDialog(
             viewModel = viewModel,
             resource = SharedResource.Profile(profile.id),
             name = profile.profileName,
             title = stringResource(R.string.delete_profile),
             body = stringResource(R.string.delete_credential_profile_unused, profile.profileName),
-            onDismiss = { deletingProfile = null },
-            onDeleted = { deletingProfile = null },
+            onDismiss = { deletingProfileId = null },
+            onDeleted = { deletingProfileId = null },
         )
     }
-    deletingKey?.let { key ->
+    deletingKeyAlias?.let { alias -> keysList.firstOrNull { it.alias == alias } }?.let { key ->
         DeleteSharedResourceDialog(
             viewModel = viewModel,
             resource = SharedResource.Key(key.alias),
             name = key.alias,
             title = stringResource(R.string.delete_key),
             body = stringResource(R.string.delete_ssh_key_unused, key.alias),
-            onDismiss = { deletingKey = null },
-            onDeleted = { deletingKey = null },
+            onDismiss = { deletingKeyAlias = null },
+            onDeleted = { deletingKeyAlias = null },
         )
     }
-    keyUsage?.let { key ->
-        ResourceUsageDialog(viewModel, SharedResource.Key(key.alias), key.alias) { keyUsage = null }
+    usageKeyAlias?.let { alias -> keysList.firstOrNull { it.alias == alias } }?.let { key ->
+        ResourceUsageDialog(viewModel, SharedResource.Key(key.alias), key.alias) { usageKeyAlias = null }
     }
 
     // Edit an existing credential profile (name / username / password).
@@ -3651,10 +3694,11 @@ internal fun EditCredentialProfileDialog(
     onDismiss: () -> Unit,
     onFinished: (ok: Boolean, message: String) -> Unit,
 ) {
-    var pName by remember(profile.id) { mutableStateOf(profile.profileName) }
-    var pUser by remember(profile.id) { mutableStateOf(profile.username) }
+    var pName by rememberSaveable(profile.id) { mutableStateOf(profile.profileName) }
+    var pUser by rememberSaveable(profile.id) { mutableStateOf(profile.username) }
+    // A typed password stays plain remember: saved instance state is persisted to disk.
     var pPass by remember(profile.id) { mutableStateOf("") }
-    var pKey by remember(profile.id) { mutableStateOf(profile.keyAlias) }
+    var pKey by rememberSaveable(profile.id) { mutableStateOf(profile.keyAlias) }
     val savedKeys by viewModel.keys.collectAsStateWithLifecycle()
     var saving by remember(profile.id) { mutableStateOf(false) }
     var saveError by remember(profile.id) { mutableStateOf<String?>(null) }
@@ -3999,7 +4043,7 @@ fun BackupToolView(viewModel: AppViewModel) {
                                                     importInspecting = false
                                                     if (hostsOk) {
                                                         restoreHosts = hosts
-                                                        selectedRestoreHostIds = hosts.map { it.oldId }.toSet()
+                                                        selectedRestoreHostIds = preselectedRestoreHosts(hosts, viewModel)
                                                         showRestoreSelectionDialog = true
                                                     } else {
                                                         viewModel.reportBackupFeedback(hostsMsg, false)
@@ -4156,6 +4200,8 @@ fun BackupToolView(viewModel: AppViewModel) {
                             },
                             confirmButton = {
                                 TextButton(
+                                    enabled = !pendingExportSelection.selectsNothing(),
+                                    modifier = Modifier.testTag("backup.export.continue"),
                                     onClick = {
                                         showExportSelectionDialog = false
                                         if (pendingExportSelection.hasSensitiveData()) {
@@ -4271,7 +4317,7 @@ fun BackupToolView(viewModel: AppViewModel) {
                                             importInspecting = false
                                             if (hostsOk) {
                                                 restoreHosts = hosts
-                                                selectedRestoreHostIds = hosts.map { it.oldId }.toSet()
+                                                selectedRestoreHostIds = preselectedRestoreHosts(hosts, viewModel)
                                                 showRestoreSelectionDialog = true
                                             } else {
                                                 pendingImportContent = ""
@@ -4332,6 +4378,8 @@ fun BackupToolView(viewModel: AppViewModel) {
                     },
                     confirmButton = {
                         TextButton(
+                            enabled = !restoreSelection.selectsNothing(),
+                            modifier = Modifier.testTag("backup.restore.start"),
                             onClick = {
                                 val content = pendingImportContent
                                 val pwd = pendingRestorePassword
@@ -4441,7 +4489,7 @@ internal fun BackupReadProgressDialog(decrypting: Boolean) {
     )
 }
 
-private fun backupSelectionFromContents(contents: BackupContents): BackupSelection {
+internal fun backupSelectionFromContents(contents: BackupContents): BackupSelection {
     val hasServers = contents.servers > 0
     val hasAlertRules = contents.alertRules > 0
     return BackupSelection(
@@ -4459,8 +4507,30 @@ private fun backupSelectionFromContents(contents: BackupContents): BackupSelecti
         fleetHistory = contents.fleetRuns > 0,
         monitoringHistory = contents.monitoringPoints > 0 && hasServers,
         assistantLog = contents.assistantCalls > 0,
-        automation = contents.automationGrants + contents.assistantSettings > 0 && hasServers,
+        automation = backupAutomationCount(contents) > 0 && hasServers,
     ).withReferentialClosure()
+}
+
+/** What the Automation & AI assistants row counts, and what ticks it: tokens, the assistant's settings and Fleet's schedules. */
+private fun backupAutomationCount(contents: BackupContents): Int =
+    contents.automationGrants + contents.assistantSettings + contents.fleetSchedules
+
+private fun preselectedRestoreHosts(hosts: List<BackupHostOption>, viewModel: AppViewModel): Set<Int> =
+    preselectedRestoreHosts(
+        hosts,
+        if (viewModel.hasHostLimit) viewModel.hostLimit else Int.MAX_VALUE,
+        viewModel.servers.value.map { it.host to it.port },
+    )
+
+/**
+ * The hosts a restore starts with ticked: every one of [hosts] without a limit, otherwise no more
+ * than [limit] allows. A host saved here already ([saved], address and port) needs no free place, so
+ * it comes first; a new one is ticked only while a place is free, as the restore itself counts.
+ */
+internal fun preselectedRestoreHosts(hosts: List<BackupHostOption>, limit: Int, saved: List<Pair<String, Int>>): Set<Int> {
+    if (limit == Int.MAX_VALUE) return hosts.mapTo(mutableSetOf()) { it.oldId }
+    val (known, new) = hosts.partition { (it.host to it.port) in saved }
+    return (known + new.take((limit - saved.size).coerceAtLeast(0))).take(limit.coerceAtLeast(1)).mapTo(mutableSetOf()) { it.oldId }
 }
 
 /** What travels with the servers in [contents], such as "2 VPN tunnels, 1 Telnet connection"; null with none. */
@@ -4472,12 +4542,15 @@ internal fun backupServerExtras(contents: BackupContents): String? = listOf(
     contents.proxmoxServers to "Proxmox server",
     contents.tmuxSessions to "tmux session",
     contents.composeStacks to "Compose stack",
+    contents.ansiblePlaybooks to "Ansible playbook",
+    contents.terraformConfigs to "Terraform configuration",
+    contents.fleetTargetSets to "Fleet target set",
 ).filter { it.first > 0 }
     .joinToString(", ") { (count, what) -> "$count $what" + if (count == 1) "" else "s" }
     .ifEmpty { null }
 
 @Composable
-private fun BackupSelectionList(
+internal fun BackupSelectionList(
     title: String,
     selection: BackupSelection,
     contents: BackupContents?,
@@ -4509,12 +4582,26 @@ private fun BackupSelectionList(
         BackupSelectionRow("Network shares *", contents?.networkShares, selection.networkShares, { onChange(selection.copy(networkShares = it)) }, contents == null || contents.networkShares > 0)
         BackupSelectionRow("SSH tunnels *", contents?.portForwards, selection.portForwards, { onChange(selection.withPortForwardsSelected(it)) }, contents == null || (contents.portForwards > 0 && contents.servers > 0))
         BackupSelectionRow("Settings & customizations *", contents?.settings, selection.settings, { onChange(selection.copy(settings = it)) }, contents == null || contents.settings > 0)
+        Text(
+            stringResource(R.string.backup_settings_include),
+            fontSize = 10.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 48.dp),
+        )
         BackupSelectionRow("Fleet history *", contents?.fleetRuns, selection.fleetHistory, { onChange(selection.copy(fleetHistory = it)) }, contents == null || contents.fleetRuns > 0)
         BackupSelectionRow("Monitoring history *", contents?.monitoringPoints, selection.monitoringHistory, { onChange(selection.withMonitoringHistorySelected(it)) }, contents == null || (contents.monitoringPoints > 0 && contents.servers > 0))
         BackupSelectionRow("AI assistant log *", contents?.assistantCalls, selection.assistantLog, { onChange(selection.copy(assistantLog = it)) }, contents == null || contents.assistantCalls > 0)
-        val automationCount = contents?.let { it.automationGrants + it.assistantSettings + it.fleetSchedules }
+        val automationCount = contents?.let(::backupAutomationCount)
         BackupSelectionRow("Automation & AI assistants *", automationCount, selection.automation, { onChange(selection.withAutomationSelected(it)) }, contents == null || ((automationCount ?: 0) > 0 && contents.servers > 0))
         BackupSelectionRow("Crash logs *", contents?.crashLogs, selection.crashLogs, { onChange(selection.copy(crashLogs = it)) }, contents == null || contents.crashLogs > 0)
+        if (selection.selectsNothing()) {
+            Text(
+                stringResource(if (contents == BackupContents()) R.string.backup_is_empty else R.string.backup_nothing_selected),
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("backup.nothingSelected"),
+            )
+        }
         Text(stringResource(R.string.sensitive_selecting_forces_an_encrypted_backup),
             fontSize = 10.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -4543,7 +4630,7 @@ private fun BackupSelectionRow(
 }
 
 @Composable
-private fun BackupHostSelectionList(
+internal fun BackupHostSelectionList(
     hosts: List<BackupHostOption>,
     selectedIds: Set<Int>,
     onChange: (Set<Int>) -> Unit,
@@ -4557,6 +4644,15 @@ private fun BackupHostSelectionList(
                 stringResource(R.string.free_play_store_restore_is_limited, effectiveMax, if (effectiveMax == 1) "" else "s"),
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        val leftOut = hosts.filter { it.oldId !in selectedIds }
+        if (maxSelected != Int.MAX_VALUE && leftOut.isNotEmpty()) {
+            Text(
+                stringResource(R.string.restore_hosts_left_out, leftOut.joinToString(", ") { it.name }),
+                fontSize = 11.sp,
+                color = OmniTheme.status.warn,
+                modifier = Modifier.testTag("backup.restore.leftOut"),
             )
         }
         hosts.forEach { host ->
@@ -6406,6 +6502,9 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
 
         SelectionContainer(modifier = Modifier.weight(1f)) {
             OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (viewModel.dnsLookupResults.isEmpty() && !viewModel.isDnsLookupRunning && viewModel.dnsLookupError == null) {
+                    item { EmptyState(stringResource(R.string.dns_lookup_prompt)) }
+                }
                 items(viewModel.dnsLookupResults) { record ->
                     OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                         Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {

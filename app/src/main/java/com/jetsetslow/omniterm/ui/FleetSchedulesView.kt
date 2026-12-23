@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.automation.FleetSchedules
 import com.jetsetslow.omniterm.data.FleetScheduleEntity
 import com.jetsetslow.omniterm.data.commandDangerHits
 import com.jetsetslow.omniterm.data.HostTags
@@ -68,7 +69,7 @@ internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEn
     // The delete confirm is VM-held (pendingFleetScheduleDelete): rotation rebuilds this
     // view around it instead of losing it.
     // Each card's own Run now outcome, said on the card it belongs to (not one notice at
-    // the list top). The notices are the ViewModel's (fleetScheduleRunNowNotices), so a
+    // the list top). They are the ViewModel's (fleetScheduleRunNowOutcomes), so a
     // rotation cannot vanish one from its card.
 
     OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize().testTag("fleet.schedules")) {
@@ -95,7 +96,7 @@ internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEn
             FleetScheduleCard(
                 viewModel, schedule, scripts.firstOrNull { it.id == schedule.scriptId }, allHosts,
                 runNowBusy = viewModel.fleetScheduleRunNowBusy[schedule.id] == true,
-                runNowNotice = viewModel.fleetScheduleRunNowNotices[schedule.id],
+                runNowOutcome = viewModel.fleetScheduleRunNowOutcomes[schedule.id],
                 onRunNow = { viewModel.runFleetScheduleNow(schedule.id) },
                 onEdit = { viewModel.openFleetScheduleEditor(schedule) },
                 onDelete = { viewModel.beginFleetScheduleDelete(schedule) },
@@ -133,7 +134,7 @@ private fun FleetScheduleCard(
     script: QuickScriptEntity?,
     allHosts: List<ServerEntity>,
     runNowBusy: Boolean,
-    runNowNotice: String?,
+    runNowOutcome: FleetSchedules.RunNowOutcome?,
     onRunNow: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -196,8 +197,14 @@ private fun FleetScheduleCard(
         }
         if (runNowBusy) {
             Text(stringResource(R.string.fleet_schedule_running), fontSize = 12.sp, color = OmniTheme.status.info, modifier = Modifier.testTag("$tag.running"))
-        } else if (runNowNotice != null) {
-            Text(runNowNotice, fontSize = 12.sp, color = OmniTheme.status.info, modifier = Modifier.testTag("$tag.notice"))
+        }
+        runNowOutcome?.let { outcome ->
+            val (text, color) = when (outcome) {
+                FleetSchedules.RunNowOutcome.STARTED -> R.string.fleet_schedule_started to OmniTheme.status.info
+                FleetSchedules.RunNowOutcome.ALREADY_RUNNING -> R.string.fleet_schedule_already_running to OmniTheme.status.warn
+                FleetSchedules.RunNowOutcome.REFUSED -> R.string.fleet_schedule_not_started to OmniTheme.status.error
+            }
+            Text(stringResource(text), fontSize = 12.sp, color = color, modifier = Modifier.testTag("$tag.notice"))
         }
         val lastAt = schedule.lastRunAt
         val lastOutcome = schedule.lastOutcome

@@ -16,6 +16,17 @@ internal object NotificationLinks {
         return ruleId to serverId
     }
 
+    /** An alert's notification: [ruleId]'s incident on [serverId]. */
+    fun alert(ruleId: Int, serverId: Int) = "omniterm://notification/alert/$ruleId/$serverId"
+
+    /** The rule and host of an [alert] link, from its path segments; null for any other link. */
+    fun parseAlert(pathSegments: List<String>): Pair<Int, Int>? {
+        if (pathSegments.size != 3 || pathSegments[0] != "alert") return null
+        val ruleId = pathSegments[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+        val serverId = pathSegments[2].toIntOrNull()?.takeIf { it > 0 } ?: return null
+        return ruleId to serverId
+    }
+
     /** An Image Updates alert: the images with an update on [serverId]. */
     fun imageUpdates(serverId: Int) = "omniterm://notification/image-updates/$serverId"
 

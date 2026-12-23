@@ -219,7 +219,7 @@ class AppRepository(private val db: AppDatabase) {
 
     /** What [deleteServerAndDependents] takes with [serverIds], counted for the delete dialog. */
     suspend fun dependentCounts(serverIds: Set<Int>): HostDependentCounts = hostOwned.fold(
-        HostDependentCounts(jumpDependents = JumpHostLinks.dependentsOf(getAllServers(), serverIds).size),
+        HostDependentCounts(jumpDependentNames = JumpHostLinks.dependentsOf(getAllServers(), serverIds).map { it.name }),
     ) { counts, owned -> owned.count(counts, serverIds) }
 
     // Metric functions
@@ -984,8 +984,8 @@ data class HostDependentCounts(
     val ansiblePlaybooks: Int = 0,
     val terraformConfigs: Int = 0,
     val trustedHostKeys: Int = 0,
-    // Hosts that jump through it: they keep its address as a manual jump (its password is not copied).
-    val jumpDependents: Int = 0,
+    // Hosts that jump through it, by name: they keep its plain address as a manual jump (its password is not copied).
+    val jumpDependentNames: List<String> = emptyList(),
 )
 
 /**

@@ -429,7 +429,7 @@ fun SubtabRow(
         val scroll = rememberScrollState()
         PrimaryScrollableTabRow(
             selectedTabIndex = selected,
-            modifier = modifier.scrollOverflowIndicators({ scroll.canScrollBackward }, { scroll.canScrollForward }, horizontal = true),
+            modifier = modifier.scrollOverflowIndicators(scroll, horizontal = true, arrowStrip = true),
             scrollState = scroll,
             minTabWidth = 0.dp,
             containerColor = containerColor,

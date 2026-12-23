@@ -1,7 +1,9 @@
 package com.jetsetslow.omniterm
 
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import com.jetsetslow.omniterm.data.ServerEntity
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
@@ -40,16 +42,7 @@ class HostSelectionBackRobolectricTest {
     }
 
     @Test
-    fun backClearsTheSelectionAndNeverStartsTheExitFlow() = withHostsScreen(
-        compose,
-        ServerEntity(name = "select-me", host = "sel.invalid", username = "fixture"),
-        RecordingShellTransport(),
-    ) {
-        withContext(main) {
-            model.isMultiSelectMode = true
-            model.selectedServerIdsForBulk.add(hostId)
-        }
-        compose.waitForIdle()
+    fun backClearsTheSelectionAndNeverStartsTheExitFlow() = withTheHostSelected {
         compose.runOnUiThread { back.onBackPressed() }
         compose.waitForIdle()
         assertFalse("selection mode is still on", model.isMultiSelectMode)
@@ -60,7 +53,21 @@ class HostSelectionBackRobolectricTest {
 
     /** Beside the count, the actions squeezed Group into a sliver with no room for its label. */
     @Test
-    fun theSelectionBarGivesEveryActionRoomForItsLabel() = withHostsScreen(
+    fun theSelectionBarGivesEveryActionRoomForItsLabel() = withTheHostSelected {
+        listOf("bulk.edit", "bulk.test", "bulk.group").forEach { tag ->
+            val bounds = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+            assertTrue("$tag is ${bounds.width} x ${bounds.height}", bounds.width > bounds.height)
+        }
+    }
+
+    /** In both flavours: the free Play build adds its plan banner, the ad and the limit note around this bar. */
+    @Test
+    fun aTapOnBulkEditOpensItsDialog() = withTheHostSelected {
+        compose.onNodeWithTag("bulk.edit").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("bulk.apply").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun withTheHostSelected(body: suspend HostsScreen.() -> Unit) = withHostsScreen(
         compose,
         ServerEntity(name = "select-me", host = "sel.invalid", username = "fixture"),
         RecordingShellTransport(),
@@ -70,9 +77,6 @@ class HostSelectionBackRobolectricTest {
             model.selectedServerIdsForBulk.add(hostId)
         }
         compose.waitForIdle()
-        listOf("bulk.edit", "bulk.test", "bulk.group").forEach { tag ->
-            val bounds = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
-            assertTrue("$tag is ${bounds.width} x ${bounds.height}", bounds.width > bounds.height)
-        }
+        body()
     }
 }

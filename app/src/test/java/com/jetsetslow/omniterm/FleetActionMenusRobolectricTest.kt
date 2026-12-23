@@ -19,6 +19,7 @@ import com.jetsetslow.omniterm.data.FleetRunHistory
 import com.jetsetslow.omniterm.data.FleetScheduleEntity
 import com.jetsetslow.omniterm.data.FleetScheduleTiming
 import com.jetsetslow.omniterm.data.QuickScriptEntity
+import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.RunNotify
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
@@ -33,6 +34,7 @@ import com.jetsetslow.omniterm.ui.FleetSchedulesView
 import com.jetsetslow.omniterm.ui.FleetTargetMode
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -50,9 +52,12 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Fleet's crowded rows after the button audit: each state keeps its frequent actions visible and
@@ -183,6 +188,68 @@ class FleetActionMenusRobolectricTest {
         compose.onNodeWithTag("fleet.host.${host.id}.ps").assertExists()
     }
 
+    /** A second quick check superseded the first, so every check waits while one runs. */
+    @Test
+    fun quickChecksWaitWhileOneRuns() {
+        val hosts = BlockingHosts()
+        withModel(hosts) { model, main ->
+            val host = addHost()
+            show { FleetDashboardView(model, listOf(host), allHosts = listOf(host)) }
+            compose.onNodeWithTag("fleet.host.${host.id}.uptime").assertIsEnabled()
+
+            runBlocking { withContext(main) { model.runQuickCheck(host, RemoteCommands.QuickCheck.Uptime) } }
+            assertTrue("the check started", hosts.started.await(10, TimeUnit.SECONDS))
+            compose.waitForIdle()
+            compose.onNodeWithTag("fleet.host.${host.id}.uptime").assertIsNotEnabled()
+            compose.onNodeWithTag("fleet.host.${host.id}.more").performClick()
+            compose.onNodeWithTag("fleet.host.${host.id}.df").assertIsNotEnabled()
+            compose.onNodeWithTag("fleet.host.${host.id}.ps").assertIsNotEnabled()
+
+            hosts.release.complete(Unit)
+            compose.waitUntil(10_000) { runBlocking { withContext(main) { !model.actionStreamRunning } } }
+            compose.waitForIdle()
+            compose.onNodeWithTag("fleet.host.${host.id}.uptime").assertIsEnabled()
+        }
+    }
+
+    /** A Share with nowhere to share says why beside its output, not only in a toast that goes. */
+    @Test
+    fun aFailedShareSaysWhyInTheOutputsHeader() = withModel { model, main ->
+        val host = addHost()
+        runBlocking { withContext(main) { model.runFleetBroadcast("uptime", listOf(host.id)) } }
+        runBlocking { waitWhileOnMain(main, 10_000) { model.isBroadcastExecuting } }
+        show { FleetBroadcastView(model, listOf(host), allHosts = listOf(host)) }
+        awaitTag("fleet.broadcast.share")
+
+        shadowOf(ApplicationProvider.getApplicationContext<Application>()).checkActivities(true)
+        compose.onNodeWithTag("fleet.broadcast.share").performClick()
+        awaitTag("fleet.broadcast.share.error")
+    }
+
+    /** Retry on a run whose hosts were deleted closes nothing and says why: it used to close the history and do nothing. */
+    @Test
+    fun retryWithNoHostLeftSaysWhyInsteadOfClosingTheHistory() = withModel { model, main ->
+        val nas = addHost()
+        val pi = addHost("pi", "pi.invalid")
+        val run = runBlocking {
+            repository.recordFleetRun(
+                FleetRunEntity(runKey = "gone-run", startedAt = 1_000, finishedAt = 2_000, command = "uptime", source = FleetRunHistory.SOURCE_FLEET),
+                listOf(
+                    FleetRunHistory.host(nas.id, nas.name, BroadcastStatus.Failure.name, "Exited with status 1.", "", truncated = false),
+                    FleetRunHistory.host(pi.id, pi.name, BroadcastStatus.Failure.name, "Exited with status 1.", "", truncated = false),
+                ),
+            )
+            repository.fleetRunsFlow.first().single().run
+        }
+        runBlocking { listOf(nas.id, pi.id).forEach { repository.deleteServerAndDependents(it) } }
+        onMain(main) { model.openFleetHistoryRun(run.id) }
+        show { FleetRunHistoryDialog(model, emptyList(), onDismiss = {}, onRetry = { _, _ -> }) }
+        awaitTag("fleet.history.retry.gone")
+        assertNotShown("fleet.history.retry")
+        onMain(main) { model.openFleetHistoryRun(null) }
+        compose.waitForIdle()
+    }
+
     // ---- BT-30 and BT-31: schedules ----
 
     @Test
@@ -210,6 +277,18 @@ class FleetActionMenusRobolectricTest {
         show { FleetSchedulesView(model, allHosts = emptyList()) }
         awaitTag("fleet.schedule.$id")
         compose.onNodeWithTag("fleet.schedule.$id.run").assertIsNotEnabled()
+    }
+
+    /** Run now's outcome shows at once, while the run is busy: it used to appear only after it ended. */
+    @Test
+    fun runNowSaysStartedWhileTheRunIsBusy() = withModel { model, _ ->
+        val script = addScript()
+        val id = addSchedule(script.id)
+        show { FleetSchedulesView(model, allHosts = emptyList()) }
+        awaitTag("fleet.schedule.$id")
+        compose.onNodeWithTag("fleet.schedule.$id.run").performClick()
+        awaitTag("fleet.schedule.$id.running")
+        compose.onNodeWithTag("fleet.schedule.$id.notice").assertExists()
     }
 
     @Test
@@ -244,7 +323,7 @@ class FleetActionMenusRobolectricTest {
 
     private lateinit var repository: AppRepository
 
-    private fun withModel(block: (AppViewModel, CoroutineDispatcher) -> Unit) {
+    private fun withModel(transport: SshTransport = QuietHosts(), block: (AppViewModel, CoroutineDispatcher) -> Unit) {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
@@ -257,7 +336,7 @@ class FleetActionMenusRobolectricTest {
                 repository.insertSetting("broadcast_in_tmux", "false")
                 repository.insertSetting("broadcast_batch_size", "0")
                 repository.insertSetting("broadcast_stop_on_failure", "false")
-                val created = withContext(main) { AppViewModel(application, QuietHosts()) }
+                val created = withContext(main) { AppViewModel(application, transport) }
                 store.put("test", created)
                 created
             }
@@ -357,6 +436,20 @@ class FleetActionMenusRobolectricTest {
     private class QuietHosts : SshTransport {
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = ""
         override suspend fun execStream(creds: SshCredentials, command: String, stdin: String?, onChunk: suspend (String) -> Unit): String = ""
+        override suspend fun testConnection(creds: SshCredentials): String? = null
+        override suspend fun openShell(creds: SshCredentials, cols: Int, rows: Int, onPhaseChange: ((String) -> Unit)?): TerminalSession = IdleShell()
+    }
+
+    /** Holds its stream open from [started] until [release], so a running check can be looked at. */
+    private class BlockingHosts : SshTransport {
+        val started = CountDownLatch(1)
+        val release = CompletableDeferred<Unit>()
+        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = ""
+        override suspend fun execStream(creds: SshCredentials, command: String, stdin: String?, onChunk: suspend (String) -> Unit): String {
+            started.countDown()
+            release.await()
+            return ""
+        }
         override suspend fun testConnection(creds: SshCredentials): String? = null
         override suspend fun openShell(creds: SshCredentials, cols: Int, rows: Int, onPhaseChange: ((String) -> Unit)?): TerminalSession = IdleShell()
     }

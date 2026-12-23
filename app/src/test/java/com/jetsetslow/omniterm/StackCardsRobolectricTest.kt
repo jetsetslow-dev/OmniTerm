@@ -143,6 +143,7 @@ class StackCardsRobolectricTest {
         onContainerAction = { _, action -> done += action.verb },
         onContainerLogs = { done += "logs" },
         onContainerFollow = { done += "follow" },
+        onContainerStats = { done += "stats" },
         onShell = { done += "shell" },
         onLogs = { done += if (it) "follow" else "logs" },
         onScale = { done += "scale" },
@@ -161,7 +162,7 @@ class StackCardsRobolectricTest {
             stack = stackOf(container("a", status))
             done.clear()
             compose.waitForIdle()
-            val expected = containerActions(status).map(ContainerAction::verb) + listOf("logs", "follow") + listOfNotNull("shell".takeIf { status == "running" })
+            val expected = containerActions(status).map(ContainerAction::verb) + listOf("logs", "follow") + if (status == "running") listOf("stats", "shell") else emptyList()
             for (action in expected) reach("$tag.$action", "$tag.row")
             reach("infra.service.docker.a.scale", "$tag.row")
             assertEquals(status, expected + "scale", done)
@@ -173,6 +174,29 @@ class StackCardsRobolectricTest {
         val all = listOf("logs", "follow", "shell", "restart", "stop", "scale", "remove")
         for (action in all) reach("infra.service.docker.web.$action", "infra.service.docker.web.row")
         assertEquals(all, done)
+    }
+
+    /** IN-5: a container's row menu offers Stats, which streams one sample to the action panel. */
+    @Test
+    fun aContainersMenuOffersStats() {
+        val done = mutableListOf<String>()
+        val stack = stackOf(container("a"))
+        compose.setContent { MyApplicationTheme { Column { StackServiceRows(stack.services.single(), "docker", true, true, recording(done)) } } }
+        val tag = "infra.container.docker.id-a"
+        compose.onNodeWithTag("$tag.row").tap()
+        compose.onNodeWithTag("$tag.stats").tap()
+        assertEquals(listOf("stats"), done)
+    }
+
+    /** A container that is not running has no figures to sample, so its menu offers no Stats, like Shell. */
+    @Test
+    fun aStoppedContainersMenuOffersNoStats() {
+        val stack = stackOf(container("a", "exited"))
+        compose.setContent { MyApplicationTheme { Column { StackServiceRows(stack.services.single(), "docker", true, true, recording(mutableListOf())) } } }
+        val tag = "infra.container.docker.id-a"
+        compose.onNodeWithTag("$tag.row").tap()
+        compose.onNodeWithTag("$tag.follow").assertExists()
+        compose.onNodeWithTag("$tag.stats").assertDoesNotExist()
     }
 
     /** Whatever changes the host asks first; what only reads does not. */

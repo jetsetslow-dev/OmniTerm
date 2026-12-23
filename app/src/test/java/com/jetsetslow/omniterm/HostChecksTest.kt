@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.DiskUsage
 import com.jetsetslow.omniterm.data.HostChecks
+import com.jetsetslow.omniterm.ui.homelabPresetScripts
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -135,12 +136,7 @@ class HostChecksTest {
         val sh = TestShell.sh
         assumeTrue("needs a POSIX shell", sh != null)
         val bin = tmp.newFolder("bin")
-        val base = listOf("sed", "awk", "head", "date", "cat", "ls", "sort", "tail", "grep", "timeout")
-        for (tool in base) {
-            val real = System.getenv("PATH").orEmpty().split(File.pathSeparator).map { File(it, tool) }.firstOrNull { it.canExecute() }
-            assumeTrue("needs $tool", real != null)
-            java.nio.file.Files.createSymbolicLink(File(bin, tool).toPath(), real!!.toPath())
-        }
+        linkTools(bin, "sed", "awk", "head", "date", "cat", "ls", "sort", "tail", "grep", "timeout")
         assumeTrue("needs a date that reads -d", run(sh!!, bin, "date -d 'Sun Oct 27 00:24:01 2024' +%s").trim() == "1729988641")
 
         // Nothing but the base tools: every section is unknown.
@@ -181,17 +177,76 @@ class HostChecksTest {
         assertEquals(false, HostChecks.parse(run(sh!!, bin, probeIn(tmp.root))).rebootRequired)
     }
 
+    /**
+     * The "Reboot required?" preset in a real shell: it answers only where the host can tell. Plain
+     * Debian and Proxmox never write the flag, so a missing flag alone is not "no reboot needed".
+     */
+    @Test
+    fun theRebootPresetAnswersOnlyWhereTheHostCanTell() {
+        val sh = TestShell.sh
+        assumeTrue("needs a POSIX shell", sh != null)
+        val bin = tmp.newFolder("bin")
+        linkTools(bin, "sed", "ls", "sort", "tail")
+        fun stub(name: String, body: String) = File(bin, name).apply {
+            writeText("#!/bin/sh\n$body\n")
+            setExecutable(true)
+        }
+        val preset = homelabPresetScripts.single { it.presetKey == "homelab.reboot_required" }.command
+        fun answer() = run(sh!!, bin, movedInto(preset, rebootPaths(tmp.root))).trim()
+        val unknown = "This host cannot tell whether a reboot is needed."
+        assertEquals(unknown, answer())
+
+        stub("freebsd-version", """case "${'$'}1" in -k) echo 14.1-RELEASE ;; -r) echo 14.0-RELEASE ;; esac""")
+        assertEquals("reboot required", answer())
+        stub("freebsd-version", "echo 14.1-RELEASE")
+        assertEquals("no reboot needed", answer())
+
+        stub("needs-restarting", "exit 1")
+        assertEquals("reboot required", answer())
+        stub("needs-restarting", "exit 0")
+        assertEquals("no reboot needed", answer())
+        // It failed, so it said nothing about a reboot.
+        stub("needs-restarting", "exit 2")
+        assertEquals(unknown, answer())
+
+        stub("uname", "echo 6.8.12-4-pve")
+        File(tmp.root, "debian_version").writeText("12.7\n")
+        File(tmp.root, "boot").mkdirs()
+        File(tmp.root, "boot/vmlinuz-6.8.12-4-pve").writeText("")
+        assertEquals("no reboot needed", answer())
+        File(tmp.root, "boot/vmlinuz-6.8.12-5-pve").writeText("")
+        assertEquals("a newer kernel is installed", "reboot required", answer())
+        File(tmp.root, "boot/vmlinuz-6.8.12-5-pve").delete()
+        File(tmp.root, "reboot-required").writeText("")
+        assertEquals("reboot required", answer())
+    }
+
+    /** Puts this machine's own [tools] into [bin]; the test skips itself where one is missing. */
+    private fun linkTools(bin: File, vararg tools: String) {
+        for (tool in tools) {
+            val real = System.getenv("PATH").orEmpty().split(File.pathSeparator).map { File(it, tool) }.firstOrNull { it.canExecute() }
+            assumeTrue("needs $tool", real != null)
+            java.nio.file.Files.createSymbolicLink(File(bin, tool).toPath(), real!!.toPath())
+        }
+    }
+
+    /** The paths [HostChecks.rebootCheck] reads, and where they go under [root]. */
+    private fun rebootPaths(root: File) = listOf(
+        "/var/run/reboot-required" to "${root.path}/reboot-required",
+        "/etc/debian_version" to "${root.path}/debian_version",
+        "/boot/vmlinuz-" to "${root.path}/boot/vmlinuz-",
+        "/etc/arch-release" to "${root.path}/arch-release",
+    )
+
     /** [HostChecks.PROBE] with every system path it reads moved under [root]. */
-    private fun probeIn(root: File): String {
-        val moves = listOf(
-            "/run/systemd/system" to "${root.path}/run-systemd",
-            "/proc/mdstat" to "${root.path}/mdstat",
-            "/var/run/reboot-required" to "${root.path}/reboot-required",
-            "/etc/debian_version" to "${root.path}/debian_version",
-            "/boot/vmlinuz-" to "${root.path}/boot/vmlinuz-",
-            "/etc/arch-release" to "${root.path}/arch-release",
-        )
-        var probe = HostChecks.PROBE
+    private fun probeIn(root: File): String = movedInto(
+        HostChecks.PROBE,
+        listOf("/run/systemd/system" to "${root.path}/run-systemd", "/proc/mdstat" to "${root.path}/mdstat") + rebootPaths(root),
+    )
+
+    /** [script] with its system paths replaced as [moves] says; all of them have to be in it. */
+    private fun movedInto(script: String, moves: List<Pair<String, String>>): String {
+        var probe = script
         for ((from, to) in moves) {
             assertTrue("the probe reads $from", from in probe)
             probe = probe.replace(from, to)

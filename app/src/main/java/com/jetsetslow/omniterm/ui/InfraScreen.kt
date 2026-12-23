@@ -32,10 +32,13 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import com.jetsetslow.omniterm.R
 
-// Infra sub-tab indices, named because two of them are referenced from outside the tab row itself:
+// Infra sub-tab indices, named because they are referenced from outside the tab row itself:
 // opening a stack jumps to the builder, and Back out of the builder returns to the stack list.
 internal const val INFRA_TAB_STACKS = 0
 internal const val INFRA_TAB_BUILDER = 1
+internal const val INFRA_TAB_IMAGES = 2
+internal const val INFRA_TAB_VOLUMES = 3
+internal const val INFRA_TAB_NETWORKS = 4
 internal const val INFRA_TAB_COUNT = 5
 
 // Infrastructure is partitioned into four sections (owner, Dec 11-12): Ansible runs and
@@ -89,7 +92,7 @@ fun InfraScreen(viewModel: AppViewModel) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(stringResource(R.string.infra_title, srv.name), fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
+            Text(stringResource(R.string.infra_title), fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
             val refreshing = if (viewModel.infraSection == INFRA_SECTION_KUBERNETES) {
                 viewModel.isKubernetesLoading(srv)
             } else {
@@ -161,6 +164,20 @@ fun InfraScreen(viewModel: AppViewModel) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     viewModel.dockerError != null ->
                         ContainerRuntimeError(viewModel.dockerError!!, onRetry = { viewModel.loadDocker() })
+                    // One list the host could not give; the others are still right.
+                    viewModel.dockerListErrors[page] != null ->
+                        RemoteErrorPanel(
+                            title = stringResource(
+                                when (page) {
+                                    INFRA_TAB_IMAGES -> R.string.infra_images_failed
+                                    INFRA_TAB_VOLUMES -> R.string.infra_volumes_failed
+                                    else -> R.string.infra_networks_failed
+                                },
+                            ),
+                            error = viewModel.dockerListErrors.getValue(page),
+                            hint = null,
+                            onRetry = { viewModel.loadDocker() },
+                        )
                     else -> when (page) {
                         0 -> StacksView(viewModel, viewModel.dockerContainers)
                         2 -> ImageList(viewModel, viewModel.dockerImages)
@@ -306,10 +323,11 @@ internal fun runStackAction(viewModel: AppViewModel, confirm: ConfirmController,
 @Composable
 private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) {
     val scope = rememberSafeCoroutineScope("InfraScreen")
+    val host = viewModel.selectedServer?.id
     // The DOWN/Scale/Ports dialog targets are VM-held with their host captured at open
     // (viewModel.pendingStackDown & friends): rotation keeps them, and a host switch
     // mid-dialog confirms against the captured host, whose guard then refuses.
-    var editBuilderError by remember { mutableStateOf<String?>(null) }
+    var editBuilderError by remember(host) { mutableStateOf<String?>(null) }
     val hostChangedMessage = stringResource(R.string.action_skipped_host_changed)
     val copyToClipboard = rememberClipboardCopy()
     val confirm = rememberVmConfirm(viewModel, "infra.stacks")
@@ -326,6 +344,9 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
     // The row whose Edit-in-Builder read is in flight ("host:runtime:name"): its button spins
     // and every Edit button waits, so a double tap cannot race two reads into the Builder.
     var openingStackKey by remember { mutableStateOf<String?>(null) }
+    // An Edit in Builder waiting on the user, because the Builder holds unsaved changes for
+    // this host: nothing is read until they answer. Keyed on the host, so a switch drops it.
+    var pendingBuilderOpen by remember(host) { mutableStateOf<BuilderOpenRequest?>(null) }
     // One action-panel stream (or one deploy) at a time, everywhere on this surface: every
     // streaming button — mutating and read-only alike — disables while either runs, because a
     // second stream would cancel the first (the ViewModel refuses the same tap as a backstop).
@@ -334,22 +355,27 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
     // into the visual builder. Shared by live and downed stacks — the file outlives the containers.
     // [expectedServerId] is the card's host captured at the tap: the read runs on it, and if the
     // selection moved on while it was in flight nothing is seeded and the Builder does not open.
+    fun composePathOf(workingDir: String, configFiles: String): String {
+        val firstConfig = configFiles.split(',').map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+        return when {
+            firstConfig.startsWith("/") -> firstConfig
+            firstConfig.isNotEmpty() -> "${workingDir.trimEnd('/')}/$firstConfig"
+            else -> "${workingDir.trimEnd('/')}/docker-compose.yml"
+        }
+    }
     suspend fun openStackInBuilder(project: String, workingDir: String, configFiles: String, runtime: String, expectedServerId: Int?) {
         val openingKey = "$expectedServerId:$runtime:$project"
         if (openingStackKey != null) return
         openingStackKey = openingKey
         try {
-            val firstConfig = configFiles.split(',').map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
-            val composePath = when {
-                firstConfig.startsWith("/") -> firstConfig
-                firstConfig.isNotEmpty() -> "${workingDir.trimEnd('/')}/$firstConfig"
-                else -> "${workingDir.trimEnd('/')}/docker-compose.yml"
-            }
+            val composePath = composePathOf(workingDir, configFiles)
             val yaml = viewModel.readComposeFile(composePath, expectedServerId)
             if (viewModel.selectedServer?.id != expectedServerId) {
                 editBuilderError = hostChangedMessage
                 return
             }
+            // Blank is also what a file this user cannot read gives: an empty Builder there would
+            // deploy over the real file, so it is an error.
             if (yaml != null && yaml.isNotBlank()) {
                 val seeded = viewModel.beginComposeDraft(parseDockerComposeYaml(
                     yaml, project,
@@ -376,7 +402,6 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
     // above the rows for the same reason as the container list: per-item `remember` dies when the
     // row scrolls out of the LazyColumn viewport, so an expanded stack collapsed itself as soon as
     // the user scrolled past it.
-    val host = viewModel.selectedServer?.id
     val imageUpdateReport = host?.let { viewModel.imageUpdateReports[it] }
     // An open stack's services: problems first as they were when it was opened, so a row does not
     // move under the finger while a container flaps between states; and what they are narrowed to.
@@ -424,6 +449,9 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                         IconButton(onClick = { copyToClipboard(msg) }) {
                             Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy_error), modifier = Modifier.size(18.dp))
                         }
+                        IconButton(onClick = { editBuilderError = null }) {
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.dismiss), modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
                 StacksSummaryLine(stacks) { target ->
@@ -454,7 +482,20 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                     callbacks = StackCardCallbacks(
                         onAction = { runStackAction(viewModel, confirm, stack, it, host) },
                         onEdit = {
-                            scope.launch { openStackInBuilder(stack.name, stack.workingDir, stack.configFiles, stack.runtime, expectedServerId = host) }
+                            val openDraft = viewModel.activeComposeDraft
+                            if (host != null && openDraft != null && viewModel.hasUnsavedComposeDraft(host)) {
+                                pendingBuilderOpen = BuilderOpenRequest(
+                                    project = stack.name,
+                                    workingDir = stack.workingDir,
+                                    configFiles = stack.configFiles,
+                                    runtime = stack.runtime,
+                                    serverId = host,
+                                    openLabel = composeDraftLabel(openDraft),
+                                    targetLabel = "${stack.name} (${composePathOf(stack.workingDir, stack.configFiles)})",
+                                )
+                            } else {
+                                scope.launch { openStackInBuilder(stack.name, stack.workingDir, stack.configFiles, stack.runtime, expectedServerId = host) }
+                            }
                         },
                         onForget = {
                             confirm.ask(
@@ -501,6 +542,33 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                 }
             }
         }
+    }
+
+    pendingBuilderOpen?.let { request ->
+        AlertDialog(
+            modifier = Modifier.testTag("infra.builder.replace"),
+            onDismissRequest = { pendingBuilderOpen = null },
+            title = { Text(stringResource(R.string.builder_replace_draft_title)) },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScrollWithIndicators(rememberScrollState())) {
+                    Text(stringResource(R.string.builder_replace_draft_message, request.openLabel, request.targetLabel))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingBuilderOpen = null
+                    scope.launch {
+                        openStackInBuilder(request.project, request.workingDir, request.configFiles, request.runtime, expectedServerId = request.serverId)
+                    }
+                }) { Text(stringResource(R.string.replace), color = OmniTheme.status.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingBuilderOpen = null
+                    viewModel.activeInfraTab = INFRA_TAB_BUILDER
+                }) { Text(stringResource(R.string.keep_editing)) }
+            },
+        )
     }
 
     // Stack action output streams into the global ActionStreamDialog (mounted in AppCoreScaffold).
@@ -552,7 +620,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
         )
     }
     viewModel.pendingStackScale?.let { target ->
-        var replicas by remember(target) { mutableStateOf(target.running.coerceAtLeast(1).toString()) }
+        var replicas by remember(target) { mutableStateOf(target.running.coerceAtLeast(0).toString()) }
         // Scaling to 0 is a legitimate way to stop a service, so the floor is 0. An empty field used
         // to silently re-send the current count, making Scale look like it did nothing.
         val replicasError = countError(replicas, min = 0, max = 999)
@@ -672,6 +740,21 @@ private const val LARGE_STACK_SERVICE_THRESHOLD = 40
 /** A filter field joins an open stack's services when it has more than this many. */
 private const val SERVICE_FILTER_THRESHOLD = 8
 
+/** An Edit in Builder held at the question: the stack that would open, and what the Builder holds now. */
+private data class BuilderOpenRequest(
+    val project: String,
+    val workingDir: String,
+    val configFiles: String,
+    val runtime: String,
+    val serverId: Int?,
+    val openLabel: String,
+    val targetLabel: String,
+)
+
+/** The Builder draft named in the question: its file when it edits one, else its project. */
+private fun composeDraftLabel(draft: ComposeStackDraft): String =
+    if (draft.composeFilePath.isNotBlank()) "${draft.projectName} (${draft.composeFilePath})" else draft.projectName
+
 /**
  * What one service's actions run. Every mutating one asks first and carries [expectedServerId] —
  * the host this list was loaded for, captured when the row composed — so a host switch between tap
@@ -706,6 +789,7 @@ internal fun serviceCallbacks(
         },
         onContainerLogs = { viewModel.dockerContainerLogs(it.id, it.name, stack.runtime, expectedServerId = expectedServerId) },
         onContainerFollow = { viewModel.dockerContainerFollowLogs(it.id, it.name, stack.runtime, expectedServerId = expectedServerId) },
+        onContainerStats = { viewModel.dockerContainerStats(it.id, it.name, stack.runtime, expectedServerId = expectedServerId) },
         onShell = { viewModel.openDockerExecShell(it.id, stack.runtime, expectedServerId = expectedServerId) },
         onLogs = { follow ->
             viewModel.dockerStackServiceAction(
@@ -741,6 +825,8 @@ private fun PruneListHeader(
     @StringRes pruneTitle: Int,
     @StringRes pruneMessage: Int,
     onPrune: () -> Unit,
+    // Prune has nothing to do on an empty list, so it is not shown there.
+    showPrune: Boolean,
     // False while an action-panel job runs: prune/remove would cancel its stream.
     mutatingEnabled: Boolean = true,
 ) {
@@ -760,8 +846,10 @@ private fun PruneListHeader(
                     colors = statusButtonColors(OmniTheme.status.error)
                 ) { Text(stringResource(R.string.delete_selected)) }
             }
-            PruneButton(mutatingEnabled) {
-                confirm.ask(confirm.str(pruneTitle), confirm.str(pruneMessage), confirmLabel = confirm.str(R.string.prune)) { onPrune() }
+            if (showPrune) {
+                PruneButton(mutatingEnabled) {
+                    confirm.ask(confirm.str(pruneTitle), confirm.str(pruneMessage), confirmLabel = confirm.str(R.string.prune)) { onPrune() }
+                }
             }
         }
     }
@@ -773,7 +861,7 @@ private fun PruneButton(enabled: Boolean, onClick: () -> Unit) =
     OmniActionButton(stringResource(R.string.prune_unused), onClick, enabled = enabled, role = OmniButtonRole.Tonal, containerColor = OmniTheme.status.warn)
 
 @Composable
-private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
+internal fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
     val confirm = rememberVmConfirm(viewModel, "infra.images")
     ConfirmHost(confirm)
 
@@ -829,6 +917,7 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
                 pruneTitle = R.string.prune_unused_images,
                 pruneMessage = R.string.remove_all_images_not_currently_used,
                 onPrune = { viewModel.dockerPruneImages(expectedServerId = server?.id) },
+                showPrune = images.isNotEmpty(),
                 mutatingEnabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
             )
         }
@@ -871,7 +960,7 @@ private fun ImagesHeading(@StringRes title: Int) =
 
 /** One tag of an image. [picked] is null while images are not being picked. */
 @Composable
-private fun ImageCard(
+internal fun ImageCard(
     img: SimDockerImage,
     updates: ImageUpdates.Report?,
     picked: Boolean?,
@@ -880,11 +969,15 @@ private fun ImageCard(
     onRemove: () -> Unit,
 ) {
     val name = "${img.repository}:${img.tag}"
+    // An image with no tag is listed as "<none>:<none>", or "nginx:<none>" when its repository is still
+    // known: name it by what it is, and that repository or its short ID.
+    val shownName = if (img.tag != "<none>") name
+    else stringResource(R.string.untagged_image, img.repository.takeIf { it != "<none>" } ?: img.id.take(12))
     OmniCard(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (picked != null) Checkbox(checked = picked, onCheckedChange = { onPick() })
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(shownName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 if (updates != null) ImageUpdateLine(updates, img)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
@@ -909,7 +1002,7 @@ private fun ImageCard(
 }
 
 @Composable
-private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) {
+internal fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) {
     val confirm = rememberVmConfirm(viewModel, "infra.volumes")
     ConfirmHost(confirm)
 
@@ -956,6 +1049,7 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
                 pruneTitle = R.string.prune_unused_volumes,
                 pruneMessage = R.string.remove_all_volumes_not_used_by,
                 onPrune = { viewModel.dockerPruneVolumes(expectedServerId = server?.id) },
+                showPrune = volumes.isNotEmpty(),
                 mutatingEnabled = canChange,
             )
         }
@@ -1017,21 +1111,23 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
 }
 
 @Composable
-private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork>) {
+internal fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork>) {
     val confirm = rememberVmConfirm(viewModel, "infra.networks")
     ConfirmHost(confirm)
     // The host this list belongs to, for the expected-host guard on prune/remove below.
     val server = viewModel.selectedServer
 
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                PruneButton(!viewModel.actionStreamRunning && !viewModel.composeDeployRunning) {
-                    confirm.ask(
-                        confirm.str(R.string.prune_unused_networks),
-                        confirm.str(R.string.remove_all_networks_not_used_by),
-                        confirmLabel = confirm.str(R.string.prune),
-                    ) { viewModel.dockerPruneNetworks(expectedServerId = server?.id) }
+        if (networks.isNotEmpty()) {
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    PruneButton(!viewModel.actionStreamRunning && !viewModel.composeDeployRunning) {
+                        confirm.ask(
+                            confirm.str(R.string.prune_unused_networks),
+                            confirm.str(R.string.remove_all_networks_not_used_by),
+                            confirmLabel = confirm.str(R.string.prune),
+                        ) { viewModel.dockerPruneNetworks(expectedServerId = server?.id) }
+                    }
                 }
             }
         }
@@ -1041,7 +1137,8 @@ private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork
             }
         }
         uniqueItems(networks, key = { "${it.runtime}:${it.id}" }) { net ->
-            val isBuiltin = net.name in setOf("bridge", "host", "none")
+            val builtinNames = if (net.runtime == "podman") setOf("podman", "host", "none") else setOf("bridge", "host", "none")
+            val isBuiltin = net.name in builtinNames
             OmniCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -1068,9 +1165,9 @@ private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork
                             if (net.gateway.isNotBlank()) Text(stringResource(R.string.gw, net.gateway), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.mono)
                         }
                     }
-                    if (net.containerCount > 0) {
+                    net.containerCount?.let { running ->
                         Spacer(Modifier.height(2.dp))
-                        Text(stringResource(R.string.container, net.containerCount, if (net.containerCount != 1) "s" else ""), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(pluralStringResource(R.plurals.network_running_containers, running, running), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Spacer(Modifier.height(4.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

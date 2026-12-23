@@ -231,8 +231,10 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                                     }
                                 )
                             }
-                            // Manual reconnect for a dropped session whose auto-retry gave up.
-                            if (!s.isConnected && !s.reconnecting && s.endedExitStatus == null) {
+                            // Manual reconnect for a dropped session whose auto-retry gave up. Not
+                            // for one whose tmux session is confirmed gone: there is nothing to
+                            // reattach, and the reconnect would return without a word.
+                            if (!s.isConnected && !s.reconnecting && s.endedExitStatus == null && !s.tmuxSessionMissing) {
                                 IconButton(onClick = { viewModel.retrySession(s.id) }) {
                                     Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reconnect), tint = OmniTheme.status.info)
                                 }
@@ -550,6 +552,26 @@ fun ShellScreen(viewModel: AppViewModel) {
             // Status bar is handled by the app bar above; only lift the key bar above the keyboard.
             .imePadding(),
     ) {
+        if (TerminalSessionManager.keepAliveServiceFailed) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.keep_alive_service_failed),
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    fontSize = 11.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { TerminalSessionManager.dismissKeepAliveServiceFailure() }) {
+                    Text(stringResource(R.string.dismiss), fontSize = 11.sp)
+                }
+            }
+        }
         if (viewModel.isTerminalConnecting && viewModel.isMultiSsh) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -619,6 +641,12 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     viewModel.connectTerminal()
                                 }
                             }
+                        } else if (headerSession == null && viewModel.isTerminalConnecting) {
+                            // No session yet: the bar stays live during the connect, so follow the
+                            // pick instead of letting the header name one host while the connect
+                            // keeps its original one (its failure would be kept under that host).
+                            viewModel.cancelConnect()
+                            viewModel.connectTerminal()
                         }
                     },
                     allowSplitSelection = viewModel.isMultiSsh,
@@ -675,20 +703,6 @@ fun ShellScreen(viewModel: AppViewModel) {
                             modifier = Modifier.weight(1f).horizontalScrollWithIndicators(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            // Disconnect is ALWAYS available whenever a session exists — including
-                            // mid-reconnect (it cancels any in-flight reconnect and tears the
-                            // session down).
-                            CompactIconButton(
-                                onClick = { actionSession?.let { viewModel.requestDisconnectSession(it.id) } },
-                                modifier = Modifier.testTag("term.disconnect.quick"),
-                                enabled = actionSession != null,
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ExitToApp,
-                                    contentDescription = stringResource(R.string.disconnect_current_session),
-                                    tint = OmniTheme.status.error,
-                                )
-                            }
                             CompactIconButton(
                                 onClick = { actionSession?.let { confirm.askLeaveOrBackgroundSession(viewModel, it) } },
                                 modifier = Modifier.testTag("term.quick.leave"),
@@ -696,7 +710,11 @@ fun ShellScreen(viewModel: AppViewModel) {
                             ) {
                                 Icon(
                                     Icons.Filled.Archive,
-                                    contentDescription = if (persistent) "Leave current tmux session resumable" else "Send current session to background",
+                                    contentDescription = if (persistent) {
+                                        stringResource(R.string.leave_tmux_session_resumable)
+                                    } else {
+                                        stringResource(R.string.send_current_session_to_background)
+                                    },
                                 )
                             }
                             if (viewModel.isMultiSsh) {
@@ -710,7 +728,11 @@ fun ShellScreen(viewModel: AppViewModel) {
                                 ) {
                                     Icon(
                                         if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) Icons.Filled.ViewColumn else Icons.Filled.ViewModule,
-                                        contentDescription = if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) "Stack split panes" else "Show split panes side by side",
+                                        contentDescription = if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) {
+                                            stringResource(R.string.stack_split_panes)
+                                        } else {
+                                            stringResource(R.string.show_split_panes_side_by_side)
+                                        },
                                     )
                                 }
                             } else {
@@ -738,13 +760,17 @@ fun ShellScreen(viewModel: AppViewModel) {
                             ) {
                                 Icon(
                                     if (viewModel.terminalReadOnly) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                                    contentDescription = if (viewModel.terminalReadOnly) "Disable read-only terminal mode" else "Enable read-only terminal mode",
+                                    contentDescription = if (viewModel.terminalReadOnly) {
+                                        stringResource(R.string.disable_read_only_terminal_mode)
+                                    } else {
+                                        stringResource(R.string.enable_read_only_terminal_mode)
+                                    },
                                 )
                             }
                             // A dropped session that isn't already retrying gets a manual reconnect
                             // here, so a stuck/exhausted auto-reconnect can be re-kicked without
-                            // leaving the terminal view.
-                            if (actionSession != null && !connected && !reconnecting && actionSession.endedExitStatus == null) {
+                            // leaving the terminal view. Not when its tmux session is gone.
+                            if (actionSession != null && !connected && !reconnecting && actionSession.endedExitStatus == null && !actionSession.tmuxSessionMissing) {
                                 CompactIconButton(
                                     onClick = { viewModel.retrySession(actionSession.id) },
                                     modifier = Modifier.testTag("term.quick.reconnect"),
@@ -754,6 +780,24 @@ fun ShellScreen(viewModel: AppViewModel) {
                                         contentDescription = stringResource(R.string.reconnect_current_session),
                                     )
                                 }
+                            }
+                            VerticalDivider(
+                                modifier = Modifier.padding(horizontal = 6.dp).height(20.dp).testTag("term.quick.divider"),
+                                color = chrome.border,
+                            )
+                            // Disconnect is ALWAYS available whenever a session exists — including
+                            // mid-reconnect (it cancels any in-flight reconnect and tears the
+                            // session down). It comes last, after the harmless actions.
+                            CompactIconButton(
+                                onClick = { actionSession?.let { viewModel.requestDisconnectSession(it.id) } },
+                                modifier = Modifier.testTag("term.disconnect.quick"),
+                                enabled = actionSession != null,
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ExitToApp,
+                                    contentDescription = stringResource(R.string.disconnect_current_session),
+                                    tint = OmniTheme.status.error,
+                                )
                             }
                         }
                         Box {
@@ -1215,7 +1259,10 @@ internal fun TerminalOpenPicker(
                 )
             }
         }
-        if (showHostPicker) NewSessionHostPicker(viewModel) { showHostPicker = false }
+        if (showHostPicker) NewSessionHostPicker(viewModel) {
+            viewModel.cancelTmuxNameCheck()
+            showHostPicker = false
+        }
     }
 }
 
@@ -1886,7 +1933,7 @@ private fun MultiSshTerminalView(viewModel: AppViewModel, confirm: ConfirmContro
     @Composable
     fun paneContent(paneIndex: Int, session: ShellSession?, modifier: Modifier) {
         val isFocused = focused == paneIndex
-        val accessibilityLabel = session?.serverName ?: "Empty pane"
+        val accessibilityLabel = session?.serverName ?: stringResource(R.string.empty_pane)
         TerminalPaneFrame(
             paneIndex = paneIndex,
             label = accessibilityLabel,
@@ -2050,7 +2097,7 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val hostLabel = session?.let { s -> servers.find { it.id == s.serverId }?.name ?: s.serverName }
     val label = when {
-        session == null -> "Empty pane"
+        session == null -> stringResource(R.string.empty_pane)
         session.persistent -> "${hostLabel.orEmpty()} · ${displayTmuxSessionName(session.tmuxName)}"
         else -> hostLabel.orEmpty()
     }
@@ -2097,14 +2144,17 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
             } else {
                 stringResource(R.string.send_to_background_2, label)
             }
+            // Same gate as the header's chip: a dead non-persistent session cannot be kept
+            // in the background, so its confirmation would promise something untrue.
+            val canLeave = session.persistent || session.isConnected
             Text(
                 if (session.persistent) stringResource(R.string.leave) else stringResource(R.string.bg),
-                color = chrome.mutedText,
+                color = if (canLeave) chrome.mutedText else chrome.disabledText,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
-                    .clickable {
+                    .clickable(enabled = canLeave) {
                         confirm.askLeaveOrBackgroundSession(viewModel, session)
                     }
                     .heightIn(min = 28.dp)
@@ -2113,6 +2163,10 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
                     .semantics {
                         contentDescription = leaveDescription
                     },
+            )
+            VerticalDivider(
+                modifier = Modifier.padding(horizontal = 4.dp).height(16.dp).testTag("term.paneHeader.divider"),
+                color = chrome.border,
             )
             // Solid chip, not a bare glyph: the close affordance must read on every terminal
             // palette and stay a comfortable tap target.
@@ -2275,7 +2329,7 @@ private fun MultiSshPanePicker(
 @Composable
 private fun MultiSshEmptyPane(viewModel: AppViewModel, paneIndex: Int) {
     val chrome = shellChromePalette()
-    if (viewModel.isTerminalConnecting && viewModel.multiSshFocusedPane == paneIndex) {
+    if (viewModel.isTerminalConnecting && viewModel.multiSshConnectingPane == paneIndex) {
         Column(
             Modifier.fillMaxSize().padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -2301,8 +2355,9 @@ private fun MultiSshEmptyPane(viewModel: AppViewModel, paneIndex: Int) {
     ) {
         Text(stringResource(R.string.empty_pane), color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         // A failed connect into this pane must not vanish with the connecting state — the single
-        // view surfaces it on ConnectPrompt; this is the split-view equivalent.
-        if (viewModel.multiSshFocusedPane == paneIndex) {
+        // view surfaces it on ConnectPrompt; this is the split-view equivalent. The pane that
+        // started the connect keeps it even when focus is on the other one.
+        if ((viewModel.multiSshConnectingPane ?: viewModel.multiSshFocusedPane) == paneIndex) {
             viewModel.terminalConnectError?.let {
                 Spacer(Modifier.height(8.dp))
                 Text(it, color = OmniTheme.status.error, fontSize = 11.sp, fontFamily = OmniFonts.mono, textAlign = TextAlign.Center)
@@ -3212,9 +3267,9 @@ private fun PaneTerminalContent(
                         // A message longer than the row wraps rather than pushing Retry off screen.
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (endedExitStatus != null) {
-                        // The shell exited on the server, so there is nothing to retry; the
-                        // scrollback stays until this dismisses it.
+                    if (endedExitStatus != null || (currentSession.tmuxSessionMissing && !reconnecting)) {
+                        // The shell exited on the server, or its tmux session is gone, so there is
+                        // nothing to retry; the scrollback stays until this dismisses it.
                         TextButton(
                             onClick = { viewModel.requestDisconnectSession(currentSession.id) },
                             modifier = Modifier.testTag("shell.dismiss"),
@@ -4463,33 +4518,45 @@ private fun rowGlyphAt(row: TermRow, targetCol: Int): CursorGlyph? {
     return CursorGlyph(" ", targetCol, 1)
 }
 
+/**
+ * One row of keys needs this much width: below it HOME and PGUP no longer fit their caps, and the
+ * 20 symbols, which share the same room, get narrower than 24 dp to the touch. A phone in
+ * landscape has it; a split-screen or pop-up window may not.
+ */
+private val ONE_ROW_KEY_BAR_MIN_WIDTH = 600.dp
+
 @Composable
-private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
-    val chrome = shellChromePalette()
-    var showSymbols by remember { mutableStateOf(false) }
+internal fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
+    val symbols = remember { mutableStateOf(false) }
     if (compact) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .background(chrome.keyBackground)
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-        ) {
-            // Like the two-row bar, every compact layer fills the same number of weighted cells so
-            // SYM and FN keep a fixed screen position: they are always the last two caps in the row.
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth >= ONE_ROW_KEY_BAR_MIN_WIDTH) OneRowKeyBar(viewModel, symbols) else TwoRowKeyBar(viewModel, symbols)
+        }
+    } else {
+        TwoRowKeyBar(viewModel, symbols)
+    }
+}
+
+@Composable
+private fun OneRowKeyBar(viewModel: AppViewModel, symbols: MutableState<Boolean>) {
+    val chrome = shellChromePalette()
+    var showSymbols by symbols
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(chrome.keyBackground)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+    ) {
+        // Like the two-row bar, every layer keeps SYM and FN (NAV in the FN layer) at one screen
+        // position and size, so a layer swaps in under the finger: they are the last two caps, in
+        // a block of their own that takes 2 of 20 columns whatever number of keys a layer has.
+        Row(Modifier.weight(18f)) {
             when {
-                showSymbols -> {
-                    listOf("~", "_", ".", ":", ";", "'", "\"", "`", "\$", "&", "*", "(", ")", "[", "]", "{", "}", "|").forEach { symbol ->
+                showSymbols ->
+                    // The same 20 symbols as the two-row bar, in the same order: row 1 then row 2.
+                    listOf("~", "_", ".", ":", ";", "'", "\"", "`", "|", "\\", "\$", "&", "*", "(", ")", "[", "]", "{", "}", "!").forEach { symbol ->
                         KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
                     }
-                    KeyCap("SYM", Modifier.weight(1f)) {
-                        showSymbols = false
-                        viewModel.isFunctionSetVisible = false
-                    }
-                    KeyCap("FN", Modifier.weight(1f)) {
-                        showSymbols = false
-                        viewModel.isFunctionSetVisible = true
-                    }
-                }
                 viewModel.isFunctionSetVisible -> {
                     (1..12).forEach { number ->
                         val key = when (number) {
@@ -4499,17 +4566,6 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                         }
                         KeyCap("F$number", Modifier.weight(1f)) { viewModel.sendKey(key) }
                     }
-                    KeyCap("PGUP", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.PAGE_UP) }
-                    KeyCap("PGDN", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.PAGE_DOWN) }
-                    KeyCap("HOME", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.HOME) }
-                    KeyCap("END", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.END) }
-                    KeyCap("ESC", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ESC) }
-                    KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
-                    KeyCap("SYM", Modifier.weight(1f)) {
-                        viewModel.isFunctionSetVisible = false
-                        showSymbols = true
-                    }
-                    KeyCap("NAV", Modifier.weight(1f)) { viewModel.isFunctionSetVisible = false }
                 }
                 else -> {
                     // Same left-to-right zone order as the two-row bar, flattened onto one line. An
@@ -4539,13 +4595,26 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                     KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
                     KeyCap("DEL", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.DELETE) }
                     KeyCap("↵", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ENTER) }
-                    KeyCap("SYM", Modifier.weight(1f)) { showSymbols = true }
-                    KeyCap("FN", Modifier.weight(1f)) { viewModel.isFunctionSetVisible = true }
                 }
             }
         }
-        return
+        Row(Modifier.weight(2f)) {
+            KeyCap("SYM", Modifier.weight(1f)) {
+                viewModel.isFunctionSetVisible = false
+                showSymbols = !showSymbols
+            }
+            KeyCap(if (viewModel.isFunctionSetVisible && !showSymbols) "NAV" else "FN", Modifier.weight(1f)) {
+                viewModel.isFunctionSetVisible = showSymbols || !viewModel.isFunctionSetVisible
+                showSymbols = false
+            }
+        }
     }
+}
+
+@Composable
+private fun TwoRowKeyBar(viewModel: AppViewModel, symbols: MutableState<Boolean>) {
+    val chrome = shellChromePalette()
+    var showSymbols by symbols
     Column(
         Modifier
             .fillMaxWidth()

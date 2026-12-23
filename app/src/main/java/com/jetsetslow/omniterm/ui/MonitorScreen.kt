@@ -270,8 +270,10 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
             },
         )
     }
+    // A live reading knows the OS; without one, the OS the last probe knew still decides which scripts fit.
+    val filterMetrics = quickScriptFilterMetrics(metrics, hostOs)
     val visibleScripts = scripts
-        .filter { quickScriptMatchesHost(it, metrics) }
+        .filter { quickScriptMatchesHost(it, filterMetrics) }
         .sortedWith(compareBy<QuickScriptEntity> { it.category }.thenBy { it.sortOrder }.thenBy { it.name.lowercase() })
     val grouped = visibleScripts.groupBy { it.category.ifBlank { "General" } }
 
@@ -319,6 +321,15 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
         if (metrics == null) {
             item {
                 Text(stringResource(R.string.host_os_and_system_details_will),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        if (quickScriptsHiddenByUnknownOs(scripts, hostOs)) {
+            item {
+                Text(stringResource(R.string.some_scripts_are_hidden_until_host_os_known),
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -446,7 +457,7 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                 }
             }
         }
-        if (viewModel.cronStatus.isNotBlank()) {
+        if (viewModel.cronStatus.isNotBlank() && viewModel.cronReadable) {
             item {
                 Text(
                     viewModel.cronStatus,
@@ -458,13 +469,21 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
         }
         item {
             when {
-                viewModel.cronLoading && viewModel.cronText.isEmpty() ->
+                // Unreadable without a reason means the first read has not answered yet.
+                (viewModel.cronLoading && viewModel.cronText.isEmpty()) ||
+                    (!viewModel.cronReadable && viewModel.cronStatus.isBlank()) ->
                     Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
                     }
                 else -> {
                     OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-                        if (cronLines.isEmpty()) {
+                        if (!viewModel.cronReadable) {
+                            Text(
+                                viewModel.cronStatus,
+                                color = OmniTheme.status.error,
+                                fontSize = 12.sp,
+                            )
+                        } else if (cronLines.isEmpty()) {
                             Text(stringResource(R.string.no_crontab_entries_for, srv.username), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -561,9 +580,17 @@ private fun CronLineCard(line: CronLine, onEdit: () -> Unit, onDelete: () -> Uni
             IconButton(onClick = onEdit, enabled = line.editable, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit_cron_entry), modifier = Modifier.size(18.dp))
             }
-            IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_cron_entry), tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
-            }
+            ActionMenuButton(
+                testTag = "monitor.cron.${line.index}.menu",
+                actions = listOf(
+                    MenuAction(
+                        label = stringResource(R.string.delete_cron_entry),
+                        testTag = "monitor.cron.${line.index}.delete",
+                        destructive = true,
+                        onClick = onDelete,
+                    ),
+                ),
+            )
         }
     }
 }
@@ -647,15 +674,7 @@ private fun CronScheduleDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(stringResource(R.string.schedule), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    listOf("hourly" to stringResource(R.string.cron_preset_hourly), "daily" to stringResource(R.string.cron_preset_daily), "weekly" to stringResource(R.string.cron_preset_weekly), "monthly" to stringResource(R.string.cron_preset_monthly), "custom" to stringResource(R.string.cron_preset_custom)).forEach { (key, label) ->
-                        FilterChip(
-                            selected = preset == key,
-                            onClick = { applyPreset(key) },
-                            label = { Text(label, fontSize = 11.sp) },
-                        )
-                    }
-                }
+                CronPresetChips(preset) { applyPreset(it) }
                 CronPartField(stringResource(R.string.cron_field_minute), minute, { minute = it; preset = "custom" }, "0-59, *, */5")
                 CronPartField(stringResource(R.string.cron_field_hour), hour, { hour = it; preset = "custom" }, "0-23, *, */2")
                 CronPartField(stringResource(R.string.cron_field_day), day, { day = it; preset = "custom" }, "1-31 or *")
@@ -691,6 +710,31 @@ private fun CronScheduleDialog(
         },
         dismissButton = { TextButton(onClick = { attemptDismiss() }) { Text(stringResource(R.string.cancel)) } },
     )
+}
+
+@Composable
+internal fun CronPresetChips(preset: String, onPreset: (String) -> Unit) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        listOf(
+            "hourly" to stringResource(R.string.cron_preset_hourly),
+            "daily" to stringResource(R.string.cron_preset_daily),
+            "weekly" to stringResource(R.string.cron_preset_weekly),
+            "monthly" to stringResource(R.string.cron_preset_monthly),
+        ).forEach { (key, label) ->
+            FilterChip(
+                selected = preset == key,
+                onClick = { onPreset(key) },
+                label = { Text(label, fontSize = 11.sp) },
+            )
+        }
+    }
+    if (preset == "custom") {
+        Text(stringResource(R.string.cron_preset_custom), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 @Composable
@@ -1064,6 +1108,16 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
     val windows = RemoteCommands.normaliseOs(viewModel.knownOs(srv)) == "Windows"
 
     Column(modifier = Modifier.fillMaxSize()) {
+        val processesError = viewModel.processesError
+        if (processesError != null && simProcesses.isEmpty() && !viewModel.processesLoading) {
+            RemoteErrorPanel(
+                title = stringResource(R.string.monitor_processes_failed),
+                error = processesError,
+                hint = null,
+                onRetry = { viewModel.loadProcesses() },
+            )
+            return@Column
+        }
         // Until the first read lands, whether the host reports disk and GPU use is unknown: showing
         // the sort chips then would show CPU and MEM alone and add DISK and GPU a moment later.
         val firstRead = viewModel.processesLoading && simProcesses.isEmpty()
@@ -1213,23 +1267,36 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
                             ) {
-                                killWordings(windows).forEach { kill ->
-                                    OmniActionButton(
-                                        label = stringResource(kill.button),
-                                        onClick = {
-                                            confirm.ask(
-                                                confirm.str(kill.title),
-                                                confirm.str(kill.message, proc.pid, proc.name),
-                                                confirmLabel = confirm.str(kill.confirm),
-                                            ) {
-                                                viewModel.killProcess(proc.pid, kill.signal)
-                                                viewModel.expandedProcessPid = null
-                                            }
-                                        },
-                                        containerColor = kill.color,
-                                        small = true
-                                    )
+                                val wordings = killWordings(windows)
+                                fun askKill(kill: KillWording) {
+                                    confirm.ask(
+                                        confirm.str(kill.title),
+                                        confirm.str(kill.message, proc.pid, proc.name),
+                                        confirmLabel = confirm.str(kill.confirm),
+                                    ) {
+                                        viewModel.killProcess(proc.pid, kill.signal)
+                                        viewModel.expandedProcessPid = null
+                                    }
                                 }
+                                val end = wordings.first()
+                                OmniActionButton(
+                                    label = stringResource(end.button),
+                                    onClick = { askKill(end) },
+                                    containerColor = end.color,
+                                    small = true,
+                                    modifier = Modifier.testTag("monitor.process.${proc.pid}.end"),
+                                )
+                                ActionMenuButton(
+                                    testTag = "monitor.process.${proc.pid}.menu",
+                                    actions = wordings.drop(1).map { kill ->
+                                        MenuAction(
+                                            label = stringResource(kill.button),
+                                            testTag = "monitor.process.${proc.pid}.force",
+                                            destructive = true,
+                                            onClick = { askKill(kill) },
+                                        )
+                                    },
+                                )
                             }
                         }
                 }
@@ -1242,7 +1309,9 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
 fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
     SafeLaunchedEffect(srv.id) { viewModel.loadServices() }
     val simServices = viewModel.services
-    val serviceOutputFeedback = viewModel.serviceActionFeedback
+    // One stream at a time: a second tap superseded (cancelled and restarted) the command that
+    // was still running, so the row's controls wait for it instead.
+    val busy = viewModel.actionStreamRunning
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
 
@@ -1276,21 +1345,6 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             )
         }
-        serviceOutputFeedback?.let {
-            OmniCard(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(it, fontSize = 14.sp)
-                    IconButton(onClick = { viewModel.serviceActionFeedback = null }) {
-                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.dismiss))
-                    }
-                }
-            }
-        }
-
         OverflowLazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1328,19 +1382,22 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
                         ) {
-                            OmniActionButton(
-                                label = stringResource(R.string.restart),
-                                onClick = {
-                                    confirm.ask(
-                                        confirm.str(R.string.restart_3, svc.name),
-                                        confirm.str(R.string.service_restart_explained, svc.name),
-                                        confirmLabel = confirm.str(R.string.restart),
-                                    ) { viewModel.runServiceCommand(svc.name, "restart") }
-                                },
-                                containerColor = OmniTheme.status.info,
-                                small = true
-                            )
+                            // Anything not running may still be restarted: "dead" is also an active one-shot.
+                            val restart = {
+                                confirm.ask(
+                                    confirm.str(R.string.restart_3, svc.name),
+                                    confirm.str(R.string.service_restart_explained, svc.name),
+                                    confirmLabel = confirm.str(R.string.restart),
+                                ) { viewModel.runServiceCommand(svc.name, "restart") }
+                            }
                             if (svc.status == "running") {
+                                OmniActionButton(
+                                    label = stringResource(R.string.restart),
+                                    onClick = restart,
+                                    small = true,
+                                    enabled = !busy,
+                                    modifier = Modifier.testTag("monitor.service.${svc.name}.restart"),
+                                )
                                 OmniActionButton(
                                     label = stringResource(R.string.stop),
                                     onClick = {
@@ -1351,33 +1408,53 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                                         ) { viewModel.runServiceCommand(svc.name, "stop") }
                                     },
                                     containerColor = OmniTheme.status.error,
-                                    small = true
+                                    small = true,
+                                    enabled = !busy,
+                                    modifier = Modifier.testTag("monitor.service.${svc.name}.stop"),
                                 )
                             } else {
                                 OmniActionButton(
                                     label = stringResource(R.string.start),
                                     onClick = { viewModel.runServiceCommand(svc.name, "start") },
                                     containerColor = OmniTheme.status.ok,
-                                    small = true
+                                    small = true,
+                                    enabled = !busy,
+                                    modifier = Modifier.testTag("monitor.service.${svc.name}.start"),
                                 )
                             }
-                            if (svc.enabled) {
-                                OmniActionButton(
-                                    label = stringResource(R.string.disable),
-                                    onClick = {
-                                        confirm.ask(confirm.str(R.string.disable_2, svc.name), confirm.str(R.string.stop_from_starting_at_boot, svc.name), confirmLabel = confirm.str(R.string.disable)) {
-                                            viewModel.runServiceCommand(svc.name, "disable")
-                                        }
-                                    },
-                                    containerColor = OmniTheme.status.warn, small = true
-                                )
-                            } else {
-                                OmniActionButton(
-                                    label = stringResource(R.string.enable),
-                                    onClick = { viewModel.runServiceCommand(svc.name, "enable") },
-                                    containerColor = OmniTheme.status.accent, small = true
-                                )
-                            }
+                            ActionMenuButton(
+                                testTag = "monitor.service.${svc.name}.menu",
+                                actions = listOfNotNull(
+                                    // journalctl is the only source with a unit filter; Windows has none.
+                                    if (RemoteCommands.hasUnixShell(viewModel.knownOs(srv))) MenuAction(
+                                        label = stringResource(R.string.logs),
+                                        testTag = "monitor.service.${svc.name}.logs",
+                                        onClick = { viewModel.openServiceLogs(svc.name) },
+                                    ) else null,
+                                    if (svc.status != "running") MenuAction(
+                                        label = stringResource(R.string.restart),
+                                        testTag = "monitor.service.${svc.name}.restart",
+                                        enabled = !busy,
+                                        onClick = restart,
+                                    ) else null,
+                                    if (svc.enabled) MenuAction(
+                                        label = stringResource(R.string.disable),
+                                        testTag = "monitor.service.${svc.name}.disable",
+                                        destructive = true,
+                                        enabled = !busy,
+                                        onClick = {
+                                            confirm.ask(confirm.str(R.string.disable_2, svc.name), confirm.str(R.string.stop_from_starting_at_boot, svc.name), confirmLabel = confirm.str(R.string.disable)) {
+                                                viewModel.runServiceCommand(svc.name, "disable")
+                                            }
+                                        },
+                                    ) else MenuAction(
+                                        label = stringResource(R.string.enable),
+                                        testTag = "monitor.service.${svc.name}.enable",
+                                        enabled = !busy,
+                                        onClick = { viewModel.runServiceCommand(svc.name, "enable") },
+                                    ),
+                                ),
+                            )
                         }
                 }
             }
@@ -1396,7 +1473,7 @@ fun LogsTab(viewModel: AppViewModel) {
         resumed = true
         onPauseOrDispose { resumed = false }
     }
-    SafeLaunchedEffect(viewModel.selectedServerId, viewModel.logFilterType, viewModel.isLogsLive, resumed) {
+    SafeLaunchedEffect(viewModel.selectedServerId, viewModel.logFilterType, viewModel.logUnitFilter, viewModel.isLogsLive, resumed) {
         if (!resumed) return@SafeLaunchedEffect
         while (true) {
             viewModel.loadLogs(viewModel.logFilterType)
@@ -1417,12 +1494,18 @@ fun LogsTab(viewModel: AppViewModel) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                val filters = listOf("ALL", "INFO", "WARN", "ERROR")
-                filters.forEach { flt ->
+                val filters = listOf(
+                    "ALL" to R.string.all,
+                    "INFO" to R.string.log_level_info,
+                    "WARN" to R.string.log_level_warn,
+                    "ERROR" to R.string.log_level_error,
+                )
+                filters.forEach { (flt, label) ->
                     FilterChip(
                         selected = viewModel.logFilterType == flt,
                         onClick = { viewModel.logFilterType = flt },
-                        label = { Text(flt, fontSize = 11.sp) }
+                        label = { Text(stringResource(label), fontSize = 11.sp) },
+                        modifier = Modifier.testTag("monitor.logs.filter.$flt"),
                     )
                 }
             }
@@ -1433,6 +1516,15 @@ fun LogsTab(viewModel: AppViewModel) {
                     onCheckedChange = { viewModel.isLogsLive = it },
                     modifier = Modifier.padding(start = 6.dp)
                 )
+            }
+        }
+        viewModel.logUnitFilter?.let { unit ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.logs_for_unit, unit), fontSize = 12.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { viewModel.clearLogUnitFilter() }) { Text(stringResource(R.string.clear)) }
             }
         }
 
@@ -1450,7 +1542,25 @@ fun LogsTab(viewModel: AppViewModel) {
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    stringResource(R.string.no_readable_log_source),
+                    stringResource(if (viewModel.logUnitFilter != null) R.string.no_journalctl_for_unit_logs else R.string.no_readable_log_source),
+                    color = OmniBlackPane.muted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(24.dp),
+                )
+            }
+        } else if (loadedLogs.isEmpty() && !viewModel.logsAnswered) {
+            LoadingState()
+        } else if (loadedLogs.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxWidth().weight(1f).background(Color.Black),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    when {
+                        viewModel.logFilterType != "ALL" -> stringResource(R.string.no_log_entries_at_level, RemoteCommands.JOURNAL_LINES)
+                        viewModel.logUnitFilter != null -> stringResource(R.string.no_log_entries_for_unit)
+                        else -> stringResource(R.string.no_log_entries)
+                    },
                     color = OmniBlackPane.muted,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(24.dp),

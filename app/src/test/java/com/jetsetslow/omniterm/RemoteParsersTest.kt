@@ -142,6 +142,53 @@ class RemoteParsersTest {
         assertEquals("podman", networks.single().runtime)
     }
 
+    /**
+     * The default bridge network as Docker documents `docker network inspect bridge`: the
+     * 172.17.0.0/16 subnet, gateway 172.17.0.1 and the containers attached to it. Written from
+     * the documented fields, never captured from a host: the listing row, then the inspect's
+     * detail row.
+     */
+    @Test
+    fun networkInspectFillsSubnetGatewayAndContainerCount() {
+        val out = "docker\t2f259bab93aa\tbridge\tbridge\n" +
+            "netinspect\tdocker\tbridge\t2\t172.17.0.0/16\t172.17.0.1\n"
+        val bridge = RemoteParsers.parseDockerNetworks(out).single()
+        assertEquals("172.17.0.0/16", bridge.subnet)
+        assertEquals("172.17.0.1", bridge.gateway)
+        assertEquals(2, bridge.containerCount)
+        assertEquals("a real zero is kept", 0, RemoteParsers.parseDockerNetworks(out.replace("\t2\t", "\t0\t")).single().containerCount)
+    }
+
+    /** A failed inspect prints no detail rows: every network is still listed, just without them. */
+    @Test
+    fun aFailedNetworkInspectStillListsTheNetworks() {
+        val listed = RemoteParsers.parseDockerNetworks("docker\t2f259bab93aa\tbridge\tbridge\n")
+        assertEquals(listOf("bridge"), listed.map { it.name })
+        assertEquals("", listed.single().subnet)
+        assertEquals("", listed.single().gateway)
+        assertNull(listed.single().containerCount)
+    }
+
+    /** Details belong to one runtime's network of that name; a missing field stays empty, never filled in. */
+    @Test
+    fun networkInspectDetailsMatchTheirRuntimeAndNeverInventFields() {
+        val out = "docker\taaaaaaaaaaaa\tbridge\tbridge\n" +
+            "podman\tbbbbbbbbbbbb\tbridge\tbridge\n" +
+            "netinspect\tpodman\tbridge\t\t10.88.0.0/16\t10.88.0.1\n"
+        val (docker, podman) = RemoteParsers.parseDockerNetworks(out)
+        assertEquals("", docker.subnet)
+        assertEquals("", docker.gateway)
+        assertNull(docker.containerCount)
+        assertEquals("10.88.0.0/16", podman.subnet)
+        assertEquals("10.88.0.1", podman.gateway)
+        assertNull("a blank count is unknown, not zero", podman.containerCount)
+        // A detail row is never a network of its own.
+        assertEquals(
+            emptyList<Any>(),
+            RemoteParsers.parseDockerNetworks("netinspect\tdocker\tbridge\t2\t172.17.0.0/16\t172.17.0.1"),
+        )
+    }
+
     @Test
     fun parsesMetrics() {
         val out = """

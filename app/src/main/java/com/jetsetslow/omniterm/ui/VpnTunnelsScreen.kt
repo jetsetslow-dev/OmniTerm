@@ -37,6 +37,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -115,6 +116,8 @@ class TunnelEditDraft(override val initial: TunnelEntity?, override val kind: St
     val configState = mutableStateOf("")
     val problemState = mutableStateOf<String?>(null)
     val checkMessageState = mutableStateOf<String?>(null)
+    /** The configuration [checkMessageState] is about; another one is still being checked. */
+    val checkedConfigState = mutableStateOf<String?>(null)
     val savingState = mutableStateOf(false)
     val directWifiState = mutableStateOf(TunnelNetworks.names(initial?.directWifi.orEmpty()))
     internal val nebulaTarget = NebulaTestTarget()
@@ -149,6 +152,8 @@ class TailscaleEditDraft(override val initial: TunnelEntity?) : VpnEditorDraft {
     val loadedState = mutableStateOf(initial == null)
     val problemState = mutableStateOf<String?>(null)
     val checkMessageState = mutableStateOf<String?>(null)
+    /** The configuration [checkMessageState] is about; another one is still being checked. */
+    val checkedConfigState = mutableStateOf<String?>(null)
     val savingState = mutableStateOf(false)
     val directWifiState = mutableStateOf(TunnelNetworks.names(initial?.directWifi.orEmpty()))
     private val baseline = FieldBaseline {
@@ -208,7 +213,7 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
         tunnels.flatMap { TunnelNetworks.names(it.directWifi) }.distinct().sorted()
     }
     var choosingKind by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<TunnelEntity?>(null) }
+    var deletingTunnelId by rememberSaveable { mutableStateOf<Int?>(null) }
     val editorDraft = viewModel.vpnEditorDrafts.current
 
     ToolScaffold(viewModel, stringResource(R.string.vpn_title), header = !inPopup) {
@@ -241,7 +246,7 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
                     onConnect = { viewModel.connectTunnel(tunnel.id) },
                     onEdit = { viewModel.openVpnEditor(tunnel, tunnel.kind) },
                     onStop = { viewModel.stopTunnelNow(tunnel.id) },
-                    onDelete = { deleting = tunnel },
+                    onDelete = { deletingTunnelId = tunnel.id },
                     onAddHost = { viewModel.addHostThroughTunnel(tunnel) },
                 )
             }
@@ -285,7 +290,7 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
         is TunnelEditDraft -> TunnelEditDialog(viewModel, editorDraft, knownWifiNames) { viewModel.closeVpnEditor(editorDraft) }
         null -> {}
     }
-    deleting?.let { tunnel ->
+    deletingTunnelId?.let { id -> tunnels.firstOrNull { it.id == id } }?.let { tunnel ->
         // Refused while anything goes through it, listing what does.
         DeleteSharedResourceDialog(
             viewModel = viewModel,
@@ -293,8 +298,8 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
             name = tunnel.name,
             title = stringResource(R.string.vpn_delete_title, tunnel.name),
             body = stringResource(if (tunnel.kind == TunnelKinds.TAILSCALE) R.string.vpn_ts_delete_body else R.string.vpn_delete_body),
-            onDismiss = { deleting = null },
-            onDeleted = { deleting = null },
+            onDismiss = { deletingTunnelId = null },
+            onDeleted = { deletingTunnelId = null },
         )
     }
 }
@@ -456,6 +461,7 @@ private fun TunnelEditDialog(
     var config by draft.configState
     var problem by draft.problemState
     var checkMessage by draft.checkMessageState
+    var checkedConfig by draft.checkedConfigState
     var saving by draft.savingState
     var directWifi by draft.directWifiState
     val importFailed = stringResource(R.string.vpn_import_failed)
@@ -472,7 +478,9 @@ private fun TunnelEditDialog(
     }
     SafeLaunchedEffect(config) {
         checkMessage = if (config.isBlank()) null else withContext(Dispatchers.Default) { viewModel.checkTunnelConfig(config, kind) }
+        checkedConfig = config
     }
+    val checkPassed = tunnelCheckPassed(config, checkedConfig, checkMessage)
     // Nebula can test the pasted configuration; WireGuard has no test before it is saved.
     var testing by remember { mutableStateOf(false) }
     var testResult by remember(config, draft.nebulaTarget.host, draft.nebulaTarget.port) { mutableStateOf<Pair<Boolean, String>?>(null) }
@@ -484,7 +492,7 @@ private fun TunnelEditDialog(
         name = name,
         onName = { name = it },
         saving = saving,
-        canSave = !saving && checkMessage == null,
+        canSave = !saving && checkPassed,
         hasChanges = draft::hasChanges,
         test = if (kind != TunnelKinds.NEBULA) null else EditorTest(
             onTest = {
@@ -498,7 +506,7 @@ private fun TunnelEditDialog(
                 }
             },
             running = testing,
-            enabled = checkMessage == null && config.isNotBlank() && draft.nebulaTarget.host.isNotBlank(),
+            enabled = checkPassed && config.isNotBlank() && draft.nebulaTarget.host.isNotBlank(),
             result = testResult?.second,
             passed = testResult?.first == true,
             tag = "vpn.nebula.test",
@@ -561,6 +569,7 @@ private fun TailscaleEditDialog(
     var loaded by draft.loadedState
     var problem by draft.problemState
     var checkMessage by draft.checkMessageState
+    var checkedConfig by draft.checkedConfigState
     var saving by draft.savingState
     var directWifi by draft.directWifiState
     SafeLaunchedEffect(existing?.id) {
@@ -579,13 +588,14 @@ private fun TailscaleEditDialog(
     val settings = TailscaleSettings(control, authKey, device)
     SafeLaunchedEffect(control, authKey, device) {
         checkMessage = withContext(Dispatchers.Default) { viewModel.checkTunnelConfig(settings.toConfig(), TunnelKinds.TAILSCALE) }
+        checkedConfig = settings.toConfig()
     }
     TunnelEditorFrame(
         title = stringResource(if (existing == null) R.string.vpn_ts_add_title else R.string.vpn_edit_title),
         name = name,
         onName = { name = it },
         saving = saving,
-        canSave = loaded && !saving && checkMessage == null,
+        canSave = loaded && !saving && tunnelCheckPassed(settings.toConfig(), checkedConfig, checkMessage),
         hasChanges = draft::hasChanges,
         onSave = {
             saving = true
@@ -1127,3 +1137,7 @@ private fun java.io.InputStream.readNBytesCapped(limit: Int): ByteArray {
 }
 
 private const val MAX_CONFIG_BYTES = 64 * 1024
+
+/** Whether [config] itself, not the text before it ([checked]), was checked and has nothing wrong ([message]). */
+internal fun tunnelCheckPassed(config: String, checked: String?, message: String?): Boolean =
+    checked == config && message == null

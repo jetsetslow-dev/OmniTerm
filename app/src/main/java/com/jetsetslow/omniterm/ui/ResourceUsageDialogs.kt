@@ -14,9 +14,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -192,9 +194,12 @@ private fun UsageUserList(users: List<ResourceUser>, onOpen: (ResourceUser) -> U
 /**
  * Opens a [ResourceUser]'s own editor over the dialog that lists it, the same one its screen uses,
  * so the user changes it without leaving. Each editor gets the full saved row from the ViewModel,
- * never the secret-blanked usage row, so saving it keeps its passwords.
+ * never the secret-blanked usage row, so saving it keeps its passwords. Which editor is open is
+ * kept as a key in saved state (never a secret), and the editor's work lives where that editor
+ * normally keeps it ([KeyedEditorDraftSlot], the share draft, or the editor's own saved fields),
+ * so a rotation rebuilds both instead of closing them.
  */
-private class UsageEditors(private val viewModel: AppViewModel) {
+private class UsageEditors(private val viewModel: AppViewModel, private val openKey: MutableState<String?>) {
     private sealed interface Open {
         data class Host(val server: ServerEntity) : Open
         data class Profile(val profile: CredentialProfileEntity) : Open
@@ -205,7 +210,6 @@ private class UsageEditors(private val viewModel: AppViewModel) {
         data class Telnet(val host: TelnetHostEntity) : Open
     }
 
-    private var open by mutableStateOf<Open?>(null)
     var servers: List<ServerEntity> = emptyList()
     var profiles: List<CredentialProfileEntity> = emptyList()
     var shares: List<NetworkShareEntity> = emptyList()
@@ -214,23 +218,45 @@ private class UsageEditors(private val viewModel: AppViewModel) {
     var kubeClusters: List<KubeClusterEntity> = emptyList()
     var telnetHosts: List<TelnetHostEntity> = emptyList()
 
+    private fun open(): Open? {
+        val key = openKey.value ?: return null
+        val id = key.substringAfter(':').toIntOrNull() ?: return null
+        return when (key.substringBefore(':')) {
+            "host" -> servers.find { it.id == id }?.let(Open::Host)
+            "profile" -> profiles.find { it.id == id }?.let(Open::Profile)
+            "share" -> shares.find { it.id == id }
+                ?.takeIf { viewModel.shareDialogDraft?.draftKey == "share:$id" }?.let { Open.Share }
+            "snmp" -> viewModel.snmpDeviceDrafts.current?.takeIf { it.key == key }?.let(Open::Snmp)
+            "proxmox" -> viewModel.proxmoxServerDrafts.current?.takeIf { it.key == key }?.let(Open::Proxmox)
+            "kube" -> kubeClusters.find { it.id == id }?.let(Open::Kube)
+            "telnet" -> telnetHosts.find { it.id == id }?.let(Open::Telnet)
+            else -> null
+        }
+    }
+
     fun open(user: ResourceUser) {
-        open = when (user.kind) {
-            ResourceUser.Kind.HOST -> servers.find { it.id == user.id }?.let(Open::Host)
-            ResourceUser.Kind.PROFILE -> profiles.find { it.id == user.id }?.let(Open::Profile)
+        openKey.value = when (user.kind) {
+            ResourceUser.Kind.HOST -> "host:${user.id}"
+            ResourceUser.Kind.PROFILE -> "profile:${user.id}"
             // The share editor lives on the ViewModel's draft; it refuses while another is open.
-            ResourceUser.Kind.SHARE -> shares.find { it.id == user.id }?.takeIf { viewModel.beginShareDialog(it) }?.let { Open.Share }
-            ResourceUser.Kind.SNMP_DEVICE -> snmpDevices.find { it.id == user.id }?.let { Open.Snmp(SnmpDeviceDraft(it)) }
-            ResourceUser.Kind.PROXMOX_SERVER -> proxmoxServers.find { it.id == user.id }?.let { Open.Proxmox(ProxmoxServerDraft(it)) }
-            ResourceUser.Kind.KUBE_CLUSTER -> kubeClusters.find { it.id == user.id }?.let(Open::Kube)
-            ResourceUser.Kind.TELNET_HOST -> telnetHosts.find { it.id == user.id }?.let(Open::Telnet)
+            ResourceUser.Kind.SHARE -> shares.find { it.id == user.id }?.takeIf { viewModel.beginShareDialog(it) }?.let { "share:${it.id}" }
+            ResourceUser.Kind.SNMP_DEVICE -> snmpDevices.find { it.id == user.id }?.let { device ->
+                viewModel.openSnmpDeviceEditor(device)
+                "snmp:${device.id}"
+            }
+            ResourceUser.Kind.PROXMOX_SERVER -> proxmoxServers.find { it.id == user.id }?.let { server ->
+                viewModel.openProxmoxServerEditor(server)
+                "proxmox:${server.id}"
+            }
+            ResourceUser.Kind.KUBE_CLUSTER -> "kube:${user.id}"
+            ResourceUser.Kind.TELNET_HOST -> "telnet:${user.id}"
         }
     }
 
     @Composable
     fun Show() {
-        val done = { open = null }
-        when (val now = open) {
+        val done = { openKey.value = null }
+        when (val now = open()) {
             null -> Unit
             is Open.Host -> AddServerSheet(viewModel = viewModel, serverToEdit = now.server, onDismiss = done)
             is Open.Profile -> EditCredentialProfileDialog(viewModel, now.profile, onDismiss = done) { ok, _ -> if (ok) done() }
@@ -239,8 +265,14 @@ private class UsageEditors(private val viewModel: AppViewModel) {
                 val editing = viewModel.shareDialogDraft != null
                 SafeLaunchedEffect(editing) { if (!editing) done() }
             }
-            is Open.Snmp -> SnmpDeviceDialog(viewModel, now.draft, done)
-            is Open.Proxmox -> ProxmoxServerDialog(viewModel, now.draft, done)
+            is Open.Snmp -> SnmpDeviceDialog(viewModel, now.draft) {
+                viewModel.closeSnmpDeviceEditor(now.draft)
+                done()
+            }
+            is Open.Proxmox -> ProxmoxServerDialog(viewModel, now.draft) {
+                viewModel.closeProxmoxServerEditor(now.draft)
+                done()
+            }
             is Open.Kube -> KubeClusterEditDialog(viewModel, now.cluster, done)
             is Open.Telnet -> TelnetHostEditDialog(viewModel, now.host, done)
         }
@@ -249,7 +281,8 @@ private class UsageEditors(private val viewModel: AppViewModel) {
 
 @Composable
 private fun rememberUsageEditors(viewModel: AppViewModel): UsageEditors {
-    val editors = remember(viewModel) { UsageEditors(viewModel) }
+    val openKey = rememberSaveable { mutableStateOf<String?>(null) }
+    val editors = remember(viewModel) { UsageEditors(viewModel, openKey) }
     // Collected while the dialog shows, so a tap finds the full saved row at once.
     editors.servers = viewModel.servers.collectAsStateWithLifecycle().value
     editors.profiles = viewModel.profiles.collectAsStateWithLifecycle().value

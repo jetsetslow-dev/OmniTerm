@@ -149,6 +149,13 @@ fun rememberDismissKeyboard(): () -> Unit {
 /** The host bar's name line (every [ServerSelectorBar]). */
 const val HOST_BAR_NAME_TAG = "hostbar.name"
 
+/** A host name wraps this far on the host bar and the Fleet card; one longer still must not fill the screen. */
+internal const val HOST_NAME_MAX_LINES = 3
+
+/** The host bar's user@host line under the name. */
+const val HOST_BAR_DETAIL_TAG = "hostbar.detail"
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ServerSelectorBar(
     viewModel: AppViewModel,
@@ -220,8 +227,8 @@ fun ServerSelectorBar(
             // Outlined, chevroned control so it clearly reads as a host picker. The name has the
             // first line to itself, so it is always readable (owner, 2026-12-14: on a tunnel host
             // it was cut to a few letters, worst on Monitor); the tunnel, auto refresh and
-            // user@host sit on the line under it. A name too long even for its own line is cut
-            // in the middle, so both ends (prod-…-eu-west) still tell hosts apart.
+            // user@host sit on the lines under it, wrapping at large text sizes rather than
+            // cutting the name or the host line.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -259,13 +266,14 @@ fun ServerSelectorBar(
                         fontWeight = FontWeight.Bold,
                         fontFamily = OmniFonts.mono,
                         fontSize = 16.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.MiddleEllipsis,
+                        maxLines = HOST_NAME_MAX_LINES,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.testTag(HOST_BAR_NAME_TAG),
                     )
-                    Row(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         // Monitor, Term, Files and Containers: how this host's connection goes, if through a tunnel.
                         TunnelRouteBadge(srv.id, use = routeUse)
@@ -275,9 +283,7 @@ fun ServerSelectorBar(
                             subtitle ?: "${HostDisplay.userAtHost(srv)} · $latency",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
+                            modifier = Modifier.testTag(HOST_BAR_DETAIL_TAG),
                         )
                         if (detailContent != null) detailContent()
                     }
@@ -307,11 +313,17 @@ fun ServerSelectorBar(
         ) {
             selectableServers.forEach { s ->
                 val checkedForSplit = s.id in splitSelection
+                // The bar's own state: merely unchecked (auto refresh off, never probed) is unknown, not offline.
+                val pausedUnchecked = !s.autoRefresh && s.status != "online" && !viewModel.probedServerIds.containsKey(s.id)
                 DropdownMenuItem(
                     text = { Text("${HostDisplay.name(s)} — ${HostDisplay.userAtHost(s)}", fontFamily = OmniFonts.mono) },
-                    leadingIcon = { HostStatusMark(identity = getServerColor(s), state = if (s.status == "online") DotState.Online else DotState.Offline) },
+                    leadingIcon = { HostStatusMark(identity = getServerColor(s), state = when {
+                        s.status == "online" -> DotState.Online
+                        pausedUnchecked -> DotState.Unknown
+                        else -> DotState.Offline
+                    }) },
                     trailingIcon = if (!allowSplitSelection && !viewModel.isPickableHost(s)) {
-                        { Text(stringResource(R.string.host_picker_offline), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        { Text(stringResource(if (pausedUnchecked) R.string.auto_refresh_off else R.string.host_picker_offline), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     } else if (allowSplitSelection) {
                         {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -599,6 +611,33 @@ fun ConfirmHost(controller: ConfirmController) {
     )
 }
 
+/**
+ * Warns, before saving, that [hosts] behind an edited jump host can no longer reach it through
+ * their VPN tunnel: Cancel keeps the saved rows, Save anyway saves the edit.
+ */
+@Composable
+private fun JumpCutOffDialog(hosts: List<ServerEntity>, tagPrefix: String, onDismiss: () -> Unit, onSaveAnyway: () -> Unit) {
+    val (namesId, namesArgs) = listedHostNames(hosts.map { it.name })
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("$tagPrefix.jumpCutOff.dialog"),
+        title = { Text(stringResource(R.string.jump_host_change_cut_off_title)) },
+        text = {
+            Text(stringResource(R.string.jump_host_change_cut_off_message, stringResource(namesId, *namesArgs.toTypedArray())))
+        },
+        confirmButton = {
+            Button(onClick = onSaveAnyway, modifier = Modifier.testTag("$tagPrefix.jumpCutOff.save")) {
+                Text(stringResource(R.string.save_anyway))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.testTag("$tagPrefix.jumpCutOff.cancel")) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
+}
+
 /** Asks before discarding unsaved edits to [subject] ("this schedule", say), then runs [onDiscard]. */
 fun ConfirmController.askDiscardUnsavedEdits(subject: String, onDiscard: () -> Unit) {
     ask(
@@ -638,6 +677,18 @@ fun ConfirmController.askHistoryLimitShrink(
 }
 
 /**
+ * Host names as a dialog lists them, with the string resource for them: up to three are named,
+ * then "and N more". A composable reads it with stringResource, a click handler with
+ * [ConfirmController.str].
+ */
+internal fun listedHostNames(names: List<String>): Pair<Int, List<Any>> = when {
+    names.size <= 1 -> R.string.listed_names_one to listOf(names.firstOrNull().orEmpty())
+    names.size == 2 -> R.string.listed_names_two to listOf(names[0], names[1])
+    names.size == 3 -> R.string.listed_names_three to listOf(names[0], names[1], names[2])
+    else -> R.string.listed_names_and_more to listOf(names.take(3).joinToString(", "), names.size - 3)
+}
+
+/**
  * The host delete dialog's text: [lead], then what else OmniTerm deletes with the hosts. Counted
  * rows are listed only when there are some.
  */
@@ -658,7 +709,16 @@ internal fun hostDeleteMessage(confirm: ConfirmController, lead: String, counts:
         line(counts.trustedHostKeys, R.string.one_trusted_host_key, R.string.n_trusted_host_keys),
         confirm.str(R.string.monitoring_and_alert_history_and_launcher_shortcuts),
     )
-    val jumpNote = line(counts.jumpDependents, R.string.one_jump_dependent_kept_manual, R.string.n_jump_dependents_kept_manual)
+    val (namesId, namesArgs) = listedHostNames(counts.jumpDependentNames)
+    val jumpNote = when (counts.jumpDependentNames.size) {
+        0 -> null
+        1 -> confirm.str(R.string.one_jump_dependent_kept_manual, *namesArgs.toTypedArray())
+        else -> confirm.str(
+            R.string.n_jump_dependents_kept_manual,
+            counts.jumpDependentNames.size,
+            confirm.str(namesId, *namesArgs.toTypedArray()),
+        )
+    }
     return lead + "\n\n" + confirm.str(R.string.also_deleted_from_omniterm) + "\n" +
         lines.joinToString("\n") { "• $it" } + jumpNote?.let { "\n\n$it" }.orEmpty()
 }
@@ -1877,9 +1937,12 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                             text = {
                                 Text(
                                     if (session?.persistent == true) {
-                                        "This disconnects the local SSH session and terminates its remote tmux session, stopping anything running inside it. Use Leave in the terminal session menu when you want to resume it later."
+                                        stringResource(R.string.terminal_disconnect_persistent_session_body)
                                     } else {
-                                        "Disconnect ${session?.serverName ?: "this terminal session"} and stop anything running in that terminal? Use Background in the terminal session menu to keep it connected."
+                                        stringResource(
+                                            R.string.terminal_disconnect_session_body,
+                                            session?.serverName ?: stringResource(R.string.this_terminal_session),
+                                        )
                                     }
                                 )
                             },
@@ -3375,6 +3438,8 @@ fun ServersMainView(viewModel: AppViewModel) {
             val withheldTunnels = tunnelsNotForAll(savedTunnels, accessHostnames, bulkHosts.filter { it.id in viewModel.selectedServerIdsForBulk }, bulkHosts)
             val bulkTunnels = savedTunnels - withheldTunnels.toSet()
             val draft = checkNotNull(viewModel.bulkEditDrafts.current) { "the bulk-edit dialog is open without its draft" }
+            // Hosts that go through a selected jump host and would stop reaching it through their Access tunnel.
+            var bulkCutOff by remember { mutableStateOf<List<ServerEntity>>(emptyList()) }
             var groupText by draft.groupTextState
             var tagsText by draft.tagsTextState
             var colorTouched by draft.colorTouchedState
@@ -3403,6 +3468,25 @@ fun ServersMainView(viewModel: AppViewModel) {
                 } else {
                     viewModel.closeBulkEditDialog()
                 }
+            }
+            fun bulkEditOf() = BulkHostEdit(
+                groupName = groupText.takeIf { it.isNotBlank() },
+                serverColor = if (colorTouched) colorChoice else null,
+                addTags = tagsText,
+                credentialProfileId = credentialProfileId,
+                credentialKeyAlias = credentialKeyAlias,
+                tunnelTouched = tunnelTouched,
+                tunnelId = tunnelChoice,
+                keepAlive = keepAliveChoice,
+                notes = notesText.takeIf { it.isNotBlank() },
+                inFleet = inFleetChoice,
+                autoRefresh = autoRefreshChoice,
+                persistentSession = persistentChoice,
+                compression = compressionChoice,
+                agentForwarding = agentForwardingChoice,
+            )
+            fun applyBulkEdit() {
+                viewModel.applyBulkEditToSelected(bulkEditOf(), onFinished = { viewModel.closeBulkEditDialog() })
             }
             AlertDialog(
                 onDismissRequest = { attemptDismiss() },
@@ -3610,25 +3694,14 @@ fun ServersMainView(viewModel: AppViewModel) {
                     Button(
                         enabled = editDirty && viewModel.selectedServerIdsForBulk.isNotEmpty() && !viewModel.bulkEditRunning,
                         onClick = {
-                            viewModel.applyBulkEditToSelected(
-                                BulkHostEdit(
-                                    groupName = groupText.takeIf { it.isNotBlank() },
-                                    serverColor = if (colorTouched) colorChoice else null,
-                                    addTags = tagsText,
-                                    credentialProfileId = credentialProfileId,
-                                    credentialKeyAlias = credentialKeyAlias,
-                                    tunnelTouched = tunnelTouched,
-                                    tunnelId = tunnelChoice,
-                                    keepAlive = keepAliveChoice,
-                                    notes = notesText.takeIf { it.isNotBlank() },
-                                    inFleet = inFleetChoice,
-                                    autoRefresh = autoRefreshChoice,
-                                    persistentSession = persistentChoice,
-                                    compression = compressionChoice,
-                                    agentForwarding = agentForwardingChoice,
-                                ),
-                                onFinished = { viewModel.closeBulkEditDialog() },
+                            val edit = bulkEditOf()
+                            val after = bulkHosts.map { if (it.id in viewModel.selectedServerIdsForBulk) edit.applyTo(it) else it }
+                            val cutOff = cutOffHosts(
+                                after.filter { it.id in viewModel.selectedServerIdsForBulk },
+                                bulkHosts,
+                                accessHostnames.orEmpty(),
                             )
+                            if (cutOff.isEmpty()) applyBulkEdit() else bulkCutOff = cutOff
                             // The dialog stays open with progress while the run applies; it
                             // closes from onFinished (all saved or some skipped — the skipped
                             // report dialog follows), or from Cancel below.
@@ -3640,6 +3713,17 @@ fun ServersMainView(viewModel: AppViewModel) {
                     TextButton(onClick = { attemptDismiss() }) { Text(stringResource(R.string.cancel)) }
                 },
             )
+            if (bulkCutOff.isNotEmpty()) {
+                JumpCutOffDialog(
+                    hosts = bulkCutOff,
+                    tagPrefix = "bulk",
+                    onDismiss = { bulkCutOff = emptyList() },
+                    onSaveAnyway = {
+                        bulkCutOff = emptyList()
+                        applyBulkEdit()
+                    },
+                )
+            }
         }
 
         val bulkEditSkipped = viewModel.bulkEditSkippedNames
@@ -4022,9 +4106,12 @@ fun AddServerSheet(
     var errorText by remember { mutableStateOf<String?>(null) }
     var savingServer by remember { mutableStateOf(false) }
     var testingConnection by remember { mutableStateOf(false) }
-    var testResultText by remember { mutableStateOf<String?>(null) }
+    var testResultError by remember { mutableStateOf<String?>(null) }
+    var testResultOk by remember { mutableStateOf(false) }
     var confirmDuplicateHost by remember { mutableStateOf<ServerEntity?>(null) }
     var confirmUnverifiedSave by remember { mutableStateOf(false) }
+    // Hosts that go through this one and would stop reaching it through their Access tunnel.
+    var jumpCutOff by remember { mutableStateOf<List<ServerEntity>>(emptyList()) }
     val coroutineScope = rememberSafeCoroutineScope("AppUi")
 
     DisposableEffect(Unit) {
@@ -4100,6 +4187,8 @@ fun AddServerSheet(
     var checkedTabs by remember { mutableStateOf(emptySet<Int>()) }
     // Why Test could not run; it goes once the problem is fixed.
     var testRefusal by remember { mutableStateOf<UiText?>(null) }
+    val testOkText = stringResource(R.string.editor_test_ok)
+    val testResultText = testResultError?.let { stringResource(R.string.editor_test_failed, it) } ?: testOkText.takeIf { testResultOk }
     val shownTestResult = testRefusal?.takeIf { refusal -> problems.any { it.message == refusal } }?.resolve() ?: testResultText
     val hasChanges = rememberEditorChanges {
         listOf(
@@ -4117,13 +4206,6 @@ fun AddServerSheet(
         activeTab = tab
     }
 
-    // Next, for a new host: on to the next tab once this one has no problem left.
-    fun next() {
-        checkedTabs = checkedTabs + activeTab
-        errorText = null
-        if (problems.none { it.tab.ordinal == activeTab }) activeTab += 1
-    }
-
     // A REAL SSH connection and credential test (not just a TCP ping) of the draft as it stands, from any tab.
     fun testDraft() {
         problems.firstOrNull { it.stopsTest }?.let { problem ->
@@ -4133,7 +4215,8 @@ fun AddServerSheet(
         }
         testRefusal = null
         testingConnection = true
-        testResultText = null
+        testResultError = null
+        testResultOk = false
         // Bind the eventual OK to the fields as they were when the test
         // started — edits made while it runs still require a retest.
         val signatureAtStart = connectionSignature()
@@ -4153,7 +4236,8 @@ fun AddServerSheet(
             hostId = serverToEdit?.id ?: 0,
         ) { err ->
             testingConnection = false
-            testResultText = err?.let { "Connection failed: $it" } ?: "Connection OK"
+            testResultError = err
+            testResultOk = err == null
             if (err == null) testedOkSignature = signatureAtStart
         }
     }
@@ -4265,7 +4349,8 @@ fun AddServerSheet(
     }
 
     // Save checks every tab, from any tab, and opens the first one with a problem.
-    fun trySave() {
+    // [skipJumpWarning] is the "Save anyway" of the hosts-behind-it warning.
+    fun trySave(skipJumpWarning: Boolean = false) {
         checkedTabs = HostEditorTab.entries.map { it.ordinal }.toSet()
         problems.firstOrNull()?.let { problem ->
             errorText = null
@@ -4323,6 +4408,20 @@ fun AddServerSheet(
             return
         }
         errorText = null
+        // Hosts behind this one are dialled through it: an edit that leaves their Access tunnel
+        // unable to reach it is named before it is saved.
+        if (!skipJumpWarning) {
+            val edited = serverToEdit?.copy(
+                host = host,
+                tunnelId = tunnelId,
+                tunnelHost = tunnelHost.trim().takeIf { tunnelId != null }.orEmpty(),
+            )
+            val cutOff = edited?.let { cutOffHosts(listOf(it), allServers, accessHostnames.orEmpty()) }.orEmpty()
+            if (cutOff.isNotEmpty()) {
+                jumpCutOff = cutOff
+                return
+            }
+        }
         // An untested configuration can still be saved, but only deliberately: a host
         // may be reachable through a route this phone's check cannot reproduce. The
         // real SSH handshake still asks to trust the host key on first connect.
@@ -4349,13 +4448,8 @@ fun AddServerSheet(
                     onTest = { testDraft() },
                     running = testingConnection,
                     result = shownTestResult,
-                    passed = shownTestResult == "Connection OK",
+                    passed = shownTestResult == testOkText,
                 ),
-                onNext = if (serverToEdit == null && activeTab < HostEditorTab.entries.lastIndex) {
-                    { next() }
-                } else {
-                    null
-                },
             )
         },
         content = {
@@ -4708,6 +4802,19 @@ fun AddServerSheet(
                                 tagPrefix = "serverForm",
                                 ownTunnelId = tunnelId,
                             )
+                            if (linkedJumpRow != null) {
+                                // Only a host on its jump host's own tunnel is dialled at that tunnel address now.
+                                val tunnelAddressLost = JumpHostLinks.addressFrom(linkedJumpRow, tunnelId).through.isNotEmpty()
+                                Text(
+                                    stringResource(
+                                        if (tunnelAddressLost) R.string.jump_unlink_loses_tunnel_address else R.string.jump_unlink_keeps_plain_address,
+                                        linkedJumpRow.host,
+                                    ),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("serverForm.jump.unlinkNote"),
+                                )
+                            }
                             Spacer(Modifier.height(4.dp))
                         }
                         if (proxyType != "none" && linkedJump() == null) {
@@ -4729,7 +4836,7 @@ fun AddServerSheet(
                             StoredSecretField(
                                 value = proxyPassword,
                                 onValueChange = { proxyPassword = it },
-                                label = if (proxyType == "ssh") "Jump password (optional)" else "Proxy password (optional)",
+                                label = if (proxyType == "ssh") stringResource(R.string.jump_password_optional) else stringResource(R.string.proxy_password_optional),
                                 hasStored = hasStoredProxyPassword,
                                 forgetStored = forgetProxyPassword,
                                 onForgetStoredChange = { forgetProxyPassword = it },
@@ -4800,8 +4907,20 @@ fun AddServerSheet(
         GeneratedKeyDialog(viewModel = viewModel, generated = generated, onDismiss = { generatedForHost = null })
     }
 
+    if (jumpCutOff.isNotEmpty()) {
+        JumpCutOffDialog(
+            hosts = jumpCutOff,
+            tagPrefix = "serverForm",
+            onDismiss = { jumpCutOff = emptyList() },
+            onSaveAnyway = {
+                jumpCutOff = emptyList()
+                trySave(skipJumpWarning = true)
+            },
+        )
+    }
+
     if (confirmUnverifiedSave) {
-        val failedCheck = testResultText != null && testResultText != "Connection OK"
+        val failedCheck = testResultError != null
         AlertDialog(
             onDismissRequest = { confirmUnverifiedSave = false },
             modifier = Modifier.testTag("serverForm.unverified.dialog"),

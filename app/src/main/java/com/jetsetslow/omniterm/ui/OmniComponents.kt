@@ -14,6 +14,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
@@ -347,9 +349,9 @@ fun UpdatedAgoText(
         color = color,
         fontFamily = OmniFonts.mono,
         fontSize = 11.sp,
-        // Short bars at font scale 2 truncated the cadence away: allow the soft wrap to
+        // Bars at font scale 2 truncated the cadence away: allow the soft wrap to
         // a second line there (semantics already carried the whole text either way).
-        maxLines = if (short && intervalMs != null) 2 else 1,
+        maxLines = if (intervalMs != null) 2 else 1,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier.semantics { contentDescription = text },
     )
@@ -1409,18 +1411,24 @@ data class OmniSection(val label: String, val testTag: String)
 
 /**
  * A screen's sections as chips that never break a word: narrow enough for four on a 360 dp phone,
- * and wrapping whole chips to a second row at larger text sizes.
+ * scrolled in one row so larger text sizes do not wrap them into a second row, with the selected
+ * chip kept in view.
  */
 @Composable
 fun OmniSectionChips(sections: List<OmniSection>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
-    FlowRow(
-        modifier.fillMaxWidth().selectableGroup(),
+    val scroll = rememberScrollState()
+    val selectedRequester = remember { BringIntoViewRequester() }
+    // Again once the row is laid out (its extent is unknown before) and when the text size changes it.
+    SafeLaunchedEffect(selected, scroll.maxValue) { selectedRequester.bringIntoView() }
+    Row(
+        modifier.fillMaxWidth().selectableGroup().horizontalScrollWithIndicators(scroll, arrowStrip = true),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         sections.forEachIndexed { index, section ->
             val isSelected = index == selected
             Box(
                 Modifier.heightIn(min = 48.dp)
+                    .then(if (isSelected) Modifier.bringIntoViewRequester(selectedRequester) else Modifier)
                     .selectable(selected = isSelected, role = Role.Tab, onClick = { onSelect(index) })
                     .testTag(section.testTag),
                 contentAlignment = Alignment.Center,

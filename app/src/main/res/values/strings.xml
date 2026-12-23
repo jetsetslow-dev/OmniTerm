@@ -16,6 +16,7 @@
     <string name="shortcut_network_short">Net tools</string>
     <string name="shortcut_network_long">Ping, port scan and Wake-on-LAN</string>
     <string name="pin_to_home_screen">Pin to home screen</string>
+    <string name="pin_shortcut_unsupported">This launcher does not support pinning shortcuts.</string>
     <string name="shortcut_host_missing">This host no longer exists.</string>
     <string name="shortcut_share_missing">This network share no longer exists.</string>
     <string name="widget_description">Monitor your fleet: online status, health and live metrics on the home screen.</string>
@@ -51,6 +52,7 @@
     <string name="save">"Save"</string>
     <string name="run">"Run"</string>
     <string name="host_os_and_system_details_will">"Host OS and system details will appear after the next monitor refresh."</string>
+    <string name="some_scripts_are_hidden_until_host_os_known">"Some scripts are hidden until this host\'s OS is known."</string>
     <string name="no_quick_scripts_match_this_host">"No quick scripts match this host."</string>
     <string name="reload">"Reload"</string>
     <string name="add">"Add"</string>
@@ -132,8 +134,15 @@
     <string name="volumes">"Volumes"</string>
     <string name="networks">"Networks"</string>
     <string name="could_not_query_containers">"Could not query containers"</string>
+    <string name="infra_images_failed">"Could not load images"</string>
+    <string name="infra_volumes_failed">"Could not load volumes"</string>
+    <string name="infra_networks_failed">"Could not load networks"</string>
     <string name="monitor_services_failed">"Could not load services"</string>
+    <string name="monitor_processes_failed">"Could not load processes"</string>
     <string name="monitor_logs_failed">"Could not load logs"</string>
+    <string name="log_level_info">"Info"</string>
+    <string name="log_level_warn">"Warn"</string>
+    <string name="log_level_error">"Error"</string>
     <string name="copy_error">"Copy error"</string>
     <string name="is_docker_or_podman_installed_and">"Is Docker or Podman installed, and can this user access it?"</string>
     <string name="delete_selected">"Delete Selected"</string>
@@ -166,7 +175,7 @@
     <string name="infra_section_ansible">"Ansible"</string>
     <string name="infra_section_containers">"Containers"</string>
     <string name="infra_section_terraform">"Terraform"</string>
-    <string name="infra_title">"Infrastructure · %1$s"</string>
+    <string name="infra_title">"Infrastructure"</string>
     <string name="automation_new_playbook">"New playbook"</string>
     <string name="automation_edit_playbook">"Edit playbook"</string>
     <string name="automation_new_terraform">"New config"</string>
@@ -196,6 +205,8 @@
     <string name="automation_raw_incomplete">"This YAML uses features the visual form cannot show; Raw stays authoritative."</string>
     <string name="automation_run">"Run"</string>
     <string name="automation_check_mode">"Check mode (dry run)"</string>
+    <string name="automation_check_mode_no_changes">"Check mode: Ansible reports what it would change. Only a task that turns check mode off still changes something."</string>
+    <string name="automation_run_check">"Run check"</string>
     <string name="automation_plan">"Plan"</string>
     <string name="automation_apply">"Apply"</string>
     <string name="automation_creds_warning">"Run copies sign-in credentials for %1$d target host(s) to %2$s in a temporary folder (0600) and deletes it afterwards."</string>
@@ -563,6 +574,11 @@
     <string name="generate_keys">"Generate Keys"</string>
     <string name="generating">"Generating…"</string>
     <string name="no_readable_log_source">"This host exposes no readable log source (no journalctl, logread, or syslog file)."</string>
+    <string name="no_journalctl_for_unit_logs">"This host has no journalctl, so it cannot show one unit's logs."</string>
+    <string name="logs_for_unit">"Logs for %1$s"</string>
+    <string name="no_log_entries">"The host returned no log entries."</string>
+    <string name="no_log_entries_at_level">"No entries of this level in the last %1$d log lines."</string>
+    <string name="no_log_entries_for_unit">"The host returned no entries for this service. The account you connect with may not be allowed to read them."</string>
     <string name="exporting">"Exporting…"</string>
     <string name="restoring">"Restoring…"</string>
     <string name="import_existing_ssh_key">"Import existing SSH Key"</string>
@@ -619,7 +635,11 @@
     <string name="choose_what_to_restore_from_this">"Choose what to restore from this backup."</string>
     <string name="sensitive_selecting_forces_an_encrypted_backup">"* Sensitive — selecting forces an encrypted backup."</string>
     <string name="alert_rules_and_history_include_servers">"Alert rules and history include Servers. Active alerts also include Alert rules. SSH tunnels and Monitoring history include Servers. Automation &amp; AI assistants (with Fleet's schedules) include Servers and Scripts, and restore switched off."</string>
-    <string name="backup_servers_include">"With their VPN tunnels, Telnet connections, Kubernetes clusters, tmux sessions and Compose stacks."</string>
+    <string name="backup_servers_include">"With their VPN tunnels, Telnet connections, Kubernetes clusters, SNMP devices, Proxmox servers, tmux sessions, Compose stacks, Ansible playbooks, Terraform configurations and Fleet target sets."</string>
+    <string name="backup_settings_include">"With the bookmarks in Files."</string>
+    <string name="backup_nothing_selected">"Nothing is selected. Pick at least one section."</string>
+    <string name="backup_is_empty">"There is nothing to restore in this backup."</string>
+    <string name="restore_hosts_left_out">"Left out: %1$s."</string>
     <string name="backup_servers_bring">"With %1$s."</string>
     <string name="hosts_to_restore">"Hosts to restore"</string>
     <string name="require_pin_to_unlock">"Require PIN to unlock"</string>
@@ -649,6 +669,8 @@
     <string name="keep_cpu_awake_for_sessions_note">"Uses more battery: the CPU stays awake while a session runs in the background. Released after 15 minutes with the screen off and no output."</string>
     <string name="keep_alive_permissions_missing">"Notification access or the battery-optimization exemption is off, so Android may stop background sessions."</string>
     <string name="keep_alive_permissions_granted">"Notification access and the battery-optimization exemption are on."</string>
+    <string name="pane_already_connecting">"This pane is already connecting. Cancel that first, or pick the other pane."</string>
+    <string name="keep_alive_service_failed">"Background protection could not start: the session may stop in the background."</string>
     <string name="long_operation_not_protected_title">"Background protection was refused"</string>
     <string name="long_operation_not_protected_text">"Android would not let OmniTerm run this operation in the background. It continues only while the app is open."</string>
     <string name="background_checks">"Background checks"</string>
@@ -678,6 +700,8 @@
     <string name="editor_unsaved_changes">"Your changes here are not saved. Discard them?"</string>
     <string name="editor_test">"Test"</string>
     <string name="editor_testing">"Testing…"</string>
+    <string name="editor_test_ok">"Connection OK"</string>
+    <string name="editor_test_failed">"Connection failed: %1$s"</string>
     <string name="editor_tab_problem">"Needs attention"</string>
     <string name="authenticate_to_save">"Authenticate to save"</string>
     <string name="enter_your_app_pin_to_apply">"Enter your app PIN to apply these changes."</string>
@@ -830,7 +854,10 @@
     <string name="driver_2">"Driver: %1$s"</string>
     <string name="subnet">"Subnet: %1$s"</string>
     <string name="gw">"GW: %1$s"</string>
-    <string name="container">"%1$s container%2$s"</string>
+    <plurals name="network_running_containers">
+        <item quantity="one">%1$d running container</item>
+        <item quantity="other">%1$d running containers</item>
+    </plurals>
     <string name="reboot_2">"Reboot %1$s?"</string>
     <string name="reboot_runs_on">"This runs `%1$s` on %2$s. The host will drop offline until it comes back up."</string>
     <string name="shut_down_host_title">"Shut down %1$s?"</string>
@@ -851,6 +878,7 @@
     <string name="sudo_refused_saved_password">"sudo refused the saved password for this host."</string>
     <string name="sudo_not_allowed">"This user is not allowed to use sudo on this host."</string>
     <string name="no_crontab_entries_for">"No crontab entries for %1$s."</string>
+    <string name="could_not_read_crontab">"Could not read this host's crontab."</string>
     <string name="preview_2">"Preview: %1$s"</string>
     <string name="retry_metrics">"Retry metrics"</string>
     <string name="temp">"Temp: %1$s"</string>
@@ -1250,10 +1278,17 @@
     <string name="alert_runbook_hint">"A saved script the alert offers to run on the host. You still confirm it first."</string>
     <string name="alert_runbook_run">"Run %1$s"</string>
     <string name="no_scripts_saved_yet">"No saved scripts yet. Add one in Quick Scripts."</string>
+    <string name="no_quick_scripts_yet">"No quick scripts yet. Add one with +, or turn on the homelab presets."</string>
+    <string name="no_fleet_commands_yet">"No fleet commands yet. Add one with +, or turn on the fleet defaults."</string>
     <string name="script_check_rule_script">"Script: %1$s"</string>
     <string name="script_check_no_script">"none, so it is not checked"</string>
     <string name="alert_rule_runbook">"Runbook: %1$s"</string>
     <string name="open_ports">"Open ports: %1$s"</string>
+    <string name="proxmox_last_good_read">"Below is the last good read, from %1$s. It may have changed since."</string>
+    <string name="proxmox_last_good_read_undated">"Below is the last good read. It may have changed since."</string>
+    <string name="port_scan_prompt">"Enter a target and start a scan to see its open ports."</string>
+    <string name="no_open_ports_found">"None of the scanned ports is open."</string>
+    <string name="dns_lookup_prompt">"Enter a host name and run a query to see its records."</string>
     <string name="already_saved_as">"Already saved as \"%1$s\"."</string>
     <string name="port_2">"Port %1$s"</string>
     <string name="user_auth">"User: %1$s · Auth: %2$s"</string>
@@ -1264,7 +1299,7 @@
     <string name="generated_key">"Generated Key: %1$s"</string>
     <string name="the_server_only_accepts_this_key">"The server only accepts this key after the PUBLIC key is added to ~/.ssh/authorized_keys for the user you log in as. While password login still works, the easiest way is to run this in any terminal on this host:"</string>
     <string name="remembering_backup_selection">"Remembering backup selection…"</string>
-    <string name="exports_omniterm_s_own_configuration_saved">"Exports OmniTerm's own configuration — saved hosts, keys, scripts and settings. It does NOT back up any files or data on your servers."</string>
+    <string name="exports_omniterm_s_own_configuration_saved">"Exports OmniTerm's own configuration — saved hosts and devices, keys, scripts, alerts, history and settings. It does NOT back up any files or data on your servers."</string>
     <string name="last_backup">"Last backup: %1$s"</string>
     <string name="this_may_take_a_little_while">"This may take a little while. Please wait."</string>
     <string name="free_play_store_restore_is_limited">"Free Play Store restore is limited to %1$s host%2$s."</string>
@@ -1452,7 +1487,10 @@
     <string name="target_hosts">"Target hosts"</string>
     <string name="close_image_preview">"Close image preview"</string>
     <string name="edit_in_builder">"Edit in Builder"</string>
+    <string name="builder_replace_draft_title">"Replace Builder draft?"</string>
+    <string name="builder_replace_draft_message">"The Builder has unsaved changes to %1$s. Opening %2$s replaces them."</string>
     <string name="follow">"Follow"</string>
+    <string name="stats">"Stats"</string>
     <string name="shell">"Shell"</string>
     <string name="service_logs">"Service logs"</string>
     <string name="follow_service">"Follow service logs"</string>
@@ -1479,8 +1517,8 @@
     <string name="cpu_hourly_avg">"CPU (hourly avg)"</string>
     <string name="ram_hourly_avg">"RAM (hourly avg)"</string>
     <string name="temperature_hourly_avg">"Temperature (hourly avg)"</string>
-    <string name="kill_15">"KILL -15"</string>
-    <string name="kill_9">"KILL -9"</string>
+    <string name="kill_15">"End process"</string>
+    <string name="kill_9">"Force kill"</string>
     <string name="restart">"Restart"</string>
     <string name="start">"Start"</string>
     <string name="disable">"Disable"</string>
@@ -1550,6 +1588,12 @@
     <string name="proxy_password_optional">"Proxy password (optional)"</string>
     <string name="leave">"LEAVE"</string>
     <string name="bg">"BG"</string>
+    <string name="leave_tmux_session_resumable">"Leave current tmux session resumable"</string>
+    <string name="send_current_session_to_background">"Send current session to background"</string>
+    <string name="stack_split_panes">"Stack split panes"</string>
+    <string name="show_split_panes_side_by_side">"Show split panes side by side"</string>
+    <string name="disable_read_only_terminal_mode">"Disable read-only terminal mode"</string>
+    <string name="enable_read_only_terminal_mode">"Enable read-only terminal mode"</string>
     <string name="connected">"Connected"</string>
     <string name="disconnected">"Disconnected"</string>
     <string name="no_app_on_this_device_can">"No app on this device can open links"</string>
@@ -1676,6 +1720,7 @@
     <string name="remove_image">"Remove Image?"</string>
     <string name="remove_image_tag">"Remove %1$s? Only this tag is removed; the image goes with its last tag."</string>
     <string name="remove_untagged_image">"Permanently remove the untagged image %1$s?"</string>
+    <string name="untagged_image">"Untagged · %1$s"</string>
     <string name="image_in_use">"Image in use"</string>
     <string name="image_in_use_message">"Containers use %1$s: %2$s. Remove it anyway? That forces the removal (rmi -f)."</string>
     <string name="image_in_use_docker">"Docker keeps these containers."</string>
@@ -1727,6 +1772,8 @@
     <string name="delete_item_s">"Delete %1$s item(s)?"</string>
     <string name="delete_the_selected_items_from_the">"Delete the selected items from the share? This cannot be undone."</string>
     <string name="close_search">"Close search"</string>
+    <string name="could_not_remove_bookmark">"Could not remove the bookmark. %1$s"</string>
+    <string name="could_not_save_bookmark">"Could not save the bookmark. %1$s"</string>
     <string name="remove_bookmark">"Remove bookmark?"</string>
     <string name="remove_the_bookmark_for">"Remove the bookmark for \"%1$s\"?"</string>
     <string name="remove_bookmark_2">"Remove bookmark"</string>
@@ -1890,8 +1937,12 @@
     <string name="n_terraform_configs">"%1$d Terraform configs"</string>
     <string name="one_trusted_host_key">"1 trusted host key"</string>
     <string name="n_trusted_host_keys">"%1$d trusted host keys"</string>
-    <string name="one_jump_dependent_kept_manual">"1 other host goes through it as its jump host. That host keeps its address as a manual jump host; its jump password is not copied, so type it there if one is needed."</string>
-    <string name="n_jump_dependents_kept_manual">"%1$d other hosts go through it as their jump host. They keep its address as a manual jump host; its jump password is not copied, so type it there if one is needed."</string>
+    <string name="one_jump_dependent_kept_manual">"1 other host goes through it as its jump host: %1$s. It keeps its current plain address as a manual jump host, so if it was reached through this host’s VPN tunnel address it may no longer connect. Its jump password is not copied, so type it there if one is needed."</string>
+    <string name="n_jump_dependents_kept_manual">"%1$d other hosts go through it as their jump host: %2$s. They keep its current plain address as a manual jump host, so hosts that were reached through its VPN tunnel address may no longer connect. Its jump password is not copied, so type it there if one is needed."</string>
+    <string name="listed_names_one">"%1$s"</string>
+    <string name="listed_names_two">"%1$s and %2$s"</string>
+    <string name="listed_names_three">"%1$s, %2$s and %3$s"</string>
+    <string name="listed_names_and_more">"%1$s and %2$d more"</string>
     <string name="jump_via_host">"Via %1$s"</string>
     <string name="jump_via_host_detail">"Its current address, user, key and password are used at each connection."</string>
     <string name="jump_via_host_through_tunnel">"Through the VPN tunnel it is reached at %1$s."</string>
@@ -1899,6 +1950,10 @@
     <string name="jump_host_missing">"Its jump host no longer exists. Choose another one or unlink it."</string>
     <string name="jump_change">"Change"</string>
     <string name="jump_unlink">"Unlink"</string>
+    <string name="jump_unlink_keeps_plain_address">"Unlinking keeps the jump host’s current address, %1$s, for this host. The jump password is not copied."</string>
+    <string name="jump_unlink_loses_tunnel_address">"Unlinking keeps the jump host’s plain address, %1$s, not its VPN tunnel address, so this host may no longer connect. The jump password is not copied."</string>
+    <string name="jump_host_change_cut_off_title">"Hosts behind a jump host"</string>
+    <string name="jump_host_change_cut_off_message">"No longer reachable through their VPN tunnel after this change, because they go through a host you edited: %1$s."</string>
     <string name="monitoring_and_alert_history_and_launcher_shortcuts">"Monitoring and alert history, and launcher shortcuts"</string>
     <string name="ping_2">"PING"</string>
     <string name="ping_host">"Ping %1$s"</string>
@@ -2215,6 +2270,7 @@
     <string name="broadcast_attempt">"Attempt %1$d"</string>
     <string name="fleet_retry_push_not_kept">"Retry is not offered: the file this run pushed is not kept on the phone."</string>
     <string name="fleet_retry_values_not_kept">"Retry is not offered: the values for this command's placeholders are not kept. Use again puts the command back into Broadcast."</string>
+    <string name="fleet_retry_no_hosts">"Retry is not offered: none of its failed hosts is available."</string>
     <string name="broadcast_retry_title">"Run again on %1$d host%2$s?"</string>
     <string name="broadcast_retry_keeps_others">"Only these hosts, as the run's next attempt on each, run as the run ran. The other results stay."</string>
     <string name="broadcast_share_output">"Share output"</string>
@@ -2490,6 +2546,7 @@
     <string name="run_notify_off">"Off"</string>
     <string name="run_notify_failures">"Running and failures"</string>
     <string name="run_notify_always">"Always"</string>
+    <string name="run_notify_blocked">"Android does not let OmniTerm show notifications, so nothing will be shown. Allow them in Android's settings for OmniTerm."</string>
     <string name="run_notify_help">"Running and failures shows a run while it runs, then goes away when every host succeeds, or stays naming the hosts that failed. Always also keeps a success. Tap one to open the run in Fleet → History."</string>
     <string name="mcp_refused_token">"A request without the right token was refused."</string>
     <string name="mcp_refused_origin">"A request from a web page or another address was refused."</string>
@@ -3068,4 +3125,7 @@
     <string name="terminal_leave_resumable">"Leave resumable"</string>
     <string name="terminal_keep_sessions">"Keep sessions"</string>
     <string name="terminal_send_to_background">"Send to background"</string>
+    <string name="terminal_disconnect_persistent_session_body">"This disconnects the local SSH session and terminates its remote tmux session, stopping anything running inside it. Use Leave in the terminal session menu when you want to resume it later."</string>
+    <string name="terminal_disconnect_session_body">"Disconnect %1$s and stop anything running in that terminal? Use Background in the terminal session menu to keep it connected."</string>
+    <string name="this_terminal_session">"this terminal session"</string>
 </resources>

@@ -26,6 +26,7 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.OverflowLazyColumn
 import com.jetsetslow.omniterm.ui.SafeLaunchedEffect
+import com.jetsetslow.omniterm.ui.fleetHosts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -67,9 +68,11 @@ class OmniTermWidgetConfigActivity : ComponentActivity() {
                 loadError = null
                 try {
                     servers = withContext(Dispatchers.IO) {
-                        AppDatabase.getDatabase(this@OmniTermWidgetConfigActivity)
-                            .serverDao()
-                            .getAllServers()
+                        fleetHosts(
+                            AppDatabase.getDatabase(this@OmniTermWidgetConfigActivity)
+                                .serverDao()
+                                .getAllServers(),
+                        )
                     }
                     // Reconfiguration re-opens this screen: start from the widget's saved selection.
                     val saved = getSharedPreferences("widget_prefs", Context.MODE_PRIVATE)
