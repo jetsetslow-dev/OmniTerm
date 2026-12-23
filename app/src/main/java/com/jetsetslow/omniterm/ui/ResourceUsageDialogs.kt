@@ -90,7 +90,9 @@ internal fun DeleteSharedResourceDialog(
             modifier = Modifier.testTag("usage.confirm"),
             onDismissRequest = { if (!deleting) onDismiss() },
             title = { Text(title) },
-            text = { Text(body, modifier = Modifier.testTag("usage.confirm.message")) },
+            text = {
+                Text(body, modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()).testTag("usage.confirm.message"))
+            },
             confirmButton = {
                 TextButton(
                     enabled = !deleting,
