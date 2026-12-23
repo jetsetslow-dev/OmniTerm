@@ -103,7 +103,7 @@ class MetricHistoryCardRobolectricTest {
             runBlocking {
                 try {
                     clearViewModelsAndAwaitTerminalJobs(store, main)
-                    server?.let { repo.deleteServer(it) }
+                    server?.let { repo.deleteServerAndDependents(it.id) }
                 } finally {
                     Dispatchers.resetMain()
                     main.close()
@@ -228,6 +228,11 @@ class MetricHistoryCardRobolectricTest {
                     }
                 }
             }
+            // The button moves down when the history has loaded; a tap aimed before that misses it.
+            val loading = application.getString(R.string.history_loading)
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodesWithText(loading).fetchSemanticsNodes().isEmpty()
+            }
             composeTestRule.onNodeWithText("Keeping $savedDays days", substring = true).performClick()
             composeTestRule.onNodeWithTag("history.pruningPopup").assertExists()
             block { runBlocking { withContext(main) { model.metricsRetentionDays } } }
@@ -287,7 +292,7 @@ class MetricHistoryCardRobolectricTest {
             runBlocking {
                 try {
                     clearViewModelsAndAwaitTerminalJobs(store, main)
-                    server?.let { repo.deleteServer(it) }
+                    server?.let { repo.deleteServerAndDependents(it.id) }
                 } finally {
                     Dispatchers.resetMain()
                     main.close()
