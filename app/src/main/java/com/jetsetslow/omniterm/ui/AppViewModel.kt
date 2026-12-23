@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.jetsetslow.omniterm.ui.widget.HIDE_WIDGET_DETAILS_KEY
 import com.jetsetslow.omniterm.ui.widget.OmniTermWidgetUpdater
 import com.jetsetslow.omniterm.background.BackgroundChecks
 import com.jetsetslow.omniterm.billing.UnlockState
@@ -2426,6 +2427,10 @@ class AppViewModel @JvmOverloads constructor(
 
     /** When true, IPs/hostnames are replaced by host names across the app (display only). */
     var hideSensitiveInfo by mutableStateOf(false)
+        private set
+
+    /** "Hide details on widgets": home-screen widgets number the hosts and show no readings. */
+    var hideWidgetDetails by mutableStateOf(false)
         private set
 
     // App Lock's window is process-wide (AppLockGrace): it opens when OmniTerm stops being visible
@@ -5962,6 +5967,8 @@ class AppViewModel @JvmOverloads constructor(
                 hideSensitiveInfo = list.find { it.key == "hide_sensitive_info" }?.value
                     ?.toBooleanStrictOrNull() ?: false
                 HostDisplay.hideSensitiveInfo = hideSensitiveInfo
+                hideWidgetDetails = list.find { it.key == HIDE_WIDGET_DETAILS_KEY }?.value
+                    ?.toBooleanStrictOrNull() ?: false
                 metricsRetentionDays = retentionVal
                 measurementSystem = MeasurementSystem.fromSetting(
                     list.find { it.key == "measurement_system" }?.value
@@ -20061,10 +20068,14 @@ class AppViewModel @JvmOverloads constructor(
     /**
      * Saves setting [key] as [value], which the caller has already put on screen; it stays as set
      * while the write lands, whatever a list of settings read before then holds ([SettingWrites]).
+     * [afterWrite] runs once the write has ended, and not when it failed.
      */
-    private fun saveSetting(key: String, value: String) {
+    private fun saveSetting(key: String, value: String, afterWrite: () -> Unit = {}) {
         val epoch = settingWrites.discardEpoch()
-        val job = safeScope.launch { persistSettingNow(key, value, epoch) }
+        val job = safeScope.launch {
+            persistSettingNow(key, value, epoch)
+            afterWrite()
+        }
         settingWriteJobs[key] = job
     }
 
@@ -28227,6 +28238,12 @@ class AppViewModel @JvmOverloads constructor(
         saveSetting("hide_sensitive_info", enabled.toString())
     }
 
+    /** The widgets read this setting from the database, so they are drawn again only once it is stored. */
+    fun saveHideWidgetDetails(enabled: Boolean) {
+        hideWidgetDetails = enabled
+        saveSetting(HIDE_WIDGET_DETAILS_KEY, enabled.toString()) { refreshHomeWidgets() }
+    }
+
     fun saveKeepScreenOnToggle(enabled: Boolean) {
         // Apply the user's intent immediately. Keeping these state writes behind the suspended
         // database insert lets an older enable complete after battery saver has released the flag,
@@ -31382,6 +31399,8 @@ class AppViewModel @JvmOverloads constructor(
                         // restored ones now that they are saved, so they show and the next ping does not
                         // save the old ones back.
                         "reloading the restored ping counts" to { if (result.first) loadPingCounts() },
+                        // The widgets read the restored hosts and "Hide details on widgets" now.
+                        "refreshing the widgets" to { if (result.first) refreshHomeWidgets() },
                         // Restored tmux sessions are offered to attach again, as after a restart.
                         "reloading the restored sessions" to {
                             if (result.first) {
