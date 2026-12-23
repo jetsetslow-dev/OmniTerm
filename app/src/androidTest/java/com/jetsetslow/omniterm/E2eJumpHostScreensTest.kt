@@ -137,7 +137,7 @@ class E2eJumpHostScreensTest {
     private fun deleteDialog(vm: AppViewModel, jumpId: Int, theme: String) {
         openMenu(vm, jumpId)
         composeRule.onNodeWithText("Delete Server Host Connection", ignoreCase = true).performScrollTo().performClick()
-        composeRule.waitUntil(10_000) { shows(hasText("1 other host goes through it", substring = true)) }
+        composeRule.awaitWindowFocus(hasText("1 other host goes through it", substring = true))
         composeRule.saveScreen("jump-delete-$theme")
         Espresso.pressBack()
         composeRule.waitUntil(5_000) { !shows(hasText("1 other host goes through it", substring = true)) }
@@ -191,6 +191,7 @@ class E2eJumpHostScreensTest {
 
     /** Leaves the editor without saving, through "Discard changes" when it asks. */
     private fun closeEditor() {
+        composeRule.awaitWindowFocus(hasTestTag("serverForm.tab.advanced"))
         Espresso.pressBack()
         composeRule.waitUntil(5_000) { shows(hasText("Discard")) || !shows(hasTestTag("serverForm.tab.advanced")) }
         if (shows(hasText("Discard"))) composeRule.onNodeWithText("Discard").performClick()
