@@ -2952,7 +2952,7 @@ class AppViewModel @JvmOverloads constructor(
                     setConnectError(null, "Hosts removed locally, but " + failures.distinct().joinToString("; ") + ".")
                 }
                 if (deleted == 0 && removal.hosts.isNotEmpty()) return@launch
-                selectedServerId = removal.keepId
+                selectServerAutomatically(removal.keepId)
                 currentScreen = Screen.Servers
                 backHistory.reset(emptyList())
                 closeHostLimitPrompt()
@@ -2965,16 +2965,35 @@ class AppViewModel @JvmOverloads constructor(
 
     // CURRENT SELECTS / CONTEXTS
     private var _selectedServerId by mutableStateOf<Int?>(null)
+
+    /**
+     * The host the user last picked themselves (host bar, Hosts tab, launcher shortcut, widget).
+     * The app's own selections - the first host at start, a deleted host's fallback, another
+     * screen's - leave it alone, so the Terminal tab can keep the user's pick while it is offline.
+     */
+    var userPickedServerId by mutableStateOf<Int?>(null)
+        private set
+
     var selectedServerId: Int?
         get() = _selectedServerId
         set(value) {
-            if (value != _selectedServerId) {
-                // Each host keeps its own Compose draft (see [activeComposeDraft]).
-                clearMonitorHostData()
-                clearContainerHostData()
-            }
-            _selectedServerId = value
+            selectServer(value)
+            userPickedServerId = value
         }
+
+    /** Selects a host on the app's own behalf, not as the user's pick (see [userPickedServerId]). */
+    internal fun selectServerAutomatically(value: Int?) {
+        selectServer(value)
+    }
+
+    private fun selectServer(value: Int?) {
+        if (value != _selectedServerId) {
+            // Each host keeps its own Compose draft (see [activeComposeDraft]).
+            clearMonitorHostData()
+            clearContainerHostData()
+        }
+        _selectedServerId = value
+    }
     val selectedServer: ServerEntity?
         get() {
             val id = selectedServerId
@@ -4831,7 +4850,7 @@ class AppViewModel @JvmOverloads constructor(
         multiSshFocusedPane = pane
         // Keep selectedServer in step with the focused pane so the header/connect prompt and any
         // "NEW SESSION → <server>" affordance target the pane the user is actually looking at.
-        multiSshPaneSession(pane)?.let { selectedServerId = it.serverId }
+        multiSshPaneSession(pane)?.let { selectServerAutomatically(it.serverId) }
     }
 
     fun swapMultiSshPanes() {
@@ -4911,7 +4930,7 @@ class AppViewModel @JvmOverloads constructor(
             if (multiSshPaneSession(pane) != null) continue
             val server = servers.value.find { it.id == serverId } ?: continue
             multiSshFocusedPane = pane
-            selectedServerId = serverId
+            selectServerAutomatically(serverId)
             // A failed pane keeps its empty state and its own connect error; it does not discard
             // the hosts still queued behind it. The queue clears only by draining.
             connectTerminal(server, forceDisablePersistence = false) {
@@ -5691,7 +5710,7 @@ class AppViewModel @JvmOverloads constructor(
         safeScope.launch(Dispatchers.Main) {
             val list = servers.first { it.isNotEmpty() }
             if (selectedServerId == null) {
-                selectedServerId = list.first().id
+                selectServerAutomatically(list.first().id)
             }
         }
         // Last: the work that runs off the main thread starts once construction is over.
@@ -8740,7 +8759,7 @@ class AppViewModel @JvmOverloads constructor(
         snapshot.subtabs.getOrNull(6)?.let { activeScriptsTab = it }
         snapshot.subtabs.getOrNull(7)?.let { infraSection = it }
         // The host too: Monitor of one host must not come back as Monitor of the first one.
-        snapshot.hostId?.let { selectedServerId = it }
+        snapshot.hostId?.let { selectServerAutomatically(it) }
         backHistory.reset(places)
         showLocation(backHistory.current)
     }
@@ -10065,8 +10084,9 @@ class AppViewModel @JvmOverloads constructor(
             SshHostKeyTrust.removeHost(server.host, server.port)
         }
         if (selectedServerId == server.id) {
-            selectedServerId = null
+            selectServerAutomatically(null)
         }
+        if (userPickedServerId == server.id) userPickedServerId = null
         return listOfNotNull(
             "at least one remote tmux session could not be confirmed stopped".takeIf { remoteTmuxKillFailed },
         )
@@ -12712,9 +12732,9 @@ class AppViewModel @JvmOverloads constructor(
             shortcutTargetMissingToast(R.string.shortcut_host_missing)
             return
         }
-        // The gate now fires from the Hosts tab (the terminal hides offline hosts entirely), so a
-        // confirmed force-connect has to bring the user to the terminal it just opened — but only
-        // when this call actually started it (connectTerminal reports an in-flight connect).
+        // The gate can fire from the Hosts tab too, so a confirmed force-connect has to bring the
+        // user to the terminal it just opened — but only when this call actually started it
+        // (connectTerminal reports an in-flight connect).
         val customName = pendingCustomTmuxName
         pendingCustomTmuxName = null
         val controlModeOverride = pendingControlModeOverride

@@ -5071,7 +5071,7 @@ internal fun screenHost(
         // An empty list right after a start is one still being read, not "no hosts".
         if (servers.isEmpty() && viewModel.hasSavedHosts()) return@SafeLaunchedEffect
         if (srv != null && explicitlySelected == null && viewModel.selectedServerId != srv.id) {
-            viewModel.selectedServerId = srv.id
+            viewModel.selectServerAutomatically(srv.id)
         }
         if (srv != null) shownHostId = srv.id
         onHostChange(srv)

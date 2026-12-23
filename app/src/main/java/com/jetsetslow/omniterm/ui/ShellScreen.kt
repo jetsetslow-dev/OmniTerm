@@ -460,20 +460,25 @@ fun ShellScreen(viewModel: AppViewModel) {
     }
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val onlineServers = servers.filter { viewModel.isPickableHost(it) }
-    // Offline hosts are hidden here like on the other live tabs — new connects only ever offer
-    // online hosts. Forcing SSH to an offline host is done from the Hosts tab's connect button,
-    // which warns first. A host with an active/connecting session stays visible even if its
-    // probe drops to offline (reconnect UX), and existing sessions keep the screen alive so the
-    // session picker stays reachable when every host is offline at once.
+    // Offline hosts are hidden here like on the other live tabs, except the one the user picked
+    // themselves: it keeps its connect card, whose Connect offers "Connect anyway", and the host
+    // bar marks it offline. Forcing SSH to any other offline host is done from the Hosts tab's
+    // connect button, which warns first. A host with an active/connecting session stays visible
+    // even if its probe drops to offline (reconnect UX), and existing sessions keep the screen
+    // alive so the session picker stays reachable when every host is offline at once.
     // A Quick connect, Telnet or serial session is no saved host; it stands for itself, and keeps
     // the session picker reachable when no saved host is online (or none exists).
     // The host shown stays when it goes offline: Connect must never quietly point at another host.
     var shownHostId by rememberSaveable { mutableStateOf<Int?>(null) }
+    // The user's pick outlives the app's fallbacks on other screens (Monitor, Files), so coming back
+    // here shows it again rather than whichever host those screens moved to.
+    val picked = servers.find { it.id == viewModel.userPickedServerId }
     val srv = headerSession?.let { s -> servers.find { it.id == s.serverId } ?: s.unsavedHost }
-        ?: servers.find { it.id == viewModel.selectedServerId && (viewModel.isPickableHost(it) || it.id == shownHostId) }
         // A failed connect shows on its own host's card, offline as such a host often is, not on
         // the first online host's view in its place.
         ?: viewModel.selectedServer?.takeIf { viewModel.hasOwnConnectError(it.id) }
+        ?: picked
+        ?: servers.find { it.id == viewModel.selectedServerId && (viewModel.isPickableHost(it) || it.id == shownHostId) }
         ?: onlineServers.firstOrNull()
         ?: viewModel.selectedServer.takeIf {
             viewModel.activeSessions.isNotEmpty() ||
@@ -527,7 +532,7 @@ fun ShellScreen(viewModel: AppViewModel) {
     SafeLaunchedEffect(srv.id, headerSession?.id) {
         shownHostId = srv.id
         if (headerSession == null && !viewModel.isTerminalConnecting && srv.id > 0 && viewModel.selectedServerId != srv.id) {
-            viewModel.selectedServerId = srv.id
+            viewModel.selectServerAutomatically(srv.id)
         }
     }
 
@@ -611,8 +616,10 @@ fun ShellScreen(viewModel: AppViewModel) {
                 }
                 if (!compactIme) ServerSelectorBar(
                     viewModel = viewModel,
-                    // Offline hosts are hidden from the picker — force-connect lives on the Hosts tab.
+                    // Offline hosts are hidden from the picker, except the one shown here, marked
+                    // offline: force-connect is otherwise on the Hosts tab.
                     onlineOnly = true,
+                    alsoOffer = { it.id == srv.id },
                     overrideServer = headerSession?.let { s -> servers.find { it.id == s.serverId } ?: s.unsavedHost } ?: srv,
                     subtitle = headerSession?.let { unsavedSessionSubtitle(it) },
                     // The shown terminal's own way, not the host's other connections'.
@@ -1496,6 +1503,14 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                 fontSize = 14.sp,
                 modifier = Modifier.padding(vertical = 4.dp),
             )
+            if (srv.id > 0 && viewModel.probedServerIds[srv.id] == true && srv.status == "offline") {
+                Text(
+                    viewModel.offlineLabel(srv.id),
+                    color = chrome.mutedText,
+                    fontSize = 12.sp,
+                    fontFamily = OmniFonts.mono,
+                )
+            }
             (viewModel.terminalConnectError ?: viewModel.terminalDisconnectError)?.let {
                 Spacer(Modifier.height(12.dp))
                 Column(
@@ -1533,8 +1548,14 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                     if (viewModel.terminalConnectError == null) R.string.connect else R.string.retry,
                 ),
                 onClick = {
-                    if (viewModel.terminalConnectError != null) viewModel.retryTerminalConnectError()
-                    else viewModel.connectTerminal()
+                    if (viewModel.terminalConnectError != null) {
+                        viewModel.retryTerminalConnectError()
+                    } else {
+                        // The card names the host: select it first, as the Hosts tab does, so Connect
+                        // cannot reach another one the app's fallback moved the selection to.
+                        if (srv.id > 0) viewModel.selectedServerId = srv.id
+                        viewModel.connectTerminal()
+                    }
                 },
                 modifier = Modifier.testTag("terminal.connectCard.connect"),
             )
