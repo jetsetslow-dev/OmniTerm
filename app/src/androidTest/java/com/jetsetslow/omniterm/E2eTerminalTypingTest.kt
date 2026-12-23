@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -75,6 +76,7 @@ class E2eTerminalTypingTest {
             composeRule.runOnUiThread { vm.currentSessionId = first.id }
             composeRule.waitForIdle()
             androidx.test.espresso.Espresso.closeSoftKeyboard()
+            composeRule.waitUntil(10_000) { composeRule.showsNode(hasContentDescription("Session actions")) }
             composeRule.onNodeWithContentDescription("Session actions").performClick()
             composeRule.waitUntil(10_000) {
                 composeRule.onAllNodesWithContentDescription("Open terminal options").fetchSemanticsNodes().isNotEmpty()

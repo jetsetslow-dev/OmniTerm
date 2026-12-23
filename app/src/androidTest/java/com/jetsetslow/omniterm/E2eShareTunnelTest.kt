@@ -224,7 +224,8 @@ class E2eShareTunnelTest {
     private fun check(vm: AppViewModel, share: NetworkShareEntity, timeoutMs: Long = 60_000): String {
         composeRule.runOnUiThread { vm.dismissNetworkShareMessage(); vm.testNetworkShare(share) }
         var message: String? = null
-        composeRule.waitUntil(timeoutMs) { composeRule.runOnUiThread { message = vm.networkShareMessage }; message != null }
+        // An SFTP share whose host key is not known yet waits for the user's answer.
+        composeRule.waitUntil(timeoutMs) { composeRule.runOnUiThread { acceptFixtureHostKey(vm); message = vm.networkShareMessage }; message != null }
         return message!!
     }
 

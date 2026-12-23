@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import android.app.Instrumentation
+import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 
 /** Tiny dependency-free accessibility driver for physical tests and classic/Compose views alike. */
@@ -20,6 +21,14 @@ internal class E2eAccessibility(private val instrumentation: Instrumentation) {
     )
     fun clickDescription(description: String) =
         click(find { it.contentDescription?.toString() == description }, "description '$description'")
+
+    /** Touches the middle of the text, for system screens whose hints only close on a real tap. */
+    fun tapTextStartingWith(start: String): Boolean {
+        val node = find { it.text?.startsWith(start) == true } ?: return false
+        val bounds = Rect().also(node::getBoundsInScreen)
+        DeviceShell.run("input tap ${bounds.centerX()} ${bounds.centerY()}")
+        return true
+    }
 
     fun scrollToText(text: String, attempts: Int = 30): Boolean {
         repeat(attempts) {

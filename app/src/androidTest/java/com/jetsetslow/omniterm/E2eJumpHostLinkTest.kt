@@ -44,7 +44,7 @@ class E2eJumpHostLinkTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         assumeTrue(E2eArgs.on("omniterm_e2e_jump_link"))
         val app = instrumentation.targetContext.applicationContext as Application
-        val vm = AppViewModel(app)
+        val vm = newAppViewModel(app)
         val repository = AppRepository(AppDatabase.getDatabase(app))
         val network = E2eArgs.require("network_host")
         val user = E2eArgs.require("user")
@@ -128,7 +128,7 @@ class E2eJumpHostLinkTest {
         val upgraded = Room.databaseBuilder(app, AppDatabase::class.java, UPGRADED).addMigrations(*AppDatabase.ALL_MIGRATIONS).build()
         try {
             val repository = AppRepository(upgraded)
-            val vm = AppViewModel(app)
+            val vm = newAppViewModel(app)
             for ((id, link) in listOf(2 to null, 3 to 1)) {
                 val host = repository.getServerById(id)!!
                 assertEquals("host $id's link", link, host.jumpHostId)

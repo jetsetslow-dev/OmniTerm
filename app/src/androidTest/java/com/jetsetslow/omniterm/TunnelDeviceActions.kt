@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import android.Manifest
+import android.util.Log
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -37,12 +38,19 @@ internal fun AppRule.tunnelBroadcast(
     waitUntil(120_000) {
         var finished = false
         runOnUiThread {
-            if (vm.pendingHostKeyApproval != null) vm.approveHostKey(true)
+            acceptFixtureHostKey(vm)
             finished = !vm.isBroadcastExecuting && vm.broadcastResults.any { it.serverId == serverId && it.status != BroadcastStatus.Running }
         }
         finished
     }
     return runOnIdle { vm.broadcastResults.single { it.serverId == serverId }.let { it.status to it.output } }
+}
+
+/** Accepts the host key the app is asking about, if it is asking, and notes it in the log. On the UI thread. */
+internal fun acceptFixtureHostKey(vm: AppViewModel) {
+    if (vm.pendingHostKeyApproval == null) return
+    Log.i("OmniTermE2e", "accepted a fixture's host key")
+    vm.approveHostKey(true)
 }
 
 /** Saves a new tunnel of [kind] from its [config], as its editor does, and returns its id. */
@@ -122,9 +130,16 @@ internal fun AppRule.assertTunnelDown(vm: AppViewModel, serverId: Int, shot: Str
         // Checking this host again — the poll's next interval, or a refresh — must keep saying
         // why its tunnel is down: the reason is the truth, the check is progress, not a different
         // state that hides it while it runs.
-        runOnUiThread { vm.refreshServer(serverId) }
-        waitUntil(10_000) { var connecting = false; runOnUiThread { connecting = vm.servers.value.single { it.id == serverId }.status == "connecting" }; connecting }
-        waitUntil(10_000) { showsNode(hasTestTag("server.tunnelDown.$serverId")) }
+        // The refresh ends with its error. "Connecting" is not waited for: a tunnel that is down
+        // refuses at once, so the list can go from offline to offline without showing it.
+        runOnUiThread { vm.dismissManualRefreshError(); vm.refreshServer(serverId) }
+        waitUntil(30_000) {
+            var known = false
+            var ended = false
+            runOnUiThread { known = serverId in vm.tunnelDownReasons; ended = vm.manualRefreshError != null }
+            assertTrue("the reason went away during the check", known && showsNode(hasTestTag("server.tunnelDown.$serverId")))
+            ended
+        }
         waitUntil(10_000) { showsNode(hasText("Offline (tunnel down)", substring = true)) }
         shot?.let { saveScreen(it) }
     }
@@ -237,7 +252,7 @@ internal fun AppRule.browseShare(vm: AppViewModel, share: NetworkShareEntity, tu
         waitUntil(90_000) {
             var done = false
             runOnUiThread {
-                if (vm.pendingHostKeyApproval != null) vm.approveHostKey(true)
+                acceptFixtureHostKey(vm)
                 // The path is set once a listing arrives, even an empty one.
                 done = vm.browsingShare?.id == share.id && !vm.shareLoading && (vm.sharePath.isNotEmpty() || vm.shareError != null)
             }
