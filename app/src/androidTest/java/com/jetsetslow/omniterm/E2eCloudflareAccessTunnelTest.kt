@@ -117,7 +117,8 @@ class E2eCloudflareAccessTunnelTest {
             rule.waitUntil(15_000) { shown("vpn.addHost.${tunnel.id}") }
             // The tunnel card opens Add host with this tunnel picked and the address filled from it.
             rule.onNodeWithTag("vpn.addHost.${tunnel.id}").performScrollTo().performClick()
-            rule.waitUntil(15_000) { shown("addHost.importSshConfig") }
+            // Opened filled in, it offers no SSH config import; the note under the port says the tunnel is picked.
+            rule.waitUntil(15_000) { shown("host.port.accessNote") }
             rule.onNodeWithText(context.getString(R.string.advanced)).performScrollTo().performClick()
             rule.onNodeWithTag("host.access.uses").performScrollTo().assert(hasText(access, substring = true))
             rule.onNodeWithText(context.getString(R.string.cancel)).performClick()

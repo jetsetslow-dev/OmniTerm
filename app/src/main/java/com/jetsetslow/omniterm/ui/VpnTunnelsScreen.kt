@@ -976,6 +976,8 @@ internal fun VpnTunnelPicker(
     problem: String? = null,
     // Bulk editing picks the tunnel only: one tunnel address cannot be right for every host.
     showTunnelHost: Boolean = true,
+    // False when there are tunnels but none fits here (bulk editing): None (direct) is then still shown as the choice it is.
+    noneSetUp: Boolean = tunnels.isEmpty(),
     // Each Cloudflare Access tunnel's hostnames, null until read. A host picks one and never types it;
     // picking a tunnel that has just one picks that too.
     accessHostnames: Map<Int, List<String>>? = null,
@@ -988,7 +990,7 @@ internal fun VpnTunnelPicker(
     fun isAccess(id: Int?) = TunnelRules.sshOnly(tunnels.firstOrNull { it.id == id }?.kind)
     val access = isAccess(selected)
     Text(stringResource(R.string.vpn_host_header), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-    if (tunnels.isEmpty() && selected == null) {
+    if (noneSetUp && selected == null) {
         Text(stringResource(text.noneSetUp), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }
