@@ -133,6 +133,9 @@ class E2eBackupCancellationFeedbackTest {
         }
         assertTrue("saved ${saved.bytes} bytes", saved.bytes == 0)
         assertTrue("the app said: ${saved.message}", "Start the backup again" in saved.message)
+        composeRule.onNodeWithText(saved.message).performScrollTo().assertIsDisplayed()
+        SystemClock.sleep(500) // until the display shows it
+        saveE2eScreen("ds-backup-start-again")
     }
 
     private class Saved(val bytes: Int, val content: String, val message: String, val vm: AppViewModel)
@@ -162,7 +165,7 @@ class E2eBackupCancellationFeedbackTest {
         composeRule.onNodeWithText("Passphrase (min 12 chars)").performTextInput("fixture-passphrase")
         val files = DeviceShell.run("ls $DOWNLOADS").lines().toSet()
         composeRule.onNodeWithText(context.getString(R.string.choose_location)).performClick()
-        // From here on the Compose rule is not used: the screen it follows is replaced.
+        // From here on the rule's activity is not used: that screen is replaced.
         fun save() = automation.rootInActiveWindow?.takeIf { it.packageName?.endsWith(".documentsui") == true }
             ?.findAccessibilityNodeInfosByViewId("android:id/button1")?.firstOrNull { it.isEnabled }
         await("the picker's Save") { save() != null }
@@ -171,7 +174,11 @@ class E2eBackupCancellationFeedbackTest {
         checkNotNull(save()) { "the picker closed" }.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         await("a rebuilt screen") { resumedMainActivity().let { it != null && it !== before } }
         val after = ViewModelProvider(checkNotNull(resumedMainActivity()))[AppViewModel::class.java]
-        await("the app's answer") { after.backupFeedback.isNotEmpty() && !after.backupExportRunning }
+        await("the app, on ${after.currentScreen}, says what became of the backup") {
+            // The rule's clock draws every screen: a new one stays on its loading circle until it moves.
+            composeRule.mainClock.advanceTimeBy(100)
+            after.backupFeedback.isNotEmpty() && !after.backupExportRunning
+        }
         val name = DeviceShell.run("ls $DOWNLOADS").lines().single { it.startsWith("omniterm_backup_") && it !in files }
         val content = DeviceShell.run("cat $DOWNLOADS/$name")
         DeviceShell.run("rm $DOWNLOADS/$name")

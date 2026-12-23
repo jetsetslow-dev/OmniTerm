@@ -84,7 +84,6 @@ class BackupExportRecreateRobolectricTest {
 
         val restored = screen.restoredAfterSystemKill()
         assertFalse("a new ViewModel", restored.model === screen.model)
-        restored.model.navigateTo(com.jetsetslow.omniterm.ui.Screen.Backup)
         answerPicker(restored, requestCode)
 
         assertEquals("bytes written; ${restored.model.backupFeedback}", 0, file.size())
@@ -112,7 +111,7 @@ class BackupExportRecreateRobolectricTest {
         screen.model.reportBackupFeedback("")
         screen.activity.activityResultRegistry.dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(uri))
         compose.waitForIdle()
-        app.idleUntil("the picker's answer was handled") { screen.model.backupFeedback.isNotEmpty() && !screen.model.backupExportRunning }
+        app.idleUntil("the app, on ${screen.model.currentScreen}, says what became of the backup (${file.size()} bytes)") { screen.model.backupFeedback.isNotEmpty() && !screen.model.backupExportRunning }
     }
 
     private fun text(id: Int) = app.application.getString(id)

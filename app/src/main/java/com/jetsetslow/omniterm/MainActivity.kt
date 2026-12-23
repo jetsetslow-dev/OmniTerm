@@ -40,6 +40,8 @@ class MainActivity : AppCompatActivity() {
     const val crashTimeKey = "last_crash_time"
     const val crashTtlMs = 7 * 24 * 60 * 60 * 1000L
 
+    private const val STATE_BACKUP_PICKER_OPEN = "backup_picker_open"
+
     // The navigation bar's scrims under three-button navigation, as enableEdgeToEdge() draws them.
     private val NAVIGATION_BAR_LIGHT_SCRIM = android.graphics.Color.argb(0xe6, 0xFF, 0xFF, 0xFF)
     private val NAVIGATION_BAR_DARK_SCRIM = android.graphics.Color.argb(0x80, 0x1b, 0x1b, 0x1b)
@@ -90,7 +92,13 @@ class MainActivity : AppCompatActivity() {
         appViewModel = androidx.lifecycle.ViewModelProvider(
           this,
           androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(application)
-        )[AppViewModel::class.java]
+        )[AppViewModel::class.java].also { model ->
+          // Android dropped the screen behind the save picker: only the backup screen takes the
+          // picker's answer, and only there does the user read that nothing was written.
+          if (savedInstanceState?.getBoolean(STATE_BACKUP_PICKER_OPEN) == true && !model.backupExportPickerOpen) {
+            model.navigateTo(com.jetsetslow.omniterm.ui.Screen.Backup)
+          }
+        }
         handleIntent(intent)
       }
       showAppContent()
@@ -100,6 +108,12 @@ class MainActivity : AppCompatActivity() {
       runCatching { com.jetsetslow.omniterm.data.CrashLog.record(this, report) }
       showCrashReport(report)
     }
+  }
+
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    // Only that a picker is open: the choices and the passphrase never leave memory.
+    outState.putBoolean(STATE_BACKUP_PICKER_OPEN, appViewModel?.backupExportPickerOpen == true)
   }
 
   override fun onNewIntent(intent: android.content.Intent) {
