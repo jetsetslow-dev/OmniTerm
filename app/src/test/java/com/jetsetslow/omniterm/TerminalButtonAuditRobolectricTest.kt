@@ -75,6 +75,10 @@ class TerminalButtonAuditRobolectricTest {
         composeRule.onNodeWithTag("quickConnect.proxy.toggle").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("SOCKS5").performScrollTo().assertExists()
+        listOf("SSH jump", "SOCKS5").forEach { chip ->
+            val layouts = composeRule.onNodeWithText(chip).fetchSemanticsNode().textLayouts()
+            assertTrue("$chip stays on one line", layouts.isNotEmpty() && layouts.all { it.lineCount == 1 })
+        }
         composeRule.onNodeWithText("SOCKS5").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Proxy host").assertExists()

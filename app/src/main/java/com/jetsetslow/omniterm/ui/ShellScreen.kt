@@ -1705,7 +1705,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                     Icon(if (proxyExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null)
                 }
                 if (proxyExpanded) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
                         "none" to R.string.proxy_type_none,
                         "ssh" to R.string.proxy_type_ssh_jump,
