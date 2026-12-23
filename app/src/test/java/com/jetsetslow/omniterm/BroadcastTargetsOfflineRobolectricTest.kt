@@ -82,10 +82,10 @@ class BroadcastTargetsOfflineRobolectricTest {
                     CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) { FleetScreen(model) }
                 }
             }
-            awaitText("2 target(s) · uptime")
+            awaitText("2 targets · uptime")
 
             runBlocking { repo.updateReachability(two, "offline", 0) }
-            awaitText("1 target(s) · uptime")
+            awaitText("1 target · uptime")
             awaitText("2 selected: Pick one, Pick two (offline)")
             runBlocking { withContext(main) { assertEquals(listOf(one, two), model.broadcastTargetServerIds.toList()) } }
             // The button sits below the test's small window, where a tap would miss it.
@@ -94,7 +94,7 @@ class BroadcastTargetsOfflineRobolectricTest {
             composeTestRule.onNodeWithText("Cancel").performClick()
 
             runBlocking { repo.updateReachability(two, "online", 5) }
-            awaitText("2 target(s) · uptime")
+            awaitText("2 targets · uptime")
             awaitText("2 selected: Pick one, Pick two")
         } finally {
             runBlocking {
