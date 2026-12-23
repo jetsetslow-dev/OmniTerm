@@ -19,14 +19,14 @@
     <string name="pin_shortcut_unsupported">This launcher does not support pinning shortcuts.</string>
     <string name="shortcut_host_missing">This host no longer exists.</string>
     <string name="shortcut_share_missing">This network share no longer exists.</string>
-    <string name="widget_description">Monitor your fleet: online status, health and live metrics on the home screen.</string>
+    <string name="widget_description">Monitor your hosts: online status, health and live metrics on the home screen.</string>
     <string name="widget_no_servers">No servers added.</string>
     <string name="widget_add_server">Add a host to get started</string>
-    <string name="widget_load_failed">Couldn\'t load fleet data</string>
+    <string name="widget_load_failed">Couldn\'t load your hosts</string>
     <string name="widget_loading">Loading OmniTerm…</string>
     <string name="widget_error_hint">Open OmniTerm, then refresh the widget.</string>
     <string name="widget_config_load_failed">Could not load saved hosts for this widget.</string>
-    <string name="widget_fleet_summary">OmniTerm Fleet (%1$d/%2$d)</string>
+    <string name="widget_fleet_summary">OmniTerm (%1$d/%2$d)</string>
     <string name="widget_health">HP %1$d</string>
     <string name="widget_connecting">…</string>
     <string name="widget_offline">offline</string>
@@ -1312,6 +1312,8 @@
     <string name="choose_a_duration_up_to_24">"Choose a duration up to 24 hours"</string>
     <string name="hide_sensitive_info">"Hide sensitive info"</string>
     <string name="replaces_ips_hostnames_with_host_names">"Replaces IPs/hostnames with host names across the app — safe for screenshots and screen shares."</string>
+    <string name="hide_widget_details">"Hide details on widgets"</string>
+    <string name="hide_widget_details_summary">"Home-screen widgets show Host 1, Host 2 instead of host names, and no health or readings."</string>
     <string name="measurement_system">"Measurement system"</string>
     <string name="applies_to_temperatures_and_other_physical">"Applies to temperatures and other physical measurements throughout the app."</string>
     <string name="metric">"Metric"</string>
@@ -2869,6 +2871,9 @@
     <string name="scroll_more_below">"↓ More below"</string>
     <string name="scroll_more_left">"← More left"</string>
     <string name="scroll_more_right">"→ More right"</string>
+    <string name="jump_to_top">"Jump to top"</string>
+    <string name="jump_to_left_end">"Jump to the left end"</string>
+    <string name="jump_to_right_end">"Jump to the right end"</string>
     <string name="copy_failed_toast">"Copy failed: %1$s"</string>
     <string name="clipboard_unavailable">"clipboard unavailable"</string>
     <string name="server_online">"Server online"</string>

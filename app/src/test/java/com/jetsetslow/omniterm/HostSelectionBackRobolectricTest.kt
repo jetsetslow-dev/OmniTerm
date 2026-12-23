@@ -60,8 +60,13 @@ class HostSelectionBackRobolectricTest {
         }
     }
 
-    /** In both flavours: the free Play build adds its plan banner, the ad and the limit note around this bar. */
+    /**
+     * In both flavours: the free Play build adds its plan banner, the ad and the limit note around this bar.
+     * 320 dp wide: on a wider screen a dialog with a full-width text field never idles in Robolectric
+     * (robolectric/robolectric#8460), with or without a scroll hint in it.
+     */
     @Test
+    @Config(qualifiers = "w320dp-h800dp")
     fun aTapOnBulkEditOpensItsDialog() = withTheHostSelected {
         compose.onNodeWithTag("bulk.edit").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("bulk.apply").fetchSemanticsNodes().isNotEmpty() }

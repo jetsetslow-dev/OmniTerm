@@ -4706,6 +4706,28 @@ internal fun BackupHostSelectionList(
     }
 }
 
+/** A settings switch with its name and one line of explanation; [switchModifier] is the switch's own. */
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    detail: String,
+    checked: Boolean,
+    switchModifier: Modifier = Modifier,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title)
+            Text(detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = switchModifier)
+    }
+}
+
 @Composable
 fun SettingsToolView(viewModel: AppViewModel) {
     var pinSetupInput by remember { mutableStateOf("") }
@@ -4784,6 +4806,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
     var draftBiometrics by rememberSaveable { mutableStateOf(viewModel.useBiometrics) }
     var draftBlockScreenshots by rememberSaveable { mutableStateOf(viewModel.isFlagSecureEnabled) }
     var draftHideSensitive by rememberSaveable { mutableStateOf(viewModel.hideSensitiveInfo) }
+    var draftHideWidgetDetails by rememberSaveable { mutableStateOf(viewModel.hideWidgetDetails) }
     var draftSftpWarnFileCount by rememberSaveable { mutableStateOf(viewModel.sftpLargeBatchFileThreshold.toString()) }
     var draftSftpWarnGb by rememberSaveable { mutableStateOf((viewModel.sftpLargeBatchBytesThreshold / 1_000_000_000L).coerceAtLeast(1L).toString()) }
     val draftSftpWarnFileCountValue = draftSftpWarnFileCount.toIntOrNull()?.coerceIn(1, 10_000)
@@ -4827,6 +4850,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         draftBiometrics != viewModel.useBiometrics ||
         draftBlockScreenshots != viewModel.isFlagSecureEnabled ||
         draftHideSensitive != viewModel.hideSensitiveInfo ||
+        draftHideWidgetDetails != viewModel.hideWidgetDetails ||
         draftSftpWarnFileCountValue == null ||
         draftSftpWarnFileCountValue != viewModel.sftpLargeBatchFileThreshold ||
         draftSftpWarnGbValue == null ||
@@ -4869,6 +4893,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         draftBiometrics = viewModel.useBiometrics
         draftBlockScreenshots = viewModel.isFlagSecureEnabled
         draftHideSensitive = viewModel.hideSensitiveInfo
+        draftHideWidgetDetails = viewModel.hideWidgetDetails
         draftSftpWarnFileCount = viewModel.sftpLargeBatchFileThreshold.toString()
         draftSftpWarnGb = (viewModel.sftpLargeBatchBytesThreshold / 1_000_000_000L).coerceAtLeast(1L).toString()
     }
@@ -4923,6 +4948,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         }
         if (draftBlockScreenshots != viewModel.isFlagSecureEnabled) viewModel.saveFlagSecureToggle(draftBlockScreenshots)
         if (draftHideSensitive != viewModel.hideSensitiveInfo) viewModel.saveHideSensitiveInfo(draftHideSensitive)
+        if (draftHideWidgetDetails != viewModel.hideWidgetDetails) viewModel.saveHideWidgetDetails(draftHideWidgetDetails)
     }
 
     ToolScaffold(viewModel, stringResource(R.string.tools_app_settings)) {
@@ -5104,24 +5130,19 @@ fun SettingsToolView(viewModel: AppViewModel) {
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(stringResource(R.string.hide_sensitive_info))
-                                Text(
-                                    stringResource(R.string.replaces_ips_hostnames_with_host_names),
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = draftHideSensitive,
-                                onCheckedChange = { draftHideSensitive = it }
-                            )
-                        }
+                        SettingsSwitchRow(
+                            stringResource(R.string.hide_sensitive_info),
+                            stringResource(R.string.replaces_ips_hostnames_with_host_names),
+                            draftHideSensitive,
+                        ) { draftHideSensitive = it }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        SettingsSwitchRow(
+                            stringResource(R.string.hide_widget_details),
+                            stringResource(R.string.hide_widget_details_summary),
+                            draftHideWidgetDetails,
+                            Modifier.testTag("settings.hideWidgetDetails"),
+                        ) { draftHideWidgetDetails = it }
                     }
                 }
 

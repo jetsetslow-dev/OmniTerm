@@ -1,25 +1,27 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.net.Uri
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.ActiveAlertEntity
 import com.jetsetslow.omniterm.data.AlertHistoryEntity
 import com.jetsetslow.omniterm.data.AlertRuleEntity
+import com.jetsetslow.omniterm.data.AlertSubjects
+import com.jetsetslow.omniterm.data.AnsiblePlaybookEntity
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
-import com.jetsetslow.omniterm.data.AlertSubjects
-import com.jetsetslow.omniterm.data.AnsiblePlaybookEntity
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.CrashLog
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.data.FleetRunEntity
 import com.jetsetslow.omniterm.data.FleetRunHistory
-import com.jetsetslow.omniterm.data.McpCallEntity
 import com.jetsetslow.omniterm.data.KubeClusterEntity
+import com.jetsetslow.omniterm.data.McpCallEntity
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
 import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.OpenAlerts
@@ -48,6 +50,7 @@ import com.jetsetslow.omniterm.ui.MISSING_TUNNEL_ID
 import com.jetsetslow.omniterm.ui.TermSessionScope
 import com.jetsetslow.omniterm.ui.backupTooLargeToRestore
 import com.jetsetslow.omniterm.ui.hashPinForStorage
+import com.jetsetslow.omniterm.ui.widget.OmniTermWidgetReceiver
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -1302,6 +1305,42 @@ class HistoryBackupRobolectricTest {
             model.backupRestoreKnownHostsGate = {}
             CrashLog.clear(application)
         }
+    }
+
+    /** "Hide details on widgets" goes into a backup and comes back, and the widgets are drawn again with it. */
+    @Test
+    fun hideDetailsOnWidgetsComesBackFromABackup() = withModel { model, main, repo, _ ->
+        val settings = BackupSelection.NONE.copy(settings = true)
+        repo.insertSetting("hide_widget_details", "true")
+        val backup = export(model, main, settings)
+        repo.insertSetting("hide_widget_details", "false")
+        waitWhileOnMain(main) { model.hideWidgetDetails }
+        val widgets = AppWidgetManager.getInstance(application)
+        shadowOf(widgets).setAllowedToBindAppWidgets(true)
+        assertTrue(widgets.bindAppWidgetIdIfAllowed(5, ComponentName(application, OmniTermWidgetReceiver::class.java)))
+
+        val (ok, message) = restoreResult(model, main, backup, settings)
+
+        assertTrue(message, ok)
+        assertEquals("true", repo.getSetting("hide_widget_details"))
+        waitWhileOnMain(main) { !model.hideWidgetDetails }
+        withTimeout(10_000) { while (shadowOf(widgets).getViewFor(5) == null) delay(20) }
+    }
+
+    /** A backup from before the switch leaves it off, also when it turns "Hide sensitive info" on. */
+    @Test
+    fun aBackupFromBeforeHideDetailsOnWidgetsLeavesItOff() = withModel { model, main, repo, _ ->
+        val backup = JSONObject()
+            .put("format", "omniterm-backup").put("schema", 5)
+            .put("settings", JSONObject().put("hide_sensitive_info", "true"))
+            .toString()
+
+        val (ok, message) = restoreResult(model, main, backup, BackupSelection.NONE.copy(settings = true), passphrase = "")
+
+        assertTrue(message, ok)
+        waitWhileOnMain(main) { !model.hideSensitiveInfo }
+        assertFalse(withContext(main) { model.hideWidgetDetails })
+        assertEquals(null, repo.getSetting("hide_widget_details"))
     }
 
     /**
