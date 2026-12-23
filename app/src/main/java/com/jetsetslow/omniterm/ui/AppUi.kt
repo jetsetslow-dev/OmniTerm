@@ -1380,9 +1380,13 @@ fun PinLockGateway(viewModel: AppViewModel) {
             .imePadding(),
         contentAlignment = Alignment.Center
     ) {
+        // Scrolls: with the phone sideways the keyboard leaves less than the title, PIN field and
+        // Unlock need, and a fixed column squeezed Unlock, its last child, to no height at all.
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(24.dp)
+            modifier = Modifier
+                .verticalScrollWithIndicators(rememberScrollState())
+                .padding(24.dp)
         ) {
             Text(stringResource(R.string.omniterm),
                 fontSize = 42.sp,
