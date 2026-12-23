@@ -2634,13 +2634,18 @@ object RemoteParsers {
     /** What a crontab read found: the body, whether it could be read at all, and why not. */
     data class CrontabRead(val text: String, val readable: Boolean, val error: String = "")
 
+    /** BusyBox's answer for a user with no crontab yet: `crontab: can't open 'NAME': No such file or directory`, exit 1. */
+    private val BUSYBOX_NO_CRONTAB_RE = Regex("""^crontab: can't open '[^']+': No such file or directory$""")
+
     /**
      * Splits [RemoteCommands.CRON_READ_COMMAND]'s output into the crontab and the command's fate.
      *
      * "no crontab for <user>" is cron's own way of saying the file is empty -- every implementation
      * prints it on stderr and exits non-zero -- so it has to be recognised, or a first-time user
-     * could never add their first entry. Everything else non-zero is unreadable, and an unreadable
-     * crontab must not be writable: a save rewrites the whole file.
+     * could never add their first entry. BusyBox says the same with "can't open ... No such file or
+     * directory" and exit 1, but only that exact line: a permission error names the same file and
+     * is a refusal. Everything else non-zero is unreadable, and an unreadable crontab must not be
+     * writable: a save rewrites the whole file.
      */
     fun parseCrontabRead(output: String): CrontabRead {
         val marker = output.lastIndexOf(RemoteCommands.CRON_EXIT_MARKER)
@@ -2653,6 +2658,7 @@ object RemoteParsers {
         val status = output.substring(marker + RemoteCommands.CRON_EXIT_MARKER.length).trim().toIntOrNull() ?: -1
         if (status == 0) return CrontabRead(body.trimEnd('\n'), true)
         if (body.contains("no crontab for", ignoreCase = true)) return CrontabRead("", true)
+        if (status == 1 && BUSYBOX_NO_CRONTAB_RE.matches(body.trim())) return CrontabRead("", true)
         return CrontabRead("", false, body.trim().ifBlank { "crontab exited $status" })
     }
 

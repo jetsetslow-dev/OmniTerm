@@ -38,6 +38,47 @@ class CronAndSudoReadTest {
     }
 
     @Test
+    fun `BusyBox's missing crontab file is empty, not a failure`() {
+        // BusyBox says this (and exits 1) for a user with no crontab yet, where other
+        // implementations say "no crontab for".
+        val read = RemoteParsers.parseCrontabRead(
+            "crontab: can't open 'omniterm': No such file or directory\n${marker}1\n",
+        )
+
+        assertTrue(read.readable)
+        assertEquals("", read.text)
+    }
+
+    @Test
+    fun `only BusyBox's exact missing-file line counts as empty`() {
+        // A permission error names the same file but is a refusal: saving would replace a crontab
+        // the user was never allowed to read.
+        val denied = RemoteParsers.parseCrontabRead(
+            "crontab: can't open 'omniterm': Permission denied\n${marker}1\n",
+        )
+        assertFalse(denied.readable)
+        assertTrue(denied.error.contains("Permission denied"))
+
+        // The same line with another exit status, with other output around it, or with another
+        // command's wording stays unreadable too.
+        assertFalse(
+            RemoteParsers.parseCrontabRead(
+                "crontab: can't open 'omniterm': No such file or directory\n${marker}2\n",
+            ).readable,
+        )
+        assertFalse(
+            RemoteParsers.parseCrontabRead(
+                "warning: something else\ncrontab: can't open 'omniterm': No such file or directory\n${marker}1\n",
+            ).readable,
+        )
+        assertFalse(
+            RemoteParsers.parseCrontabRead(
+                "crontab: cannot open 'omniterm': No such file or directory\n${marker}1\n",
+            ).readable,
+        )
+    }
+
+    @Test
     fun `a refusal is not an empty crontab`() {
         // The defect: `crontab -l 2>/dev/null || true` returned "" here, the CRON tab then offered
         // Add, and a save rewrites the whole file -- so a crontab the user was never allowed to
