@@ -1494,7 +1494,7 @@ fun LogsTab(viewModel: AppViewModel) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
                 val filters = listOf(
                     "ALL" to R.string.all,
                     "INFO" to R.string.log_level_info,
