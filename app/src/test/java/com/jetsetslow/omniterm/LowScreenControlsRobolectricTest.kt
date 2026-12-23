@@ -17,6 +17,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -26,6 +27,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import com.jetsetslow.omniterm.data.PortForwardEntity
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.ui.HOST_BAR_DETAIL_TAG
+import com.jetsetslow.omniterm.ui.HOST_BAR_NAME_TAG
 import com.jetsetslow.omniterm.ui.SavedJumpHostPicker
 import com.jetsetslow.omniterm.ui.Screen
 import com.jetsetslow.omniterm.ui.TerminalAlertsButton
@@ -60,6 +63,20 @@ class LowScreenControlsRobolectricTest {
                 System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
         )
         RuntimeEnvironment.setFontScale(2f)
+    }
+
+    /** The whole of the 640 dp, as a phone reports it: the limit once sat exactly there, and the bar kept its five lines. */
+    @Test
+    @Config(qualifiers = "w320dp-h640dp")
+    fun theHostBarTakesTwoLines() = lowScreen(Screen.Shell) {
+        fun bounds(tag: String) = compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }.first { it.width > 0 }
+        val name = bounds(HOST_BAR_NAME_TAG)
+        val mark = bounds("hostbar.autoRefresh")
+        val address = bounds(HOST_BAR_DETAIL_TAG)
+        val dp = compose.density.density
+        assertTrue("the name is ${name.height / dp} dp high", name.height <= 56 * dp)
+        assertTrue("the address is ${address.height / dp} dp high", address.height <= 48 * dp)
+        assertTrue("the address is under its mark: $mark, $address", address.top < mark.bottom)
     }
 
     @Test fun pingStarts() = network(PING) { reachable(hasTestTag("ping.start")) }

@@ -261,7 +261,21 @@ fun ServerSelectorBar(
                     },
                 )
                 // Wrapped, the name and the address took up to half of a very low screen; the picker this opens has them whole.
-                val low = screenIsLow(320f)
+                val low = screenIsLow(360f)
+                val connection: @Composable RowScope.() -> Unit = {
+                    // Monitor, Term, Files and Containers: how this host's connection goes, if through a tunnel.
+                    TunnelRouteBadge(srv.id, use = routeUse)
+                    // Whether OmniTerm checks this host by itself; a terminal that is no saved host has no such choice.
+                    if (srv.id > 0 && subtitle == null) AutoRefreshMark(srv.autoRefresh, Modifier.testTag("hostbar.autoRefresh"))
+                    Text(
+                        subtitle ?: "${HostDisplay.userAtHost(srv)} · $latency",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = if (low) 1 else Int.MAX_VALUE,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = (if (low) Modifier.weight(1f, fill = false) else Modifier).testTag(HOST_BAR_DETAIL_TAG),
+                    )
+                }
                 Column(Modifier.weight(1f)) {
                     Text(
                         srv.name,
@@ -276,19 +290,10 @@ fun ServerSelectorBar(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                         itemVerticalAlignment = Alignment.CenterVertically,
+                        maxLines = if (low) 1 else Int.MAX_VALUE,
                     ) {
-                        // Monitor, Term, Files and Containers: how this host's connection goes, if through a tunnel.
-                        TunnelRouteBadge(srv.id, use = routeUse)
-                        // Whether OmniTerm checks this host by itself; a terminal that is no saved host has no such choice.
-                        if (srv.id > 0 && subtitle == null) AutoRefreshMark(srv.autoRefresh, Modifier.testTag("hostbar.autoRefresh"))
-                        Text(
-                            subtitle ?: "${HostDisplay.userAtHost(srv)} · $latency",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = if (low) 1 else Int.MAX_VALUE,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag(HOST_BAR_DETAIL_TAG),
-                        )
+                        // One item on a very low screen: cut to the line, and what follows is shown only where it still fits.
+                        if (low) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { connection() } else connection()
                         if (detailContent != null) detailContent()
                     }
                 }
