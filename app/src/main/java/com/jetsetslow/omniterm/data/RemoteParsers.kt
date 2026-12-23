@@ -2635,7 +2635,7 @@ object RemoteParsers {
     data class CrontabRead(val text: String, val readable: Boolean, val error: String = "")
 
     /** BusyBox's answer for a user with no crontab yet: `crontab: can't open 'NAME': No such file or directory`, exit 1. */
-    private val BUSYBOX_NO_CRONTAB_RE = Regex("""^crontab: can't open '[^']+': No such file or directory$""")
+    private val BUSYBOX_NO_CRONTAB_RE = Regex("""^crontab: can't open '[^\s'/]+': No such file or directory$""")
 
     /**
      * Splits [RemoteCommands.CRON_READ_COMMAND]'s output into the crontab and the command's fate.

@@ -76,6 +76,24 @@ class CronAndSudoReadTest {
                 "crontab: cannot open 'omniterm': No such file or directory\n${marker}1\n",
             ).readable,
         )
+
+        // The name in BusyBox's line is the user, not a file path or a phrase: a message
+        // about anything else is another failure, and stays unreadable.
+        assertFalse(
+            RemoteParsers.parseCrontabRead(
+                "crontab: can't open '/var/spool/cron/omniterm': No such file or directory\n${marker}1\n",
+            ).readable,
+        )
+        assertFalse(
+            RemoteParsers.parseCrontabRead(
+                "crontab: can't open 'omni term': No such file or directory\n${marker}1\n",
+            ).readable,
+        )
+        assertFalse(
+            RemoteParsers.parseCrontabRead(
+                "crontab: can't open '': No such file or directory\n${marker}1\n",
+            ).readable,
+        )
     }
 
     @Test
