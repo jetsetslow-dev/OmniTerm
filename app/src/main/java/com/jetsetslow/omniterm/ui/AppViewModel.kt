@@ -17690,7 +17690,22 @@ class AppViewModel @JvmOverloads constructor(
 
                         val netOut = networksAsync.await()
                         if (srv.id != selectedServerId) return@coroutineScope
-                        dockerNetworks = RemoteParsers.parseDockerNetworks(listedOrNone(INFRA_TAB_NETWORKS, netOut))
+                        val listedNetworks = listedOrNone(INFRA_TAB_NETWORKS, netOut)
+                        val networks = RemoteParsers.parseDockerNetworks(listedNetworks)
+                        // One bounded inspect per runtime fills in each network's subnet, gateway
+                        // and container count. A failed inspect keeps the plain listing.
+                        val inspectCommand = RemoteCommands.dockerNetworkInspect(networks)
+                        val inspectOut = if (inspectCommand.isEmpty()) "" else try {
+                            executeSshCommand(srv, inspectCommand)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            ""
+                        }
+                        if (srv.id != selectedServerId) return@coroutineScope
+                        dockerNetworks = RemoteParsers.parseDockerNetworks(
+                            if (inspectOut.isBlank()) listedNetworks else listedNetworks + "\n" + inspectOut,
+                        )
 
                         val runtimesOut = runtimesAsync.await()
                         if (srv.id != selectedServerId) return@coroutineScope

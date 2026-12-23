@@ -341,6 +341,23 @@ class ContainerHostScopeRobolectricTest {
         assertEquals("", model.actionStreamOutput)
     }
 
+    /** IN-6: the network rows are filled by their inspect, and a failed inspect still lists them. */
+    @Test
+    fun networkRowsAreFilledByTheirInspectAndSurviveItsFailure() = withHosts { model, transport, a, _ ->
+        transport.networks = "docker\tnet1234567890\tbridge\tbridge\n"
+        transport.networkInspect = "SSH Error: connection lost"
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { transport.networkInspects.get() == 0 || model.dockerLoading }
+        assertEquals(listOf("bridge"), model.dockerNetworks.map { it.name })
+        assertEquals("", model.dockerNetworks.single().subnet)
+
+        transport.networkInspect = "netinspect\tdocker\tbridge\t1\t172.17.0.0/16\t172.17.0.1\n"
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { model.dockerNetworks.singleOrNull()?.subnet != "172.17.0.0/16" }
+        assertEquals("172.17.0.1", model.dockerNetworks.single().gateway)
+        assertEquals(1, model.dockerNetworks.single().containerCount)
+    }
+
     /**
      * Every mutating container action carries the host its list belongs to: after a switch to b,
      * an action confirmed for a's list must refuse — with the panel's skipped message — and stream
@@ -1357,6 +1374,10 @@ class ContainerHostScopeRobolectricTest {
         @Volatile var planFilePresent = false
         /** What `DOCKER_PS` answers, for the deploy read-back. */
         @Volatile var psOutput = ""
+        /** What `DOCKER_NETWORKS` answers, and what the network inspect that follows answers. */
+        @Volatile var networks = ""
+        @Volatile var networkInspect = ""
+        val networkInspects = java.util.concurrent.atomic.AtomicInteger(0)
         /** What `DOCKER_IMAGES` answers; an SSH error when the listing cannot be read. */
         @Volatile var imagesOutput = ""
         /** What the deploy script answers (its command carries the success sentinel's name). */
@@ -1394,6 +1415,11 @@ class ContainerHostScopeRobolectricTest {
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
             execs.add(command)
             if (command == RemoteCommands.DOCKER_VOLUMES) return volumes
+            if (command == RemoteCommands.DOCKER_NETWORKS) return networks
+            if ("network inspect" in command) {
+                networkInspects.incrementAndGet()
+                return networkInspect
+            }
             if (command == RemoteCommands.DOCKER_IMAGES) return imagesOutput
             if (command == RemoteCommands.DOCKER_PS) {
                 psStarted.complete(Unit)
