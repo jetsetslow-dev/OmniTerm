@@ -199,20 +199,20 @@ class ToolsStatesRobolectricTest {
         compose.onNodeWithTag("ping.start").performScrollTo().assertIsDisplayed()
     }
 
-    /** A short traceroute result takes its content's height, not the whole 320 dp cap. */
+    /** A short traceroute result still fills the tab: the result is the rest of the screen, not a fixed cap. */
     @Test
-    fun aShortTracerouteOutputTakesItsContentHeight() {
+    fun aShortTracerouteOutputStillFillsTheTab() {
         val model = networkModel(NetworkState(tab = 3)).apply {
             every { tracerouteRunning } returns false
             every { tracerouteLines } returns listOf("1  one hop")
         }
         show { NetworkToolView(model) }
-        assertShorterThanTheCap("1  one hop")
+        assertFillsTheTab("1  one hop")
     }
 
-    /** A short whois result takes its content's height, not the whole 320 dp cap. */
+    /** A short whois result still fills the tab: the result is the rest of the screen, not a fixed cap. */
     @Test
-    fun aShortWhoisOutputTakesItsContentHeight() {
+    fun aShortWhoisOutputStillFillsTheTab() {
         val model = networkModel(NetworkState(tab = 6)).apply {
             every { whoisTarget } returns ""
             every { isWhoisRunning } returns false
@@ -220,18 +220,18 @@ class ToolsStatesRobolectricTest {
             every { whoisResult } returns "one line"
         }
         show { NetworkToolView(model) }
-        assertShorterThanTheCap("one line")
+        assertFillsTheTab("one line")
     }
 
-    /** The output area around [text] is under 100 dp: a one-line result fits there many times over. */
-    private fun assertShorterThanTheCap(text: String) {
+    /** The output area around [text] is over 200 dp: the tab's share, not a one-line result's height. */
+    private fun assertFillsTheTab(text: String) {
         var node = compose.onNodeWithText(text).fetchSemanticsNode().parent
         while (node != null && !node.config.contains(SemanticsActions.ScrollBy)) node = node.parent
         val scroller = checkNotNull(node) { "no scroller above \"$text\"" }
-        val cap = with(compose.density) { 100.dp.roundToPx() }
+        val floor = with(compose.density) { 200.dp.roundToPx() }
         assertTrue(
-            "the output around \"$text\" is ${scroller.boundsInRoot.height} px tall, not content-sized",
-            scroller.boundsInRoot.height < cap,
+            "the output around \"$text\" is ${scroller.boundsInRoot.height} px tall, not the tab's",
+            scroller.boundsInRoot.height >= floor,
         )
     }
 }

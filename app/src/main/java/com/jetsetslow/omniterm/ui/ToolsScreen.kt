@@ -2877,10 +2877,10 @@ private fun PingTab(viewModel: AppViewModel) {
             )
         }
         if (run.lines.isNotEmpty()) {
-            OmniCard(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+            OmniCard(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 StreamOutputBox(
                     failureHighlighted(run.lines, ::isPingFailureLine),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxSize(),
                     look = StreamOutputLook.Plain,
                 )
             }
@@ -2924,10 +2924,10 @@ private fun TracerouteTab(viewModel: AppViewModel) {
             )
         }
         if (viewModel.tracerouteLines.isNotEmpty()) {
-            OmniCard(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+            OmniCard(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 StreamOutputBox(
                     failureHighlighted(viewModel.tracerouteLines, ::isTracerouteFailureLine),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxSize(),
                     look = StreamOutputLook.Plain,
                 )
             }
@@ -2997,7 +2997,7 @@ private fun PortScanTab(viewModel: AppViewModel) {
             }
         }
 
-        SelectionContainer(modifier = Modifier.heightIn(max = 320.dp)) {
+        SelectionContainer(modifier = Modifier.weight(1f)) {
             val results = viewModel.portScannerResults
             OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
@@ -3057,7 +3057,7 @@ private fun WolTab(viewModel: AppViewModel) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(stringResource(R.string.saved_targets), fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(stringResource(R.string.saved_targets), fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
             Button(onClick = { viewModel.beginWolDialog(null, null) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(48.dp)) {
                 Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
@@ -5639,7 +5639,15 @@ fun SettingsToolView(viewModel: AppViewModel) {
                     },
                     enabled = dirty && appLockTimeoutValid,
                     modifier = Modifier.weight(1f),
-                ) { Text(stringResource(R.string.save_changes_2)) }
+                ) {
+                    FitNavLabel(
+                        stringResource(R.string.save_changes_2),
+                        color = LocalContentColor.current,
+                        fontFamily = OmniFonts.ui,
+                        fontWeight = FontWeight.Medium,
+                        maxSize = 14.sp,
+                    )
+                }
             }
         }
     }
@@ -6337,7 +6345,14 @@ private fun ScoreField(
     OutlinedTextField(
         value = value,
         onValueChange = { onValue(it.filter { ch -> ch.isDigit() || ch == '.' }) },
-        label = { Text(label, fontSize = 10.sp) },
+        label = {
+            androidx.compose.foundation.text.BasicText(
+                label,
+                maxLines = 1,
+                softWrap = false,
+                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = 10.sp, stepSize = 0.5.sp),
+            )
+        },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         modifier = modifier.width(82.dp),
@@ -6548,7 +6563,7 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
             }
         }
 
-        SelectionContainer(modifier = Modifier.heightIn(max = 320.dp)) {
+        SelectionContainer(modifier = Modifier.weight(1f)) {
             OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (viewModel.dnsLookupResults.isEmpty() && !viewModel.isDnsLookupRunning && viewModel.dnsLookupError == null) {
                     item { EmptyState(stringResource(R.string.dns_lookup_prompt)) }
@@ -6620,11 +6635,11 @@ private fun WhoisTab(viewModel: AppViewModel) {
         }
 
         if (viewModel.whoisResult.isNotBlank()) {
-            OmniCard(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+            OmniCard(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 val scrollState = rememberScrollState()
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .fillMaxSize()
                         .padding(10.dp)
                         .verticalScrollWithIndicators(scrollState)
                 ) {
