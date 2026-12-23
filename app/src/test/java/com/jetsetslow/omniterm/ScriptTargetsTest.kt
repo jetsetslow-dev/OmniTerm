@@ -77,6 +77,25 @@ class ScriptTargetsTest {
         assertTrue(quickScriptMatchesHost(updates.copy(command = "winget upgrade"), metrics("Windows", "windows")))
     }
 
+    /** What is left is a plain docker or podman command, or falls back to one. */
+    @Test
+    fun onlyTheBuiltInScriptsWindowsCanRunAreOfferedThere() {
+        val windows = metrics("Windows", "windows", "docker", "homeassistant", "proxmox", "casaos")
+        assertEquals(
+            listOf("homelab.docker_stats", "homelab.ha_core_logs", "homelab.ha_info", "homelab.ha_restart_core"),
+            homelabPresetScripts.filter { quickScriptMatchesHost(it, windows) }.mapNotNull { it.presetKey }.sorted(),
+        )
+    }
+
+    /** The user's own script is never hidden, not even one with a built-in script's command. */
+    @Test
+    fun theUsersOwnScriptsAreOfferedOnWindows() {
+        val windows = metrics("Windows", "windows")
+        val topCpu = homelabPresetScripts.single { it.presetKey == "homelab.top_cpu" }
+        assertTrue(quickScriptMatchesHost(topCpu.copy(presetKey = null), windows))
+        assertTrue("a rewritten one is theirs", quickScriptMatchesHost(topCpu.copy(command = "Get-Process"), windows))
+    }
+
     @Test
     fun quickScriptsStillNeedTheQuickFlag() {
         val linux = metrics("Linux", "linux")

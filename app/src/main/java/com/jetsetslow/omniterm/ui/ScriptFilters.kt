@@ -14,9 +14,25 @@ val quickScriptSystemOptions = listOf(
 
 fun quickScriptMatchesHost(script: QuickScriptEntity, metrics: HostMetrics?): Boolean =
     script.availableForQuick && scriptTargetsHost(script, metrics) &&
-        // The built-in update check is an sh script for every OS but Windows. No target OS can say
-        // that. It goes by the command, so a copy the user rewrote is offered everywhere.
-        !(script.command == HOMELAB_UPDATES_COMMAND && metrics?.os.equals("Windows", ignoreCase = true))
+        !(isUnixOnlyPreset(script) && metrics?.os.equals("Windows", ignoreCase = true))
+
+/**
+ * The built-in scripts Windows cannot run at all: sh scripts, or commands only a Proxmox VE or
+ * CasaOS host has. No target OS can say "every OS but Windows". The Home Assistant and Docker ones
+ * whose fallback is a plain docker or podman command are not here.
+ */
+private val unixOnlyPresetKeys = setOf(
+    "homelab.pve_vms", "homelab.pve_containers", "homelab.pve_cluster", "homelab.pve_storage",
+    "homelab.pve_start_vm", "homelab.pve_stop_vm",
+    "homelab.casaos_status", "homelab.casaos_restart", "homelab.casaos_version",
+    "homelab.ha_supervisor_logs", "homelab.temperature", "homelab.updates", "homelab.reboot_required",
+    "homelab.top_cpu", "homelab.disk_usage",
+)
+
+/** Whether [script] is one of them as built in: the user's own script, or a preset with a rewritten command, never is. */
+private fun isUnixOnlyPreset(script: QuickScriptEntity): Boolean =
+    script.presetKey in unixOnlyPresetKeys &&
+        homelabPresetScripts.any { it.presetKey == script.presetKey && it.command == script.command }
 
 /**
  * [metrics] as the quick-script list reads them: the live reading, or else the OS the last probe
