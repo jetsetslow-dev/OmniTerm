@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.AppDatabase
@@ -38,7 +39,7 @@ class E2eAutoRefreshTest {
     private fun toggleFromMenu(vm: AppViewModel, host: ServerEntity, label: String, on: Boolean) {
         composeRule.onNodeWithTag("server.actions.${host.id}").performClick()
         composeRule.waitUntil(5_000) { has(label) }
-        composeRule.onNodeWithTag("hosts.auto_refresh").performClick()
+        composeRule.onNodeWithTag("hosts.auto_refresh").performScrollTo().performClick()
         composeRule.waitUntil(10_000) { vm.servers.value.single { it.id == host.id }.autoRefresh == on }
     }
 
