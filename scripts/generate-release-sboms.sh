@@ -24,10 +24,13 @@ export ADMOB_BANNER_UNIT_ID="ca-app-pub-0000000000000000/0000000000"
 export KEYSTORE_PATH="$work/release-check.keystore" STORE_PASSWORD=android KEY_ALIAS=androidcheckkey KEY_PASSWORD=android
 
 group() { [[ "${GITHUB_ACTIONS:-}" == true ]] && echo "::$1::${2:-}" || true; }
+# The default 3 Gradle HTTP attempts with a 1 s backoff give up within seconds on a Maven
+# Central 429 and disable the repository; 8 attempts doubling from 2 s outlast that window.
+HTTP_RETRY_ARGS=(-Dorg.gradle.internal.repository.max.tentatives=8 -Dorg.gradle.internal.repository.initial.backoff=2000)
 for config in playStoreReleaseRuntimeClasspath openSourceReleaseRuntimeClasspath; do
   group group "cyclonedxBom ($config)"
   SBOM_CONFIGURATION="$config" \
-    "$ROOT/scripts/gradle-with-offline-fallback.sh" cyclonedxBom --init-script .github/cyclonedx.init.gradle.kts --no-daemon "$@"
+    "$ROOT/scripts/gradle-with-offline-fallback.sh" cyclonedxBom --init-script .github/cyclonedx.init.gradle.kts --no-daemon "${HTTP_RETRY_ARGS[@]}" "$@"
   python3 scripts/verify-native-sbom-baselines.py build/reports/cyclonedx/bom.json --configuration "$config"
   # The next graph overwrites bom.json.
   cp build/reports/cyclonedx/bom.json "build/reports/cyclonedx/$config.bom.json"
