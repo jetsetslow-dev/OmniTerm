@@ -17,3 +17,12 @@ internal fun TextLayoutResult.isCut() = didOverflowHeight || (0 until lineCount)
 
 /** A line is wider than the space the text got. (didOverflowWidth compares the paragraph's limit instead, so it is true for a short text in a wide row.) */
 internal fun TextLayoutResult.runsPastItsWidth() = (0 until lineCount).any { getLineRight(it) - getLineLeft(it) > size.width + 1 }
+
+/** A line ends in the middle of a word, because the text got less width than its longest word needs. */
+internal fun TextLayoutResult.splitsAWord(): Boolean {
+    val text = layoutInput.text.text
+    return (0 until lineCount - 1).any { line ->
+        val end = getLineEnd(line)
+        end in 1 until text.length && text[end - 1].isLetterOrDigit() && text[end].isLetterOrDigit()
+    }
+}
