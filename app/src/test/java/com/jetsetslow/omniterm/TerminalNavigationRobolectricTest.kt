@@ -591,12 +591,7 @@ class TerminalNavigationRobolectricTest {
     }
 
     private fun awaitSecuritySettings() {
-        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10)
-        while (!viewModel.securitySettingsLoaded && System.nanoTime() < deadline) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(10)
-        }
-        assertTrue(viewModel.securitySettingsLoaded)
+        idleMainUntil("the ViewModel read its settings") { viewModel.securitySettingsLoaded }
     }
 
     private fun addSession(

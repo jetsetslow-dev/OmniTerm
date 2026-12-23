@@ -1,6 +1,10 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasTestTag
@@ -13,6 +17,7 @@ import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.HOST_BAR_NAME_TAG
 import com.jetsetslow.omniterm.ui.Screen
+import com.jetsetslow.omniterm.ui.screenHost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
@@ -124,6 +129,27 @@ class BackNavigationRobolectricTest {
             assertEquals(places, model.screenHistory)
             withContext(Dispatchers.IO) { repository.updateConnectionState(betaId, "online", 100, 1) }
             waitWhileOnMain(main, 10_000) { model.servers.value.single { it.id == betaId }.status != "online" }
+        }
+    }
+
+    /**
+     * After a restart the saved hosts are read while the first screen is drawn. Files took "none
+     * drawn yet" for "no host", and left SFTP for Bookmarks.
+     */
+    @Test
+    fun hostsReadWhileTheScreenIsDrawnAreNeverReportedAsNone() {
+        val reported = mutableListOf<String?>()
+        withHostsScreen(compose, alpha, RecordingShellTransport(), content = { model ->
+            val hosts = remember { mutableStateOf(emptyList<ServerEntity>()) }
+            // Runs after this first drawing and before the effect of screenHost, as the database's answer can.
+            DisposableEffect(Unit) {
+                hosts.value = model.servers.value.map { it.copy(status = "online") }
+                onDispose {}
+            }
+            Text(screenHost(model, onlineOnly = true, savedHosts = hosts) { reported += it?.name }?.name ?: "none")
+        }) {
+            settle()
+            assertEquals(listOf<String?>("alpha-host"), reported)
         }
     }
 

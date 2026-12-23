@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import android.os.Looper
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
@@ -14,6 +15,7 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import org.robolectric.Shadows.shadowOf
 
 /**
  * ViewModelStore.clear() cancels work but does not wait for IO continuations/finally blocks.
@@ -96,4 +98,21 @@ internal suspend fun clearsOnMainWithin(
 
 private suspend fun pollOnMain(main: CoroutineDispatcher, condition: () -> Boolean) {
     while (withContext(main) { condition() }) delay(10)
+}
+
+/**
+ * [waitWhileOnMain] for a test that keeps Robolectric's main looper, where the test's own thread is
+ * the main thread: waiting there on work sent to main would block the thread that has to run it.
+ * Runs main's queue until [done], which is read between whole tasks, and fails after [timeoutMs].
+ */
+internal fun idleMainUntil(what: String, timeoutMs: Long = 10_000, done: () -> Boolean) {
+    check(Looper.myLooper() == Looper.getMainLooper()) { "Call idleMainUntil on the main thread" }
+    val main = shadowOf(Looper.getMainLooper())
+    val deadline = System.currentTimeMillis() + timeoutMs
+    main.idle()
+    while (!done()) {
+        check(System.currentTimeMillis() < deadline) { "$what: not within $timeoutMs ms" }
+        Thread.sleep(10)
+        main.idle()
+    }
 }
