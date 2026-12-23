@@ -1938,9 +1938,12 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                             text = {
                                 Text(
                                     if (session?.persistent == true) {
-                                        "This disconnects the local SSH session and terminates its remote tmux session, stopping anything running inside it. Use Leave in the terminal session menu when you want to resume it later."
+                                        stringResource(R.string.terminal_disconnect_persistent_session_body)
                                     } else {
-                                        "Disconnect ${session?.serverName ?: "this terminal session"} and stop anything running in that terminal? Use Background in the terminal session menu to keep it connected."
+                                        stringResource(
+                                            R.string.terminal_disconnect_session_body,
+                                            session?.serverName ?: stringResource(R.string.this_terminal_session),
+                                        )
                                     }
                                 )
                             },

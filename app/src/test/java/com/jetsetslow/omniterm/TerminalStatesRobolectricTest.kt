@@ -328,6 +328,24 @@ class TerminalStatesRobolectricTest {
     }
 
     /**
+     * The per-session disconnect dialog is composed inside AppCoreScaffold, which has no
+     * isolated entry point to render it from a test, so its moved text is checked at the
+     * resource: the same sentences the literals had.
+     */
+    @Test
+    fun theSingleSessionDisconnectTextsAreResources() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        assertEquals(
+            "Disconnect States A and stop anything running in that terminal? Use Background in the terminal session menu to keep it connected.",
+            app.getString(R.string.terminal_disconnect_session_body, "States A"),
+        )
+        assertEquals(
+            "This disconnects the local SSH session and terminates its remote tmux session, stopping anything running inside it. Use Leave in the terminal session menu when you want to resume it later.",
+            app.getString(R.string.terminal_disconnect_persistent_session_body),
+        )
+    }
+
+    /**
      * BT-13: an empty pane's label is the string resource, and the pane header separates the
      * disconnect chip from the Leave/Background action.
      */

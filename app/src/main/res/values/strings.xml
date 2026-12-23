@@ -3100,4 +3100,7 @@
     <string name="terminal_leave_resumable">"Leave resumable"</string>
     <string name="terminal_keep_sessions">"Keep sessions"</string>
     <string name="terminal_send_to_background">"Send to background"</string>
+    <string name="terminal_disconnect_persistent_session_body">"This disconnects the local SSH session and terminates its remote tmux session, stopping anything running inside it. Use Leave in the terminal session menu when you want to resume it later."</string>
+    <string name="terminal_disconnect_session_body">"Disconnect %1$s and stop anything running in that terminal? Use Background in the terminal session menu to keep it connected."</string>
+    <string name="this_terminal_session">"this terminal session"</string>
 </resources>
