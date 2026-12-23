@@ -106,6 +106,21 @@ class HostsActionsMenusRobolectricTest {
         compose.onNodeWithTag("confirm.cancel").performClick()
     }
 
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h640dp", fontScale = 2f)
+    fun theBulkEditorsChoicesKeepTheirWordsWholeWithLargeText() = withHostsScreen(compose, fixtureHost(), RecordingShellTransport()) {
+        withContext(main) {
+            model.isMultiSelectMode = true
+            model.selectedServerIdsForBulk.add(hostId)
+            model.openBulkEditDialog()
+        }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("bulk.apply").fetchSemanticsNodes().isNotEmpty() }
+        val split = listOf("bulk.color.change", "bulk.tunnel.change").flatMap { tag ->
+            compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().flatMap { it.textLayouts() }.filter { it.splitsAWord() }.map { tag }
+        }
+        assertTrue("a word is split in $split", split.isEmpty())
+    }
+
     /** BT-4: card density is only in Sort's menu; multi-select stays one tap away. */
     @Test
     fun hostsToolbarKeepsMultiSelectAndLeavesDensityToTheSortMenu() = withHostsScreen(compose, fixtureHost(), RecordingShellTransport()) {

@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -1622,7 +1623,8 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                 // This banner previously existed only inside ToolsScreen, which meant a refresh
                 // that failed on the Servers list -- where the gesture is used most -- said nothing.
                 ManualRefreshErrorBanner(viewModel, Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-                if (showFreePlan) {
+                // Not while hosts are selected: on a low screen it took the room of the selection's actions.
+                if (showFreePlan && !(viewModel.currentScreen == Screen.Servers && viewModel.isMultiSelectMode)) {
                     FreePlanBanner(licenseState, licenseController)
                 }
             }
@@ -2283,6 +2285,16 @@ internal fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
     )
 }
 
+/** The Hosts header's largest share of the screen's height; the list has the rest. */
+private const val HOSTS_HEADER_SHARE = 0.6f
+
+/** As high as the content needs, but at most [share] of the height on offer. */
+private fun Modifier.heightAtMost(share: Float): Modifier = layout { measurable, constraints ->
+    val limit = if (constraints.hasBoundedHeight) (constraints.maxHeight * share).toInt() else constraints.maxHeight
+    val placeable = measurable.measure(constraints.copy(minHeight = minOf(constraints.minHeight, limit), maxHeight = limit))
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+}
+
 @Composable
 internal fun FreePlanBanner(state: LicenseState, controller: LicenseController) {
     val context = LocalContext.current
@@ -2622,132 +2634,140 @@ fun ServersMainView(viewModel: AppViewModel) {
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Direction A: a title line with the online count and the freshness count, on one row.
-            // The freshness count lives here, not in the search toolbar: crowded out of the
-            // field's width, the placeholder wrapped to two lines there.
-            OmniTitleSummaryBar(stringResource(R.string.servers)) {
-                Text(stringResource(R.string.online_2, onlineHosts, totalHosts), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.ui)
-                UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true, intervalMs = viewModel.telemetryIntervalMs)
+            // At most this share of a low screen, and it scrolls there: the list always keeps room, and
+            // no action of the selection bar is left without any.
+            val headerScroll = rememberScrollState()
+            SafeLaunchedEffect(viewModel.isMultiSelectMode, headerScroll.maxValue) {
+                if (viewModel.isMultiSelectMode && headerScroll.maxValue != Int.MAX_VALUE) headerScroll.scrollTo(headerScroll.maxValue)
             }
-
-            // Filter, sort, card density, multi-select and add. Filtering lives behind the
-            // funnel (owner, 2026-12-12: hundreds of hosts need more than a search box and two
-            // chip rows); active filters show as removable chips under this row.
-            HostsToolbar(viewModel, addEnabled = !hostLimitReached, onFilter = { showServerFilter = true }, onAdd = { showAddSheet = true })
-
-            if (hostLimitReached) {
-                Text(stringResource(R.string.free_play_store_build_is_limited),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                )
-            }
-
-            // Active filters, removable here; the full controls live behind the funnel above.
-            if (viewModel.activeServerFilterCount > 0) {
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (viewModel.serverSearchText.isNotBlank()) {
-                        ActiveFilterChip(
-                            label = "“${viewModel.serverSearchText.trim()}”",
-                            tag = "servers.filter.active.search",
-                        ) { viewModel.serverSearchText = "" }
-                    }
-                    if (viewModel.serversStatusChip != "All") {
-                        ActiveFilterChip(
-                            label = when (viewModel.serversStatusChip) {
-                                "Online" -> stringResource(R.string.online_3)
-                                "Offline" -> stringResource(R.string.offline)
-                                else -> stringResource(R.string.servers_chip_other)
-                            },
-                            tag = "servers.filter.active.status",
-                        ) { viewModel.serversStatusChip = "All" }
-                    }
-                    viewModel.selectedGroupChips.forEach { group ->
-                        ActiveFilterChip(
-                            label = group,
-                            tag = "servers.filter.active.group.$group",
-                        ) { viewModel.selectedGroupChips = viewModel.selectedGroupChips - group }
-                    }
-                    viewModel.selectedTagChips.forEach { tag ->
-                        ActiveFilterChip(
-                            label = "#$tag",
-                            tag = "servers.filter.active.tag.$tag",
-                        ) { viewModel.selectedTagChips = viewModel.selectedTagChips - tag }
-                    }
-                    TextButton(
-                        onClick = { viewModel.clearServerFilters() },
-                        modifier = Modifier.testTag("servers.filter.clear_all"),
-                    ) { Text(stringResource(R.string.clear)) }
+            Column(modifier = Modifier.heightAtMost(HOSTS_HEADER_SHARE).verticalScrollWithIndicators(headerScroll)) {
+                // Direction A: a title line with the online count and the freshness count, on one row.
+                // The freshness count lives here, not in the search toolbar: crowded out of the
+                // field's width, the placeholder wrapped to two lines there.
+                OmniTitleSummaryBar(stringResource(R.string.servers)) {
+                    Text(stringResource(R.string.online_2, onlineHosts, totalHosts), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.ui)
+                    UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true, intervalMs = viewModel.telemetryIntervalMs)
                 }
-            }
 
-            // Bulk actions for the current multi-select set.
-            if (viewModel.isMultiSelectMode) {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, bottom = 4.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { viewModel.clearBulkSelect() }) { Icon(Icons.Filled.Close, stringResource(R.string.cancel)) }
-                            Text(
-                                text = stringResource(R.string.servers_selected, viewModel.selectedServerIdsForBulk.size),
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f),
-                            )
-                            IconButton(
-                                enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
-                                onClick = {
-                                    val ids = viewModel.selectedServerIdsForBulk.toSet()
-                                    askToDeleteHosts(
-                                        ids,
-                                        title = if (ids.size == 1) confirm.str(R.string.delete_one_host) else confirm.str(R.string.delete_n_hosts, ids.size),
-                                        lead = confirm.str(R.string.remove_these_host_connections_and_their),
-                                        tmuxOne = R.string.also_end_the_tmux_session_on_the_removed_hosts,
-                                        tmuxMany = R.string.also_end_the_tmux_sessions_on_the_removed_hosts,
-                                    ) { endTmux -> viewModel.deleteSelectedServers(endTmuxSessions = endTmux) }
-                                },
-                                modifier = Modifier.testTag("bulk.delete"),
-                            ) {
-                                Icon(
-                                    Icons.Filled.Delete,
-                                    contentDescription = stringResource(R.string.delete_selected),
-                                    tint = if (viewModel.selectedServerIdsForBulk.isNotEmpty()) OmniTheme.status.error else OmniTheme.status.muted,
-                                )
-                            }
+                // Filter, sort, card density, multi-select and add. Filtering lives behind the
+                // funnel (owner, 2026-12-12: hundreds of hosts need more than a search box and two
+                // chip rows); active filters show as removable chips under this row.
+                HostsToolbar(viewModel, addEnabled = !hostLimitReached, onFilter = { showServerFilter = true }, onAdd = { showAddSheet = true })
+
+                if (hostLimitReached && !viewModel.isMultiSelectMode) {
+                    Text(stringResource(R.string.free_play_store_build_is_limited),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    )
+                }
+
+                // Active filters, removable here; the full controls live behind the funnel above.
+                if (viewModel.activeServerFilterCount > 0) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (viewModel.serverSearchText.isNotBlank()) {
+                            ActiveFilterChip(
+                                label = "“${viewModel.serverSearchText.trim()}”",
+                                tag = "servers.filter.active.search",
+                            ) { viewModel.serverSearchText = "" }
                         }
-                        // Its own line, and it wraps, so no action is squeezed beside the count.
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            itemVerticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TextButton(onClick = { viewModel.selectAllServers() }) { Text(stringResource(R.string.select_all)) }
-                            TextButton(
-                                enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
-                                onClick = { viewModel.openBulkEditDialog() },
-                                modifier = Modifier.testTag("bulk.edit"),
-                            ) { Text(stringResource(R.string.bulk_edit_hosts)) }
-                            TextButton(
-                                enabled = viewModel.selectedServerIdsForBulk.isNotEmpty() && !viewModel.bulkTestRunning,
-                                onClick = { viewModel.testSelectedHosts() },
-                                modifier = Modifier.testTag("bulk.test"),
-                            ) { Text(stringResource(R.string.bulk_test_hosts)) }
-                            Button(
-                                enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
-                                onClick = {
-                                    bulkGroupName = viewModel.selectedGroupChips.singleOrNull().orEmpty()
-                                    showBulkGroupDialog = true
+                        if (viewModel.serversStatusChip != "All") {
+                            ActiveFilterChip(
+                                label = when (viewModel.serversStatusChip) {
+                                    "Online" -> stringResource(R.string.online_3)
+                                    "Offline" -> stringResource(R.string.offline)
+                                    else -> stringResource(R.string.servers_chip_other)
                                 },
-                                modifier = Modifier.testTag("bulk.group"),
-                            ) { Text(stringResource(R.string.group)) }
+                                tag = "servers.filter.active.status",
+                            ) { viewModel.serversStatusChip = "All" }
+                        }
+                        viewModel.selectedGroupChips.forEach { group ->
+                            ActiveFilterChip(
+                                label = group,
+                                tag = "servers.filter.active.group.$group",
+                            ) { viewModel.selectedGroupChips = viewModel.selectedGroupChips - group }
+                        }
+                        viewModel.selectedTagChips.forEach { tag ->
+                            ActiveFilterChip(
+                                label = "#$tag",
+                                tag = "servers.filter.active.tag.$tag",
+                            ) { viewModel.selectedTagChips = viewModel.selectedTagChips - tag }
+                        }
+                        TextButton(
+                            onClick = { viewModel.clearServerFilters() },
+                            modifier = Modifier.testTag("servers.filter.clear_all"),
+                        ) { Text(stringResource(R.string.clear)) }
+                    }
+                }
+
+                // Bulk actions for the current multi-select set.
+                if (viewModel.isMultiSelectMode) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, bottom = 4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { viewModel.clearBulkSelect() }) { Icon(Icons.Filled.Close, stringResource(R.string.cancel)) }
+                                Text(
+                                    text = stringResource(R.string.servers_selected, viewModel.selectedServerIdsForBulk.size),
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
+                                    onClick = {
+                                        val ids = viewModel.selectedServerIdsForBulk.toSet()
+                                        askToDeleteHosts(
+                                            ids,
+                                            title = if (ids.size == 1) confirm.str(R.string.delete_one_host) else confirm.str(R.string.delete_n_hosts, ids.size),
+                                            lead = confirm.str(R.string.remove_these_host_connections_and_their),
+                                            tmuxOne = R.string.also_end_the_tmux_session_on_the_removed_hosts,
+                                            tmuxMany = R.string.also_end_the_tmux_sessions_on_the_removed_hosts,
+                                        ) { endTmux -> viewModel.deleteSelectedServers(endTmuxSessions = endTmux) }
+                                    },
+                                    modifier = Modifier.testTag("bulk.delete"),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Delete,
+                                        contentDescription = stringResource(R.string.delete_selected),
+                                        tint = if (viewModel.selectedServerIdsForBulk.isNotEmpty()) OmniTheme.status.error else OmniTheme.status.muted,
+                                    )
+                                }
+                            }
+                            // Its own line, and it wraps, so no action is squeezed beside the count.
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextButton(onClick = { viewModel.selectAllServers() }) { Text(stringResource(R.string.select_all)) }
+                                TextButton(
+                                    enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
+                                    onClick = { viewModel.openBulkEditDialog() },
+                                    modifier = Modifier.testTag("bulk.edit"),
+                                ) { Text(stringResource(R.string.bulk_edit_hosts)) }
+                                TextButton(
+                                    enabled = viewModel.selectedServerIdsForBulk.isNotEmpty() && !viewModel.bulkTestRunning,
+                                    onClick = { viewModel.testSelectedHosts() },
+                                    modifier = Modifier.testTag("bulk.test"),
+                                ) { Text(stringResource(R.string.bulk_test_hosts)) }
+                                Button(
+                                    enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
+                                    onClick = {
+                                        bulkGroupName = viewModel.selectedGroupChips.singleOrNull().orEmpty()
+                                        showBulkGroupDialog = true
+                                    },
+                                    modifier = Modifier.testTag("bulk.group"),
+                                ) { Text(stringResource(R.string.group)) }
+                            }
                         }
                     }
                 }
@@ -3533,7 +3553,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                             modifier = Modifier.fillMaxWidth().testTag("bulk.tags"),
                         )
                         Text(stringResource(R.string.accent_color), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
                                 selected = !colorTouched,
                                 onClick = { colorTouched = false },
@@ -3608,7 +3628,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 }
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
                                 selected = !tunnelTouched,
                                 onClick = { tunnelTouched = false },
