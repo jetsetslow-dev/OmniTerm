@@ -149,7 +149,8 @@ class TerminalButtonAuditRobolectricTest {
     }
 
     @Test
-    @Config(sdk = [35], qualifiers = "w320dp-h711dp", fontScale = 2f)
+    // Shorter than the phone it stands for: there the system bars take their part of the 711 dp.
+    @Config(sdk = [35], qualifiers = "w320dp-h640dp", fontScale = 2f)
     fun copyDialogKeepsItsMenuAndCancelOnScreenWithLargeText() = withTerminal { _, shell, main ->
         withContext(main) { shell.copyOptionsOpen = true }
         composeRule.waitForIdle()

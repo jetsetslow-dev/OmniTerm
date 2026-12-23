@@ -44,6 +44,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.ExternalResource
 import java.io.File
 
 /**
@@ -61,16 +62,20 @@ import java.io.File
  * Screenshots `backup-made-*` and `backup-restored-*` land in the app's files folder.
  */
 class E2eBackupRestoreSettingsTest {
-    @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
+    /** Before the app opens, since Term reads the saved tmux sessions only as the app starts. */
+    @get:Rule(order = 0) val seeded = object : ExternalResource() {
+        override fun before() {
+            if (InstrumentationRegistry.getArguments().getString(ARG) == "make") runBlocking { seed() }
+        }
+    }
+
+    @get:Rule(order = 1) val composeRule = createAndroidComposeRule<MainActivity>()
 
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val backupFile get() = File(context.filesDir, BACKUP_FILE)
 
-    @Test fun makeABackupWithTheSettingsChanged() = runBlocking {
-        assumeTrue(InstrumentationRegistry.getArguments().getString(ARG) == "make")
-        val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
+    private suspend fun seed() {
         val repo = AppRepository(AppDatabase.getDatabase(context))
-        composeRule.runOnUiThread { vm.isAppLocked = false }
         // Idempotent setup: a re-run after a failed first attempt must not double its fixtures.
         // Shares go before tunnels: a tunnel a share still uses cannot be deleted.
         repo.getAllNetworkShares().filter { it.name == SHARE }.forEach { repo.deleteNetworkShare(it) }
@@ -91,6 +96,14 @@ class E2eBackupRestoreSettingsTest {
         repo.insertRule(
             AlertRuleEntity(serverId = host, metricName = EndpointChecks.PING, thresholdValue = 200f, severity = "WARNING", target = "192.0.2.30", notes = RULE, pingCount = 5),
         )
+    }
+
+    @Test fun makeABackupWithTheSettingsChanged() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString(ARG) == "make")
+        val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
+        val repo = AppRepository(AppDatabase.getDatabase(context))
+        composeRule.runOnUiThread { vm.isAppLocked = false }
+        val host = repo.getAllServers().single { it.name == HOST }.id
         // The counts and Host Scan's choices as each screen keeps them.
         SAVED.forEach { (key, value) -> repo.insertSetting(key, value) }
         composeRule.runOnUiThread {
