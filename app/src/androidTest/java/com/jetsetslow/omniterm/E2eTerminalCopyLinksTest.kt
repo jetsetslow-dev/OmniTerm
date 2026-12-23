@@ -172,7 +172,9 @@ class E2eTerminalCopyLinksTest {
             instrumentation.addMonitor(monitor)
 
             // A single-line loopback URL and one hard-wrapped over two rows, printed before the
-            // keyboard opens so the resize has to move them.
+            // keyboard opens so the resize has to move them. The session starts 80 columns wide and
+            // takes the screen's width a moment later, so the width is read only once it has settled.
+            awaitSettledGrid(vm, shell, "opened", expectKeyboardUp = null)
             val cols = shell.terminalScreen.cols
             val single = "http://127.0.0.1:9/kb-single-2468"
             val wrapped = ("http://127.0.0.1:9/kb-wrap/" + "a/".repeat(cols)).take(cols + 12)
@@ -223,13 +225,12 @@ class E2eTerminalCopyLinksTest {
     }
 
     /**
-     * Waits until the keyboard is in the expected state, the canvas has stopped changing size
-     * and the terminal grid
-     * has the rows that canvas holds. The app resizes the grid a moment after the canvas, on the
+     * Waits until the keyboard is in the expected state (null: either), the canvas has stopped
+     * changing size and the terminal grid has the rows that canvas holds. The app resizes the grid a moment after the canvas, on the
      * Compose clock, which this rule only moves when told to.
      */
     private suspend fun awaitSettledGrid(
-        vm: AppViewModel, shell: ShellSession, label: String, expectKeyboardUp: Boolean = false,
+        vm: AppViewModel, shell: ShellSession, label: String, expectKeyboardUp: Boolean? = false,
     ) {
         val cellHeight = terminalCellPx(composeRule.activity, vm).second
         var lastHeight = -1
@@ -246,7 +247,7 @@ class E2eTerminalCopyLinksTest {
                     ?.isVisible(WindowInsetsCompat.Type.ime()) == true
             }
             seen = "canvas ${height}px, $rows rows of ${cellHeight}px, keyboard up $keyboardUp"
-            val settled = keyboardUp == expectKeyboardUp && rows == (height / cellHeight).toInt() && height == lastHeight
+            val settled = (expectKeyboardUp == null || keyboardUp == expectKeyboardUp) && rows == (height / cellHeight).toInt() && height == lastHeight
             steadyReads = if (settled) steadyReads + 1 else 0
             lastHeight = height
             delay(100)
