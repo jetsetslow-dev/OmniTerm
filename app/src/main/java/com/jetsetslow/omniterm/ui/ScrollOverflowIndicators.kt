@@ -197,8 +197,8 @@ internal fun Modifier.scrollOverflowIndicators(
  * Says at the edge of a scroller what lies out of sight. A vertical scroller that overflows keeps
  * a strip under its content for the labels, so they never cover it. The strip depends on whether
  * the content overflows, not on where it is scrolled to: the visible area keeps its size and place
- * while the user scrolls. An area under three strips high has no room to give, and gets the labels
- * drawn over its edges.
+ * while the user scrolls. An area under three strips high has no room to give, and gets only the
+ * arrows, drawn over its edges.
  *
  * A tap on a label goes all the way to the end it points at, found by [edges]; TalkBack offers the same as actions.
  *
@@ -288,9 +288,13 @@ private fun Modifier.scrollOverflowIndicators(
             val words = !(above && below) || before.size.width + after.size.width + pad * 4 <= size.width
             if (above) (if (words) before else beforeArrow).let { hint(it, 0f, bottom(it), ownStrip = true) }
             if (below) (if (words) after else afterArrow).let { hint(it, right(it), bottom(it), ownStrip = true) }
-        } else {
-            if (beforeVisible()) hint(before, if (horizontal) 0f else right(before), if (horizontal) bottom(before) else 0f)
+        } else if (horizontal) {
+            if (beforeVisible()) hint(before, 0f, bottom(before))
             if (afterVisible()) hint(after, right(after), bottom(after))
+        } else {
+            // The words would lie over half of what little there is, and take the taps meant for its buttons.
+            if (above) hint(beforeArrow, right(beforeArrow), 0f)
+            if (below) hint(afterArrow, right(afterArrow), bottom(afterArrow))
         }
     }.layout { measurable, constraints ->
         measureAgain.intValue
