@@ -2841,7 +2841,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 selectedFileForOption = null
                                 viewModel.openSftpFileWithDevice(file, openWithContext)
                             }
-                            FileActionButton(R.string.download_to_device, Icons.Filled.Download, "sftp.file.download") {
+                            FileActionButton(R.string.download_to_device, Icons.Filled.Download, "sftp.file.download", enabled = !hasHostTransfers) {
                                 pendingDownloadName = file.name
                                 selectedFileForOption = null
                                 downloadLauncher.launchOrTell(file.name, context, R.string.no_app_saves_files)
