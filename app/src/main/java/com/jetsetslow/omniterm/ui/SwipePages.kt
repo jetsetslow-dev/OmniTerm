@@ -24,8 +24,10 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.TabIndicatorScope
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -401,6 +403,9 @@ fun SubtabPager(pages: SubtabPages, modifier: Modifier = Modifier, page: @Compos
     ) { index -> page(index) }
 }
 
+/** Space beside a tab's label: none while the tabs share the row's width, some once each is only as wide as its label. */
+internal val LocalSubtabLabelInset = compositionLocalOf { 0.dp }
+
 /**
  * The tab row over [pages]: Material's primary tab row ([scrollable] for many tabs), with its
  * indicator under the pages as they move rather than jumping when a swipe ends. With
@@ -442,7 +447,7 @@ fun SubtabRow(
             containerColor = containerColor,
             edgePadding = edgePadding,
             indicator = indicator,
-            tabs = tabs,
+            tabs = { CompositionLocalProvider(LocalSubtabLabelInset provides 10.dp, content = tabs) },
         )
     } else {
         PrimaryTabRow(selectedTabIndex = selected, modifier = modifier, containerColor = containerColor, indicator = indicator, tabs = tabs)

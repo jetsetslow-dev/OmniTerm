@@ -113,6 +113,17 @@ class SftpTabLabelFontScaleRobolectricTest {
         compose.onNodeWithText("Transfers").assertIsDisplayed()
     }
 
+    @Test
+    fun tabLabelsStayApartAtFontScale2() = withSftpScreenAtFontScale(2f) {
+        val labels = listOf("Bookmarks", "SFTP", "Shares", "Transfers").map {
+            // The row measures a second copy of its tabs that is never placed.
+            val node = compose.onAllNodesWithText(it, useUnmergedTree = true).fetchSemanticsNodes().single { node -> node.layoutInfo.isPlaced }
+            node.positionInRoot.x..node.positionInRoot.x + node.size.width
+        }
+        val gaps = labels.zipWithNext { a, b -> b.start - a.endInclusive }
+        assertTrue("the labels do not run together: gaps=$gaps", gaps.all { it >= 16f })
+    }
+
     private fun withSftpScreenAtFontScale(scale: Float, block: () -> Unit) {
         assumeFalse(
             "Robolectric native runtime is not available on Linux aarch64 hosts.",

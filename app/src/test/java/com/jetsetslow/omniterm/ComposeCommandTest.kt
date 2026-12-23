@@ -466,9 +466,44 @@ class ComposeCommandTest {
     fun docker_restarts_uses_runtime_correct_id_placeholder() {
         // Docker's inspect template field is `.Id`; Podman's is `.ID` (its `.Id` errors with
         // `can't evaluate field Id`). Both expose `.RestartCount`.
-        assertTrue("docker branch uses .Id", RemoteCommands.DOCKER_RESTARTS.contains("docker\\t{{.Id}}\\t{{.RestartCount}}"))
+        assertTrue("docker branch uses .Id", RemoteCommands.DOCKER_RESTARTS.contains("{{.Id}}{{\"\\t\"}}{{.RestartCount}}"))
         assertTrue("podman branch uses .ID", RemoteCommands.DOCKER_RESTARTS.contains("podman\\t{{.ID}}\\t{{.RestartCount}}"))
         assertValidShell(RemoteCommands.DOCKER_RESTARTS)
+    }
+
+    /**
+     * Docker's `inspect --format` prints a written `\t` as it stands: only a template string makes a
+     * tab there. The rows then had one field, so every restart count was 0 and no network showed its
+     * subnet or containers. The fake docker answers as Docker 29 does.
+     */
+    @Test
+    fun docker_inspect_rows_reach_the_parsers_with_real_tabs() {
+        org.junit.Assume.assumeTrue(File("/bin/sh").canExecute())
+        val dir = File.createTempFile("inspect", "").apply { delete(); mkdirs() }
+        try {
+            File(dir, "docker").apply {
+                writeText(
+                    """
+                    #!/bin/sh
+                    case "${'$'}1" in ps) echo abc123456789; exit 0 ;; esac
+                    while [ "${'$'}1" != --format ]; do shift; done
+                    printf '%s\n' "${'$'}2" | sed -e "s/{{\"\\\\t\"}}/$(printf '\t')/g" -e 's/{{.Id}}/abc123456789/' \
+                      -e 's/{{.RestartCount}}/7/' -e 's/{{.Name}}/bridge/' -e 's/{{len .Containers}}/2/' \
+                      -e 's/{{range .IPAM.Config}}//; s/{{end}}//' -e 's/{{.Subnet}}/192.0.2.0\/24/' -e 's/{{.Gateway}}/192.0.2.1/'
+                    """.trimIndent() + "\n",
+                )
+                setExecutable(true)
+            }
+            fun run(command: String) = TestShell.run(command, env = mapOf("PATH" to "${dir.absolutePath}:/usr/bin:/bin")).output
+            assertEquals(mapOf("docker:abc123456789" to 7), RemoteParsers.parseDockerRestartCounts(run(RemoteCommands.DOCKER_RESTARTS)))
+
+            val listed = "docker\t2f259bab93aa\tbridge\tbridge\n"
+            val details = run(RemoteCommands.dockerNetworkInspect(RemoteParsers.parseDockerNetworks(listed)))
+            val bridge = RemoteParsers.parseDockerNetworks(listed + details).single()
+            assertEquals(listOf("192.0.2.0/24", "192.0.2.1", 2), listOf(bridge.subnet, bridge.gateway, bridge.containerCount))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

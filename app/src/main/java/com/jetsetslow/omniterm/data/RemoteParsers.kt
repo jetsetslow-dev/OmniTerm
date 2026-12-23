@@ -113,13 +113,19 @@ object RemoteCommands {
         "if command -v docker >/dev/null 2>&1 && ot 10 docker ps >/dev/null 2>&1; then echo docker; fi; " +
         "if command -v podman >/dev/null 2>&1 && ot 10 podman ps >/dev/null 2>&1; then echo podman; fi"
 
+    /**
+     * A tab in the template of Docker's `inspect`. Every listing command turns a written `\t` into a
+     * tab, and so does Podman's inspect; Docker's inspect prints it as it stands.
+     */
+    private const val INSPECT_TAB = "{{\"\\t\"}}"
+
     // Per-container restart counts, keyed by container ID. Docker and Podman name the inspect ID
     // placeholder differently: Docker's template field is `.Id`, Podman's is `.ID` (its inspect
     // JSON prints "Id" but the Go-template struct field is `ID`, so `.Id` errors with
     // `can't evaluate field Id`). `.RestartCount` is identical on both. Branch like DOCKER_PS.
     const val DOCKER_RESTARTS =
         OT_HELPER +
-        "if command -v docker >/dev/null 2>&1 && ot 10 docker ps >/dev/null 2>&1; then ids=\$(docker ps -aq); [ -n \"\$ids\" ] && docker inspect --format 'docker\\t{{.Id}}\\t{{.RestartCount}}' \$ids 2>/dev/null || true; fi; " +
+        "if command -v docker >/dev/null 2>&1 && ot 10 docker ps >/dev/null 2>&1; then ids=\$(docker ps -aq); [ -n \"\$ids\" ] && docker inspect --format 'docker$INSPECT_TAB{{.Id}}$INSPECT_TAB{{.RestartCount}}' \$ids 2>/dev/null || true; fi; " +
         "if command -v podman >/dev/null 2>&1 && ot 10 podman ps >/dev/null 2>&1; then ids=\$(podman ps -aq); [ -n \"\$ids\" ] && podman inspect --format 'podman\\t{{.ID}}\\t{{.RestartCount}}' \$ids 2>/dev/null || true; fi"
 
     const val DOCKER_IMAGES =
@@ -181,6 +187,7 @@ object RemoteCommands {
                 "$NETWORK_INSPECT_ROW\\tpodman\\t{{.Name}}\\t{{len .Containers}}\\t{{range .Subnets}}{{.Subnet}}\\t{{.Gateway}}\\t{{end}}"
             } else {
                 "$NETWORK_INSPECT_ROW\\tdocker\\t{{.Name}}\\t{{len .Containers}}\\t{{range .IPAM.Config}}{{.Subnet}}\\t{{.Gateway}}\\t{{end}}"
+                    .replace("\\t", INSPECT_TAB)
             }
             "ot 15 ${runtimeCommand(runtime)} network inspect --format '$format' $names 2>/dev/null"
         }

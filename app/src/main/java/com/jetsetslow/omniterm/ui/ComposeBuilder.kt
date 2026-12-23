@@ -29,7 +29,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -1849,159 +1848,160 @@ fun ComposeBuilder(viewModel: AppViewModel) {
         if (rawMode) emptyList() else validateComposeDraft(draft, parsedBaseline)
     }
 
-    // Deploy is pinned below the scrolling form so it is reachable from anywhere in it; on a low
-    // screen the pinned footer left only a strip of the form, so there it goes at the form's end.
-    // An offline host keeps its draft here, so the user can come back to it once it is up.
-    // Found in the collected list so the note and Deploy follow the host going offline and
-    // coming back; [AppViewModel.selectedServer] reads the list once and never updated them.
-    @Composable
-    fun DeployFooter() {
-        val host = servers.find { it.id == viewModel.selectedServerId }
-        val hostOnline = host != null && viewModel.isPickableHost(host)
-        // A host with auto refresh off has no checked status, so a draft host of that kind may
-        // attempt the deploy and get SSH's honest answer; a checked-offline host stays disabled.
-        val deployAllowed = composeDeployAllowed(
-            hostOnline = hostOnline,
-            hostAutoRefreshOff = host != null && !host.autoRefresh,
-            hostIsDraftHost = host != null && host.id == draftServerId,
-        )
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).imePadding(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (!hostOnline) {
-                Text(
-                    if (host != null) stringResource(R.string.compose_host_offline_draft_kept, host.name)
-                    else stringResource(R.string.compose_no_host_selected),
-                    fontSize = 11.sp,
-                    color = OmniTheme.status.warn,
-                    modifier = Modifier.testTag("compose.builder.offline"),
-                )
-            }
-            viewModel.unconfirmedDeployNote?.let { note ->
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(OmniTheme.status.warn.copy(alpha = 0.12f))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        note,
-                        fontSize = 11.sp,
-                        color = OmniTheme.status.warn,
-                        modifier = Modifier.weight(1f).testTag("compose.builder.unconfirmed"),
-                    )
-                    TextButton(onClick = { viewModel.dismissUnconfirmedDeployNote() }) {
-                        Text(stringResource(R.string.dismiss))
-                    }
-                }
-            }
-            if (deploying) {
-                // Snapshot-labelled: what is deploying is the text captured at the tap, and the
-                // locked fields below cannot change it until the deploy lands.
-                Text(
-                    stringResource(R.string.compose_deploying_locked),
-                    fontSize = 11.sp,
-                    color = OmniTheme.status.warn,
-                    modifier = Modifier.testTag("compose.builder.deploying"),
-                )
-            }
-            OmniActionButton(
-                label = if (deploying) stringResource(R.string.compose_deploying_button)
-                else if (isExisting) stringResource(R.string.compose_validate_and_deploy)
-                else stringResource(R.string.compose_deploy_stack),
-                containerColor = OmniTheme.status.warn,
-                modifier = Modifier.fillMaxWidth(),
-                // One shared gate with the Stacks surface: no deploy over a running stream,
-                // no second deploy anywhere while one is in flight (the ViewModel refuses too).
-                enabled = !deploying && deployAllowed && !viewModel.actionStreamRunning && !viewModel.composeDeployRunning && !viewModel.stackProfilesResolving,
-                loading = deploying,
-                    onClick = {
-                        if (viewModel.selectedServer == null) { viewModel.recordComposeDeployResult(draftServerId, false to "No host selected.", deployFilePath, deployProject); return@OmniActionButton }
-                        if (!rawMode && validationIssues.isNotEmpty()) {
-                            viewModel.recordComposeDeployResult(draftServerId, false to validationIssues.joinToString("\n"), deployFilePath, deployProject)
-                            return@OmniActionButton
-                        }
-                        val yaml = yamlToDeploy()
-                        // A deploy enables no profile by default (U4-1): profiles are opt-in,
-                        // so every profiled service in the file stays down unless the user
-                        // starts it deliberately (e.g. over SSH with `--profile`). Passing
-                        // every declared profile here started `[gpu]` variants, one-shot
-                        // `[tools]` services and `[debug]` panels nobody asked for.
-                    // Always operate on the EXACT absolute compose-file path (deployFilePath
-                    // above): for an existing stack the running file Docker reported; for a
-                    // new stack, ~/<project>/<file>.
-                    val dropsServices = isExisting && composeDeployDropsServices(yaml, parsedBaseline)
-                    confirm.ask(
-                        if (isExisting) confirm.str(R.string.deploy_changes) else confirm.str(R.string.deploy_stack),
-                            confirm.str(R.string.target_file_it_s_validated_first, deployFilePath) +
-                                if (dropsServices) "\n\n" + confirm.str(R.string.deploy_removes_dropped_services) else "",
-                        confirmLabel = confirm.str(R.string.deploy),
-                    ) {
-                        dismissKeyboard()
-                        viewModel.recordComposeDeployResult(draftServerId, null, deployFilePath, deployProject)
-                            viewModel.deployComposeStack(
-                                composeFilePath = deployFilePath,
-                                project = deployProject,
-                                yaml = yaml,
-                                workingDir = draft.workingDir,
-                                configFiles = draft.composeConfigFiles,
-                                runtime = draft.runtime,
-                                expectedServerId = draftServerId,
-                                removeOrphans = dropsServices,
-                            ) { ok, out ->
-                            viewModel.recordComposeDeployResult(draftServerId, ok to out, deployFilePath, deployProject)
-                        }
-                    }
-                },
-            )
-        }
-    }
-
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-    // The window's height, not the room left in it: the keyboard shrinks the frame (the app
-    // applies imePadding around every screen), and that must not move Deploy into the form.
-    val lowScreen = LocalConfiguration.current.screenHeightDp < 480
+    // On a screen too low for the form and a pinned Deploy (a small phone with large text), Deploy is the form's last line.
+    val deployPinned = maxHeight >= 160.dp
     Column(modifier = Modifier.fillMaxSize()) {
         // ── outcome banner ──
-        result?.let { (ok, msg) ->
-            Row(
-                modifier = Modifier.fillMaxWidth()
-                    .background(if (ok) OmniTheme.status.ok.copy(alpha = 0.15f) else OmniTheme.status.error.copy(alpha = 0.18f))
-                    .padding(12.dp),
-                verticalAlignment = Alignment.Top,
-            ) {
-                Icon(
-                    if (ok) Icons.Filled.CheckCircle else Icons.Filled.Error,
-                    contentDescription = null,
-                    tint = if (ok) OmniTheme.status.ok else OmniTheme.status.error,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        if (ok) stringResource(R.string.stack_deployed) else stringResource(R.string.deploy_failed_stack_left_unchanged),
-                        fontWeight = FontWeight.Bold,
-                        color = if (ok) OmniTheme.status.ok else OmniTheme.status.error,
+        val banner: @Composable () -> Unit = {
+            result?.let { (ok, msg) ->
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .background(if (ok) OmniTheme.status.ok.copy(alpha = 0.15f) else OmniTheme.status.error.copy(alpha = 0.18f))
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(
+                        if (ok) Icons.Filled.CheckCircle else Icons.Filled.Error,
+                        contentDescription = null,
+                        tint = if (ok) OmniTheme.status.ok else OmniTheme.status.error,
+                        modifier = Modifier.size(18.dp),
                     )
-                    if (msg.isNotBlank()) {
-                        Box(Modifier.heightIn(max = 140.dp).verticalScrollWithIndicators(rememberScrollState())) {
-                            androidx.compose.foundation.text.selection.SelectionContainer {
-                                Text(msg, fontFamily = OmniFonts.mono, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (ok) stringResource(R.string.stack_deployed) else stringResource(R.string.deploy_failed_stack_left_unchanged),
+                            fontWeight = FontWeight.Bold,
+                            color = if (ok) OmniTheme.status.ok else OmniTheme.status.error,
+                        )
+                        if (msg.isNotBlank()) {
+                            Box(Modifier.heightIn(max = 140.dp).verticalScrollWithIndicators(rememberScrollState())) {
+                                androidx.compose.foundation.text.selection.SelectionContainer {
+                                    Text(msg, fontFamily = OmniFonts.mono, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
+                                }
                             }
                         }
                     }
+                    if (msg.isNotBlank()) {
+                        IconButton(onClick = { copyToClipboard(msg) }) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy_deploy_output))
+                        }
+                    }
+                    TextButton(onClick = { viewModel.recordComposeDeployResult(draftServerId, null, deployFilePath, deployProject) }) { Text(stringResource(R.string.dismiss)) }
                 }
-                if (msg.isNotBlank()) {
-                    IconButton(onClick = { copyToClipboard(msg) }) {
-                        Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy_deploy_output))
+            }
+        }
+        // Deploy stays pinned below the scrolling form, so it is reachable from anywhere in the
+        // form instead of only at its end; the surrounding scaffold's imePadding keeps the footer
+        // above the keyboard, and so does this footer's own imePadding when hosted elsewhere.
+        val deploy: @Composable () -> Unit = {
+            // An offline host keeps its draft here, so the user can come back to it once it is up.
+            // Found in the collected list so the note and Deploy follow the host going offline and
+            // coming back; [AppViewModel.selectedServer] reads the list once and never updated them.
+            val host = servers.find { it.id == viewModel.selectedServerId }
+            val hostOnline = host != null && viewModel.isPickableHost(host)
+            // A host with auto refresh off has no checked status, so a draft host of that kind may
+            // attempt the deploy and get SSH's honest answer; a checked-offline host stays disabled.
+            val deployAllowed = composeDeployAllowed(
+                hostOnline = hostOnline,
+                hostAutoRefreshOff = host != null && !host.autoRefresh,
+                hostIsDraftHost = host != null && host.id == draftServerId,
+            )
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).imePadding(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (!hostOnline) {
+                    Text(
+                        if (host != null) stringResource(R.string.compose_host_offline_draft_kept, host.name)
+                        else stringResource(R.string.compose_no_host_selected),
+                        fontSize = 11.sp,
+                        color = OmniTheme.status.warn,
+                        modifier = Modifier.testTag("compose.builder.offline"),
+                    )
+                }
+                viewModel.unconfirmedDeployNote?.let { note ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(OmniTheme.status.warn.copy(alpha = 0.12f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            note,
+                            fontSize = 11.sp,
+                            color = OmniTheme.status.warn,
+                            modifier = Modifier.weight(1f).testTag("compose.builder.unconfirmed"),
+                        )
+                        TextButton(onClick = { viewModel.dismissUnconfirmedDeployNote() }) {
+                            Text(stringResource(R.string.dismiss))
+                        }
                     }
                 }
-                TextButton(onClick = { viewModel.recordComposeDeployResult(draftServerId, null, deployFilePath, deployProject) }) { Text(stringResource(R.string.dismiss)) }
+                if (deploying) {
+                    // Snapshot-labelled: what is deploying is the text captured at the tap, and the
+                    // locked fields below cannot change it until the deploy lands.
+                    Text(
+                        stringResource(R.string.compose_deploying_locked),
+                        fontSize = 11.sp,
+                        color = OmniTheme.status.warn,
+                        modifier = Modifier.testTag("compose.builder.deploying"),
+                    )
+                }
+                OmniActionButton(
+                    label = if (deploying) stringResource(R.string.compose_deploying_button)
+                    else if (isExisting) stringResource(R.string.compose_validate_and_deploy)
+                    else stringResource(R.string.compose_deploy_stack),
+                    containerColor = OmniTheme.status.warn,
+                    modifier = Modifier.fillMaxWidth(),
+                    // One shared gate with the Stacks surface: no deploy over a running stream,
+                    // no second deploy anywhere while one is in flight (the ViewModel refuses too).
+                    enabled = !deploying && deployAllowed && !viewModel.actionStreamRunning && !viewModel.composeDeployRunning && !viewModel.stackProfilesResolving,
+                    loading = deploying,
+                        onClick = {
+                            if (viewModel.selectedServer == null) { viewModel.recordComposeDeployResult(draftServerId, false to "No host selected.", deployFilePath, deployProject); return@OmniActionButton }
+                            if (!rawMode && validationIssues.isNotEmpty()) {
+                                viewModel.recordComposeDeployResult(draftServerId, false to validationIssues.joinToString("\n"), deployFilePath, deployProject)
+                                return@OmniActionButton
+                            }
+                            val yaml = yamlToDeploy()
+                            // A deploy enables no profile by default (U4-1): profiles are opt-in,
+                            // so every profiled service in the file stays down unless the user
+                            // starts it deliberately (e.g. over SSH with `--profile`). Passing
+                            // every declared profile here started `[gpu]` variants, one-shot
+                            // `[tools]` services and `[debug]` panels nobody asked for.
+                        // Always operate on the EXACT absolute compose-file path (deployFilePath
+                        // above): for an existing stack the running file Docker reported; for a
+                        // new stack, ~/<project>/<file>.
+                        val dropsServices = isExisting && composeDeployDropsServices(yaml, parsedBaseline)
+                        confirm.ask(
+                            if (isExisting) confirm.str(R.string.deploy_changes) else confirm.str(R.string.deploy_stack),
+                                confirm.str(R.string.target_file_it_s_validated_first, deployFilePath) +
+                                    if (dropsServices) "\n\n" + confirm.str(R.string.deploy_removes_dropped_services) else "",
+                            confirmLabel = confirm.str(R.string.deploy),
+                        ) {
+                            dismissKeyboard()
+                            viewModel.recordComposeDeployResult(draftServerId, null, deployFilePath, deployProject)
+                                viewModel.deployComposeStack(
+                                    composeFilePath = deployFilePath,
+                                    project = deployProject,
+                                    yaml = yaml,
+                                    workingDir = draft.workingDir,
+                                    configFiles = draft.composeConfigFiles,
+                                    runtime = draft.runtime,
+                                    expectedServerId = draftServerId,
+                                    removeOrphans = dropsServices,
+                                ) { ok, out ->
+                                viewModel.recordComposeDeployResult(draftServerId, ok to out, deployFilePath, deployProject)
+                            }
+                        }
+                    },
+                )
             }
         }
 
+        if (deployPinned) banner()
         Column(
             modifier = Modifier.fillMaxWidth().weight(1f).verticalScrollWithIndicators(rememberScrollState()).padding(12.dp).imePadding(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -2234,11 +2234,13 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                 )
             }
 
+            if (!deployPinned) {
+                banner()
+                deploy()
+            }
             Spacer(Modifier.height(32.dp))
-            if (lowScreen) DeployFooter()
         }
-
-        if (!lowScreen) DeployFooter()
+        if (deployPinned) deploy()
     }
 
     }

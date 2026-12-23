@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
@@ -24,6 +25,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -35,6 +37,7 @@ import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.LayoutDirection
@@ -212,6 +215,28 @@ class ScrollHintJumpRobolectricTest {
         touch { click(topRight) }
         assertEquals("the button under the label was pressed", 0, pressed)
         assertEquals(0, scroll.value)
+    }
+
+    /** The words covered half the width of a list hardly higher than a row, and with it the button at the end of each row. */
+    @Test
+    fun aListTooLowForAStripLeavesTheButtonsOfItsRowsFree() {
+        val scroll = ScrollState(0)
+        show {
+            Column(Modifier.testTag("frame").fillMaxWidth().height(48.dp).verticalScrollWithIndicators(scroll)) {
+                repeat(20) { row ->
+                    Box(Modifier.fillMaxWidth().height(48.dp).padding(end = 12.dp), contentAlignment = Alignment.CenterEnd) {
+                        Box(Modifier.size(48.dp).testTag("more $row").clickable { pressed++ })
+                    }
+                }
+            }
+        }
+        touch("more 0") { click() }
+        assertEquals("beside More below", 1, pressed)
+        compose.onNodeWithTag("more 5").performScrollTo()
+        touch("more 5") { click() }
+        assertEquals("beside More above and More below", 2, pressed)
+        touch { click(bottomRight) }
+        assertEquals("the arrow still goes to the end", scroll.maxValue, scroll.value)
     }
 
     @Test

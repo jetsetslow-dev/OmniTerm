@@ -24,6 +24,9 @@ import com.jetsetslow.omniterm.ui.FreePlanBanner
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.platform.testTag
+import org.robolectric.RuntimeEnvironment
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
@@ -104,6 +107,21 @@ class HostsActionsMenusRobolectricTest {
         compose.onNodeWithTag("bulk.delete").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("confirm.ok").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("confirm.cancel").performClick()
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h640dp", fontScale = 2f)
+    fun theBulkEditorsChoicesKeepTheirWordsWholeWithLargeText() = withHostsScreen(compose, fixtureHost(), RecordingShellTransport()) {
+        withContext(main) {
+            model.isMultiSelectMode = true
+            model.selectedServerIdsForBulk.add(hostId)
+            model.openBulkEditDialog()
+        }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("bulk.apply").fetchSemanticsNodes().isNotEmpty() }
+        val split = listOf("bulk.color.change", "bulk.tunnel.change").flatMap { tag ->
+            compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().flatMap { it.textLayouts() }.filter { it.splitsAWord() }.map { tag }
+        }
+        assertTrue("a word is split in $split", split.isEmpty())
     }
 
     /** BT-4: card density is only in Sort's menu; multi-select stays one tap away. */
@@ -210,5 +228,27 @@ class HostsActionsMenusRobolectricTest {
         val removeAds = compose.onNodeWithText("Remove ads", substring = true).fetchSemanticsNode().boundsInRoot
         assertTrue("Unlock ($unlock) is not above Restore ($restore)", unlock.bottom <= restore.top)
         assertTrue("Unlock ($unlock) is not above Remove ads ($removeAds)", unlock.bottom <= removeAds.top)
+    }
+
+    /** A small phone with the largest text: one line, which opens to every offer and closes again. */
+    @Test
+    @Config(qualifiers = "w320dp-h592dp")
+    fun onALowScreenTheFreePlanBannerIsOneLineThatOpens() {
+        RuntimeEnvironment.setFontScale(2f)
+        val license = LicenseState(enabled = true, loading = false, unlock = UnlockState.CONFIRMED_NONE, adsRemoved = false, message = "Play is unavailable")
+        var restored = 0
+        val controller = object : LicenseController by FakeLicenseController(MutableStateFlow(license)) { override fun refresh() { restored++ } }
+        compose.setContent {
+            MyApplicationTheme { Box(Modifier.testTag("banner")) { FreePlanBanner(license, controller) } }
+        }
+        fun height() = compose.onNodeWithTag("banner").fetchSemanticsNode().boundsInRoot.height / compose.density.density
+        assertTrue("closed it is ${height()} dp high", height() <= 64f)
+        compose.onNodeWithTag("freePlan.open").performClick()
+        for (offer in listOf("Unlock unlimited", "Remove ads", "Play is unavailable", "Restore")) compose.onNodeWithText(offer, substring = true).performScrollTo().assertIsDisplayed()
+        assertTrue("open it is ${height()} dp high", height() <= 0.4f * 592 + 1)
+        compose.onNodeWithText("Restore").performClick()
+        assertEquals("Restore pressed", 1, restored)
+        compose.onNodeWithTag("freePlan.open").performScrollTo().performClick()
+        assertTrue("closed again it is ${height()} dp high", height() <= 64f)
     }
 }

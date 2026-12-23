@@ -57,6 +57,9 @@ class E2eKubeTelnetTunnelTest {
     private val repository by lazy { AppRepository(AppDatabase.getDatabase(InstrumentationRegistry.getInstrumentation().targetContext)) }
     private var tunnelId = 0
 
+    /** From the database: the view model's list only fills while a screen shows it. */
+    private fun savedConsole() = runBlocking { repository.getAllTelnetHosts().single { it.name == CONSOLE } }
+
     private fun shows(tag: String) = composeRule.showsNode(hasTestTag(tag))
     private fun awaitTag(tag: String) = composeRule.waitUntil(15_000) { shows(tag) }
     private fun awaitGone(tag: String) = composeRule.waitUntil(15_000) { !shows(tag) }
@@ -72,7 +75,7 @@ class E2eKubeTelnetTunnelTest {
             repository.insertTelnetHost(TelnetHostEntity(name = CONSOLE, host = INSIDE, port = 22, tunnelId = tunnelId))
             repository.insertKubeCluster(KubeClusterEntity(name = CLUSTER, server = "https://$INSIDE:22", token = "e2e", tunnelId = tunnelId))
         }
-        composeRule.waitUntil(15_000) { vm.telnetHosts.value.any { it.name == CONSOLE } && vm.kubeClusters.value.any { it.name == CLUSTER } }
+        composeRule.waitUntil(15_000) { vm.kubeClusters.value.any { it.name == CLUSTER } }
     }
 
     @After fun removeEverything() {
@@ -83,7 +86,7 @@ class E2eKubeTelnetTunnelTest {
     }
 
     @Test fun aTelnetHostIsReachedThroughItsTunnelAndNotDirectly() {
-        val id = vm.telnetHosts.value.single { it.name == CONSOLE }.id
+        val id = savedConsole().id
         openTelnetSheet()
         composeRule.onNodeWithTag("telnet.saved.$id").performScrollTo().performClick()
         // An SSH server speaks first, so its version line is in the terminal without a key typed.
@@ -96,7 +99,7 @@ class E2eKubeTelnetTunnelTest {
         composeRule.onNodeWithTag("telnet.edit.tunnel.none").performScrollTo().performClick()
         composeRule.onNodeWithTag("telnet.edit.save").performClick()
         awaitGone("telnet.edit.save")
-        composeRule.waitUntil(15_000) { vm.telnetHosts.value.single { it.id == id }.tunnelId == null }
+        composeRule.waitUntil(15_000) { savedConsole().tunnelId == null }
         composeRule.onNodeWithTag("telnet.saved.$id").performScrollTo().performClick()
         composeRule.waitUntil(60_000) { composeRule.runOnIdle { vm.terminalConnectError != null } }
         val why = composeRule.runOnIdle { vm.terminalConnectError }
@@ -140,7 +143,7 @@ class E2eKubeTelnetTunnelTest {
     @Test fun everyScreenWithTheirTunnelOpensInBothThemes() {
         val originalDark = vm.isDarkModeEnabled
         val screenshotsBlocked = composeRule.allowE2eScreenshots(vm)
-        val telnetId = vm.telnetHosts.value.single { it.name == CONSOLE }.id
+        val telnetId = savedConsole().id
         val clusterId = vm.kubeClusters.value.single { it.name == CLUSTER }.id
         val hostId = insertHost()
         try {

@@ -162,11 +162,11 @@ fun SftpScreen(viewModel: AppViewModel) {
         // Subtab order puts the Bookmarks jump list first, then the two browsing surfaces
         // (SFTP host, then network Shares), and the Transfers activity log last.
         if (!typing) SubtabRow(pages, scrollableWhenOverflow = true, edgePadding = 0.dp) {
-            Tab(selected = viewModel.activeSftpTab == 0, onClick = { viewModel.activeSftpTab = 0 }) { Text(stringResource(R.string.bookmarks), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(vertical = 8.dp)) }
-            Tab(selected = viewModel.activeSftpTab == 1, enabled = srv != null, onClick = { viewModel.activeSftpTab = 1 }) { Text(stringResource(R.string.sftp), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(vertical = 8.dp)) }
-            Tab(selected = viewModel.activeSftpTab == 2, onClick = { viewModel.activeSftpTab = 2 }) { Text(stringResource(R.string.shares), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(vertical = 8.dp)) }
+            Tab(selected = viewModel.activeSftpTab == 0, onClick = { viewModel.activeSftpTab = 0 }) { Text(stringResource(R.string.bookmarks), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(horizontal = LocalSubtabLabelInset.current, vertical = 8.dp)) }
+            Tab(selected = viewModel.activeSftpTab == 1, enabled = srv != null, onClick = { viewModel.activeSftpTab = 1 }) { Text(stringResource(R.string.sftp), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(horizontal = LocalSubtabLabelInset.current, vertical = 8.dp)) }
+            Tab(selected = viewModel.activeSftpTab == 2, onClick = { viewModel.activeSftpTab = 2 }) { Text(stringResource(R.string.shares), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(horizontal = LocalSubtabLabelInset.current, vertical = 8.dp)) }
             Tab(selected = viewModel.activeSftpTab == 3, onClick = { viewModel.activeSftpTab = 3 }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(horizontal = LocalSubtabLabelInset.current), verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.transfers), fontSize = OmniTextSize.Dense, maxLines = 1)
                     if (viewModel.sftpTransfers.isNotEmpty()) {
                         Spacer(modifier = Modifier.width(6.dp))

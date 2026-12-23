@@ -16,6 +16,7 @@ import com.jetsetslow.omniterm.billing.UnlockState
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
+import com.jetsetslow.omniterm.ui.CopyDialogKind
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ShellScreen
 import com.jetsetslow.omniterm.ui.ShellSession
@@ -170,6 +171,22 @@ class TerminalButtonAuditRobolectricTest {
         composeRule.onNodeWithTag("terminal.clipboard.pasteHost").assertExists()
         val split = composeRule.onNodeWithTag("terminal.clipboard.fullBuffer", useUnmergedTree = true).fetchSemanticsNode().textLayouts().filter { it.splitsAWord() }
         assertTrue("split: ${split.map { it.layoutInput.text.text }}", split.isEmpty())
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h600dp", fontScale = 2f)
+    fun copyWindowKeepsItsTitleTextAndButtonsWithLargeText() = withTerminal { _, shell, main ->
+        withContext(main) {
+            shell.copyDialogText = "some output"
+            shell.copyDialogKind = CopyDialogKind.Visible
+        }
+        composeRule.waitForIdle()
+        val split = composeRule.onNodeWithText("Visible screen", useUnmergedTree = true).fetchSemanticsNode().textLayouts().filter { it.splitsAWord() }
+        assertTrue("the title is split", split.isEmpty())
+        // A squeezed button still counts as displayed, so its height on screen is what tells.
+        val heights = listOf("Close", "Copy unwrapped", "Copy all")
+            .associateWith { composeRule.onNodeWithText(it).fetchSemanticsNode().boundsInWindow.height / composeRule.density.density }
+        assertTrue("buttons are cut, heights on screen: $heights dp", heights.values.all { it >= 36f })
     }
 
     private fun texts(text: String) = composeRule.onAllNodesWithText(text).fetchSemanticsNodes()

@@ -38,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +60,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -73,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import com.jetsetslow.omniterm.data.HostTags
@@ -898,7 +901,40 @@ fun FitNavLabel(
     )
 }
 
+/**
+ * The alerts button over a landscape terminal while the keyboard hides the app's bars. Only where it
+ * fits above the terminal's keys ([keysHeight], in pixels): on a low phone it lay on FN, which could
+ * then not be tapped. Closing the keyboard brings the rail's own alerts button back.
+ */
+@Composable
+internal fun TerminalAlertsButton(count: Int, keysHeight: () -> Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    FloatingActionButton(
+        onClick = onClick,
+        modifier = modifier
+            .layout { measurable, constraints ->
+                val button = measurable.measure(constraints)
+                val fits = button.height <= constraints.maxHeight - keysHeight()
+                layout(button.width, button.height) { if (fits) button.place(0, 0) }
+            }
+            .padding(8.dp)
+            .size(48.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        BadgedBox(badge = { if (count > 0) Badge { Text(count.coerceAtMost(99).toString()) } }) {
+            Icon(
+                Icons.Filled.Notifications,
+                contentDescription = stringResource(R.string.open_alerts_popup),
+                tint = if (count > 0) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 // ─── Landscape navigation rail ───────────────────────────────────────────────
+
+/** Whether the screen is lower than [dp] for the text on it, counted at normal text size: what stays above a list is then kept to one line. */
+@Composable
+internal fun screenIsLow(dp: Float = 480f): Boolean = LocalConfiguration.current.screenHeightDp / LocalDensity.current.fontScale < dp
 
 /**
  * True while the keyboard is open in landscape, where it leaves almost no height. The global bars,

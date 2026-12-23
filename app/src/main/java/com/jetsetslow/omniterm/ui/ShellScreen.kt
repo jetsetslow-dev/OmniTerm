@@ -871,9 +871,12 @@ fun ShellScreen(viewModel: AppViewModel) {
         // The JuiceSSH-style special-key accessory bar sits directly above the keyboard. In split
         // view it targets the focused pane (input routing already follows the focused session).
         val keyBarSession = if (viewModel.isMultiSsh) viewModel.multiSshPaneSession(viewModel.multiSshFocusedPane) else currentSession
-        if (keyBarSession?.isConnected == true) {
-            if (viewModel.terminalReadOnly) TerminalReadOnlyNavigationBar(viewModel)
-            else TerminalKeyBar(viewModel, compact = compactIme)
+        // Measured also without keys, as 0: the floating alerts button keeps clear of them.
+        Box(Modifier.fillMaxWidth().onSizeChanged { viewModel.terminalKeysHeightPx = it.height }) {
+            if (keyBarSession?.isConnected == true) {
+                if (viewModel.terminalReadOnly) TerminalReadOnlyNavigationBar(viewModel)
+                else TerminalKeyBar(viewModel, compact = compactIme)
+            }
         }
     }
 
@@ -1479,8 +1482,8 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                 .padding(24.dp)
                 .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(12.dp))
                 .border(1.dp, chrome.border, RoundedCornerShape(12.dp))
-                .padding(28.dp)
-                .verticalScrollWithIndicators(rememberScrollState()),
+                .verticalScrollWithIndicators(rememberScrollState()) // Large text on a small phone: Connect stays within reach.
+                .padding(28.dp),
         ) {
             Text(">_", color = OmniTheme.status.info, fontSize = 34.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
@@ -4023,8 +4026,9 @@ private fun PaneTerminalContent(
                     tonalElevation = 6.dp,
                 ) {
                     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        // The hint goes under the title where large text leaves no room beside it.
+                        FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+                            Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             Text(stringResource(R.string.drag_to_select_or_copy_all), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Spacer(Modifier.height(8.dp))

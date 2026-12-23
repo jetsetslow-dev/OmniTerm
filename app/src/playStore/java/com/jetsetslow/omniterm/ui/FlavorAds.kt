@@ -6,6 +6,7 @@ import android.widget.FrameLayout
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -124,7 +125,7 @@ fun FlavorAdBanner(modifier: Modifier = Modifier) {
         if (com.jetsetslow.omniterm.BuildConfig.DEBUG) {
             androidx.compose.material3.Text(
                 "[ads: awaiting consent — no request yet]",
-                modifier = modifier,
+                modifier = modifier.height(50.dp), // The banner's own least height, so a debug build is laid out like a release.
                 fontSize = androidx.compose.ui.unit.TextUnit(10f, androidx.compose.ui.unit.TextUnitType.Sp),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
