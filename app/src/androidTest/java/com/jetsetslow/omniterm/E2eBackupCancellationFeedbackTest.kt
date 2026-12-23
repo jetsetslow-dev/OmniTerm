@@ -171,7 +171,7 @@ class E2eBackupCancellationFeedbackTest {
         checkNotNull(save()) { "the picker closed" }.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         await("a rebuilt screen") { resumedMainActivity().let { it != null && it !== before } }
         val after = ViewModelProvider(checkNotNull(resumedMainActivity()))[AppViewModel::class.java]
-        await("the app's answer") { after.backupFeedback.isNotEmpty() && !after.backupExportRunning }
+        await("the app, on ${after.currentScreen}, says what became of the backup") { after.backupFeedback.isNotEmpty() && !after.backupExportRunning }
         val name = DeviceShell.run("ls $DOWNLOADS").lines().single { it.startsWith("omniterm_backup_") && it !in files }
         val content = DeviceShell.run("cat $DOWNLOADS/$name")
         DeviceShell.run("rm $DOWNLOADS/$name")

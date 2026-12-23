@@ -5963,6 +5963,8 @@ class AppViewModel @JvmOverloads constructor(
      */
     private var pendingBackupExport: PendingBackupExport? = null
 
+    val backupExportPickerOpen: Boolean get() = pendingBackupExport != null
+
     fun stageBackupExport(request: PendingBackupExport) {
         pendingBackupExport = request
     }
