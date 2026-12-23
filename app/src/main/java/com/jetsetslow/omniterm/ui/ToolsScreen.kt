@@ -2882,7 +2882,7 @@ private fun PingTab(viewModel: AppViewModel) {
             OmniCard(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
                 StreamOutputBox(
                     failureHighlighted(run.lines, ::isPingFailureLine),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxWidth(),
                     look = StreamOutputLook.Plain,
                 )
             }
@@ -2926,7 +2926,7 @@ private fun TracerouteTab(viewModel: AppViewModel) {
             OmniCard(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
                 StreamOutputBox(
                     failureHighlighted(viewModel.tracerouteLines, ::isTracerouteFailureLine),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxWidth(),
                     look = StreamOutputLook.Plain,
                 )
             }
@@ -6614,7 +6614,7 @@ private fun WhoisTab(viewModel: AppViewModel) {
                 val scrollState = rememberScrollState()
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
                         .padding(10.dp)
                         .verticalScrollWithIndicators(scrollState)
                 ) {
