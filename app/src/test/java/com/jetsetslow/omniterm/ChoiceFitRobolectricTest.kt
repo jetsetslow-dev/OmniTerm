@@ -2,11 +2,14 @@ package com.jetsetslow.omniterm
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.Density
@@ -15,6 +18,7 @@ import com.jetsetslow.omniterm.ui.ChoiceRow
 import com.jetsetslow.omniterm.ui.FleetTargetMode
 import com.jetsetslow.omniterm.ui.FleetTargetPicker
 import com.jetsetslow.omniterm.ui.FleetTargets
+import com.jetsetslow.omniterm.ui.SelectionBar
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -84,6 +88,17 @@ class ChoiceFitRobolectricTest {
             compose.onNodeWithTag("broadcast.targets.$it").fetchSemanticsNode().size.height
         }
         assertEquals("one kind is squeezed: $heights", 1, heights.distinct().size)
+    }
+
+    @Test
+    fun theSelectionBarKeepsItsCountWholeWithLargeText() {
+        show(widthDp = 260, fontScale = 2f) {
+            SelectionBar("1 selected", onClear = {}) {
+                repeat(3) { IconButton(onClick = {}, Modifier.testTag("action.$it")) {} }
+            }
+        }
+        assertNoSplitWord()
+        repeat(3) { compose.onNodeWithTag("action.$it").assertWidthIsAtLeast(48.dp).assertIsDisplayed() }
     }
 
     private fun show(widthDp: Int, fontScale: Float, content: @Composable () -> Unit) {

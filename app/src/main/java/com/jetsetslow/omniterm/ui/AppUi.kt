@@ -1795,26 +1795,25 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                                 }
                             },
                             dismissButton = {
-                                Row {
-                                    TextButton(
-                                        enabled = !viewModel.isLeavingTerminalSessions,
-                                        onClick = { viewModel.completeTerminalNavigation(disconnect = false) }
-                                    ) {
-                                        Text(
-                                            when {
-                                                connecting && count == 0 -> stringResource(R.string.terminal_continue_in_background)
-                                                allPersistent -> stringResource(R.string.terminal_leave_resumable)
-                                                hasPersistent && hasNormal -> stringResource(R.string.terminal_keep_sessions)
-                                                else -> stringResource(R.string.terminal_send_to_background)
-                                            }
-                                        )
-                                    }
-                                    TextButton(
-                                        enabled = !viewModel.isLeavingTerminalSessions,
-                                        onClick = { viewModel.cancelTerminalNavigation() }
-                                    ) {
-                                        Text(stringResource(R.string.stay))
-                                    }
+                                // No row around these two: the dialog then puts them under each other when they do not fit.
+                                TextButton(
+                                    enabled = !viewModel.isLeavingTerminalSessions,
+                                    onClick = { viewModel.completeTerminalNavigation(disconnect = false) }
+                                ) {
+                                    Text(
+                                        when {
+                                            connecting && count == 0 -> stringResource(R.string.terminal_continue_in_background)
+                                            allPersistent -> stringResource(R.string.terminal_leave_resumable)
+                                            hasPersistent && hasNormal -> stringResource(R.string.terminal_keep_sessions)
+                                            else -> stringResource(R.string.terminal_send_to_background)
+                                        }
+                                    )
+                                }
+                                TextButton(
+                                    enabled = !viewModel.isLeavingTerminalSessions,
+                                    onClick = { viewModel.cancelTerminalNavigation() }
+                                ) {
+                                    Text(stringResource(R.string.stay))
                                 }
                             }
                         )

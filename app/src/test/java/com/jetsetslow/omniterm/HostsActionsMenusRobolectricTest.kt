@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.test.core.app.ApplicationProvider
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -169,6 +170,17 @@ class HostsActionsMenusRobolectricTest {
         compose.onNodeWithText(context.getString(R.string.disconnect)).assertExists()
         compose.onNodeWithText(context.getString(R.string.terminal_send_to_background)).assertExists()
         compose.onNodeWithText(context.getString(R.string.stay)).assertExists()
+    }
+
+    /** "Stay" is the way out without losing or moving a session, so it may not be squeezed away. */
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h711dp", fontScale = 2f)
+    fun disconnectDialogKeepsStayReadableWithLargeText() = withHostsScreen(compose, fixtureHost(), RecordingShellTransport()) {
+        withContext(main) { model.showDisconnectTerminalDialog = true }
+        compose.waitForIdle()
+        val stay = ApplicationProvider.getApplicationContext<Context>().getString(R.string.stay)
+        val texts = compose.onNodeWithText(stay).assertIsDisplayed().fetchSemanticsNode().textLayouts()
+        assertTrue("Stay is split or cut", texts.isNotEmpty() && texts.none { it.splitsAWord() || it.isCut() || it.runsPastItsWidth() })
     }
 
     private class FakeLicenseController(override val state: MutableStateFlow<LicenseState>) : LicenseController {

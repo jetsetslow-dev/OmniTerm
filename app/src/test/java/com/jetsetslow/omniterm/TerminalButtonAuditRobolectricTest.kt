@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -145,6 +146,20 @@ class TerminalButtonAuditRobolectricTest {
             "host paste keeps the same reason in the menu",
             texts("Paste unavailable in read-only mode").size == 2,
         )
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h711dp", fontScale = 2f)
+    fun copyDialogKeepsItsMenuAndCancelOnScreenWithLargeText() = withTerminal { _, shell, main ->
+        withContext(main) { shell.copyOptionsOpen = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Cancel").assertIsDisplayed()
+        composeRule.onNodeWithTag("terminal.copyOptions.more").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("terminal.clipboard.pasteHost").assertExists()
+        composeRule.onNodeWithTag("terminal.clipboard.fullBuffer").performScrollTo().assertIsDisplayed()
+        val split = composeRule.onNodeWithTag("terminal.clipboard.fullBuffer", useUnmergedTree = true).fetchSemanticsNode().textLayouts().filter { it.splitsAWord() }
+        assertTrue("split: ${split.map { it.layoutInput.text.text }}", split.isEmpty())
     }
 
     private fun texts(text: String) = composeRule.onAllNodesWithText(text).fetchSemanticsNodes()
