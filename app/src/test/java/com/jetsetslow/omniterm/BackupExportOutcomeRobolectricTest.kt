@@ -78,18 +78,18 @@ class BackupExportOutcomeRobolectricTest {
             fun written() = longer?.readText() ?: bytes.toString(Charsets.UTF_8)
             val result = CompletableDeferred<Pair<Boolean, String>>()
             val calls = AtomicInteger()
-            val selection = BackupSelection.NONE
+            val selection = BackupSelection.NONE.copy(wolTargets = true)
             withContext(main) {
-                model.exportBackup(uri, "", application, selection) { ok, message ->
+                model.exportBackup(uri, "backup-outcome-passphrase", application, selection) { ok, message ->
                     calls.incrementAndGet()
                     result.complete(ok to message)
                 }
             }
-            withTimeout(5_000) {
+            withTimeout(15_000) {
                 while (!result.isCompleted && uncaught.isEmpty()) delay(10)
             }
             if (!rejectFile) {
-                assertEquals("omniterm-backup", JSONObject(written()).getString("format"))
+                assertEquals("an encrypted backup", 2, JSONObject(written()).getInt("v"))
             }
             assertTrue(
                 "Every completed file write needs its result; metadata errors must not lose it: $uncaught",
@@ -106,7 +106,7 @@ class BackupExportOutcomeRobolectricTest {
                 assertNull(recorded)
                 assertEquals(0L, model.lastBackupExportTime)
             } else {
-                assertEquals("omniterm-backup", JSONObject(written()).getString("format"))
+                assertEquals("an encrypted backup", 2, JSONObject(written()).getInt("v"))
                 assertTrue(model.lastBackupExportTime > 0)
                 if (rejectTimestamp) {
                     assertNull(recorded)

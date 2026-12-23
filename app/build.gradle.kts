@@ -251,6 +251,11 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
       "**/TmuxResumeLatencyRobolectricTest.class",
       "**/TerminalPasteReceiptRobolectricTest.class",
       "**/TerminalLeavePersistenceRobolectricTest.class",
+      "**/BackupSelectionListRobolectricTest.class",
+      "**/FilesStatesUiRobolectricTest.class",
+      "**/RunNotifyPermissionRobolectricTest.class",
+      "**/TerminalStatesRobolectricTest.class",
+      "**/TextFilePickerRobolectricTest.class",
     )
   }
 }

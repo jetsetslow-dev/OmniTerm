@@ -1,14 +1,12 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
@@ -312,7 +310,7 @@ class KubeTelnetEditRobolectricTest {
     private fun show(model: AppViewModel, content: @androidx.compose.runtime.Composable () -> Unit) {
         compose.setContent {
             MyApplicationTheme(darkTheme = false) {
-                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) { content() }
+                OnAnyThreadLifecycle(content)
             }
         }
     }

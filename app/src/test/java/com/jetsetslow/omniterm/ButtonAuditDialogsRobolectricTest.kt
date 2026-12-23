@@ -85,6 +85,7 @@ class ButtonAuditDialogsRobolectricTest {
         val entry = TelnetHostEntity(id = 7, name = "Switch", host = "switch.invalid", port = 23)
         val model = mockk<AppViewModel>(relaxed = true) {
             every { telnetHosts } returns MutableStateFlow(listOf(entry))
+            every { tunnels } returns MutableStateFlow(emptyList())
         }
         compose.setContent { MyApplicationTheme { TelnetConnectDialog(model) } }
 
