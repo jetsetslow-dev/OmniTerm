@@ -544,17 +544,16 @@ fun ShellScreen(viewModel: AppViewModel) {
         else -> TermBody.ConnectCard
     }
 
-    Box(
+    // A keyboard on a low screen leaves the terminal no room for a line of output: the host bar
+    // steps aside as it already does in landscape while typing.
+    val compactIme = typingInLandscape() || (WindowInsets.isImeVisible && screenIsLow())
+    Column(
         Modifier
             .fillMaxSize()
             .background(chrome.background)
             // Status bar is handled by the app bar above; only lift the key bar above the keyboard.
             .imePadding(),
     ) {
-    // A keyboard on a low screen leaves the terminal no room for a line of output: the host bar
-    // steps aside as it already does in landscape while typing.
-    val compactIme = typingInLandscape() || (WindowInsets.isImeVisible && screenIsLow())
-    Column(Modifier.fillMaxSize()) {
         if (TerminalSessionManager.keepAliveServiceFailed) {
             Row(
                 Modifier
@@ -881,7 +880,6 @@ fun ShellScreen(viewModel: AppViewModel) {
                 else TerminalKeyBar(viewModel, compact = compactIme)
             }
         }
-    }
     }
 
     viewModel.hostKeyChangedServer?.let { changedSrv ->
@@ -1665,7 +1663,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                 )
 
                 Text(stringResource(R.string.authentication), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("password" to R.string.password, "key" to R.string.ssh_key, "profile" to R.string.profile)
                         .forEach { (key, labelRes) ->
                             FilterChip(
