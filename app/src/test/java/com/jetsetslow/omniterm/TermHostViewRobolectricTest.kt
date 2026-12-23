@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
@@ -155,7 +156,7 @@ class TermHostViewRobolectricTest {
             Role.Button,
             composeTestRule.onNodeWithTag("terminal.connectCard.connect").fetchSemanticsNode().config[SemanticsProperties.Role],
         )
-        composeTestRule.onNodeWithText("Dismiss").performClick()
+        composeTestRule.onNodeWithText("Dismiss").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         assertTrue("dismissed", nodes(FAILURE).isEmpty() && nodes("Retry").isEmpty())
         assertNull(withContext(main) { model.terminalConnectError })
