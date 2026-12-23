@@ -1313,6 +1313,7 @@ private fun HostPickerRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
             .then(rowToggle)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),

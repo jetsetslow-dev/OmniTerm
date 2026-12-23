@@ -32,8 +32,8 @@
 # Seen on API 35 runs, each fixed by waking the device and closing the dialog that took focus,
 # never by the app: device-sweep.sh reruns a suite once, labelled, only when its output has one.
 # JSch's generic "connection is closed by foreign host" is deliberately not here (U7-5): its
-# fixture cause (PerSourcePenalties after stale-host-key failures) is fixed in runtime-host
-# and ssh-ca, and the string is also the app's own error text for real regressions.
+# fixture cause (PerSourcePenalties after stale-host-key failures) is fixed in runtime-host,
+# ssh-ca and the bastion, and the string is also the app's own error text for real regressions.
 setup_failures = [
   "No compose hierarchies found",
   "Waited for the root of the view hierarchy to have window focus",

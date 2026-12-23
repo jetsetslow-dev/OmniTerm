@@ -259,6 +259,9 @@ services:
     container_name: omniterm-test-bastion
     environment:
       <<: *ssh-env
+      # E2eJumpHostLinkTest signs in to the bastion with a wrong user on purpose and then again with
+      # the right one; see fixtures/ssh-init/20-per-source-penalties.
+      SSHD_PER_SOURCE_PENALTIES: "no"
       PASSWORD_ACCESS: "true"
       USER_NAME: "${OMNITERM_TEST_USER:?generate scripts/test-hosts/.env via ./scripts/test-hosts.sh up}"
       USER_PASSWORD: "${OMNITERM_TEST_PASSWORD:?generate scripts/test-hosts/.env via ./scripts/test-hosts.sh up}"
