@@ -2413,14 +2413,18 @@ object RemoteParsers {
             .mapNotNull { line ->
                 val t = line.split(Regex("\\s+"), limit = 8)
                 val pid = t.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
+                val cpu = t.getOrNull(2)?.toFloatOrNull()
+                val mem = t.getOrNull(3)?.toFloatOrNull()
                 when {
-                    t.size >= 8 -> UsageShare.cpuShare(t[2].toFloatOrNull() ?: 0f, cores).let { share -> SimProcess(
+                    // The 8-column producers (procps, BSD/macOS, Windows' emulation) put numbers
+                    // in both %CPU and %MEM; BusyBox puts TIME, or VSZ and STAT, in those columns.
+                    t.size >= 8 && cpu != null && mem != null -> UsageShare.cpuShare(cpu, cores).let { share -> SimProcess(
                         pid = pid,
                         owner = t[1],
                         cpu = share.percent,
                         cpuCores = share.cores,
                         cpuNormalised = share.normalised,
-                        mem = UsageShare.clamp(t[3].toFloatOrNull() ?: 0f),
+                        mem = UsageShare.clamp(mem),
                         vms = humanBytes((t[4].toLongOrNull() ?: 0L) * 1024L),
                         uptime = t[5],
                         state = t[6].take(1),
