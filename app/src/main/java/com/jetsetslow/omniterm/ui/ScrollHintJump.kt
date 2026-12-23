@@ -54,6 +54,16 @@ internal class ScrollHint(val toEnd: Boolean, private val box: Rect, val ownStri
             position.y >= box.top && if (box.left == 0f) position.x < width else position.x >= size.width - width
         }
     }
+
+    /**
+     * Whether [position] is in the strip kept for this label, of which the label fills only a part:
+     * a drag there must scroll like one on the content the strip stands beside.
+     */
+    fun isInStrip(position: Offset, horizontal: Boolean, reversed: Boolean): Boolean = ownStrip && when {
+        !horizontal -> position.y >= box.top
+        reversed -> position.x <= box.right
+        else -> position.x >= box.left
+    }
 }
 
 /** How a kind of scroller gets to its very top or very end. Everything here happens within one frame. */
@@ -211,7 +221,11 @@ internal fun Modifier.scrollHintTaps(
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         mover.stop()
         if (down.isConsumed) return@awaitEachGesture
-        val hint = drawn.lastOrNull { it.isAt(down.position, size, horizontal, comfortable) } ?: return@awaitEachGesture
+        val hint = drawn.lastOrNull { it.isAt(down.position, size, horizontal, comfortable) }
+        // The strip lies outside the scroller, so a drag on any part of it, not only on the words,
+        // is followed here; a tap beside them still is not one on the label.
+        val strip = drawn.firstOrNull { it.isInStrip(down.position, horizontal, reversed) }
+        if (hint == null && strip == null) return@awaitEachGesture
         var travel: Offset
         do {
             val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull()
@@ -219,7 +233,7 @@ internal fun Modifier.scrollHintTaps(
             travel = change.position - down.position
             val moved = travel.getDistance() > viewConfiguration.touchSlop
             if (!change.pressed) {
-                if (!moved && change.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) {
+                if (hint != null && !moved && change.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) {
                     change.consume()
                     mover.jump(hint.toEnd)
                 }
@@ -228,7 +242,7 @@ internal fun Modifier.scrollHintTaps(
         } while (!moved)
         val along = if (horizontal) travel.x else travel.y
         val across = if (horizontal) travel.y else travel.x
-        if (hint.ownStrip && abs(along) > abs(across)) dragFrom(down, along.sign, mover, horizontal, reversed)
+        if ((hint ?: strip)?.ownStrip == true && abs(along) > abs(across)) dragFrom(down, along.sign, mover, horizontal, reversed)
     }
 }
 
