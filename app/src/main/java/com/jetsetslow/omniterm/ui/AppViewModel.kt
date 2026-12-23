@@ -17356,10 +17356,7 @@ class AppViewModel @JvmOverloads constructor(
             val control = servers.value.find { it.id == playbook.controlHostId }
                 ?: error("Its control host no longer exists. Pick another in the editor.")
             val targets = fleetHosts(servers.value)
-                .filter {
-                    playbook.targetGroup.isBlank() || playbook.targetGroup == "all" ||
-                        it.groupName == playbook.targetGroup
-                }
+                .filter { automationTargetMatchesGroup(playbook.targetGroup, it.groupName) }
             check(targets.isNotEmpty()) {
                 if (playbook.targetGroup.isBlank() || playbook.targetGroup == "all") "No saved hosts to target."
                 else "No saved hosts in group '${playbook.targetGroup}'."
