@@ -5686,7 +5686,7 @@ class AppViewModel @JvmOverloads constructor(
         // stays null on cold start while selectedServer falls back to the first host — so per-tab
         // loaders whose "host changed mid-fetch" guard compares srv.id != selectedServerId bail out
         // and leave their spinner stuck (e.g. the Docker tab) until a host is picked manually.
-        safeScope.launch {
+        safeScope.launch(Dispatchers.Main) {
             val list = servers.first { it.isNotEmpty() }
             if (selectedServerId == null) {
                 selectedServerId = list.first().id
