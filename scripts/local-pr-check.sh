@@ -43,6 +43,13 @@
 #     a release, or anyone who wants it; no longer needed for each push.
 set -euo pipefail
 
+# A signal ignored on entry cannot be trapped, so under nohup the SIGHUP trap below would never
+# run: stop here and say so instead.
+if [[ "$(trap -p HUP)" == "trap -- '' SIGHUP" ]]; then
+  echo "SIGHUP is ignored (nohup does that), so it cannot be trapped: run under setsid instead." >&2
+  exit 2
+fi
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
