@@ -5347,6 +5347,8 @@ class AppViewModel @JvmOverloads constructor(
     internal fun setHardwareKeyModifier(modifier: StickyModifier, pressed: Boolean) {
         focusedTerminalSession?.let { it.keyModifiers = it.keyModifiers.withHardwarePressed(modifier, pressed) }
     }
+    /** Height of the terminal's key rows as last laid out, in pixels. */
+    var terminalKeysHeightPx by mutableIntStateOf(0)
     var isFunctionSetVisible by mutableStateOf(false)
     /** Display-only terminal mode: blocks text/paste keys while retaining scroll navigation. */
     val terminalReadOnly: Boolean get() = focusedTerminalSession?.inputLocked == true

@@ -858,44 +858,46 @@ fun AlertsToolView(viewModel: AppViewModel) {
         onAdd = if (shownTab == 1) { { viewModel.openAlertRuleEditor(null) } } else null
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-            // Honest scope: rules are evaluated by the in-app telemetry poller, so alerts only
-            // fire while OmniTerm is open. There is no background/push delivery.
-            OmniCard(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(stringResource(R.string.in_app_monitoring), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Text(
-                                if (viewModel.alertsEnabled) stringResource(R.string.global_alerts_are_on) else stringResource(R.string.global_alerts_are_off),
-                                fontSize = 11.sp,
-                                color = if (viewModel.alertsEnabled) MaterialTheme.colorScheme.onSurfaceVariant else OmniTheme.status.error,
+            ColumnAboveList {
+                // Honest scope: rules are evaluated by the in-app telemetry poller, so alerts only
+                // fire while OmniTerm is open. There is no background/push delivery.
+                OmniCard(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(stringResource(R.string.in_app_monitoring), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(
+                                    if (viewModel.alertsEnabled) stringResource(R.string.global_alerts_are_on) else stringResource(R.string.global_alerts_are_off),
+                                    fontSize = 11.sp,
+                                    color = if (viewModel.alertsEnabled) MaterialTheme.colorScheme.onSurfaceVariant else OmniTheme.status.error,
+                                )
+                            }
+                            Switch(
+                                checked = viewModel.alertsEnabled,
+                                onCheckedChange = { enabled ->
+                                    viewModel.saveAlertsEnabled(enabled)
+                                    // Asked when alerts are turned on, so the system prompt arrives with
+                                    // the context that explains it. Turning alerts off asks nothing.
+                                    if (enabled) askForNotifications()
+                                },
                             )
                         }
-                        Switch(
-                            checked = viewModel.alertsEnabled,
-                            onCheckedChange = { enabled ->
-                                viewModel.saveAlertsEnabled(enabled)
-                                // Asked when alerts are turned on, so the system prompt arrives with
-                                // the context that explains it. Turning alerts off asks nothing.
-                                if (enabled) askForNotifications()
-                            },
+                        Text(
+                            stringResource(R.string.rules_are_checked_on_each_metrics),
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        AlertForwardingRow(viewModel)
                     }
-                    Text(
-                        stringResource(R.string.rules_are_checked_on_each_metrics),
-                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    AlertForwardingRow(viewModel)
                 }
+
+                AlertNotificationBlockedNote(viewModel.alertsEnabled, notificationsAllowed)
+
+                ManualRefreshErrorBanner(viewModel, Modifier.padding(bottom = 8.dp))
             }
-
-            AlertNotificationBlockedNote(viewModel.alertsEnabled, notificationsAllowed)
-
-            ManualRefreshErrorBanner(viewModel, Modifier.padding(bottom = 8.dp))
 
             val visibleAlerts = alerts.filter { OpenAlerts.isFiring(it, now) }
             val acknowledgedAlerts = alerts.filter { OpenAlerts.isAcknowledged(it, now) }
@@ -1977,61 +1979,63 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                         // Group by category, preserving the DAO ordering (category, sortOrder, name) within each group.
                         val grouped = visibleScripts.groupBy { it.category.ifBlank { "General" } }
 
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = if (activeScriptTab == 0) {
-                                stringResource(R.string.quick_scripts_explanation)
-                            } else {
-                                stringResource(R.string.fleet_commands_explanation)
-                            },
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                        )
-                        Spacer(Modifier.height(8.dp))
+                        ColumnAboveList {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = if (activeScriptTab == 0) {
+                                    stringResource(R.string.quick_scripts_explanation)
+                                } else {
+                                    stringResource(R.string.fleet_commands_explanation)
+                                },
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                            )
+                            Spacer(Modifier.height(8.dp))
 
-                        if (activeScriptTab == 0) {
-                            ScriptPresetToggleCard(
-                                title = stringResource(R.string.homelab_preset_scripts),
-                                subtitle = stringResource(R.string.proxmox_casaos_home_assistant_linux_and),
-                                checked = viewModel.homelabPresetsEnabled,
-                                onCheckedChange = { on ->
-                                    if (on) {
-                                        confirm.ask(
-                                            confirm.str(R.string.enable_preset_scripts),
-                                            confirm.str(R.string.this_adds_curated_quick_scripts_for),
-                                            confirmLabel = confirm.str(R.string.enable),
-                                            destructive = false,
-                                        ) {
-                                            viewModel.toggleHomelabPresets(true)
+                            if (activeScriptTab == 0) {
+                                ScriptPresetToggleCard(
+                                    title = stringResource(R.string.homelab_preset_scripts),
+                                    subtitle = stringResource(R.string.proxmox_casaos_home_assistant_linux_and),
+                                    checked = viewModel.homelabPresetsEnabled,
+                                    onCheckedChange = { on ->
+                                        if (on) {
+                                            confirm.ask(
+                                                confirm.str(R.string.enable_preset_scripts),
+                                                confirm.str(R.string.this_adds_curated_quick_scripts_for),
+                                                confirmLabel = confirm.str(R.string.enable),
+                                                destructive = false,
+                                            ) {
+                                                viewModel.toggleHomelabPresets(true)
+                                            }
+                                        } else {
+                                            // Counts fetch and confirm state are the ViewModel's:
+                                            // a rotation or tab switch cannot cancel them away.
+                                            viewModel.requestPresetOffConfirm(AppViewModel.PresetOffFamily.HOMELAB)
                                         }
-                                    } else {
-                                        // Counts fetch and confirm state are the ViewModel's:
-                                        // a rotation or tab switch cannot cancel them away.
-                                        viewModel.requestPresetOffConfirm(AppViewModel.PresetOffFamily.HOMELAB)
-                                    }
-                                },
-                            )
-                        } else {
-                            ScriptPresetToggleCard(
-                                title = stringResource(R.string.fleet_default_commands),
-                                subtitle = stringResource(R.string.cpu_ram_disk_services_logs_containers),
-                                checked = viewModel.fleetPresetsEnabled,
-                                onCheckedChange = { on ->
-                                    if (on) {
-                                        confirm.ask(
-                                            confirm.str(R.string.enable_fleet_defaults),
-                                            confirm.str(R.string.this_adds_built_in_fleet_broadcast),
-                                            confirmLabel = confirm.str(R.string.enable),
-                                            destructive = false,
-                                        ) {
-                                            viewModel.toggleFleetPresets(true)
+                                    },
+                                )
+                            } else {
+                                ScriptPresetToggleCard(
+                                    title = stringResource(R.string.fleet_default_commands),
+                                    subtitle = stringResource(R.string.cpu_ram_disk_services_logs_containers),
+                                    checked = viewModel.fleetPresetsEnabled,
+                                    onCheckedChange = { on ->
+                                        if (on) {
+                                            confirm.ask(
+                                                confirm.str(R.string.enable_fleet_defaults),
+                                                confirm.str(R.string.this_adds_built_in_fleet_broadcast),
+                                                confirmLabel = confirm.str(R.string.enable),
+                                                destructive = false,
+                                            ) {
+                                                viewModel.toggleFleetPresets(true)
+                                            }
+                                        } else {
+                                            viewModel.requestPresetOffConfirm(AppViewModel.PresetOffFamily.FLEET)
                                         }
-                                    } else {
-                                        viewModel.requestPresetOffConfirm(AppViewModel.PresetOffFamily.FLEET)
-                                    }
-                                },
-                            )
+                                    },
+                                )
+                            }
                         }
                         // The preset-off confirm, from ViewModel-held state (see
                         // requestPresetOffConfirm): rotation rebuilds it with its counts.
@@ -2842,34 +2846,36 @@ private fun PingTab(viewModel: AppViewModel) {
     StopPingWhenLeft { why -> viewModel.stopPing(why) }
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        TargetHostFields(viewModel)
-        PingCountField(viewModel.toolPingCount, { viewModel.toolPingCount = it })
-        val count = viewModel.toolPingCountOrNull()
-        Button(
-            onClick = {
+        ColumnAboveList(listBelow = run.lines.isNotEmpty(), spacing = 12.dp, endShownFor = true.takeIf { run.lines.isNotEmpty() }) {
+            TargetHostFields(viewModel)
+            PingCountField(viewModel.toolPingCount, { viewModel.toolPingCount = it })
+            val count = viewModel.toolPingCountOrNull()
+            Button(
+                onClick = {
+                    if (run.running) {
+                        viewModel.stopPing()
+                    } else {
+                        dismissKeyboard()
+                        viewModel.startPing(viewModel.portScannerTarget, count ?: return@Button)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().testTag("ping.start"),
+                enabled = run.running || (viewModel.portScannerTarget.isNotBlank() && count != null),
+            ) {
                 if (run.running) {
-                    viewModel.stopPing()
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.stop))
                 } else {
-                    dismissKeyboard()
-                    viewModel.startPing(viewModel.portScannerTarget, count ?: return@Button)
+                    Text(stringResource(R.string.start_ping))
                 }
-            },
-            modifier = Modifier.fillMaxWidth().testTag("ping.start"),
-            enabled = run.running || (viewModel.portScannerTarget.isNotBlank() && count != null),
-        ) {
-            if (run.running) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.stop))
-            } else {
-                Text(stringResource(R.string.start_ping))
             }
+            PingProgressLine(run)
+            Text(stringResource(R.string.pings_are_sent_from_this_device),
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        PingProgressLine(run)
-        Text(stringResource(R.string.pings_are_sent_from_this_device),
-            fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         if (run.lines.isNotEmpty()) {
             OmniCard(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 StreamOutputBox(
@@ -2889,31 +2895,34 @@ private fun TracerouteTab(viewModel: AppViewModel) {
     // A trace runs while this tab is on screen, and stops when it goes (as Ping does).
     StopPingWhenLeft { viewModel.stopTraceroute() }
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        TargetHostFields(viewModel)
-        Button(
-            onClick = {
+        val traced = viewModel.tracerouteLines.isNotEmpty()
+        ColumnAboveList(listBelow = traced, spacing = 12.dp, endShownFor = true.takeIf { traced }) {
+            TargetHostFields(viewModel)
+            Button(
+                onClick = {
+                    if (viewModel.tracerouteRunning) {
+                        viewModel.stopTraceroute()
+                    } else {
+                        dismissKeyboard()
+                        viewModel.startTraceroute(viewModel.portScannerTarget)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = viewModel.tracerouteRunning || viewModel.portScannerTarget.isNotBlank(),
+            ) {
                 if (viewModel.tracerouteRunning) {
-                    viewModel.stopTraceroute()
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.stop))
                 } else {
-                    dismissKeyboard()
-                    viewModel.startTraceroute(viewModel.portScannerTarget)
+                    Text(stringResource(R.string.start_traceroute))
                 }
-            },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = viewModel.tracerouteRunning || viewModel.portScannerTarget.isNotBlank(),
-        ) {
-            if (viewModel.tracerouteRunning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.stop))
-            } else {
-                Text(stringResource(R.string.start_traceroute))
             }
+            Text(stringResource(R.string.traces_each_network_hop_from_this),
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        Text(stringResource(R.string.traces_each_network_hop_from_this),
-            fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         if (viewModel.tracerouteLines.isNotEmpty()) {
             OmniCard(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 StreamOutputBox(
@@ -2931,58 +2940,61 @@ private fun TracerouteTab(viewModel: AppViewModel) {
 private fun PortScanTab(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        TargetHostFields(
-            viewModel,
-            targetLabelRes = R.string.target_host_ip_scan_pointer,
-            keyboardType = KeyboardType.Phone,
-        )
-
-        // Mirrors the ViewModel's filter: comma parts that parse in 1..65535, at least one of them.
-        val rangeParts = viewModel.portScannerRange.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-        val rangeValid = rangeParts.isNotEmpty() && rangeParts.all { it.toIntOrNull() in 1..65535 }
-        OutlinedTextField(
-            value = viewModel.portScannerRange,
-            onValueChange = { viewModel.portScannerRange = it },
-            label = { Text(stringResource(R.string.ports_list_range_comma_split)) },
-            modifier = Modifier.fillMaxWidth().testTag("portScan.range"),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-            isError = !rangeValid,
-            supportingText = if (!rangeValid) {
-                { Text(stringResource(R.string.port_scan_range_error)) }
-            } else {
-                null
-            }
-        )
-
-        Button(
-            onClick = {
-                if (viewModel.isPortScannerScanning) {
-                    viewModel.stopPortScanner()
-                } else {
-                    dismissKeyboard()
-                    viewModel.runPortScanner()
-                }
-            },
-            modifier = Modifier.fillMaxWidth().testTag("portScan.start"),
-            enabled = viewModel.isPortScannerScanning || (viewModel.portScannerTarget.isNotBlank() && rangeValid)
-        ) {
-            if (viewModel.isPortScannerScanning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.stop))
-            } else {
-                Text(stringResource(R.string.initiate_range_scan))
-            }
-        }
-
-        if (viewModel.portScannerError != null) {
-            Text(
-                text = viewModel.portScannerError ?: "",
-                color = OmniTheme.status.error,
-                fontSize = 13.sp,
-                fontFamily = OmniFonts.mono,
-                modifier = Modifier.padding(vertical = 4.dp)
+        val scanned = viewModel.portScannerResults.isNotEmpty()
+        ColumnAboveList(listBelow = scanned, spacing = 12.dp, endShownFor = viewModel.portScannerError ?: true.takeIf { scanned }) {
+            TargetHostFields(
+                viewModel,
+                targetLabelRes = R.string.target_host_ip_scan_pointer,
+                keyboardType = KeyboardType.Phone,
             )
+
+            // Mirrors the ViewModel's filter: comma parts that parse in 1..65535, at least one of them.
+            val rangeParts = viewModel.portScannerRange.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            val rangeValid = rangeParts.isNotEmpty() && rangeParts.all { it.toIntOrNull() in 1..65535 }
+            OutlinedTextField(
+                value = viewModel.portScannerRange,
+                onValueChange = { viewModel.portScannerRange = it },
+                label = { Text(stringResource(R.string.ports_list_range_comma_split)) },
+                modifier = Modifier.fillMaxWidth().testTag("portScan.range"),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                isError = !rangeValid,
+                supportingText = if (!rangeValid) {
+                    { Text(stringResource(R.string.port_scan_range_error)) }
+                } else {
+                    null
+                }
+            )
+
+            Button(
+                onClick = {
+                    if (viewModel.isPortScannerScanning) {
+                        viewModel.stopPortScanner()
+                    } else {
+                        dismissKeyboard()
+                        viewModel.runPortScanner()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().testTag("portScan.start"),
+                enabled = viewModel.isPortScannerScanning || (viewModel.portScannerTarget.isNotBlank() && rangeValid)
+            ) {
+                if (viewModel.isPortScannerScanning) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.stop))
+                } else {
+                    Text(stringResource(R.string.initiate_range_scan))
+                }
+            }
+
+            if (viewModel.portScannerError != null) {
+                Text(
+                    text = viewModel.portScannerError ?: "",
+                    color = OmniTheme.status.error,
+                    fontSize = 13.sp,
+                    fontFamily = OmniFonts.mono,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+            }
         }
 
         SelectionContainer(modifier = Modifier.weight(1f)) {
@@ -6464,71 +6476,74 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SavedHostTargetPicker(viewModel, viewModel.dnsLookupTarget) { viewModel.dnsLookupTarget = it }
-        OutlinedTextField(
-            value = viewModel.dnsLookupTarget,
-            onValueChange = { viewModel.dnsLookupTarget = it },
-            label = { Text(stringResource(R.string.domain_name_hostname)) },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
-        )
-
-        Box(modifier = Modifier.fillMaxWidth()) {
+        val answered = viewModel.dnsLookupResults.isNotEmpty()
+        ColumnAboveList(listBelow = answered, spacing = 12.dp, endShownFor = viewModel.dnsLookupError ?: true.takeIf { answered }) {
+            SavedHostTargetPicker(viewModel, viewModel.dnsLookupTarget) { viewModel.dnsLookupTarget = it }
             OutlinedTextField(
-                value = viewModel.dnsLookupType,
-                onValueChange = { },
-                readOnly = true,
-                label = { Text(stringResource(R.string.query_type)) },
+                value = viewModel.dnsLookupTarget,
+                onValueChange = { viewModel.dnsLookupTarget = it },
+                label = { Text(stringResource(R.string.domain_name_hostname)) },
                 modifier = Modifier.fillMaxWidth(),
-                trailingIcon = {
-                    IconButton(onClick = { dropdownExpanded = true }) {
-                        Icon(Icons.Filled.ArrowDropDown, stringResource(R.string.pick_type_cd))
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
+            )
+
+            Box(modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = viewModel.dnsLookupType,
+                    onValueChange = { },
+                    readOnly = true,
+                    label = { Text(stringResource(R.string.query_type)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    trailingIcon = {
+                        IconButton(onClick = { dropdownExpanded = true }) {
+                            Icon(Icons.Filled.ArrowDropDown, stringResource(R.string.pick_type_cd))
+                        }
+                    }
+                )
+                OverflowDropdownMenu(expanded = dropdownExpanded, onDismissRequest = { dropdownExpanded = false }) {
+                    dnsTypes.forEach { type ->
+                        DropdownMenuItem(
+                            text = { Text(type) },
+                            onClick = {
+                                viewModel.dnsLookupType = type
+                                dropdownExpanded = false
+                            }
+                        )
                     }
                 }
-            )
-            OverflowDropdownMenu(expanded = dropdownExpanded, onDismissRequest = { dropdownExpanded = false }) {
-                dnsTypes.forEach { type ->
-                    DropdownMenuItem(
-                        text = { Text(type) },
-                        onClick = {
-                            viewModel.dnsLookupType = type
-                            dropdownExpanded = false
-                        }
-                    )
-                }
             }
-        }
 
-        Button(
-            onClick = {
+            Button(
+                onClick = {
+                    if (viewModel.isDnsLookupRunning) {
+                        viewModel.stopDnsLookup()
+                    } else {
+                        dismissKeyboard()
+                        viewModel.runDnsLookup()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().testTag("dns.start"),
+                enabled = viewModel.isDnsLookupRunning || viewModel.dnsLookupTarget.isNotBlank()
+            ) {
                 if (viewModel.isDnsLookupRunning) {
-                    viewModel.stopDnsLookup()
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.stop))
                 } else {
-                    dismissKeyboard()
-                    viewModel.runDnsLookup()
+                    Text(stringResource(R.string.run_dns_query))
                 }
-            },
-            modifier = Modifier.fillMaxWidth().testTag("dns.start"),
-            enabled = viewModel.isDnsLookupRunning || viewModel.dnsLookupTarget.isNotBlank()
-        ) {
-            if (viewModel.isDnsLookupRunning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.stop))
-            } else {
-                Text(stringResource(R.string.run_dns_query))
             }
-        }
 
-        if (viewModel.dnsLookupError != null) {
-            Text(
-                text = viewModel.dnsLookupError ?: "",
-                color = OmniTheme.status.error,
-                fontSize = 13.sp,
-                fontFamily = OmniFonts.mono,
-                modifier = Modifier.padding(vertical = 4.dp)
-            )
+            if (viewModel.dnsLookupError != null) {
+                Text(
+                    text = viewModel.dnsLookupError ?: "",
+                    color = OmniTheme.status.error,
+                    fontSize = 13.sp,
+                    fontFamily = OmniFonts.mono,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+            }
         }
 
         SelectionContainer(modifier = Modifier.weight(1f)) {
@@ -6558,45 +6573,48 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
 private fun WhoisTab(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SavedHostTargetPicker(viewModel, viewModel.whoisTarget) { viewModel.whoisTarget = it }
-        OutlinedTextField(
-            value = viewModel.whoisTarget,
-            onValueChange = { viewModel.whoisTarget = it },
-            label = { Text(stringResource(R.string.domain_name_or_ip_address)) },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
-        )
-
-        Button(
-            onClick = {
-                if (viewModel.isWhoisRunning) {
-                    viewModel.stopWhois()
-                } else {
-                    dismissKeyboard()
-                    viewModel.runWhois()
-                }
-            },
-            modifier = Modifier.fillMaxWidth().testTag("whois.start"),
-            enabled = viewModel.isWhoisRunning || viewModel.whoisTarget.isNotBlank()
-        ) {
-            if (viewModel.isWhoisRunning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.stop))
-            } else {
-                Text(stringResource(R.string.run_whois_query))
-            }
-        }
-
-        if (viewModel.whoisError != null) {
-            Text(
-                text = viewModel.whoisError ?: "",
-                color = OmniTheme.status.error,
-                fontSize = 13.sp,
-                fontFamily = OmniFonts.mono,
-                modifier = Modifier.padding(vertical = 4.dp)
+        val answered = viewModel.whoisResult.isNotBlank()
+        ColumnAboveList(listBelow = answered, spacing = 12.dp, endShownFor = viewModel.whoisError ?: true.takeIf { answered }) {
+            SavedHostTargetPicker(viewModel, viewModel.whoisTarget) { viewModel.whoisTarget = it }
+            OutlinedTextField(
+                value = viewModel.whoisTarget,
+                onValueChange = { viewModel.whoisTarget = it },
+                label = { Text(stringResource(R.string.domain_name_or_ip_address)) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
             )
+
+            Button(
+                onClick = {
+                    if (viewModel.isWhoisRunning) {
+                        viewModel.stopWhois()
+                    } else {
+                        dismissKeyboard()
+                        viewModel.runWhois()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().testTag("whois.start"),
+                enabled = viewModel.isWhoisRunning || viewModel.whoisTarget.isNotBlank()
+            ) {
+                if (viewModel.isWhoisRunning) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.stop))
+                } else {
+                    Text(stringResource(R.string.run_whois_query))
+                }
+            }
+
+            if (viewModel.whoisError != null) {
+                Text(
+                    text = viewModel.whoisError ?: "",
+                    color = OmniTheme.status.error,
+                    fontSize = 13.sp,
+                    fontFamily = OmniFonts.mono,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+            }
         }
 
         if (viewModel.whoisResult.isNotBlank()) {
@@ -6626,104 +6644,106 @@ private fun WhoisTab(viewModel: AppViewModel) {
 private fun SpeedTestTab(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(R.string.measures_this_device_s_download_throughput),
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        var serverMenuOpen by remember { mutableStateOf(false) }
-        val selectedServer = viewModel.speedTestServers.firstOrNull { it.second == viewModel.speedTestUrl }
-        Box(modifier = Modifier.fillMaxWidth()) {
-            OutlinedTextField(
-                value = selectedServer?.first ?: "Custom URL",
-                onValueChange = { },
-                readOnly = true,
-                label = { Text(stringResource(R.string.test_server)) },
-                modifier = Modifier.fillMaxWidth(),
-                trailingIcon = {
-                    IconButton(onClick = { serverMenuOpen = true }) {
-                        Icon(Icons.Filled.ArrowDropDown, stringResource(R.string.pick_test_server_cd))
-                    }
-                },
+        ColumnAboveList(listBelow = false, spacing = 12.dp, endShownFor = viewModel.speedTestError ?: true.takeIf { viewModel.isSpeedTestRunning }) {
+            Text(stringResource(R.string.measures_this_device_s_download_throughput),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OverflowDropdownMenu(expanded = serverMenuOpen, onDismissRequest = { serverMenuOpen = false }) {
-                viewModel.speedTestServers.forEach { (label, url) ->
-                    DropdownMenuItem(
-                        text = { Text(label) },
-                        onClick = {
-                            viewModel.speedTestUrl = url
-                            serverMenuOpen = false
-                        },
-                    )
+            var serverMenuOpen by remember { mutableStateOf(false) }
+            val selectedServer = viewModel.speedTestServers.firstOrNull { it.second == viewModel.speedTestUrl }
+            Box(modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = selectedServer?.first ?: "Custom URL",
+                    onValueChange = { },
+                    readOnly = true,
+                    label = { Text(stringResource(R.string.test_server)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    trailingIcon = {
+                        IconButton(onClick = { serverMenuOpen = true }) {
+                            Icon(Icons.Filled.ArrowDropDown, stringResource(R.string.pick_test_server_cd))
+                        }
+                    },
+                )
+                OverflowDropdownMenu(expanded = serverMenuOpen, onDismissRequest = { serverMenuOpen = false }) {
+                    viewModel.speedTestServers.forEach { (label, url) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = {
+                                viewModel.speedTestUrl = url
+                                serverMenuOpen = false
+                            },
+                        )
+                    }
                 }
             }
-        }
-        OutlinedTextField(
-            value = viewModel.speedTestUrl,
-            onValueChange = { viewModel.speedTestUrl = it },
-            label = { Text(stringResource(R.string.download_url)) },
-            enabled = !viewModel.isSpeedTestRunning,
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-        )
+            OutlinedTextField(
+                value = viewModel.speedTestUrl,
+                onValueChange = { viewModel.speedTestUrl = it },
+                label = { Text(stringResource(R.string.download_url)) },
+                enabled = !viewModel.isSpeedTestRunning,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            )
 
-        // Live gauge card.
-        val mbps = viewModel.speedTestMbps
-        OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    if (mbps != null) String.format(LocalLocale.current.platformLocale, "%.1f", mbps) else "—",
-                    fontSize = 44.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = OmniFonts.mono,
-                    color = if (viewModel.isSpeedTestRunning) OmniTheme.status.info else OmniTheme.status.ok,
-                )
-                Text(stringResource(R.string.mbps), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(formatBytes(viewModel.speedTestBytes), fontSize = 14.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold)
-                        Text(stringResource(R.string.downloaded), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    viewModel.speedTestLatencyMs?.let { lat ->
+            // Live gauge card.
+            val mbps = viewModel.speedTestMbps
+            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        if (mbps != null) String.format(LocalLocale.current.platformLocale, "%.1f", mbps) else "—",
+                        fontSize = 44.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = OmniFonts.mono,
+                        color = if (viewModel.isSpeedTestRunning) OmniTheme.status.info else OmniTheme.status.ok,
+                    )
+                    Text(stringResource(R.string.mbps), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(stringResource(R.string.ms, lat), fontSize = 14.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold)
-                            Text(stringResource(R.string.time_to_first_byte), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(formatBytes(viewModel.speedTestBytes), fontSize = 14.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.downloaded), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        viewModel.speedTestLatencyMs?.let { lat ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(stringResource(R.string.ms, lat), fontSize = 14.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold)
+                                Text(stringResource(R.string.time_to_first_byte), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }
             }
-        }
 
-        Button(
-            onClick = {
+            Button(
+                onClick = {
+                    if (viewModel.isSpeedTestRunning) {
+                        viewModel.cancelSpeedTest()
+                    } else {
+                        dismissKeyboard()
+                        viewModel.runSpeedTest()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = viewModel.isSpeedTestRunning || viewModel.speedTestUrl.isNotBlank(),
+                colors = if (viewModel.isSpeedTestRunning) statusButtonColors(OmniTheme.status.warn) else ButtonDefaults.buttonColors(),
+            ) {
                 if (viewModel.isSpeedTestRunning) {
-                    viewModel.cancelSpeedTest()
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.stop))
                 } else {
-                    dismissKeyboard()
-                    viewModel.runSpeedTest()
+                    Text(stringResource(R.string.start_speed_test))
                 }
-            },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = viewModel.isSpeedTestRunning || viewModel.speedTestUrl.isNotBlank(),
-            colors = if (viewModel.isSpeedTestRunning) statusButtonColors(OmniTheme.status.warn) else ButtonDefaults.buttonColors(),
-        ) {
-            if (viewModel.isSpeedTestRunning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.stop))
-            } else {
-                Text(stringResource(R.string.start_speed_test))
             }
-        }
 
-        if (viewModel.speedTestError != null) {
-            Text(
-                text = viewModel.speedTestError ?: "",
-                color = OmniTheme.status.error,
-                fontSize = 13.sp,
-                fontFamily = OmniFonts.mono,
-            )
+            if (viewModel.speedTestError != null) {
+                Text(
+                    text = viewModel.speedTestError ?: "",
+                    color = OmniTheme.status.error,
+                    fontSize = 13.sp,
+                    fontFamily = OmniFonts.mono,
+                )
+            }
         }
     }
 }
@@ -6737,21 +6757,23 @@ private fun TunnelsTab(viewModel: AppViewModel) {
     ConfirmHost(confirm)
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.ssh_tunnels), fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
-            Button(
-                onClick = { viewModel.openPortForwardEditor(null, servers.firstOrNull()?.id ?: 0) },
-                enabled = servers.isNotEmpty(),
-            ) {
-                Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.add))
+        ColumnAboveList(spacing = 10.dp) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.ssh_tunnels), fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                Button(
+                    onClick = { viewModel.openPortForwardEditor(null, servers.firstOrNull()?.id ?: 0) },
+                    enabled = servers.isNotEmpty(),
+                ) {
+                    Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(stringResource(R.string.add))
+                }
             }
+            Text(stringResource(R.string.local_l_remote_r_and_dynamic),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        Text(stringResource(R.string.local_l_remote_r_and_dynamic),
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
 
         if (servers.isEmpty()) {
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {

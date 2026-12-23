@@ -2,7 +2,7 @@ package com.jetsetslow.omniterm.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
@@ -47,61 +47,58 @@ internal fun SavedJumpHostPicker(
     var showPicker by remember { mutableStateOf(false) }
     if (linkedId != null) {
         val linked = servers.firstOrNull { it.id == linkedId }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.jump.linked"),
-        ) {
-            Column(Modifier.weight(1f)) {
+        Column(Modifier.fillMaxWidth().testTag("$tagPrefix.jump.linked")) {
+            Text(
+                linked?.let { stringResource(R.string.jump_via_host, it.name) } ?: stringResource(R.string.jump_host_missing),
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                color = if (linked == null) OmniTheme.status.error else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.testTag("$tagPrefix.jump.via"),
+            )
+            if (linked != null) {
                 Text(
-                    linked?.let { stringResource(R.string.jump_via_host, it.name) } ?: stringResource(R.string.jump_host_missing),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    color = if (linked == null) OmniTheme.status.error else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.testTag("$tagPrefix.jump.via"),
+                    "${HostDisplay.userAtHost(linked)}:${linked.port}",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (linked != null) {
+                Text(
+                    stringResource(R.string.jump_via_host_detail),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                // On this host's own tunnel ([ownTunnelId]) it is dialled at its address through that tunnel.
+                val through = JumpHostLinks.addressFrom(linked, ownTunnelId).through
+                if (through.isNotEmpty()) {
                     Text(
-                        "${HostDisplay.userAtHost(linked)}:${linked.port}",
+                        stringResource(R.string.jump_via_host_through_tunnel, through),
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("$tagPrefix.jump.tunnelHost"),
                     )
+                }
+                // One hop, through this host's own tunnel: another route of the linked host's is not used.
+                if (linked.proxyType != "none" || (linked.tunnelId != null && linked.tunnelId != ownTunnelId)) {
                     Text(
-                        stringResource(R.string.jump_via_host_detail),
+                        stringResource(R.string.jump_via_host_own_route_unused),
                         fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = OmniTheme.status.warn,
+                        modifier = Modifier.testTag("$tagPrefix.jump.ownRoute"),
                     )
-                    // On this host's own tunnel ([ownTunnelId]) it is dialled at its address through that tunnel.
-                    val through = JumpHostLinks.addressFrom(linked, ownTunnelId).through
-                    if (through.isNotEmpty()) {
-                        Text(
-                            stringResource(R.string.jump_via_host_through_tunnel, through),
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("$tagPrefix.jump.tunnelHost"),
-                        )
-                    }
-                    // One hop, through this host's own tunnel: another route of the linked host's is not used.
-                    if (linked.proxyType != "none" || (linked.tunnelId != null && linked.tunnelId != ownTunnelId)) {
-                        Text(
-                            stringResource(R.string.jump_via_host_own_route_unused),
-                            fontSize = 11.sp,
-                            color = OmniTheme.status.warn,
-                            modifier = Modifier.testTag("$tagPrefix.jump.ownRoute"),
-                        )
-                    }
                 }
             }
-            if (candidates.isNotEmpty()) {
+            // Under the text, not beside it: there large text had a column one word wide.
+            FlowRow(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (candidates.isNotEmpty()) {
+                    TextButton(
+                        onClick = { showPicker = true },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("$tagPrefix.jump.change"),
+                    ) { Text(stringResource(R.string.jump_change), fontSize = 12.sp) }
+                }
                 TextButton(
-                    onClick = { showPicker = true },
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("$tagPrefix.jump.change"),
-                ) { Text(stringResource(R.string.jump_change), fontSize = 12.sp) }
+                    onClick = onUnlink,
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("$tagPrefix.jump.unlink"),
+                ) { Text(stringResource(R.string.jump_unlink), fontSize = 12.sp) }
             }
-            TextButton(
-                onClick = onUnlink,
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("$tagPrefix.jump.unlink"),
-            ) { Text(stringResource(R.string.jump_unlink), fontSize = 12.sp) }
         }
     } else if (candidates.isNotEmpty()) {
         TextButton(

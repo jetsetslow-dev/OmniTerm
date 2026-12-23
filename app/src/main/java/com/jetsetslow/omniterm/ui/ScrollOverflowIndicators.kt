@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm.ui
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,6 +31,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -50,6 +52,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
@@ -173,6 +176,49 @@ fun ScrollToTopOnChange(state: LazyListState, key: String) {
 /** Persistent viewport-edge cues, including before the first drag and after content changes. */
 fun Modifier.verticalScrollWithIndicators(state: ScrollState): Modifier =
     scrollOverflowIndicators(state).verticalScroll(state)
+
+/**
+ * The highest a part above a list may get on a screen too low for both: [share] of the height on offer,
+ * or all but [leaving] where that is more. Otherwise it is as high as its content.
+ */
+internal fun Modifier.heightAtMost(share: Float, leaving: Dp = Dp.Infinity): Modifier = layout { measurable, constraints ->
+    val height = constraints.maxHeight
+    val limit = if (constraints.hasBoundedHeight) maxOf((height * share).toInt(), if (leaving == Dp.Infinity) 0 else height - leaving.roundToPx()) else height
+    val placeable = measurable.measure(constraints.copy(minHeight = minOf(constraints.minHeight, limit), maxHeight = limit))
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+}
+
+/** Scrolls to the end once what has just been added there is laid out. */
+internal suspend fun ScrollState.showEndOnceLaidOut() {
+    repeat(2) { withFrameNanos { } }
+    scrollTo(maxValue)
+}
+
+/**
+ * The form or notes above a list or a result, for a Column that does not scroll. On a low screen or
+ * with large text it scrolls, so none of its controls is out of reach, and with [listBelow] it leaves
+ * the list room. Each new [endShownFor] (a run that starts, its error) brings its end into view, where
+ * the button is that stops the run.
+ */
+@Composable
+internal fun ColumnAboveList(
+    listBelow: Boolean = true,
+    spacing: Dp = 0.dp,
+    endShownFor: Any? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val scroll = rememberScrollState()
+    SafeLaunchedEffect(endShownFor) {
+        if (endShownFor != null) scroll.showEndOnceLaidOut()
+    }
+    Column(
+        modifier = Modifier
+            .heightAtMost(if (listBelow) 0.6f else 1f, leaving = if (listBelow) 240.dp else Dp.Infinity)
+            .verticalScrollWithIndicators(scroll),
+        verticalArrangement = Arrangement.spacedBy(spacing),
+        content = content,
+    )
+}
 
 /** [arrowStrip] gives the cue a narrow strip of its own after the content (see [scrollOverflowIndicators]). */
 fun Modifier.horizontalScrollWithIndicators(state: ScrollState, arrowStrip: Boolean = false): Modifier =

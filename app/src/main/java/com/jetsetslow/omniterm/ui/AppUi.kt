@@ -48,7 +48,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -261,13 +260,15 @@ fun ServerSelectorBar(
                         else -> DotState.Offline
                     },
                 )
+                // Wrapped, the name and the address took up to half of a very low screen; the picker this opens has them whole.
+                val low = screenIsLow(320f)
                 Column(Modifier.weight(1f)) {
                     Text(
                         srv.name,
                         fontWeight = FontWeight.Bold,
                         fontFamily = OmniFonts.mono,
                         fontSize = 16.sp,
-                        maxLines = HOST_NAME_MAX_LINES,
+                        maxLines = if (low) 1 else HOST_NAME_MAX_LINES,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.testTag(HOST_BAR_NAME_TAG),
                     )
@@ -284,6 +285,8 @@ fun ServerSelectorBar(
                             subtitle ?: "${HostDisplay.userAtHost(srv)} · $latency",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = if (low) 1 else Int.MAX_VALUE,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag(HOST_BAR_DETAIL_TAG),
                         )
                         if (detailContent != null) detailContent()
@@ -1722,28 +1725,12 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                     // In a landscape terminal the IME intentionally hides both global bars to preserve
                     // usable rows. Keep alerts independently reachable even in that compact state.
                     if (compactTerminalIme) {
-                        FloatingActionButton(
+                        TerminalAlertsButton(
+                            count = visibleAlertCount,
+                            keysHeight = { viewModel.terminalKeysHeightPx },
                             onClick = { viewModel.openAlertsPopup() },
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(8.dp)
-                                .size(48.dp),
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        ) {
-                            BadgedBox(
-                                badge = {
-                                    if (visibleAlertCount > 0) Badge {
-                                        Text(visibleAlertCount.coerceAtMost(99).toString())
-                                    }
-                                },
-                            ) {
-                                Icon(
-                                    Icons.Filled.Notifications,
-                                    contentDescription = stringResource(R.string.open_alerts_popup),
-                                    tint = if (visibleAlertCount > 0) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
+                            modifier = Modifier.align(Alignment.TopEnd),
+                        )
                     }
 
                     if (allowGlobalGestures) {
@@ -2288,25 +2275,42 @@ internal fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
 /** The Hosts header's largest share of the screen's height; the list has the rest. */
 private const val HOSTS_HEADER_SHARE = 0.6f
 
-/** As high as the content needs, but at most [share] of the height on offer. */
-private fun Modifier.heightAtMost(share: Float): Modifier = layout { measurable, constraints ->
-    val limit = if (constraints.hasBoundedHeight) (constraints.maxHeight * share).toInt() else constraints.maxHeight
-    val placeable = measurable.measure(constraints.copy(minHeight = minOf(constraints.minHeight, limit), maxHeight = limit))
-    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
-}
+/** The free plan banner's largest share of a low screen once it is opened there; it scrolls. */
+private const val FREE_PLAN_SHARE = 0.4f
 
 @Composable
 internal fun FreePlanBanner(state: LicenseState, controller: LicenseController) {
     val context = LocalContext.current
+    // On a small phone with large text the offers left the screen under them no height at all:
+    // there the banner is one line, and a tap opens the rest.
+    val low = screenIsLow()
+    var opened by rememberSaveable { mutableStateOf(false) }
+    val scroll = rememberScrollState()
+    // A billing problem is the last line: whoever has scrolled down to the buttons sees it appear.
+    SafeLaunchedEffect(state.message) {
+        if (state.message != null && scroll.value > 0) scroll.showEndOnceLaidOut()
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightAtMost(FREE_PLAN_SHARE, leaving = 400.dp)
             .background(OmniTheme.status.info.copy(alpha = 0.12f))
             .border(1.dp, OmniTheme.status.info.copy(alpha = 0.28f))
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .verticalScrollWithIndicators(scroll),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = if (!low) Modifier else Modifier
+                    .clickable(
+                        onClickLabel = stringResource(if (opened) R.string.collapse else R.string.expand),
+                        role = Role.Button,
+                    ) { opened = !opened }
+                    .heightIn(min = 40.dp)
+                    .testTag("freePlan.open"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Icon(Icons.Filled.WorkspacePremium, contentDescription = null, tint = OmniTheme.status.info, modifier = Modifier.size(18.dp))
                 Text(
                     // Reflect what the free build actually is: ad-supported and limited to 1 host until
@@ -2319,9 +2323,13 @@ internal fun FreePlanBanner(state: LicenseState, controller: LicenseController) 
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = if (low && !opened) 1 else Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (low) Icon(if (opened) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null, tint = OmniTheme.status.info)
             }
+            if (low && !opened) return@Column
             // Unlock is the one primary offer; Restore and Remove ads are secondary and sit on their
             // own line below it instead of competing with it at the same weight.
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -2381,7 +2389,7 @@ internal fun FreePlanBanner(state: LicenseState, controller: LicenseController) 
         }
         // Billing problems (Play unavailable, purchase failed, restore failed) were previously
         // swallowed; surface them where the purchase buttons live.
-        state.message?.let { msg ->
+        state.message?.takeIf { !low || opened }?.let { msg ->
             Text(
                 msg,
                 fontSize = 11.sp,
