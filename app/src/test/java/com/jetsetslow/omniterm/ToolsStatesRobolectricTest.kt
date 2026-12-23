@@ -8,9 +8,12 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jetsetslow.omniterm.data.AlertSubjects
 import com.jetsetslow.omniterm.data.DeviceChecks
@@ -30,6 +33,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -179,5 +183,16 @@ class ToolsStatesRobolectricTest {
         compose.onNodeWithText("Enter a host name and run a query", substring = true).assertExists()
         compose.runOnIdle { state.dnsError = "No records found." }
         compose.onNodeWithText("Enter a host name and run a query", substring = true).assertDoesNotExist()
+    }
+
+    /** The network tool forms scroll at large text on a small phone, so their action stays reachable. */
+    @Test
+    @Config(qualifiers = "w320dp-h470dp")
+    fun theNetworkToolFormScrollsAtLargeText() {
+        RuntimeEnvironment.setFontScale(1.8f)
+        val state = NetworkState(tab = 2)
+        show { NetworkToolView(networkModel(state)) }
+        compose.onAllNodes(hasStateDescription("More below"))[0].assertExists()
+        compose.onNodeWithTag("ping.start").performScrollTo().assertIsDisplayed()
     }
 }

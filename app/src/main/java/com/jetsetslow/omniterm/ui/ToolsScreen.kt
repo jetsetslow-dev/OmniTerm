@@ -2841,7 +2841,7 @@ private fun PingTab(viewModel: AppViewModel) {
     // A ping runs while this tab is on screen, and stops when it goes.
     StopPingWhenLeft { why -> viewModel.stopPing(why) }
 
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp).verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TargetHostFields(viewModel)
         PingCountField(viewModel.toolPingCount, { viewModel.toolPingCount = it })
         val count = viewModel.toolPingCountOrNull()
@@ -2871,7 +2871,7 @@ private fun PingTab(viewModel: AppViewModel) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (run.lines.isNotEmpty()) {
-            OmniCard(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            OmniCard(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
                 StreamOutputBox(
                     failureHighlighted(run.lines, ::isPingFailureLine),
                     modifier = Modifier.fillMaxSize(),
@@ -2888,7 +2888,7 @@ private fun TracerouteTab(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
     // A trace runs while this tab is on screen, and stops when it goes (as Ping does).
     StopPingWhenLeft { viewModel.stopTraceroute() }
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp).verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TargetHostFields(viewModel)
         Button(
             onClick = {
@@ -2915,7 +2915,7 @@ private fun TracerouteTab(viewModel: AppViewModel) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (viewModel.tracerouteLines.isNotEmpty()) {
-            OmniCard(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            OmniCard(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
                 StreamOutputBox(
                     failureHighlighted(viewModel.tracerouteLines, ::isTracerouteFailureLine),
                     modifier = Modifier.fillMaxSize(),
@@ -2930,7 +2930,7 @@ private fun TracerouteTab(viewModel: AppViewModel) {
 @Composable
 private fun PortScanTab(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp).verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TargetHostFields(
             viewModel,
             targetLabelRes = R.string.target_host_ip_scan_pointer,
@@ -2985,7 +2985,7 @@ private fun PortScanTab(viewModel: AppViewModel) {
             )
         }
 
-        SelectionContainer(modifier = Modifier.weight(1f)) {
+        SelectionContainer(modifier = Modifier.heightIn(max = 320.dp)) {
             val results = viewModel.portScannerResults
             OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
@@ -6442,7 +6442,7 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
         if (isIpAddress(viewModel.dnsLookupTarget)) listOf("PTR") else emptyList()
     val dismissKeyboard = rememberDismissKeyboard()
 
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp).verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SavedHostTargetPicker(viewModel, viewModel.dnsLookupTarget) { viewModel.dnsLookupTarget = it }
         OutlinedTextField(
             value = viewModel.dnsLookupTarget,
@@ -6510,7 +6510,7 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
             )
         }
 
-        SelectionContainer(modifier = Modifier.weight(1f)) {
+        SelectionContainer(modifier = Modifier.heightIn(max = 320.dp)) {
             OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (viewModel.dnsLookupResults.isEmpty() && !viewModel.isDnsLookupRunning && viewModel.dnsLookupError == null) {
                     item { EmptyState(stringResource(R.string.dns_lookup_prompt)) }
@@ -6536,7 +6536,7 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
 @Composable
 private fun WhoisTab(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp).verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SavedHostTargetPicker(viewModel, viewModel.whoisTarget) { viewModel.whoisTarget = it }
         OutlinedTextField(
             value = viewModel.whoisTarget,
@@ -6579,7 +6579,7 @@ private fun WhoisTab(viewModel: AppViewModel) {
         }
 
         if (viewModel.whoisResult.isNotBlank()) {
-            OmniCard(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            OmniCard(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
                 val scrollState = rememberScrollState()
                 Column(
                     modifier = Modifier
@@ -6604,7 +6604,7 @@ private fun WhoisTab(viewModel: AppViewModel) {
 @Composable
 private fun SpeedTestTab(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp).verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.measures_this_device_s_download_throughput),
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
