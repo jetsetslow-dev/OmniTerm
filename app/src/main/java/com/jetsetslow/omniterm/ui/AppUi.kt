@@ -3502,6 +3502,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 onTunnelHostChange = {},
                                 tagPrefix = "bulk",
                                 showTunnelHost = false,
+                                noneSetUp = savedTunnels.isEmpty(),
                             )
                             if (withheldTunnels.isNotEmpty()) {
                                 Text(

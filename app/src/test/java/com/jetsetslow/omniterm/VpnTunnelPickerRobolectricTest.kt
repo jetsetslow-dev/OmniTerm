@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -34,18 +35,17 @@ class VpnTunnelPickerRobolectricTest {
     private var hop by mutableStateOf<String?>(null)
     private var hostnames by mutableStateOf(listOf("ssh.example.com"))
 
-    private fun open() {
+    private fun open(tunnels: List<TunnelEntity> = listOf(EDGE), noneSetUp: Boolean = tunnels.isEmpty()) {
         assumeFalse(
             "Robolectric native runtime is not available on Linux aarch64 hosts.",
             System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
                 System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
         )
-        val edge = TunnelEntity(id = 1, name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = "")
         composeTestRule.setContent {
             MyApplicationTheme {
                 Column {
                     VpnTunnelPicker(
-                        tunnels = listOf(edge), selected = picked, onSelect = { picked = it },
+                        tunnels = tunnels, noneSetUp = noneSetUp, selected = picked, onSelect = { picked = it },
                         tunnelHost = tunnelHost, onTunnelHostChange = { tunnelHost = it },
                         accessHostnames = mapOf(1 to hostnames), ownAddress = own, onOwnAddress = { own = it },
                         firstHop = TunnelRules.firstHop(if (hop == null) "none" else "ssh", hop.orEmpty(), own, tunnelHost),
@@ -105,5 +105,16 @@ class VpnTunnelPickerRobolectricTest {
         hop = "SSH.example.com"
         composeTestRule.onNodeWithTag("host.access.uses")
             .assertTextEquals("Reaches this host\u2019s proxy or jump host, ssh.example.com, through Cloudflare Access.")
+    }
+
+    /** Bulk editing hosts none of the tunnels fits: Apply would set None (direct), so that choice is shown. */
+    @Test
+    fun noneIsShownAsTheChoiceWhenThereAreTunnelsButNoneIsOffered() {
+        open(tunnels = emptyList(), noneSetUp = false)
+        composeTestRule.onNodeWithTag("host.tunnel.none").assertIsSelected()
+    }
+
+    private companion object {
+        val EDGE = TunnelEntity(id = 1, name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = "")
     }
 }
