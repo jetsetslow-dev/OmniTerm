@@ -25,6 +25,10 @@ object HostDisplay {
     fun name(srv: ServerEntity): String =
         srv.name.ifBlank { if (hideSensitiveInfo) "host" else srv.host }
 
+    /** Name-position text for a network share (blank names fall back to the address when allowed). */
+    fun shareName(share: NetworkShareEntity): String =
+        share.name.ifBlank { if (hideSensitiveInfo) "share" else share.address }
+
     /** The usual "user@host" line, honouring the hide-sensitive-info mode. */
     fun userAtHost(srv: ServerEntity): String = "${srv.username}@${host(srv)}"
 

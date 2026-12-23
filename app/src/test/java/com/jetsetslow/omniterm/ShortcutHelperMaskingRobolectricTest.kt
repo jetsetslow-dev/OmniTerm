@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import android.app.Application
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.HostDisplay
 import com.jetsetslow.omniterm.ui.ShortcutHelper
@@ -59,7 +60,69 @@ class ShortcutHelperMaskingRobolectricTest {
         assertEquals("Connect to prod-db", shortcut.longLabel.toString())
     }
 
-    private fun server(name: String) = ServerEntity(name = name, host = ADDRESS, username = "deploy")
+    @Test
+    fun hidingOnKeepsUnnamedHostsAddressOutOfTheSplitShortcut() {
+        HostDisplay.hideSensitiveInfo = true
+        ShortcutHelper.pushSplitTerminalShortcut(application, server(name = ""), server(name = "", id = 2))
+
+        val shortcut = ShortcutManagerCompat.getDynamicShortcuts(application).single()
+        assertEquals("Split: host / host", shortcut.shortLabel.toString())
+        assertEquals("Split Terminal: host and host", shortcut.longLabel.toString())
+    }
+
+    @Test
+    fun hidingOffStillShowsTheSplitHostsAddresses() {
+        HostDisplay.hideSensitiveInfo = false
+        ShortcutHelper.pushSplitTerminalShortcut(application, server(name = ""), server(name = "", id = 2))
+
+        val shortcut = ShortcutManagerCompat.getDynamicShortcuts(application).single()
+        assertEquals("Split: $ADDRESS / $ADDRESS", shortcut.shortLabel.toString())
+        assertEquals("Split Terminal: $ADDRESS and $ADDRESS", shortcut.longLabel.toString())
+    }
+
+    @Test
+    fun aNamedSplitKeepsItsNamesWhileHiding() {
+        HostDisplay.hideSensitiveInfo = true
+        ShortcutHelper.pushSplitTerminalShortcut(application, server(name = "prod-db"), server(name = "prod-cache", id = 2))
+
+        val shortcut = ShortcutManagerCompat.getDynamicShortcuts(application).single()
+        assertEquals("Split: prod-db / prod-cache", shortcut.shortLabel.toString())
+        assertEquals("Split Terminal: prod-db and prod-cache", shortcut.longLabel.toString())
+    }
+
+    @Test
+    fun hidingOnKeepsAnUnnamedSharesAddressOutOfItsShortcut() {
+        HostDisplay.hideSensitiveInfo = true
+        ShortcutHelper.pushNetworkShareShortcut(application, share(name = ""))
+
+        val shortcut = ShortcutManagerCompat.getDynamicShortcuts(application).single()
+        assertEquals("Share: share", shortcut.shortLabel.toString())
+        assertEquals("Open Network Share share", shortcut.longLabel.toString())
+    }
+
+    @Test
+    fun hidingOffStillShowsTheShareAddress() {
+        HostDisplay.hideSensitiveInfo = false
+        ShortcutHelper.pushNetworkShareShortcut(application, share(name = ""))
+
+        val shortcut = ShortcutManagerCompat.getDynamicShortcuts(application).single()
+        assertEquals("Share: $ADDRESS", shortcut.shortLabel.toString())
+        assertEquals("Open Network Share $ADDRESS", shortcut.longLabel.toString())
+    }
+
+    @Test
+    fun aNamedShareKeepsItsNameWhileHiding() {
+        HostDisplay.hideSensitiveInfo = true
+        ShortcutHelper.pushNetworkShareShortcut(application, share(name = "media"))
+
+        val shortcut = ShortcutManagerCompat.getDynamicShortcuts(application).single()
+        assertEquals("Share: media", shortcut.shortLabel.toString())
+        assertEquals("Open Network Share media", shortcut.longLabel.toString())
+    }
+
+    private fun server(name: String, id: Int = 0) = ServerEntity(id = id, name = name, host = ADDRESS, username = "deploy")
+
+    private fun share(name: String) = NetworkShareEntity(name = name, address = ADDRESS)
 
     private companion object {
         const val ADDRESS = "10.0.0.8"
