@@ -1765,6 +1765,7 @@
     <string name="delete_item_s">"Delete %1$s item(s)?"</string>
     <string name="delete_the_selected_items_from_the">"Delete the selected items from the share? This cannot be undone."</string>
     <string name="close_search">"Close search"</string>
+    <string name="could_not_remove_bookmark">"Could not remove the bookmark. %1$s"</string>
     <string name="could_not_save_bookmark">"Could not save the bookmark. %1$s"</string>
     <string name="remove_bookmark">"Remove bookmark?"</string>
     <string name="remove_the_bookmark_for">"Remove the bookmark for \"%1$s\"?"</string>

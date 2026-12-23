@@ -988,7 +988,6 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                         confirmLabel = confirm.str(R.string.remove),
                     ) {
                         viewModel.removeShareBookmark(currentDir)
-                        viewModel.shareStatus = resources.getString(R.string.bookmark_removed)
                     }
                 } else {
                     viewModel.addShareBookmark(currentDir)
@@ -2318,7 +2317,6 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                                         confirmLabel = confirm.str(R.string.remove),
                                                     ) {
                                                         viewModel.removeSftpBookmark(path)
-                                                        viewModel.sftpStatus = resources.getString(R.string.bookmark_removed)
                                                     }
                                                 } else {
                                                     viewModel.addSftpBookmark(viewModel.sftpPath)
@@ -3657,6 +3655,7 @@ fun SftpBookmarksTab(viewModel: AppViewModel) {
     // Bookmarks span every host and share; reload on entry so stars set elsewhere show up.
     SafeLaunchedEffect(Unit) { viewModel.loadAllBookmarks() }
     var editor by remember { mutableStateOf<BookmarkEditorState?>(null) }
+    var removalProblem by remember { mutableStateOf<String?>(null) }
 
     editor?.let { state ->
         BookmarkEditDialog(
@@ -3687,6 +3686,7 @@ fun SftpBookmarksTab(viewModel: AppViewModel) {
                 Text(stringResource(R.string.add))
             }
         }
+        removalProblem?.let { Text(it, fontSize = 13.sp, color = OmniTheme.status.error) }
 
         when {
             viewModel.allBookmarksLoading && viewModel.allBookmarks.isEmpty() -> {
@@ -3740,7 +3740,8 @@ fun SftpBookmarksTab(viewModel: AppViewModel) {
                     onClone = { editor = BookmarkEditorState(prefill = bmk, replacing = null) },
                     onRemove = {
                         confirm.ask(confirm.str(R.string.remove_bookmark), confirm.str(R.string.remove_on, bmk.path, bmk.endpointName), confirmLabel = confirm.str(R.string.remove)) {
-                            viewModel.removeEndpointBookmark(bmk)
+                            removalProblem = null
+                            viewModel.removeEndpointBookmark(bmk) { removalProblem = it }
                         }
                     },
                 )

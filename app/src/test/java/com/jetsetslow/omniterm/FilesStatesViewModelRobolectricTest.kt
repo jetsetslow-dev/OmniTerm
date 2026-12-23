@@ -207,6 +207,51 @@ class FilesStatesViewModelRobolectricTest {
         }
     }
 
+    @Test
+    fun aShareBookmarkIsRemovedAndAnnouncedOnlyOnceThatIsSaved() = withModel { model, main, repository ->
+        val browsed = insertBrowsableShare(repository)
+        val key = "share_bookmarks_${browsed.id}"
+        repository.insertSetting(key, encodeBookmarkPaths(listOf("/starred", "/other")))
+        coEvery { anyConstructed<JschSftp>().home() } returns "/"
+        coEvery { anyConstructed<JschSftp>().list(any()) } returns emptyList()
+        withContext(main) { model.openShareBrowser(browsed) }
+        waitWhileOnMain(main, 10_000) { model.sharePath != "/" || model.shareLoading || model.shareBookmarks.size != 2 }
+
+        withContext(main) { model.removeShareBookmark("/starred") }
+        waitWhileOnMain(main, 5_000) { "/starred" in model.shareBookmarks }
+        assertThat(repository.getSetting(key)).isEqualTo(encodeBookmarkPaths(listOf("/other")))
+        assertThat(clearsOnMainWithin(main, 5_000) { model.shareStatus != "Bookmark removed" }).isTrue()
+
+        withContext(main) { model.shareStatus = null }
+        failSettingWrite(model, key)
+        withContext(main) { model.removeShareBookmark("/other") }
+        assertThat(clearsOnMainWithin(main, 5_000) { model.shareError == null }).isTrue()
+        withContext(main) {
+            assertThat(model.shareError).contains("disk full")
+            assertThat(model.shareBookmarks).containsExactly("/other")
+            assertThat(model.shareStatus).isNull()
+        }
+    }
+
+    @Test
+    fun aHostBookmarkThatCouldNotBeRemovedStaysAndSaysSo() = withModel { model, main, repository ->
+        val serverId = repository.insertServer(ServerEntity(name = "Box", host = "127.0.0.1", port = 1, username = "fixture")).toInt()
+        waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == serverId } }
+        withContext(main) { model.selectedServerId = serverId }
+        withContext(main) { model.addSftpBookmark("/srv/logs", "logs") }
+        waitWhileOnMain(main, 5_000) { model.sftpStatus == null }
+        withContext(main) { model.sftpStatus = null }
+        failSettingWrite(model, "sftp_bookmarks_$serverId")
+
+        withContext(main) { model.removeSftpBookmark("/srv/logs") }
+        assertThat(clearsOnMainWithin(main, 5_000) { model.sftpError == null }).isTrue()
+        withContext(main) {
+            assertThat(model.sftpError).contains("disk full")
+            assertThat(model.sftpStatus).isNull()
+        }
+        assertThat(repository.getSetting("sftp_bookmarks_$serverId")).isEqualTo(encodeBookmarkPaths(listOf("/srv/logs")))
+    }
+
     /** Makes the model's writes of the setting [key] fail, as a full disk does. */
     private fun failSettingWrite(model: AppViewModel, key: String) {
         val repositoryField = AppViewModel::class.java.getDeclaredField("repository").apply { isAccessible = true }

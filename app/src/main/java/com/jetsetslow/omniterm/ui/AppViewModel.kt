@@ -23516,9 +23516,15 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Removes the bookmark of [path] on the selected host and says so once that is saved. */
     fun removeSftpBookmark(path: String) {
         val srv = selectedServer ?: return
-        removeEndpointBookmark(EndpointBookmark(srv.id, null, srv.name, path))
+        safeScope.launch {
+            val problem = removeBookmarkOrProblem(EndpointBookmark(srv.id, null, srv.name, path))
+            if (selectedServerId != srv.id) return@launch
+            if (problem != null) sftpError = problem
+            else sftpStatus = getApplication<Application>().getString(R.string.bookmark_removed)
+        }
     }
 
     // ── Endpoint-scoped bookmarks (Bookmarks tab) ──
@@ -23619,35 +23625,45 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /** [removeSftpBookmark] for the share being browsed. */
     fun removeShareBookmark(path: String) {
         val share = browsingShare ?: return
-        if (!shareBookmarks.remove(path)) return
+        if (path !in shareBookmarks) return
         safeScope.launch {
-            bookmarkWritesMutex.withLock {
-                val key = "share_bookmarks_${share.id}"
-                val remaining = decodeBookmarkPaths(repository.getSetting(key)).filter { it != path }
-                repository.insertSetting(key, encodeBookmarkPaths(remaining))
-            }
+            val problem = removeBookmarkOrProblem(EndpointBookmark(null, share.id, share.name, path))
+            if (browsingShare?.id != share.id) return@launch
+            if (problem != null) shareError = problem
+            else shareStatus = getApplication<Application>().getString(R.string.bookmark_removed)
         }
     }
 
-    /** Remove a bookmark from whichever endpoint owns it, then refresh the unified list. */
-    fun removeEndpointBookmark(bookmark: EndpointBookmark) {
-        safeScope.launch {
-            bookmarkWritesMutex.withLock {
-            val key = when {
-                bookmark.serverId != null -> "sftp_bookmarks_${bookmark.serverId}"
-                bookmark.shareId != null -> "share_bookmarks_${bookmark.shareId}"
-                else -> return@launch
-            }
-            val remaining = decodeBookmarkPaths(repository.getSetting(key)).filter { it != bookmark.path }
-            repository.insertSetting(key, encodeBookmarkPaths(remaining))
-            allBookmarks.remove(bookmark)
-            // Keep the per-endpoint lists that drive the star toggles in sync.
-            if (bookmark.serverId != null && bookmark.serverId == sftpBookmarksServerId) sftpBookmarks.remove(bookmark.path)
-            if (bookmark.shareId == browsingShare?.id) shareBookmarks.remove(bookmark.path)
-            }
+    /** Remove a bookmark from whichever endpoint owns it, then refresh the unified list; [onFailed] is told why it is still there. */
+    fun removeEndpointBookmark(bookmark: EndpointBookmark, onFailed: (String) -> Unit = {}) {
+        safeScope.launch { removeBookmarkOrProblem(bookmark)?.let(onFailed) }
+    }
+
+    /** Removes [bookmark]; null once that is saved, otherwise what to say. */
+    private suspend fun removeBookmarkOrProblem(bookmark: EndpointBookmark): String? = try {
+        removeSavedBookmark(bookmark)
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        getApplication<Application>().getString(R.string.could_not_remove_bookmark, e.message.orEmpty())
+    }
+
+    private suspend fun removeSavedBookmark(bookmark: EndpointBookmark) = bookmarkWritesMutex.withLock {
+        val key = when {
+            bookmark.serverId != null -> "sftp_bookmarks_${bookmark.serverId}"
+            bookmark.shareId != null -> "share_bookmarks_${bookmark.shareId}"
+            else -> return@withLock
         }
+        val remaining = decodeBookmarkPaths(repository.getSetting(key)).filter { it != bookmark.path }
+        repository.insertSetting(key, encodeBookmarkPaths(remaining))
+        allBookmarks.removeAll { it.serverId == bookmark.serverId && it.shareId == bookmark.shareId && it.path == bookmark.path }
+        // Keep the per-endpoint lists that drive the star toggles in sync.
+        if (bookmark.serverId != null && bookmark.serverId == sftpBookmarksServerId) sftpBookmarks.remove(bookmark.path)
+        if (bookmark.shareId == browsingShare?.id) shareBookmarks.remove(bookmark.path)
     }
 
     /**
