@@ -35,10 +35,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextLayoutResult
@@ -180,6 +184,7 @@ internal fun Modifier.scrollOverflowIndicators(
     horizontal: Boolean = false,
     arrowStrip: Boolean = false,
 ): Modifier = scrollOverflowIndicators(
+    edges = ScrollStateEdges(state),
     aboveVisible = { state.canScrollBackward },
     belowVisible = { state.maxValue != Int.MAX_VALUE && state.canScrollForward },
     horizontal = horizontal,
@@ -195,11 +200,14 @@ internal fun Modifier.scrollOverflowIndicators(
  * while the user scrolls. An area under three strips high has no room to give, and gets the labels
  * drawn over its edges.
  *
+ * A tap on a label goes all the way to the end it points at, found by [edges]; TalkBack offers the same as actions.
+ *
  * Sideways the words are too wide to give up that much of a row, so they are drawn over its edges;
  * with [arrowStrip] a row keeps a narrow strip after its content that holds only the arrows.
  * [overflows] says whether the content is longer than the pixels it is given.
  */
-internal fun Modifier.scrollOverflowIndicators(
+private fun Modifier.scrollOverflowIndicators(
+    edges: ScrollEdges,
     aboveVisible: () -> Boolean,
     belowVisible: () -> Boolean,
     horizontal: Boolean = false,
@@ -215,6 +223,15 @@ internal fun Modifier.scrollOverflowIndicators(
     val after = measurer.measure(afterLabel, style)
     val beforeArrow = measurer.measure(beforeLabel.take(1), style)
     val afterArrow = measurer.measure(afterLabel.take(1), style)
+    // Sideways, "before" is the left: in a right-to-left row that is where the content goes on.
+    val endIsBefore = horizontal && LocalLayoutDirection.current == LayoutDirection.Rtl
+    val beforeVisible = if (endIsBefore) belowVisible else aboveVisible
+    val afterVisible = if (endIsBefore) aboveVisible else belowVisible
+    // The labels as last drawn, which is where a tap finds them. Not state: only a tap reads it.
+    val drawn = remember { mutableListOf<ScrollHint>() }
+    val mover = rememberScrollHintMover(edges)
+    val jumpBefore = stringResource(if (horizontal) R.string.jump_to_left_end else R.string.jump_to_top)
+    val jumpAfter = stringResource(if (horizontal) R.string.jump_to_right_end else R.string.jump_to_bottom)
     val pad = with(LocalDensity.current) { 4.dp.roundToPx() }
     val strip = when {
         !horizontal -> maxOf(before.size.height, after.size.height) + pad * 2
@@ -235,15 +252,24 @@ internal fun Modifier.scrollOverflowIndicators(
     }
     this.semantics {
         stateDescription = listOfNotNull(
-            beforeLabel.drop(2).takeIf { aboveVisible() },
-            afterLabel.drop(2).takeIf { belowVisible() },
+            beforeLabel.drop(2).takeIf { beforeVisible() },
+            afterLabel.drop(2).takeIf { afterVisible() },
         ).joinToString(", ")
-    }.drawWithContent {
+        fun jump(name: String, toEnd: Boolean) = CustomAccessibilityAction(name) { mover.jump(toEnd); true }
+        val jumps = listOfNotNull(
+            jump(jumpBefore, toEnd = endIsBefore).takeIf { beforeVisible() },
+            jump(jumpAfter, toEnd = !endIsBefore).takeIf { afterVisible() },
+        )
+        if (jumps.isNotEmpty()) customActions = jumps
+    }.scrollHintTaps(mover, horizontal, reversed = endIsBefore, drawn).drawWithContent {
         drawContent()
+        drawn.clear()
         val above = aboveVisible()
         val below = belowVisible()
-        fun hint(text: TextLayoutResult, x: Float, y: Float) {
-            drawRect(colors.secondaryContainer, Offset(x, y), Size(text.size.width + pad * 2f, text.size.height + pad * 2f))
+        fun hint(text: TextLayoutResult, x: Float, y: Float, ownStrip: Boolean = false) {
+            val box = Rect(Offset(x, y), Size(text.size.width + pad * 2f, text.size.height + pad * 2f))
+            drawn += ScrollHint(toEnd = (text === before || text === beforeArrow) == endIsBefore, box, ownStrip)
+            drawRect(colors.secondaryContainer, box.topLeft, box.size)
             drawText(text, topLeft = Offset(x + pad, y + pad))
         }
         fun right(text: TextLayoutResult) = (size.width - text.size.width - pad * 2).coerceAtLeast(0f)
@@ -255,16 +281,16 @@ internal fun Modifier.scrollOverflowIndicators(
             val start = if (rtl) 0f else size.width - strip
             val moreLeft = if (rtl) below else above
             val moreRight = if (rtl) above else below
-            if (moreLeft) hint(beforeArrow, start, bottom(beforeArrow) / 2)
-            if (moreRight) hint(afterArrow, start + beforeArrow.size.width + pad * 2, bottom(afterArrow) / 2)
+            if (moreLeft) hint(beforeArrow, start, bottom(beforeArrow) / 2, ownStrip = true)
+            if (moreRight) hint(afterArrow, start + beforeArrow.size.width + pad * 2, bottom(afterArrow) / 2, ownStrip = true)
         } else if (inStrip) {
             // Both labels share the strip; only the arrows do where both words do not fit.
             val words = !(above && below) || before.size.width + after.size.width + pad * 4 <= size.width
-            if (above) (if (words) before else beforeArrow).let { hint(it, 0f, bottom(it)) }
-            if (below) (if (words) after else afterArrow).let { hint(it, right(it), bottom(it)) }
+            if (above) (if (words) before else beforeArrow).let { hint(it, 0f, bottom(it), ownStrip = true) }
+            if (below) (if (words) after else afterArrow).let { hint(it, right(it), bottom(it), ownStrip = true) }
         } else {
-            if (above) hint(before, if (horizontal) 0f else right(before), if (horizontal) bottom(before) else 0f)
-            if (below) hint(after, right(after), bottom(after))
+            if (beforeVisible()) hint(before, if (horizontal) 0f else right(before), if (horizontal) bottom(before) else 0f)
+            if (afterVisible()) hint(after, right(after), bottom(after))
         }
     }.layout { measurable, constraints ->
         measureAgain.intValue
@@ -299,7 +325,7 @@ fun OverflowLazyColumn(
     content: LazyListScope.() -> Unit,
 ) {
     LazyColumn(
-        modifier = modifier.scrollOverflowIndicators({ state.canScrollBackward }, { state.canScrollForward }),
+        modifier = modifier.scrollOverflowIndicators(scrollEdges(state), { state.canScrollBackward }, { state.canScrollForward }),
         state = state,
         contentPadding = contentPadding,
         verticalArrangement = verticalArrangement,
@@ -319,6 +345,7 @@ fun OverflowLazyRow(
 ) {
     LazyRow(
         modifier = modifier.scrollOverflowIndicators(
+            scrollEdges(state),
             { state.canScrollBackward },
             { state.canScrollForward },
             horizontal = true,
@@ -342,7 +369,7 @@ fun OverflowLazyVerticalGrid(
     content: LazyGridScope.() -> Unit,
 ) {
     LazyVerticalGrid(
-        modifier = modifier.scrollOverflowIndicators({ state.canScrollBackward }, { state.canScrollForward }),
+        modifier = modifier.scrollOverflowIndicators(scrollEdges(state), { state.canScrollBackward }, { state.canScrollForward }),
         state = state,
         columns = columns,
         contentPadding = contentPadding,
@@ -364,6 +391,7 @@ fun OverflowLazyHorizontalGrid(
 ) {
     LazyHorizontalGrid(
         modifier = modifier.scrollOverflowIndicators(
+            scrollEdges(state),
             { state.canScrollBackward },
             { state.canScrollForward },
             horizontal = true,
