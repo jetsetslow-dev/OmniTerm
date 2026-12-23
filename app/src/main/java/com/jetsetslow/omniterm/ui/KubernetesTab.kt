@@ -227,7 +227,8 @@ internal fun KubeClusterEditDialog(viewModel: AppViewModel, start: KubeClusterEn
             if (why == null) onDone() else error = why
         }
     }
-    DeviceFormDialog(stringResource(R.string.kube_edit_title), "kube.edit", error, saving, ::save, onDone) {
+    fun hasChanges() = name != start.name || server != start.server || tunnelId != start.tunnelId
+    DeviceFormDialog(stringResource(R.string.kube_edit_title), "kube.edit", error, saving, ::hasChanges, ::save, onDone) {
         OutlinedTextField(
             name, { name = it; error = null }, label = { Text(stringResource(R.string.snmp_name)) }, singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("kube.edit.field.name"),

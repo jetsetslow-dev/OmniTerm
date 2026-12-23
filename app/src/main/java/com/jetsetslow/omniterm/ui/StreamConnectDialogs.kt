@@ -38,6 +38,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -183,18 +184,20 @@ internal fun TelnetHostEditDialog(viewModel: AppViewModel, start: TelnetHostEnti
     var name by rememberSaveable(start.id) { mutableStateOf(start.name) }
     var host by rememberSaveable(start.id) { mutableStateOf(start.host) }
     var port by rememberSaveable(start.id) { mutableStateOf(start.port.toString()) }
+    val context = LocalContext.current
     var tunnelId by rememberSaveable(start.id) { mutableStateOf(start.tunnelId) }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     fun save() {
-        portError(port)?.let { error = it; return }
+        portError(port)?.let { error = it.resolve(context); return }
         saving = true
         viewModel.updateTelnetHost(start, name, host, port.trim().toInt(), tunnelId) { why ->
             saving = false
             if (why == null) onDone() else error = why
         }
     }
-    DeviceFormDialog(stringResource(R.string.telnet_edit_title), "telnet.edit", error, saving, ::save, onDone) {
+    fun hasChanges() = name != start.name || host != start.host || port != start.port.toString() || tunnelId != start.tunnelId
+    DeviceFormDialog(stringResource(R.string.telnet_edit_title), "telnet.edit", error, saving, ::hasChanges, ::save, onDone) {
         NameAddressPortFields(
             name, { name = it; error = null }, host, { host = it; error = null }, port, { port = it; error = null },
             stringResource(R.string.hostname_or_ip), stringResource(R.string.port), "telnet.edit",
