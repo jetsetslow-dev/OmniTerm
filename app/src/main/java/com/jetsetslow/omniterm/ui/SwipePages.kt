@@ -42,8 +42,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
@@ -400,13 +403,16 @@ fun SubtabPager(pages: SubtabPages, modifier: Modifier = Modifier, page: @Compos
 
 /**
  * The tab row over [pages]: Material's primary tab row ([scrollable] for many tabs), with its
- * indicator under the pages as they move rather than jumping when a swipe ends.
+ * indicator under the pages as they move rather than jumping when a swipe ends. With
+ * [scrollableWhenOverflow] the row stays the equal-width primary row and only scrolls when a
+ * measured tab is wider than its equal share of the row, so a label cannot fit on one line.
  */
 @Composable
 fun SubtabRow(
     pages: SubtabPages,
     modifier: Modifier = Modifier,
     scrollable: Boolean = false,
+    scrollableWhenOverflow: Boolean = false,
     edgePadding: Dp = TabRowDefaults.ScrollableTabRowEdgeStartPadding,
     containerColor: Color = TabRowDefaults.primaryContainerColor,
     tabs: @Composable () -> Unit,
@@ -423,7 +429,28 @@ fun SubtabRow(
             width = Dp.Unspecified,
         )
     }
-    if (scrollable) {
+    var contentOverflows by remember { mutableStateOf(false) }
+    if (scrollableWhenOverflow) {
+        // Measure the tabs at the width each one asks for, against an equal share of the row's
+        // width. They are never placed, and the clearing semantics keep them out of the merged tree.
+        Layout(
+            content = tabs,
+            modifier = Modifier.clearAndSetSemantics { },
+            measurePolicy = { measurables, constraints ->
+                val share = if (measurables.isEmpty() || constraints.maxWidth == Constraints.Infinity) {
+                    Int.MAX_VALUE
+                } else {
+                    constraints.maxWidth / measurables.size
+                }
+                val overflows = measurables.any { measurable ->
+                    measurable.measure(Constraints(maxWidth = Constraints.Infinity, maxHeight = constraints.maxHeight)).width > share
+                }
+                if (overflows != contentOverflows) contentOverflows = overflows
+                layout(0, 0) { }
+            },
+        )
+    }
+    if (scrollable || (scrollableWhenOverflow && contentOverflows)) {
         // Tabs as wide as their label (Material's 90 dp minimum pushed the last of five off a
         // phone's edge), and an arrow wherever more of them are out of sight.
         val scroll = rememberScrollState()

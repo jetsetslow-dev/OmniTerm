@@ -161,13 +161,13 @@ fun SftpScreen(viewModel: AppViewModel) {
         }
         // Subtab order puts the Bookmarks jump list first, then the two browsing surfaces
         // (SFTP host, then network Shares), and the Transfers activity log last.
-        if (!typing) SubtabRow(pages) {
-            Tab(selected = viewModel.activeSftpTab == 0, onClick = { viewModel.activeSftpTab = 0 }) { Text(stringResource(R.string.bookmarks), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
-            Tab(selected = viewModel.activeSftpTab == 1, enabled = srv != null, onClick = { viewModel.activeSftpTab = 1 }) { Text(stringResource(R.string.sftp), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
-            Tab(selected = viewModel.activeSftpTab == 2, onClick = { viewModel.activeSftpTab = 2 }) { Text(stringResource(R.string.shares), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
+        if (!typing) SubtabRow(pages, scrollableWhenOverflow = true, edgePadding = 0.dp) {
+            Tab(selected = viewModel.activeSftpTab == 0, onClick = { viewModel.activeSftpTab = 0 }) { Text(stringResource(R.string.bookmarks), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(vertical = 8.dp)) }
+            Tab(selected = viewModel.activeSftpTab == 1, enabled = srv != null, onClick = { viewModel.activeSftpTab = 1 }) { Text(stringResource(R.string.sftp), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(vertical = 8.dp)) }
+            Tab(selected = viewModel.activeSftpTab == 2, onClick = { viewModel.activeSftpTab = 2 }) { Text(stringResource(R.string.shares), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(vertical = 8.dp)) }
             Tab(selected = viewModel.activeSftpTab == 3, onClick = { viewModel.activeSftpTab = 3 }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.transfers), fontSize = OmniTextSize.Dense)
+                    Text(stringResource(R.string.transfers), fontSize = OmniTextSize.Dense, maxLines = 1)
                     if (viewModel.sftpTransfers.isNotEmpty()) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Box(modifier = Modifier.defaultMinSize(minWidth = 16.dp, minHeight = 16.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.primary).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
@@ -2025,6 +2025,11 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     var columnHeightPx by remember { mutableStateOf(0f) }
     val density = androidx.compose.ui.platform.LocalDensity.current
 
+    val srvId = viewModel.selectedServerId
+    val hasHostTransfers = srvId != null && viewModel.sftpTransfers.any {
+        it.serverId == srvId && it.status == SftpTransferStatus.InProgress
+    }
+
     Column(
         modifier = Modifier.fillMaxSize()
             .onSizeChanged { columnHeightPx = it.height.toFloat() },
@@ -2048,7 +2053,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                             Icon(Icons.Filled.SelectAll, contentDescription = stringResource(R.string.select_all_2))
                         }
                         IconButton(
-                            enabled = selectedRemoteFileNames.isNotEmpty(),
+                            enabled = selectedRemoteFileNames.isNotEmpty() && !hasHostTransfers,
                             onClick = {
                                 pendingFolderDownloadNames = selectedRemoteFileNames
                                 if (selectedRemoteFileNames.size >= largeBatchFileThreshold || selectedRemoteBytes >= largeBatchBytesThreshold) {
@@ -2496,10 +2501,6 @@ fun SftpFilesTab(viewModel: AppViewModel) {
 
         // Windows-style aggregate progress for transfers on this host (uploads/downloads) and any
         // running cross-endpoint paste. Full per-file history stays on the Transfers tab.
-        val srvId = viewModel.selectedServerId
-        val hasHostTransfers = srvId != null && viewModel.sftpTransfers.any {
-            it.serverId == srvId && it.status == SftpTransferStatus.InProgress
-        }
         if (hasHostTransfers || viewModel.crossPasteRunning) {
             Spacer(modifier = Modifier.height(8.dp))
             TransferAggregateBar(viewModel, endpointId = if (viewModel.crossPasteRunning) null else srvId)
@@ -2820,7 +2821,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 selectedFileForOption = null
                                 viewModel.openSftpFileWithDevice(file, openWithContext)
                             }
-                            FileActionButton(R.string.download_to_device, Icons.Filled.Download, "sftp.file.download") {
+                            FileActionButton(R.string.download_to_device, Icons.Filled.Download, "sftp.file.download", enabled = !hasHostTransfers) {
                                 pendingDownloadName = file.name
                                 selectedFileForOption = null
                                 downloadLauncher.launchOrTell(file.name, context, R.string.no_app_saves_files)
