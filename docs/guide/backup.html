@@ -37,10 +37,10 @@
 <h2>What it leaves out</h2>
 <ul>
 <li>Files on your remote hosts are never copied.</li>
-<li>Settings that belong to this phone: whether biometrics or the automation, AI assistant and background checks are on, failed PIN attempts and lockout, and Files' last folder on each host.</li>
+<li>Settings that belong to this phone, such as whether biometrics or the automation, AI assistant and background checks are on, failed PIN attempts and lockout, and Files' last folder on each host.</li>
 <li>A Tailscale tunnel's device keys stay on this phone; a restored tunnel signs in again as a new device.</li>
 <li>The values you typed for a script's <code>{{placeholders}}</code> are not kept in Fleet history.</li>
-<li>Built-in scripts and default alert presets you never changed are not copied; a fresh install has them.</li>
+<li>Built-in scripts and default alert rules you never changed are not copied. After a restore the default alert rules are added again if you had them on. The built-in scripts are not: turn their switch under <strong>Tools &rarr; Scripts</strong> off and on again to get them back (this also resets built-in scripts you edited). An automation token's script or a schedule that uses an unchanged built-in script is left out if the phone you restore to does not have that script.</li>
 </ul>
 <h2>Protection</h2>
 <ul>
