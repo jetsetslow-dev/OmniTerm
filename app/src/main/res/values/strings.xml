@@ -19,14 +19,14 @@
     <string name="pin_shortcut_unsupported">This launcher does not support pinning shortcuts.</string>
     <string name="shortcut_host_missing">This host no longer exists.</string>
     <string name="shortcut_share_missing">This network share no longer exists.</string>
-    <string name="widget_description">Monitor your fleet: online status, health and live metrics on the home screen.</string>
+    <string name="widget_description">Monitor your hosts: online status, health and live metrics on the home screen.</string>
     <string name="widget_no_servers">No servers added.</string>
     <string name="widget_add_server">Add a host to get started</string>
-    <string name="widget_load_failed">Couldn\'t load fleet data</string>
+    <string name="widget_load_failed">Couldn\'t load your hosts</string>
     <string name="widget_loading">Loading OmniTerm…</string>
     <string name="widget_error_hint">Open OmniTerm, then refresh the widget.</string>
     <string name="widget_config_load_failed">Could not load saved hosts for this widget.</string>
-    <string name="widget_fleet_summary">OmniTerm Fleet (%1$d/%2$d)</string>
+    <string name="widget_fleet_summary">OmniTerm (%1$d/%2$d)</string>
     <string name="widget_health">HP %1$d</string>
     <string name="widget_connecting">…</string>
     <string name="widget_offline">offline</string>
