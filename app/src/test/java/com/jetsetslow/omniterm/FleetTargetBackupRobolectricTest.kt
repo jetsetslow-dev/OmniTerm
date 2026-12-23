@@ -24,7 +24,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -111,11 +110,11 @@ class FleetTargetBackupRobolectricTest {
     }
 
     /**
-     * A restore of the hosts forgets the user's pick: the restored hosts get this phone's ids, so
-     * the picked id here can be handed to a different host than the one picked.
+     * A restore merges: a host already here keeps its row and id, so the user's pick of an
+     * offline host stays the pick after a restore that contains that host.
      */
     @Test
-    fun aServersRestoreForgetsThePickedHost() = runBlocking {
+    fun aPickedOfflineHostStaysThePickAfterARestoreThatContainsIt() = runBlocking {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
@@ -142,15 +141,15 @@ class FleetTargetBackupRobolectricTest {
             withContext(main) { model.selectedServerId = nas }
             assertEquals(nas, withContext(main) { model.userPickedServerId })
 
-            withContext(Dispatchers.IO) { db.clearAllTables() }
-            repo.insertServer(host("spare", ""))
             val restored = CompletableDeferred<Pair<Boolean, String>>()
             withContext(main) { model.restoreEncryptedBackup(backup, PASSPHRASE, SELECTION) { ok, message -> restored.complete(ok to message) } }
             val (restoreOk, restoreMessage) = withTimeout(10_000) { restored.await() }
             assertTrue(restoreMessage, restoreOk)
             waitWhileOnMain(main) { model.backupRestoreRunning }
 
-            assertNull("a servers restore forgets the pick", withContext(main) { model.userPickedServerId })
+            assertEquals("a restore adds no second copy of a host already here", 2, repo.getAllServers().size)
+            assertEquals("the picked host keeps its row", nas, repo.getAllServers().single { it.name == "nas" }.id)
+            assertEquals("a picked host stays the pick after a restore that contains it", nas, withContext(main) { model.userPickedServerId })
         } finally {
             try {
                 clearViewModelsAndAwaitTerminalJobs(store, main)

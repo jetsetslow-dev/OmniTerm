@@ -31430,11 +31430,6 @@ class AppViewModel @JvmOverloads constructor(
                         applyRestoredLock(restoredLockSettings)
                     },
                     steps = listOf(
-                        // Restored hosts get this phone's ids, so the picked id can be another
-                        // host's now: forget the pick (the selection itself is left alone).
-                        "forgetting the picked host" to {
-                            if (result.first && closedSelection.servers) userPickedServerId = null
-                        },
                         "reconciling the host limit" to {
                             if (result.first) {
                                 reconcileHostLimit(R.string.host_limit_after_restore)
