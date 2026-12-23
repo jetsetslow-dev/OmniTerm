@@ -9,13 +9,16 @@ import com.google.common.truth.Truth.assertWithMessage
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.mcp.McpSettings
+import com.jetsetslow.omniterm.mcp.McpServerState
 import com.jetsetslow.omniterm.mcp.McpService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,6 +26,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.IOException
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
@@ -156,14 +160,82 @@ class McpServiceRobolectricTest {
     }
 
     /**
-     * The bind-retry loop rechecks listenFailed after its backoff wait: a settings change
-     * that binds successfully during the backoff must not be listened (and its healthy
-     * server closed) a second time when the backoff elapses. A socket held open to the
-     * healthy server across the backoff window proves continuity — a rebind would close
-     * it — and still answers after the window. Destroy then leaves nothing running.
+     * A retry that wakes after a settings change has bound a new port must leave that healthy
+     * server alone. The loop is held just before its locked step while the change binds and a
+     * connection opens; a rebind would close that connection, so its answer proves there was none.
      */
     @Test
-    fun aRetryFiringAfterASuccessfulSettingsChangeDoesNotRebindTheHealthyServer() = runBlocking {
+    fun aRetryFiringAfterASuccessfulSettingsChangeDoesNotRebindTheHealthyServer() = withBusyPort {
+        val heldSocket = moveToFreePortWhileTheRetryIsHeld()
+        releaseTheRetryAndCheck(heldSocket)
+    }
+
+    /**
+     * The same, with the old port free again: a retry that decided on that port before the change
+     * would bind it, and take the server away from the port the settings now name.
+     */
+    @Test
+    fun aRetryFromBeforeAPortChangeDoesNotMoveTheServerBackToTheOldPort() = withBusyPort {
+        val heldSocket = moveToFreePortWhileTheRetryIsHeld()
+        holder.close()
+        releaseTheRetryAndCheck(heldSocket)
+    }
+
+    /**
+     * A retry binds the old port just as the settings change to a port that is in use. Its
+     * success is the older news: held right after its bind, it goes on only once the settings
+     * collector is done with the failed change, and the new port must still be retried.
+     */
+    @Test
+    fun aBusyNewPortIsRetriedAlthoughAnOlderRetrySucceededLate() = withBusyPort {
+        val nextHolder = ServerSocket(0)
+        val nextPort = nextHolder.localPort
+        val bound = CompletableDeferred<Unit>()
+        val boundRelease = CompletableDeferred<Unit>()
+        service.afterListenRetry = {
+            bound.complete(Unit)
+            boundRelease.await()
+        }
+        try {
+            holder.close()
+            retryRelease.complete(Unit)
+            withTimeout(15_000) { bound.await() }
+            assertThat(McpService.state.value.port).isEqualTo(busyPort)
+
+            repository.insertSetting(McpSettings.PORT, nextPort.toString())
+            awaitState { !it.running && it.problem != null }
+            // The collector takes one change at a time and reports a missing tunnel host last,
+            // so this text says it is done with the failed port as well.
+            repository.insertSetting(McpSettings.TUNNEL_HOST, "999")
+            val hostGone = service.getString(R.string.mcp_tunnel_host_gone)
+            awaitState { it.problem == hostGone }
+            boundRelease.complete(Unit)
+
+            nextHolder.close()
+            val up = withTimeoutOrNull(15_000) { McpService.state.first { it.running } }
+            assertWithMessage("the new port is bound once it is free").that(up?.port).isEqualTo(nextPort)
+            assertThat(service.liveServerCount).isEqualTo(1)
+        } finally {
+            boundRelease.complete(Unit)
+            runCatching { nextHolder.close() }
+        }
+    }
+
+    private suspend fun awaitState(wanted: (McpServerState) -> Boolean) {
+        withTimeout(15_000) { McpService.state.first(wanted) }
+    }
+
+    /** A started service whose port is in use, with its retry loop held before its first retry. */
+    private class BusyPort(
+        val service: McpService,
+        val repository: AppRepository,
+        val holder: ServerSocket,
+        val busyPort: Int,
+        val token: String,
+        val retryRelease: CompletableDeferred<Unit>,
+    )
+
+    private fun withBusyPort(test: suspend BusyPort.() -> Unit) = runBlocking {
         val application = ApplicationProvider.getApplicationContext<Application>()
         val db = AppDatabase.getDatabase(application)
         withContext(Dispatchers.IO) { db.clearAllTables() }
@@ -171,10 +243,8 @@ class McpServiceRobolectricTest {
         val token = "omt_retry-token-for-the-test"
         val tokenHash = MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
-
         val holder = ServerSocket(0)
         val busyPort = holder.localPort
-        val freePort = ServerSocket(0).use { it.localPort }
         repository.insertSetting(McpSettings.ENABLED, "true")
         repository.insertSetting(McpSettings.TOKEN_HASH, tokenHash)
         repository.insertSetting(McpSettings.PORT, busyPort.toString())
@@ -182,146 +252,58 @@ class McpServiceRobolectricTest {
 
         val controller = Robolectric.buildService(McpService::class.java)
         val service = controller.create().get()
-        // Parks the retry loop at its recheck until the test releases it, so a wake-up is
-        // provably pending while the held socket below is open (not by phase luck).
         val retryEntered = CompletableDeferred<Unit>()
         val retryRelease = CompletableDeferred<Unit>()
-        service.listenRetryGate = {
+        service.beforeListenRetry = {
             retryEntered.complete(Unit)
             retryRelease.await()
         }
-        var held: Socket? = null
         try {
             service.onStartCommand(null, 0, 1)
-            withTimeout(15_000) {
-                while (McpService.state.value.problem == null) delay(50)
-            }
+            awaitState { it.problem != null }
             assertThat(McpService.state.value.running).isFalse()
             assertThat(service.liveServerCount).isEqualTo(0)
-
-            // Retry parked first: the port change then binds the free port through the settings
-            // collector while it waits, before the held socket opens and releases it.
             withTimeout(15_000) { retryEntered.await() }
-            repository.insertSetting(McpSettings.PORT, freePort.toString())
-            withTimeout(15_000) {
-                while (!McpService.state.value.running) delay(50)
-            }
-            assertThat(McpService.state.value.port).isEqualTo(freePort)
-            assertThat(service.liveServerCount).isEqualTo(1)
-
-            // Held open while the gated retry wake-up runs its recheck: had the loop listened
-            // again, the healthy server this connection is on would have been replaced.
-            val heldSocket = Socket("127.0.0.1", freePort).apply { soTimeout = 10_000 }
-            held = heldSocket
-            retryRelease.complete(Unit)
-            // The loop ends at this wake-up (a rebind, had there been one, completes first):
-            // once it has, the request below meets whichever server the wake-up left live.
-            withTimeout(15_000) { checkNotNull(service.listenRetryJob).join() }
-            assertThat(service.liveServerCount).isEqualTo(1)
-            assertThat(McpService.state.value.port).isEqualTo(freePort)
-
-            val body = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}"""
-            val head = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:$freePort\r\nAuthorization: Bearer $token\r\n" +
-                "Content-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n"
-            heldSocket.getOutputStream().write((head + body).toByteArray(Charsets.ISO_8859_1))
-            heldSocket.getOutputStream().flush()
-            val text = heldSocket.getInputStream().readBytes().toString(Charsets.ISO_8859_1)
-            assertWithMessage("the held connection still answers on the same server: $text")
-                .that(text.lineSequence().first()).contains("200")
+            BusyPort(service, repository, holder, busyPort, token, retryRelease).test()
         } finally {
-            runCatching { held?.close() }
             runCatching { holder.close() }
             controller.destroy()
-            withTimeout(5_000) {
-                while (McpService.state.value.running) delay(50)
-            }
+            awaitState { !it.running }
             // Nothing resurrects the running state after destroy.
             delay(1_500)
             assertThat(McpService.state.value.running).isFalse()
             assertThat(service.liveServerCount).isEqualTo(0)
         }
-        Unit
     }
 
-    /**
-     * The settings collector records a bind's result only after the bind returns, and the
-     * retry loop decides from that record: released in between, it must not close the server
-     * the bind just made healthy. The collector is held right after the bind (its result not
-     * yet recorded), the retry is released and joined, and the connection held on that
-     * server still answers.
-     */
-    @Test
-    fun aRetryReleasedBeforeTheBindIsRecordedDoesNotRebindTheHealthyServer() = runBlocking {
-        val application = ApplicationProvider.getApplicationContext<Application>()
-        val db = AppDatabase.getDatabase(application)
-        withContext(Dispatchers.IO) { db.clearAllTables() }
-        val repository = AppRepository(db)
-        val token = "omt_retry-token-for-the-test"
-        val tokenHash = MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-
-        val holder = ServerSocket(0)
-        val busyPort = holder.localPort
+    /** Changes the setting to a free port and returns a connection to the server bound there. */
+    private suspend fun BusyPort.moveToFreePortWhileTheRetryIsHeld(): Socket {
         val freePort = ServerSocket(0).use { it.localPort }
-        repository.insertSetting(McpSettings.ENABLED, "true")
-        repository.insertSetting(McpSettings.TOKEN_HASH, tokenHash)
-        repository.insertSetting(McpSettings.PORT, busyPort.toString())
-        repository.insertSetting(McpSettings.HOSTS, "")
+        repository.insertSetting(McpSettings.PORT, freePort.toString())
+        awaitState { it.running }
+        assertThat(McpService.state.value.port).isEqualTo(freePort)
+        assertThat(service.liveServerCount).isEqualTo(1)
+        return Socket("127.0.0.1", freePort).apply { soTimeout = 10_000 }
+    }
 
-        val controller = Robolectric.buildService(McpService::class.java)
-        val service = controller.create().get()
-        val retryEntered = CompletableDeferred<Unit>()
-        val retryRelease = CompletableDeferred<Unit>()
-        service.listenRetryGate = {
-            retryEntered.complete(Unit)
-            retryRelease.await()
-        }
-        val settled = CompletableDeferred<Unit>()
-        val settleRelease = CompletableDeferred<Unit>()
-        service.listenSettledGate = {
-            // The freed port's bind; the failed one before it has no port to show.
-            if (McpService.state.value.port == freePort) {
-                settled.complete(Unit)
-                settleRelease.await()
-            }
-        }
-        var held: Socket? = null
-        try {
-            service.onStartCommand(null, 0, 1)
-            withTimeout(15_000) {
-                while (McpService.state.value.problem == null) delay(50)
-            }
-            withTimeout(15_000) { retryEntered.await() }
-            repository.insertSetting(McpSettings.PORT, freePort.toString())
-            // Bound, but not recorded yet: a retry released here still reads the old failure.
-            withTimeout(15_000) { settled.await() }
-            assertThat(McpService.state.value.running).isTrue()
+    /** Lets the held retry run to the loop's end; the server [held] is on must have outlived it. */
+    private suspend fun BusyPort.releaseTheRetryAndCheck(held: Socket) = held.use {
+        val port = held.port
+        retryRelease.complete(Unit)
+        withTimeout(15_000) { checkNotNull(service.listenRetryJob).join() }
 
-            val heldSocket = Socket("127.0.0.1", freePort).apply { soTimeout = 10_000 }
-            held = heldSocket
-            retryRelease.complete(Unit)
-            // Joined before the record is cleared, so the retry has made its decision.
-            withTimeout(15_000) { checkNotNull(service.listenRetryJob).join() }
-            settleRelease.complete(Unit)
-
-            val body = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}"""
-            val head = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:$freePort\r\nAuthorization: Bearer $token\r\n" +
-                "Content-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n"
-            heldSocket.getOutputStream().write((head + body).toByteArray(Charsets.ISO_8859_1))
-            heldSocket.getOutputStream().flush()
-            val text = heldSocket.getInputStream().readBytes().toString(Charsets.ISO_8859_1)
-            assertWithMessage("the held connection still answers on the same server: $text")
-                .that(text.lineSequence().first()).contains("200")
-        } finally {
-            runCatching { held?.close() }
-            runCatching { holder.close() }
-            settleRelease.complete(Unit)
-            controller.destroy()
-            withTimeout(5_000) {
-                while (McpService.state.value.running) delay(50)
-            }
-            assertThat(service.liveServerCount).isEqualTo(0)
+        val body = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}"""
+        val head = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAuthorization: Bearer $token\r\n" +
+            "Content-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n"
+        val text = try {
+            held.getOutputStream().write((head + body).toByteArray(Charsets.ISO_8859_1))
+            held.getInputStream().readBytes().toString(Charsets.ISO_8859_1)
+        } catch (dropped: IOException) {
+            dropped.toString()
         }
-        Unit
+        assertWithMessage("the held connection still answers on the same server")
+            .that(text.lineSequence().first()).contains("200")
+        assertThat(service.liveServerCount).isEqualTo(1)
+        assertThat(McpService.state.value.port).isEqualTo(port)
     }
 }

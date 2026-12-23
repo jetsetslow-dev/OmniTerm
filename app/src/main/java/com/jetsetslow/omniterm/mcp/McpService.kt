@@ -38,7 +38,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -138,31 +137,28 @@ class McpService : Service() {
     private var tunnelJob: Job? = null
 
     /** The bind-retry loop's job, if it was started; internal so a test can await its end. */
-    internal var listenRetryJob: Job? = null
+    @Volatile internal var listenRetryJob: Job? = null
 
     /**
-     * Test seam: awaited in the listen-retry loop after each backoff wait, before its
-     * recheck. A test holds it there to prove the recheck runs while a connection to the
-     * healthy server is held open.
+     * Test seams around the retry loop's locked step ([retryListen]): awaited just before it
+     * takes [listenMutex], and just after it let go. A test holds the loop there while a
+     * settings change binds, so the two orders are chosen, not left to timing.
      */
-    internal var listenRetryGate: suspend () -> Unit = {}
-
-    /**
-     * Test seam: awaited by the settings collector after a bind returns, before its result
-     * is recorded in [listenFailed]. A test holds it there to prove the retry loop cannot
-     * rebind the server that bind just made healthy while the result is still unrecorded.
-     */
-    internal var listenSettledGate: suspend () -> Unit = {}
+    internal var beforeListenRetry: suspend () -> Unit = {}
+    internal var afterListenRetry: suspend () -> Unit = {}
 
     /**
      * Serialises [listen]: the settings collector and the bind-retry loop both bind, and two
      * binds racing (a settings change landing while a backoff retry fires) could each close the
      * other's predecessor, register two live servers, and publish whichever state landed last.
+     * What follows from a bind's result (start the retry loop, or end it) is decided under the
+     * same lock: a result carried out of it could be older than the other side's by the time
+     * it is acted on.
      */
     private val listenMutex = Mutex()
 
-    /** Whether the last bind failed (port in use); the retry loop below keeps trying. */
-    @Volatile private var listenFailed = false
+    /** Whether the bind-retry loop runs and will bind again; only touched under [listenMutex]. */
+    private var retrying = false
 
     /**
      * Set first in [onDestroy]: a bind still completing cannot publish a running state (or
@@ -218,16 +214,7 @@ class McpService : Service() {
                 }
                 val previous = applied
                 applied = next
-                // A failed bind (the port was in use) is retried on a backoff loop below (and on
-                // the next settings change), when the port may have freed, instead of waiting
-                // for a port change or a restart: distinctUntilChanged alone meant a freed port
-                // was never retried while the settings stood still.
-                if (previous == null || next.port != previous.port || listenFailed) {
-                    val bound = listen(next)
-                    listenSettledGate()
-                    listenFailed = !bound
-                }
-                if (listenFailed) scheduleListenRetry()
+                listen()
                 if (previous == null || next.port != previous.port ||
                     next.tunnelHostId != previous.tunnelHostId || next.tunnelPort != previous.tunnelPort
                 ) {
@@ -237,34 +224,46 @@ class McpService : Service() {
     }
 
     /**
-     * Retries a failed bind with exponential backoff (1s doubling to 30s) while the server is
-     * enabled, so a port freed by whatever held it is picked up without any settings change.
-     * Stops when a bind succeeds, when the settings turn the server off (the collector then
-     * stops the service), or with the service scope. One loop at a time, however often the
-     * collector notices the failure.
+     * Makes the server listen as [config] says. Called for every settings change: a server that
+     * is already right is kept. A failed bind (the port was in use) starts the retry loop, so a
+     * port freed by whatever held it is picked up without any settings change.
      */
-    private fun scheduleListenRetry() {
-        if (listenRetryJob?.isActive == true) return
-        listenRetryJob = scope.launch {
-            var backoffMs = LISTEN_RETRY_MIN_MS
-            while (isActive && listenFailed) {
-                delay(backoffMs)
-                backoffMs = (backoffMs * 2).coerceAtMost(LISTEN_RETRY_MAX_MS)
-                if (!config.enabled) break
-                listenRetryGate()
-                // Rechecked after the wait, not only at the loop top: a settings change during
-                // the backoff may already have bound successfully (the collector clears
-                // listenFailed), and listening again would close that healthy server.
-                if (!listenFailed) break
-                listenFailed = !listen(config)
-            }
+    private suspend fun listen() = listenMutex.withLock {
+        if (!bind() && !retrying) {
+            retrying = true
+            listenRetryJob = scope.launch { retryLoop() }
         }
     }
 
     /**
-     * Listens on [next]'s port; true when it bound, false when the port stayed in use.
+     * Retries a failed bind with exponential backoff (1s doubling to 30s). Ends when the server
+     * is up, when the settings turn it off (the collector then stops the service), or with the
+     * service scope. One loop at a time, however often the collector meets the failure.
+     */
+    private suspend fun retryLoop() {
+        var backoffMs = LISTEN_RETRY_MIN_MS
+        do {
+            delay(backoffMs)
+            backoffMs = (backoffMs * 2).coerceAtMost(LISTEN_RETRY_MAX_MS)
+            beforeListenRetry()
+            val again = retryListen()
+            afterListenRetry()
+        } while (again)
+    }
+
+    /** One retry; whether the loop goes on. A loop that ends says so before [listen] can look. */
+    private suspend fun retryListen(): Boolean = listenMutex.withLock {
+        retrying = !bind()
+        retrying
+    }
+
+    /**
+     * Brings the server to [config]'s port; false when that port is in use and the bind must be
+     * tried again. Only under [listenMutex], and [config] is read here, not handed in: a caller
+     * that waited for the lock would bind the port of a setting that has since changed.
      *
-     * The previous server is closed in full, not merely stopped: stop() leaves its
+     * A live server already on that port is kept, with its connections. Otherwise
+     * the previous server is closed in full, not merely stopped: stop() leaves its
      * connection scope alive, so a call awaiting approval on the old port would still
      * execute when answered after the port changed, the server was retried, or it was
      * turned off — and each such rebind leaked that scope. Closing cancels the old
@@ -274,11 +273,11 @@ class McpService : Service() {
      * somehow outlive it). Same-instance restart keeps stop()-only semantics in
      * [McpHttpServer.start] for callers that reuse one server.
      */
-    private suspend fun listen(next: McpConfig): Boolean = listenMutex.withLock {
-        if (destroyed) return@withLock false
-        // A live server already on this port (a settings change landed while the retry loop
-        // was waking, or the reverse) is kept: rebinding would drop its connections for nothing.
-        if (server?.port == next.port) return@withLock true
+    private fun bind(): Boolean {
+        val next = config
+        // Nothing to bind, so nothing to retry either.
+        if (destroyed || !next.enabled) return true
+        if (server?.port == next.port) return true
         server?.let { previous ->
             previous.close()
             synchronized(liveServers) { liveServers.remove(previous) }
@@ -296,14 +295,14 @@ class McpService : Service() {
         )
         synchronized(liveServers) { liveServers.add(fresh) }
         server = fresh
-        try {
+        return try {
             val port = fresh.start(next.port)
             if (destroyed) {
                 // Destroyed while this bind was completing: nothing live, nothing published.
                 runCatching { fresh.close() }
                 synchronized(liveServers) { liveServers.remove(fresh) }
                 if (server === fresh) server = null
-                return@withLock false
+                return true
             }
             publish(_state.value.copy(running = true, port = port, problem = null))
             true
