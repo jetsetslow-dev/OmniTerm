@@ -21,7 +21,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -231,7 +230,7 @@ internal fun Modifier.scrollOverflowIndicators(
     val measureAgain = remember { mutableIntStateOf(0) }
     val roomNow by rememberUpdatedState(room)
     // A tab row's content can grow without the row around it being measured again; everything else is settled below.
-    LaunchedEffect(Unit) {
+    SafeLaunchedEffect(Unit) {
         snapshotFlow { roomNow(given.intValue) }.collect { if (it != keptBefore[0]) measureAgain.intValue++ }
     }
     this.semantics {
