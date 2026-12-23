@@ -39,6 +39,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -1703,7 +1705,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                     Icon(if (proxyExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null)
                 }
                 if (proxyExpanded) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
                         "none" to R.string.proxy_type_none,
                         "ssh" to R.string.proxy_type_ssh_jump,
@@ -3616,11 +3618,9 @@ private fun PaneTerminalContent(
                             }
                         }
                         @Composable
-                        fun ColumnScope.SessionOptions() {
-                            // Keep primary/range actions visible; only settings and explanations scroll.
+                        fun SessionOptions(modifier: Modifier) {
                             Column(
-                                Modifier.fillMaxWidth().weight(1f, fill = false)
-                                    .verticalScrollWithIndicators(rememberScrollState()),
+                                modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Text(
@@ -3653,7 +3653,7 @@ private fun PaneTerminalContent(
                             }
                         }
                         @Composable
-                        fun RowScope.RangeActions() {
+                        fun RangeActions() = FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Button(
                                 onClick = {
                                     val start = viewport.firstVisibleRow.coerceIn(0, snapshot.totalRows)
@@ -3764,6 +3764,7 @@ private fun PaneTerminalContent(
                                 testTag = "terminal.copyOptions.more",
                                 description = stringResource(R.string.more_actions),
                             )
+                            Spacer(Modifier.weight(1f))
                             TextButton(
                                 onClick = { currentSession.copyOptionsOpen = false },
                             ) {
@@ -3791,14 +3792,31 @@ private fun PaneTerminalContent(
                                 Text(stringResource(R.string.choose_the_terminal_text_range_to), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
+                        @Composable
+                        fun AllButClosing(sessionOptions: Modifier) {
+                            PasteAction()
+                            CopyHostAction()
+                            SessionOptions(sessionOptions)
+                            HorizontalDivider()
+                            FindAction()
+                            CopyHeading(withDescription = true)
+                            RangeActions()
+                            CopyCaptureErrorText()
+                        }
+                        // With large text or in a short window the actions alone are taller than the card, which cut
+                        // the menu and Cancel off. Everything but that last row then scrolls as one.
+                        val textHeight = LocalConfiguration.current.screenHeightDp / LocalDensity.current.fontScale
+                        val short = textHeight < if (wideLayout) 300 else 480
                         Column(
                             Modifier.fillMaxWidth().padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            // Keep primary/range actions visible; only settings and explanations scroll.
+                            val ownScroll = Modifier.weight(1f, fill = false).verticalScrollWithIndicators(rememberScrollState())
                             // Each heading stays beside the controls it names. Landscape splits input/session options
                             // from the copy actions so neither group is squeezed behind the other's scroll area;
                             // the copy column omits its one-line explanation there to keep every action on screen.
-                            if (wideLayout) {
+                            if (wideLayout && !short) {
                                 Row(
                                     Modifier.fillMaxWidth().weight(1f, fill = false),
                                     horizontalArrangement = Arrangement.spacedBy(20.dp),
@@ -3806,25 +3824,22 @@ private fun PaneTerminalContent(
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         PasteAction()
                                         CopyHostAction()
-                                        SessionOptions()
+                                        SessionOptions(ownScroll)
                                     }
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         FindAction()
                                         CopyHeading(withDescription = false)
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { RangeActions() }
+                                        RangeActions()
                                         CopyCaptureErrorText()
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { ClosingActions() }
                                     }
                                 }
                             } else {
-                                PasteAction()
-                                CopyHostAction()
-                                SessionOptions()
-                                HorizontalDivider()
-                                FindAction()
-                                CopyHeading(withDescription = true)
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { RangeActions() }
-                                CopyCaptureErrorText()
+                                if (short) {
+                                    Column(ownScroll, verticalArrangement = Arrangement.spacedBy(6.dp)) { AllButClosing(Modifier) }
+                                } else {
+                                    AllButClosing(ownScroll)
+                                }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { ClosingActions() }
                             }
                         }

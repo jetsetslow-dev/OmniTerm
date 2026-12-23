@@ -8,7 +8,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+/** Robolectric for Android's JSON: an Access tunnel's settings are read from it. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class TunnelProbeTest {
     private class ProbeEngine(val kind: String = TunnelKinds.NEBULA, val host: String = "10.88.0.3") : TunnelEngine {
         var stopped = false

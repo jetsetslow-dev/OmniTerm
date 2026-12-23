@@ -40,7 +40,7 @@ class E2eJumpHostLinkTest {
     val helper = MigrationTestHelper(InstrumentationRegistry.getInstrumentation(), AppDatabase::class.java)
 
     @Test
-    fun aLinkedHostFollowsEditsToItsJumpHost() = runBlocking {
+    fun aLinkedHostFollowsEditsToItsJumpHost() = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         assumeTrue(E2eArgs.on("omniterm_e2e_jump_link"))
         val app = instrumentation.targetContext.applicationContext as Application
@@ -106,7 +106,7 @@ class E2eJumpHostLinkTest {
      * jump password stays typed, one that named the saved bastion without a password is linked.
      */
     @Test
-    fun hostsTypedBeforeTheUpgradeStillConnectThroughTheirBastion() = runBlocking {
+    fun hostsTypedBeforeTheUpgradeStillConnectThroughTheirBastion() = runBlocking<Unit> {
         assumeTrue(E2eArgs.on("omniterm_e2e_jump_link"))
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
         val network = E2eArgs.require("network_host")

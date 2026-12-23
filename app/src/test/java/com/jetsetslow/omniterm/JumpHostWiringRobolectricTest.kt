@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.ResourceUser
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.SshKeyEntity
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
@@ -18,7 +19,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -159,9 +159,22 @@ class JumpHostWiringRobolectricTest {
         assertTrue("the old route is dropped", transport.forgotten.any { it.host == "inner.invalid" && it.proxyPort == 2203 })
 
         transport.forgotten.clear()
-        withContext(main) { model.deleteKey(repo.getKeyByAlias("jump-key")!!) }
-        withTimeout(10_000) { while (repo.getKeyByAlias("jump-key") != null) delay(25) }
-        assertTrue("so is one signed in with the removed key", transport.forgotten.any { it.host == "inner.invalid" && it.proxyKeyPem == "fixture-pem" })
+        val key = repo.getKeyByAlias("jump-key")!!
+        suspend fun usersThatKeepTheKey(): List<String> {
+            val answer = CompletableDeferred<List<ResourceUser>>()
+            withContext(main) { model.deleteKey(key) { answer.complete(it) } }
+            return withTimeout(10_000) { answer.await() }.map { it.name }
+        }
+        assertEquals("a key the jump host signs in with stays", listOf("Renamed"), usersThatKeepTheKey())
+        assertTrue("a refused delete drops no session", transport.forgotten.isEmpty())
+
+        val rekeyed = CompletableDeferred<String?>()
+        val withPassword = repo.getServerById(jump)!!.copy(authType = "password", authKeyAlias = null, authPassword = "fixture-bastion-secret")
+        withContext(main) { model.updateServer(withPassword) { rekeyed.complete(it) } }
+        assertNull(withTimeout(10_000) { rekeyed.await() })
+        assertTrue("one signed in with the old key is dropped", transport.forgotten.any { it.host == "inner.invalid" && it.proxyKeyPem == "fixture-pem" })
+        assertEquals("nothing uses the key now", emptyList<String>(), usersThatKeepTheKey())
+        assertNull(repo.getKeyByAlias("jump-key"))
     }
 
     private fun bastion() = ServerEntity(

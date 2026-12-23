@@ -102,7 +102,17 @@ internal fun StackCard(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             StackHeading(stack)
             StackFacts(stack, tag, updates, callbacks)
-            if (stack.canCompose) StackActions(stack, tag, actionsEnabled, editEnabled, editLoading, callbacks)
+            if (stack.canCompose) {
+                StackActions(stack, tag, actionsEnabled, editEnabled, editLoading, callbacks)
+            } else if (stack.down != null) {
+                // Without its folder Compose can do nothing, but the entry can still be forgotten.
+                OmniActionButton(
+                    label = stringResource(R.string.forget),
+                    onClick = callbacks.onForget,
+                    role = OmniButtonRole.Text,
+                    modifier = Modifier.testTag("$tag.forget"),
+                )
+            }
             if (stack.services.isNotEmpty()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 StackServicesToggle(stack, servicesExpanded, callbacks.onToggleServices)

@@ -32,8 +32,8 @@
 # Seen on API 35 runs, each fixed by waking the device and closing the dialog that took focus,
 # never by the app: device-sweep.sh reruns a suite once, labelled, only when its output has one.
 # JSch's generic "connection is closed by foreign host" is deliberately not here (U7-5): its
-# fixture cause (PerSourcePenalties after stale-host-key failures) is fixed in runtime-host
-# and ssh-ca, and the string is also the app's own error text for real regressions.
+# fixture cause (PerSourcePenalties after stale-host-key failures) is fixed in runtime-host,
+# ssh-ca and the bastion, and the string is also the app's own error text for real regressions.
 setup_failures = [
   "No compose hierarchies found",
   "Waited for the root of the view hierarchy to have window focus",
@@ -125,6 +125,15 @@ args = ["omniterm_e2e_history_retention=yes", "host", "user", "pass", "second_po
 fixtures = ["omniterm-test-direct"]
 lab_host = false
 seconds = 17
+
+[suite.host-power]
+# Dialogs, cancelling and refused sudo passwords only. The class's other test turns the bastion
+# fixture off, so it is run by hand (its doc comment says how).
+run = "E2eHostPowerTest#cancellingOrARefusedPasswordLeavesTheHostRunning"
+args = ["omniterm_e2e_host_power=yes", "host", "user", "pass", "second_port"]
+fixtures = ["omniterm-test-bastion", "omniterm-test-direct"]
+lab_host = false
+seconds = 27
 
 [suite.fleet-tags]
 run = "E2eFleetTagsTest"
@@ -349,7 +358,7 @@ run = "E2eBackupCancellationFeedbackTest"
 args = ["omniterm_e2e_backup_cancellation=yes"]
 fixtures = []
 lab_host = true
-seconds = 60
+seconds = 90
 
 [suite.backup-checks]
 run = "E2eBackupChecksTest"
@@ -423,6 +432,13 @@ args = ["omniterm_e2e_container_actions=yes", "host", "port", "omniterm_containe
 fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 60
+
+[suite.data-safety]
+run = "E2eDataSafetyTest"
+args = ["omniterm_e2e_data_safety=yes", "user", "pass"]
+fixtures = ["omniterm-test-runtime-docker", "omniterm-test-runtime-podman"]
+lab_host = true
+seconds = 90
 
 [suite.direct-ssh-failure-feedback]
 run = "E2eDirectSshFailureFeedbackTest"
@@ -671,6 +687,13 @@ fixtures = ["omniterm-test-bastion", "omniterm-test-internal-a"]
 lab_host = false
 seconds = 60
 
+[suite.jump-host-screens]
+run = "E2eJumpHostScreensTest"
+args = ["omniterm_e2e_jump_screens=yes"]
+fixtures = []
+lab_host = false
+seconds = 120
+
 [suite.terminal-options]
 run = "E2eTerminalOptionsTest"
 args = ["omniterm_e2e_terminal_options=yes"]
@@ -740,7 +763,7 @@ suites = ["proxmox", "proxmox-tailnet", "discovery", "crash-smoke"]
 suites = ["terminal", "paste-confirm", "terminal-copy-links", "term-hosts", "app-surfaces", "crash-smoke", "term-scope", "terminal-lifecycle-stress", "terminal-navigation-matrix", "terminal-network-recovery-stress", "terminal-options", "terminal-paste-ownership", "terminal-repaint", "terminal-scroll-history-repro", "terminal-typing", "tmux-recovery-retention"]
 
 [area.jump-host]
-suites = ["jump-host-link", "vpn", "terminal-network-recovery-stress", "app-surfaces", "crash-smoke"]
+suites = ["jump-host-link", "jump-host-screens", "vpn", "terminal-network-recovery-stress", "app-surfaces", "crash-smoke"]
 
 [area.ping]
 suites = ["ping", "crash-smoke"]
@@ -758,13 +781,13 @@ suites = ["fleet-tags", "host-sort", "bulk-host-edit", "ux-screens", "crash-smok
 suites = ["alert-pause", "crash-smoke", "alert-forwarding", "alert-lifecycle-stress", "alert-runbook"]
 
 [area.monitor]
-suites = ["auto-refresh", "history-retention", "host-sort", "bulk-host-edit", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
+suites = ["auto-refresh", "history-retention", "host-power", "host-sort", "bulk-host-edit", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
 
 [area.smoke]
 suites = ["app-surfaces", "back-navigation", "crash-smoke", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
 
 [area.containers]
-suites = ["compose-builder-ui-stress", "compose-builder-back-navigation", "compose-builder-state-sync", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke", "ansible-playbook", "terraform-plan", "automation-editors"]
+suites = ["compose-builder-ui-stress", "compose-builder-back-navigation", "compose-builder-state-sync", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke", "ansible-playbook", "terraform-plan", "automation-editors", "data-safety"]
 
 [area.kubernetes]
 suites = ["kubernetes-cluster", "kubernetes-via-host", "crash-smoke"]

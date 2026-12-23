@@ -3,7 +3,6 @@ package com.jetsetslow.omniterm.ui
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -24,9 +23,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.collapse
@@ -36,6 +34,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.R
@@ -139,6 +138,7 @@ internal fun Modifier.opensAndCloses(open: Boolean, onToggle: () -> Unit): Modif
 /**
  * One setting with a few choices: its name (and what it does), and the choice in use on a button that
  * lists the others. The button takes at most half the row, so a long choice cannot squeeze the name out.
+ * Where that would split a word (a narrow screen, large text), the button goes under the name instead.
  */
 @Composable
 internal fun ChoiceRow(
@@ -149,28 +149,46 @@ internal fun ChoiceRow(
     modifier: Modifier = Modifier,
     detail: String? = null,
 ) {
-    Row(modifier = modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(label)
-            if (detail != null) {
-                Text(detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Layout(
+        modifier = modifier.fillMaxWidth(),
+        content = {
+            Column(Modifier.padding(end = 12.dp)) {
+                Text(label)
+                if (detail != null) {
+                    Text(detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
-        }
-        var open by remember { mutableStateOf(false) }
-        Box(
-            Modifier.layout { measurable, constraints ->
-                val button = measurable.measure(constraints.copy(minWidth = 0, maxWidth = constraints.maxWidth / 2))
-                layout(button.width, button.height) { button.placeRelative(0, 0) }
-            },
-        ) {
-            TextButton(
-                onClick = { open = true },
-                modifier = Modifier.heightIn(min = 48.dp).testTag(testTag).semantics { contentDescription = "$label: $current" },
-            ) {
-                Text(current, modifier = Modifier.weight(1f, fill = false))
-                Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+            var open by remember { mutableStateOf(false) }
+            Box {
+                TextButton(
+                    onClick = { open = true },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag(testTag).semantics { contentDescription = "$label: $current" },
+                ) {
+                    Text(current, modifier = Modifier.weight(1f, fill = false))
+                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                }
+                ActionMenu(open, groups) { open = false }
             }
-            ActionMenu(open, groups) { open = false }
+        },
+    ) { (name, choice), constraints ->
+        val width = constraints.maxWidth
+        // The narrowest a text can get without splitting a word is its minimum intrinsic width.
+        val choiceWidth = minOf(choice.maxIntrinsicWidth(Constraints.Infinity), width / 2)
+        val sideBySide = choice.minIntrinsicWidth(Constraints.Infinity) <= choiceWidth &&
+            name.minIntrinsicWidth(Constraints.Infinity) <= width - choiceWidth
+        val button = choice.measure(Constraints(maxWidth = if (sideBySide) choiceWidth else width))
+        val text = name.measure(Constraints(maxWidth = if (sideBySide) width - button.width else width))
+        if (sideBySide) {
+            val height = maxOf(text.height, button.height)
+            layout(width, height) {
+                text.placeRelative(0, (height - text.height) / 2)
+                button.placeRelative(width - button.width, (height - button.height) / 2)
+            }
+        } else {
+            layout(width, text.height + button.height) {
+                text.placeRelative(0, 0)
+                button.placeRelative(width - button.width, text.height)
+            }
         }
     }
 }

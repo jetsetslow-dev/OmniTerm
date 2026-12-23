@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.test.core.app.ApplicationProvider
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -172,6 +173,17 @@ class HostsActionsMenusRobolectricTest {
         compose.onNodeWithText(context.getString(R.string.stay)).assertExists()
     }
 
+    /** "Stay" is the way out without losing or moving a session, so it may not be squeezed away. */
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h711dp", fontScale = 2f)
+    fun disconnectDialogKeepsStayReadableWithLargeText() = withHostsScreen(compose, fixtureHost(), RecordingShellTransport()) {
+        withContext(main) { model.showDisconnectTerminalDialog = true }
+        compose.waitForIdle()
+        val stay = ApplicationProvider.getApplicationContext<Context>().getString(R.string.stay)
+        val texts = compose.onNodeWithText(stay).assertIsDisplayed().fetchSemanticsNode().textLayouts()
+        assertTrue("Stay is split or cut", texts.isNotEmpty() && texts.none { it.splitsAWord() || it.isCut() || it.runsPastItsWidth() })
+    }
+
     private class FakeLicenseController(override val state: MutableStateFlow<LicenseState>) : LicenseController {
         override fun start() {}
         override fun refresh() {}
@@ -184,12 +196,12 @@ class HostsActionsMenusRobolectricTest {
     /** BT-6: Unlock stays the one primary offer; Restore and Remove ads move to a line below it. */
     @Test
     fun freePlanBannerKeepsUnlockPrimaryAndTheOtherOffersSecondary() {
-        val state = MutableStateFlow(
-            LicenseState(enabled = true, loading = false, unlock = UnlockState.CONFIRMED_NONE, adsRemoved = false, productPrice = "€4.99", adRemovalPrice = "€1.99"),
+        val license = LicenseState(
+            enabled = true, loading = false, unlock = UnlockState.CONFIRMED_NONE, adsRemoved = false, productPrice = "€4.99", adRemovalPrice = "€1.99",
         )
         compose.setContent {
             MyApplicationTheme {
-                Box(Modifier.width(1000.dp)) { FreePlanBanner(state.value, FakeLicenseController(state)) }
+                Box(Modifier.width(1000.dp)) { FreePlanBanner(license, FakeLicenseController(MutableStateFlow(license))) }
             }
         }
         compose.waitForIdle()

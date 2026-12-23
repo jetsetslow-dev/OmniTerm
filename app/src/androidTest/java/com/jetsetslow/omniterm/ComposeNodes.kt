@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm
 
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -21,4 +22,14 @@ internal fun AndroidComposeTestRule<*, *>.showsNode(matcher: SemanticsMatcher): 
         onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
     } catch (e: IllegalStateException) {
         if (e.message?.startsWith("No compose hierarchies found") == true) false else throw e
+    }
+
+/**
+ * Waits until the window that shows [matcher] has the focus, before `Espresso.pressBack()`. When a
+ * dialog closes, the one below gets the focus a moment later. Espresso looks once: in that moment it
+ * picks the activity behind both dialogs, then waits 10 seconds for a focus that never comes.
+ */
+internal fun AndroidComposeTestRule<*, *>.awaitWindowFocus(matcher: SemanticsMatcher) =
+    waitUntil(10_000) {
+        onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes().any { (it.root as? ViewRootForTest)?.view?.hasWindowFocus() == true }
     }

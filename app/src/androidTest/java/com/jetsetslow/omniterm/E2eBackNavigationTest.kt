@@ -146,15 +146,23 @@ class E2eBackNavigationTest {
         val place = where()
         val places = vm.screenHistory
 
-        for (orientation in listOf(Configuration.ORIENTATION_LANDSCAPE, Configuration.ORIENTATION_PORTRAIT)) {
-            turn(orientation)
-            composeRule.waitForIdle()
-            assertUnmoved("rotation", place, places, second)
+        fun rotateThereAndBack(after: String) {
+            for (orientation in listOf(Configuration.ORIENTATION_LANDSCAPE, Configuration.ORIENTATION_PORTRAIT)) {
+                turn(orientation)
+                composeRule.waitForIdle()
+                assertUnmoved(after, place, places, second)
+            }
         }
+        rotateThereAndBack("rotation")
+        // The host answers, so an automatic check would bring it back online while this looks.
+        ui { vm.setAutoRefresh(second, false) }
+        await("no automatic checks") { vm.servers.value.single { it.id == second }.let { !it.autoRefresh && it.status == "online" } }
         runBlocking { repository.updateConnectionState(second, "offline", 0, 0) }
         await("the host is offline") { vm.servers.value.single { it.id == second }.status == "offline" }
         composeRule.waitForIdle()
         assertUnmoved("the host going offline", place, places, second)
+        rotateThereAndBack("rotation while the host is offline")
+        assertEquals("offline", vm.servers.value.single { it.id == second }.status)
 
         ui { vm.isAppLockEnabled = true; vm.isAppLocked = true }
         await("the lock screen") { shows(hasText(composeRule.activity.getString(R.string.unlock))) }

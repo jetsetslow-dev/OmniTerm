@@ -5,6 +5,7 @@ import com.google.common.truth.Truth.assertWithMessage
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
+import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
 import com.jetsetslow.omniterm.data.tunnel.GoTunnelEngine
 import com.jetsetslow.omniterm.data.tunnel.RunningTunnel
 import com.jetsetslow.omniterm.data.tunnel.SocketLink
@@ -21,6 +22,9 @@ import org.junit.After
 import org.junit.Assert.assertThrows
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -35,6 +39,8 @@ import kotlin.concurrent.thread
  * addresses here never resolve (`.invalid`) or are never routed (192.0.2.0/24), so a direct dial
  * or a lookup on the phone could not have reached the servers.
  */
+@RunWith(RobolectricTestRunner::class) // Android's JSON: an Access tunnel's hostnames are read from its settings.
+@Config(sdk = [35])
 class ShareTunnelSocketsTest {
     /** Records each dial as host:port and connects it to loopback: [ports] maps a dialled port to a local one, else the same port. */
     private inner class LoopbackEngine : TunnelEngine {
@@ -63,7 +69,8 @@ class ShareTunnelSocketsTest {
         TunnelManager.engine = engine
         TunnelManager.attachSource({ tunnels[it] })
         tunnels[TUNNEL] = TunnelEntity(id = TUNNEL, name = "Home", kind = TunnelKinds.WIREGUARD, config = "conf")
-        tunnels[ACCESS] = TunnelEntity(id = ACCESS, name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = "access")
+        val access = CloudflareAccessSettings(listOf("ssh.example.com"), "fixture-id", "fixture-secret").toConfig()
+        tunnels[ACCESS] = TunnelEntity(id = ACCESS, name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = access)
     }
 
     @After

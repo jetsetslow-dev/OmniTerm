@@ -902,7 +902,7 @@ fun MainAppScreen(viewModel: AppViewModel) {
     // background reopens it there, not on Hosts. Read before anything returns early.
     rememberSaveable(
         saver = Saver<AppViewModel, String>(save = { it.navSnapshot() }, restore = { viewModel.also { vm -> vm.restoreNav(it) } }),
-    ) { viewModel }
+    ) { viewModel.also { it.restoreNav(null) } }
     // Sub-tabs are assigned from many places; one observer gives each change its step in the Back history.
     SafeLaunchedEffect(viewModel) {
         snapshotFlow { viewModel.shownLocation() }.collect { viewModel.noteLocation() }
@@ -1845,26 +1845,25 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                                 }
                             },
                             dismissButton = {
-                                Row {
-                                    TextButton(
-                                        enabled = !viewModel.isLeavingTerminalSessions,
-                                        onClick = { viewModel.completeTerminalNavigation(disconnect = false) }
-                                    ) {
-                                        Text(
-                                            when {
-                                                connecting && count == 0 -> stringResource(R.string.terminal_continue_in_background)
-                                                allPersistent -> stringResource(R.string.terminal_leave_resumable)
-                                                hasPersistent && hasNormal -> stringResource(R.string.terminal_keep_sessions)
-                                                else -> stringResource(R.string.terminal_send_to_background)
-                                            }
-                                        )
-                                    }
-                                    TextButton(
-                                        enabled = !viewModel.isLeavingTerminalSessions,
-                                        onClick = { viewModel.cancelTerminalNavigation() }
-                                    ) {
-                                        Text(stringResource(R.string.stay))
-                                    }
+                                // No row around these two: the dialog then puts them under each other when they do not fit.
+                                TextButton(
+                                    enabled = !viewModel.isLeavingTerminalSessions,
+                                    onClick = { viewModel.completeTerminalNavigation(disconnect = false) }
+                                ) {
+                                    Text(
+                                        when {
+                                            connecting && count == 0 -> stringResource(R.string.terminal_continue_in_background)
+                                            allPersistent -> stringResource(R.string.terminal_leave_resumable)
+                                            hasPersistent && hasNormal -> stringResource(R.string.terminal_keep_sessions)
+                                            else -> stringResource(R.string.terminal_send_to_background)
+                                        }
+                                    )
+                                }
+                                TextButton(
+                                    enabled = !viewModel.isLeavingTerminalSessions,
+                                    onClick = { viewModel.cancelTerminalNavigation() }
+                                ) {
+                                    Text(stringResource(R.string.stay))
                                 }
                             }
                         )
@@ -3544,6 +3543,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 onTunnelHostChange = {},
                                 tagPrefix = "bulk",
                                 showTunnelHost = false,
+                                noneSetUp = savedTunnels.isEmpty(),
                             )
                             if (withheldTunnels.isNotEmpty()) {
                                 Text(

@@ -1329,6 +1329,23 @@ internal fun sshFailureShouldMarkHostOffline(
 ): Boolean = !hasLiveSshSession && sshFailureProvesEndpointUnreachable(failure)
 
 /**
+ * The status and latency a cancelled probe puts back: what the host's row said when the probe
+ * started ([stored]). A row that said "connecting" was being checked, which no cancelled probe may
+ * leave behind: the host is online if it was before its refresh began ([wasOnline]), else what the
+ * caller's [copy] says, else offline. The latency then comes from [copy], since a refresh clears it.
+ */
+internal fun reachabilityAfterCancelledProbe(stored: ServerEntity, copy: ServerEntity, wasOnline: Boolean): Pair<String, Int> {
+    val status = when {
+        stored.status != "connecting" -> stored.status
+        wasOnline -> "online"
+        copy.status != "connecting" -> copy.status
+        else -> "offline"
+    }
+    val latency = if (stored.status != "connecting") stored.lastLatency else copy.lastLatency
+    return status to latency.coerceAtLeast(0)
+}
+
+/**
  * A target behind any configured proxy/jump host must not be judged by a direct socket probe. Nor
  * may one that goes through a VPN tunnel ([tunnelId]) be probed directly at all: such a host is never
  * dialled directly, and its address may be private or another machine on the phone's network.
@@ -6067,6 +6084,8 @@ class AppViewModel @JvmOverloads constructor(
      */
     private var pendingBackupExport: PendingBackupExport? = null
 
+    val backupExportPickerOpen: Boolean get() = pendingBackupExport != null
+
     fun stageBackupExport(request: PendingBackupExport) {
         pendingBackupExport = request
     }
@@ -6204,19 +6223,25 @@ class AppViewModel @JvmOverloads constructor(
      * refresh is off; what it finds still raises no alert ([evaluateAlertRules] re-reads the
      * choice under the alert lock). The sample is gated again in [recordTelemetrySample], because
      * an automatic probe already in flight when the choice flips must not land its reading either.
+     *
+     * What the host's status was before the probe is read from its row too, once the lock is held:
+     * another probe may have finished while this one waited, and [srv] still says what was true
+     * before that. Everything that is dialled comes from [srv].
      */
     private suspend fun probeServer(srv: ServerEntity, manual: Boolean = false) {
         telemetryProbeMutexes.computeIfAbsent(srv.id) { Mutex() }.withLock {
-            if (!manual) {
-                val current = repository.getServerById(srv.id) ?: return@withLock
-                if (!current.autoRefresh) return@withLock
+            // NonCancellable: a probe cancelled here would leave a row a refresh marked "connecting".
+            val (before, wasOnline) = withContext(NonCancellable) {
+                val row = repository.getServerById(srv.id)
+                row to (row?.status == "connecting" && withContext(Dispatchers.Main) { srv.id in recheckingOnlineIds })
             }
+            if (before == null || (!manual && !before.autoRefresh)) return@withLock
             var completed = false
             val revisionAtStart = sshRevision(srv.id)
             try {
                 // Make the periodic retry visible: an offline host shows "connecting" while its
                 // direct and configured-SSH routes are checked instead of silently sitting Offline.
-                if (srv.status == "offline") {
+                if (before.status == "offline") {
                     repository.updateReachability(srv.id, "connecting", 0)
                 }
                 val directRtt = if (shouldProbeSshPortDirectly(srv.proxyType, HostRoute.tunnelNow(repository, srv.tunnelId))) {
@@ -6270,9 +6295,8 @@ class AppViewModel @JvmOverloads constructor(
                 // the old `finally`) simply never ran. Restore what was known before this probe
                 // rather than inventing an Offline we never observed, and deliberately leave the
                 // host unprobed so the next polling pass checks it again.
-                withContext(NonCancellable) {
-                    repository.updateReachability(srv.id, srv.status, srv.lastLatency.coerceAtLeast(0))
-                }
+                val (status, latency) = reachabilityAfterCancelledProbe(before, srv, wasOnline)
+                withContext(NonCancellable) { repository.updateReachability(srv.id, status, latency) }
                 throw e
             } catch (e: Exception) {
                 markServerOfflineUnlessConnected(srv, revisionAtStart)
@@ -8565,16 +8589,35 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     private var navRestoreOffered = false
+    private var reopenBackupNext = false
+
+    /**
+     * Opens Backup once [restoreNav] has put the user's places back, so that Back from it returns
+     * to them. Opened before, it would look like a place the user chose, and nothing is restored.
+     */
+    fun reopenBackup() {
+        reopenBackupNext = true
+    }
 
     /**
      * Reopens the tabs and subtabs [saved] by [navSnapshot] when this view model is new and still
      * on Hosts: after a process restart, never over a rotation, and never over a notification or
      * shortcut that already opened something. A restore is not something the user did, so it
-     * replaces the history instead of adding to it.
+     * replaces the history instead of adding to it. A [reopenBackup] is carried out here even when
+     * there is nothing to restore.
      */
     fun restoreNav(saved: String?) {
-        if (navRestoreOffered) return
-        navRestoreOffered = true
+        if (!navRestoreOffered) {
+            navRestoreOffered = true
+            restorePlaces(saved)
+        }
+        if (reopenBackupNext) {
+            reopenBackupNext = false
+            commitNavigation(Screen.Backup)
+        }
+    }
+
+    private fun restorePlaces(saved: String?) {
         if (backHistory.entries != listOf(NavLocation(Screen.Servers))) return
         val snapshot = NavSnapshot.decode(saved) ?: return
         val places = snapshot.places.filter { it.screen in swipeNavOrder }
@@ -17720,7 +17763,9 @@ class AppViewModel @JvmOverloads constructor(
         volumesInUse = null
     }
 
-    private var volumeUsersAsked = false
+    /** A host is being asked who uses a volume: the lists hold their Remove buttons until it answers. */
+    var volumeUsersAsked by mutableStateOf(false)
+        private set
 
     /**
      * Removes [volumes] on [server], unless a container uses one of them: then nothing is removed
@@ -24270,7 +24315,7 @@ class AppViewModel @JvmOverloads constructor(
                         // account; the checked download also refuses a short-on-cancel return.
                         val expectedSize = sftpEntries.firstOrNull { it.name == name }?.size ?: 0L
                         val copied = withContext(Dispatchers.IO) {
-                            context.contentResolver.openOutputStream(destUri).use { output ->
+                            context.contentResolver.openOutputStream(destUri, "wt").use { output ->
                                 output ?: throw java.io.IOException("Could not open destination for $name.")
                                 downloadRemoteFileChecked(client, remotePath, output, transferId, expectedSize)
                             }
@@ -24759,7 +24804,8 @@ class AppViewModel @JvmOverloads constructor(
         remotePath: String,
         transferId: String,
     ): Long = withContext(Dispatchers.IO) {
-        context.contentResolver.openOutputStream(uri).use { output ->
+        // "t": the user may pick an existing, longer file, whose end would otherwise stay behind.
+        context.contentResolver.openOutputStream(uri, "wt").use { output ->
             output ?: throw java.io.IOException("Could not open destination.")
             client.downloadTo(remotePath, output, transferProgress(transferId))
         }.also {
@@ -29229,7 +29275,8 @@ class AppViewModel @JvmOverloads constructor(
                         // A file the restore would refuse is no backup: say so instead of writing it.
                         tooLarge = backupTooLargeToRestore(json, payload, encrypted)
                         if (tooLarge != null) return@withContext false
-                        context.contentResolver.openOutputStream(uri)?.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                        // "t": a longer file saved over would otherwise keep its old end after the backup.
+                        context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
                             ?: return@withContext false
                         true
                     } catch (e: CancellationException) {

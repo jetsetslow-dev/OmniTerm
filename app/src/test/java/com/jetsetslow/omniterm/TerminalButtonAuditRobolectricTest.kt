@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -76,6 +77,10 @@ class TerminalButtonAuditRobolectricTest {
         composeRule.onNodeWithTag("quickConnect.proxy.toggle").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("SOCKS5").performScrollTo().assertExists()
+        listOf("SSH jump", "SOCKS5").forEach { chip ->
+            val layouts = composeRule.onNodeWithText(chip).fetchSemanticsNode().textLayouts()
+            assertTrue("$chip stays on one line", layouts.isNotEmpty() && layouts.all { it.lineCount == 1 })
+        }
         composeRule.onNodeWithText("SOCKS5").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Proxy host").assertExists()
@@ -146,6 +151,24 @@ class TerminalButtonAuditRobolectricTest {
             "host paste keeps the same reason in the menu",
             texts("Paste unavailable in read-only mode").size == 2,
         )
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h711dp", fontScale = 2f)
+    fun copyDialogKeepsItsMenuAndCancelOnScreenWithLargeText() = withTerminal { _, shell, main ->
+        withContext(main) { shell.copyOptionsOpen = true }
+        composeRule.waitForIdle()
+        // A squeezed button still counts as displayed, so its height on screen is what tells.
+        val heights = listOf(composeRule.onNodeWithTag("terminal.copyOptions.more"), composeRule.onNodeWithText("Cancel"))
+            .map { it.fetchSemanticsNode().boundsInWindow.height / composeRule.density.density }
+        assertTrue("menu and Cancel are cut, heights on screen: $heights dp", heights.all { it >= 36f })
+        // Unmerged: the card takes taps, so in the merged tree it stands in for the list inside it.
+        composeRule.onNodeWithTag("terminal.clipboard.fullBuffer", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("terminal.copyOptions.more").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("terminal.clipboard.pasteHost").assertExists()
+        val split = composeRule.onNodeWithTag("terminal.clipboard.fullBuffer", useUnmergedTree = true).fetchSemanticsNode().textLayouts().filter { it.splitsAWord() }
+        assertTrue("split: ${split.map { it.layoutInput.text.text }}", split.isEmpty())
     }
 
     private fun texts(text: String) = composeRule.onAllNodesWithText(text).fetchSemanticsNodes()

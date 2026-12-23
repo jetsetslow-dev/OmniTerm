@@ -21,6 +21,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -650,6 +651,7 @@ private fun shareAvailabilityUi(status: String, tunnelDown: Boolean): ShareAvail
 private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity) {
     val dismissKeyboard = rememberDismissKeyboard()
     val context = androidx.compose.ui.platform.LocalContext.current
+    val resources = LocalResources.current
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
 
@@ -769,15 +771,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
     Column(modifier = Modifier.fillMaxSize()) {
         if (selectionMode) {
             // Selection toolbar: mirrors the SFTP Files tab (select-all, download, copy/cut, delete).
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { viewModel.shareClearSelection() }) {
-                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel_selection_2))
-                }
-                Text(
-                    stringResource(R.string.selected, viewModel.shareSelected.size),
-                    fontFamily = OmniFonts.mono, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                )
+            SelectionBar(stringResource(R.string.selected, viewModel.shareSelected.size), onClear = { viewModel.shareClearSelection() }) {
                 IconButton(onClick = { viewModel.shareSelectAll() }) {
                     Icon(Icons.Filled.SelectAll, contentDescription = stringResource(R.string.select_all_2))
                 }
@@ -986,7 +980,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                         confirmLabel = confirm.str(R.string.remove),
                     ) {
                         viewModel.removeShareBookmark(currentDir)
-                        viewModel.shareStatus = context.getString(R.string.bookmark_removed)
+                        viewModel.shareStatus = resources.getString(R.string.bookmark_removed)
                     }
                 } else {
                     viewModel.addShareBookmark(currentDir)
@@ -1263,7 +1257,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                                 add(MenuAction(stringResource(R.string.copy_path), "share.row.copyPath") {
                                                     val full = (viewModel.sharePath.ifBlank { "" } + "/" + file.name).replace("//", "/")
                                                     copyToClipboard(full)
-                                                    viewModel.shareStatus = context.getString(R.string.path_copied, full)
+                                                    viewModel.shareStatus = resources.getString(R.string.path_copied, full)
                                                 })
                                                 if (!file.isDirectory) {
                                                     add(
@@ -1960,6 +1954,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     PasteConflictDialog(viewModel)
     val coroutineScope = rememberSafeCoroutineScope("SftpScreen")
     val context = androidx.compose.ui.platform.LocalContext.current
+    val resources = LocalResources.current
 
     // Auto-clear transient status banners (save confirmed, copied, moved…) after a few seconds.
     viewModel.sftpStatus?.let { msg ->
@@ -2039,18 +2034,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 if (selectionMode) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        IconButton(onClick = { viewModel.sftpClearSelection() }) {
-                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel_selection_2))
-                        }
-                        Text(
-                            stringResource(R.string.selected_2, viewModel.sftpSelected.size),
-                            fontFamily = OmniFonts.mono,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Row {
+                    SelectionBar(stringResource(R.string.selected_2, viewModel.sftpSelected.size), onClear = { viewModel.sftpClearSelection() }) {
                         IconButton(onClick = { viewModel.sftpSelectAll() }) {
                             Icon(Icons.Filled.SelectAll, contentDescription = stringResource(R.string.select_all_2))
                         }
@@ -2305,11 +2289,11 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                                         confirmLabel = confirm.str(R.string.remove),
                                                     ) {
                                                         viewModel.removeSftpBookmark(path)
-                                                        viewModel.sftpStatus = context.getString(R.string.bookmark_removed)
+                                                        viewModel.sftpStatus = resources.getString(R.string.bookmark_removed)
                                                     }
                                                 } else {
                                                     viewModel.addSftpBookmark(viewModel.sftpPath)
-                                                    viewModel.sftpStatus = context.getString(R.string.bookmarked, viewModel.sftpPath)
+                                                    viewModel.sftpStatus = resources.getString(R.string.bookmarked, viewModel.sftpPath)
                                                 }
                                             },
                                         )
@@ -2809,7 +2793,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                     ) {
                         val isArchive = !file.isDirectory && viewModel.isArchiveFile(file.name)
                         val isImage = !file.isDirectory && viewModel.isImageFile(file.name)
-                        val editFile = {
+                        val editFile: () -> Unit = {
                             selectedFileForOption = null
                             viewModel.openSftpFileForEdit(file)
                         }
@@ -2884,7 +2868,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                                     selectedFileForOption = null
                                                     val fullPath = viewModel.sftpPath.ifBlank { "" } + "/" + file.name
                                                     viewModel.addSftpBookmark(fullPath.replace("//", "/"))
-                                                    viewModel.sftpStatus = context.getString(R.string.bookmarked, file.name)
+                                                    viewModel.sftpStatus = resources.getString(R.string.bookmarked, file.name)
                                                 })
                                                 // A listing shows a folder's index size, not what is inside it.
                                                 add(MenuAction(stringResource(R.string.measure_size), "sftp.file.measure") {
@@ -2908,7 +2892,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                                 selectedFileForOption = null
                                                 val fullPath = (viewModel.sftpPath.ifBlank { "" } + "/" + file.name).replace("//", "/")
                                                 copyToClipboard(fullPath)
-                                                viewModel.sftpStatus = context.getString(R.string.path_copied, fullPath)
+                                                viewModel.sftpStatus = resources.getString(R.string.path_copied, fullPath)
                                             })
                                             add(MenuAction(stringResource(R.string.compress_to_tar_gz), "sftp.file.compress") {
                                                 selectedFileForOption = null
@@ -4020,3 +4004,17 @@ private fun fileSortFields(current: SftpSortOption, tagPrefix: String, onChoose:
     onChoose = { onChoose(it.field.option(it.direction)) },
     tag = { "$tagPrefix.${it.name.lowercase()}" },
 )
+
+/** What is selected, and what can be done with it. The actions go under the count where both do not fit in one row. */
+@Composable
+internal fun SelectionBar(count: String, onClear: () -> Unit, actions: @Composable RowScope.() -> Unit) {
+    FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClear) {
+                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel_selection_2))
+            }
+            Text(count, fontFamily = OmniFonts.mono, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, content = actions)
+    }
+}

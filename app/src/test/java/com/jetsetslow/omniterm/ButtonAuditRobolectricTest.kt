@@ -62,7 +62,10 @@ import java.util.concurrent.Executors
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35], qualifiers = "w411dp-h891dp")
+// No phone-size qualifier: on a screen wider than 320 dp, Robolectric measures a dialog at 320 dp and
+// at full width in turn without end once it holds a full-width text field or a tab row, also with
+// plain Material components (robolectric/robolectric#8460). These dialogs have one or the other.
+@Config(sdk = [35])
 @OptIn(ExperimentalCoroutinesApi::class)
 class ButtonAuditRobolectricTest {
 
@@ -119,7 +122,7 @@ class ButtonAuditRobolectricTest {
         compose.onNodeWithTag("proxmox.power.reboot").assertExists()
         compose.onNodeWithTag("proxmox.power.stop").assertDoesNotExist()
 
-        compose.onNodeWithTag("proxmox.power.more").performClick()
+        compose.onNodeWithTag("proxmox.power.more").performScrollTo().performClick()
         compose.onNodeWithTag("proxmox.power.stop").assertExists()
         compose.onNodeWithTag("proxmox.power.stop").performClick()
         compose.onNodeWithText("Stop VM 100 (web)?").assertExists()
@@ -155,13 +158,13 @@ class ButtonAuditRobolectricTest {
     // ── BT-48: an automation token's card ──
 
     @Test
+    @Config(qualifiers = "w411dp-h891dp")
     fun aGrantShowsItsUsesAndNotificationsAndKeepsEditAndRevokeInItsMenu() = withModel { model, repository, main ->
         val hostId = seedHost(repository)
         val grantId = runBlocking {
             withContext(Dispatchers.IO) {
-                val scriptId = repository.insertScript(
-                    QuickScriptEntity(emoji = "", name = "Uptime", command = "uptime", color = "cyan"),
-                ).toInt()
+                repository.insertScript(QuickScriptEntity(emoji = "", name = "Uptime", command = "uptime", color = "cyan"))
+                val scriptId = repository.getAllScripts().single { it.name == "Uptime" }.id
                 repository.insertAutomationGrant(
                     AutomationGrantEntity(scriptId = scriptId, serverIds = hostId.toString(), tokenHash = "fixture-hash", label = "Fixture token", createdAt = 1),
                 )

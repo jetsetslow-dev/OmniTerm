@@ -1,8 +1,11 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.RemoteCommands
+import com.jetsetslow.omniterm.data.RemoteParsers
 import com.jetsetslow.omniterm.data.SimDockerImage
+import com.jetsetslow.omniterm.data.SimDockerVolume
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -501,6 +504,38 @@ class ComposeCommandTest {
         assertEquals("podman rmi -f 'nginx:latest' 2>&1", RemoteCommands.dockerImagesRemove(listOf(image), force = true))
         assertValidShell(RemoteCommands.dockerImageUsers(listOf(image, image.copy(repository = "<none>", tag = "<none>", runtime = "docker"))))
         assertTrue(RemoteCommands.dockerNetworkAction("net", "remove", runtime = "podman").startsWith("podman network rm"))
+    }
+
+    /** Never forced, and the runtime's own words are shown unless the volume was already gone. */
+    @Test
+    fun removing_a_volume_is_not_forced_and_reads_clearly_when_it_is_gone() {
+        fun answer(runtime: String, said: String, code: Int): Pair<String, Int> {
+            val fake = "$runtime() { [ \"\$*\" = 'volume rm it'\\''s' ] || { echo \"asked: \$*\"; return 9; }; echo '$said' >&2; return $code; }; "
+            val result = TestShell.run(fake + RemoteCommands.dockerVolumeRemove("it's", runtime))
+            return result.output.trim() to result.exit
+        }
+        val gone = "Volume it's is already gone. Nothing was removed." to 0
+        assertEquals(gone, answer("docker", "Error response from daemon: get x: no such volume", 1))
+        assertEquals(gone, answer("docker", "Error: No such volume: x", 1))
+        assertEquals(gone, answer("podman", "Error: no volume with name \"x\" found: no such volume", 1))
+        val used = "Error response from daemon: remove x: volume is in use - [c0ffee]"
+        assertEquals(used to 1, answer("docker", used, 1))
+        assertEquals("x" to 0, answer("podman", "x", 0))
+        listOf("docker", "podman", "").forEach { assertFalse("--force" in RemoteCommands.dockerVolumeRemove("x", it) || " -f" in RemoteCommands.dockerVolumeRemove("x", it)) }
+    }
+
+    /** Docker before 20.10 has no State column: asking for it failed, and every volume looked unanswerable. */
+    @Test
+    fun volume_users_are_asked_in_words_every_runtime_knows() {
+        val volume = SimDockerVolume(name = "data", driver = "local", mountpoint = "", runtime = "docker")
+        val command = RemoteCommands.dockerVolumeUsers(listOf(volume, volume.copy(name = "db", runtime = "podman")))
+        assertFalse(command, ".State" in command)
+        val fake = "docker() { echo 'web (Up 2 hours)'; }; podman() { return 1; }; "
+        assertEquals(
+            "a runtime that cannot answer leaves no mark",
+            mapOf(0 to listOf("web (Up 2 hours)")),
+            RemoteParsers.parseImageUsers(TestShell.run(fake + command).output),
+        )
     }
 
     @Test

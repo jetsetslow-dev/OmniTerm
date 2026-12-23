@@ -77,10 +77,10 @@ object JumpHostLinks {
         val wantedHost = host.trim().lowercase(Locale.ROOT)
         if (wantedHost.isEmpty() || user.isBlank()) return null
         val matches = candidates.filter { c ->
-            c.host.trim().lowercase(Locale.ROOT) == wantedHost && c.port == port &&
+            c.host.trim().lowercase(Locale.ROOT) == wantedHost && c.port == port && c.tunnelId == tunnelId &&
                 jumpHostFields(c, profiles).username == user
         }
-        return matches.singleOrNull()?.takeIf { it.tunnelId == tunnelId }
+        return matches.singleOrNull()
     }
 
     /**
