@@ -22,6 +22,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -221,6 +222,8 @@ internal fun Modifier.scrollOverflowIndicators(
         arrowStrip -> beforeArrow.size.width + afterArrow.size.width + pad * 4
         else -> 0
     }
+    // What the last measure kept, tried first by the next one. Not state: a changed value must not ask for another measure.
+    val keptBefore = remember { intArrayOf(0) }
     // Read while measuring and drawing, so scrolling recomposes nothing.
     val room = { available: Int ->
         if (strip > 0 && available != Constraints.Infinity && available >= strip * 3 && overflows(available)) strip else 0
@@ -259,8 +262,20 @@ internal fun Modifier.scrollOverflowIndicators(
             if (below) hint(after, right(after), bottom(after))
         }
     }.layout { measurable, constraints ->
-        val kept = room(if (horizontal) constraints.maxWidth else constraints.maxHeight)
-        val content = measurable.measure(if (horizontal) constraints.offset(horizontal = -kept) else constraints.offset(vertical = -kept))
+        val available = if (horizontal) constraints.maxWidth else constraints.maxHeight
+        fun measured(kept: Int) =
+            measurable.measure(if (horizontal) constraints.offset(horizontal = -kept) else constraints.offset(vertical = -kept))
+        var kept = keptBefore[0]
+        var content = measured(kept)
+        // Asked after this measure, and as a derived value. A dialog is measured at several widths in every
+        // frame, and the scroller's length differs between them: an answer left by the previous width would be
+        // the wrong one, and reading the length itself would ask for another measure each time, without end.
+        val needed by derivedStateOf { room(available) }
+        if (needed != kept) {
+            kept = needed
+            keptBefore[0] = kept
+            content = measured(kept)
+        }
         layout(content.width + if (horizontal) kept else 0, content.height + if (horizontal) 0 else kept) {
             content.placeRelative(0, 0)
         }
