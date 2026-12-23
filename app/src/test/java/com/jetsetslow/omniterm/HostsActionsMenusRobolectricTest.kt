@@ -17,6 +17,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import com.jetsetslow.omniterm.billing.LicenseController
 import com.jetsetslow.omniterm.billing.LicenseState
+import com.jetsetslow.omniterm.billing.UnlockState
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.FreePlanBanner
@@ -196,7 +197,7 @@ class HostsActionsMenusRobolectricTest {
     @Test
     fun freePlanBannerKeepsUnlockPrimaryAndTheOtherOffersSecondary() {
         val license = LicenseState(
-            enabled = true, loading = false, unlocked = false, adsRemoved = false, productPrice = "€4.99", adRemovalPrice = "€1.99",
+            enabled = true, loading = false, unlock = UnlockState.CONFIRMED_NONE, adsRemoved = false, productPrice = "€4.99", adRemovalPrice = "€1.99",
         )
         compose.setContent {
             MyApplicationTheme {

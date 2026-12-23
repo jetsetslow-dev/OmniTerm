@@ -159,18 +159,40 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun updateAuthState(id: Int, authStatus: String, authError: String?) =
         afterConnectionStateReset { db.serverDao().updateAuthState(id, authStatus, authError) }
     suspend fun deleteServer(server: ServerEntity) = db.serverDao().deleteServer(server)
+    /**
+     * One kind of row stored for a host: how it is deleted, and how it is added to what the delete
+     * dialogs list. Rows without a [count] are history, which the dialogs name without a number.
+     */
+    private class HostOwned(
+        val delete: suspend (serverId: Int) -> Unit,
+        val count: suspend HostDependentCounts.(serverIds: Set<Int>) -> HostDependentCounts = { this },
+    )
+
+    /** Everything a host owns. Both the deletion and the list shown before it walk this, so they cannot differ. */
+    private val hostOwned = listOf(
+        HostOwned({ db.metricHistoryDao().deleteForServer(it) }),
+        HostOwned({ db.alertRuleDao().deleteForServer(it) }) { ids -> copy(alertRules = getAllRules().count { it.serverId in ids }) },
+        HostOwned({ db.activeAlertDao().deleteForServer(it) }),
+        HostOwned({ db.alertHistoryDao().deleteForServer(it) }),
+        HostOwned({ db.portForwardDao().deleteForServer(it) }) { ids -> copy(tunnels = getAllPortForwards().count { it.serverId in ids }) },
+        HostOwned({ db.stackRegistryDao().deleteForServer(it) }) { ids -> copy(composeStacks = ids.sumOf { getStacksForServer(it).size }) },
+        HostOwned({ db.persistentSessionDao().deleteForServer(it) }) { ids ->
+            copy(savedTmuxSessions = getPersistentSessions().count { it.serverId in ids })
+        },
+        HostOwned({ db.ansiblePlaybookDao().deleteForControlHost(it) }) { ids ->
+            copy(ansiblePlaybooks = getAllAnsiblePlaybooks().count { it.controlHostId in ids })
+        },
+        HostOwned({ db.terraformConfigDao().deleteForControlHost(it) }) { ids ->
+            copy(terraformConfigs = getAllTerraformConfigs().count { it.controlHostId in ids })
+        },
+        HostOwned({ db.appSettingDao().deleteSetting("sftp_bookmarks_$it") }) { ids ->
+            copy(bookmarks = ids.sumOf { decodeBookmarkPaths(getSetting("sftp_bookmarks_$it")).size })
+        },
+    )
+
     suspend fun deleteServerAndDependents(serverId: Int) = db.withTransaction {
         detachJumpDependents(setOf(serverId))
-        db.metricHistoryDao().deleteForServer(serverId)
-        db.alertRuleDao().deleteForServer(serverId)
-        db.activeAlertDao().deleteForServer(serverId)
-        db.alertHistoryDao().deleteForServer(serverId)
-        db.portForwardDao().deleteForServer(serverId)
-        db.stackRegistryDao().deleteForServer(serverId)
-        db.persistentSessionDao().deleteForServer(serverId)
-        db.ansiblePlaybookDao().deleteForControlHost(serverId)
-        db.terraformConfigDao().deleteForControlHost(serverId)
-        db.appSettingDao().deleteSetting("sftp_bookmarks_$serverId")
+        hostOwned.forEach { it.delete(serverId) }
         db.serverDao().deleteById(serverId)
     }
 
@@ -196,39 +218,9 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun linkJumpHost(id: Int, jumpHostId: Int) = db.serverDao().linkJumpHost(id, jumpHostId)
 
     /** What [deleteServerAndDependents] takes with [serverIds], counted for the delete dialog. */
-    suspend fun dependentCounts(serverIds: Set<Int>): HostDependentCounts = HostDependentCounts(
-        bookmarks = serverIds.sumOf { id ->
-            decodeBookmarkPaths(getSetting("sftp_bookmarks_$id")).size
-        },
-        tunnels = getAllPortForwards().count { it.serverId in serverIds },
-        alertRules = getAllRules().count { it.serverId in serverIds },
-        savedTmuxSessions = getPersistentSessions().count { it.serverId in serverIds },
-        composeStacks = serverIds.sumOf { getStacksForServer(it).size },
-        ansiblePlaybooks = getAllAnsiblePlaybooks().count { it.controlHostId in serverIds },
-        terraformConfigs = getAllTerraformConfigs().count { it.controlHostId in serverIds },
-        jumpDependents = JumpHostLinks.dependentsOf(getAllServers(), serverIds).size,
-    )
-    suspend fun keepOnlyServers(keepServerIds: Set<Int>) {
-        // Room expands an empty IN-list inconsistently across SQLite versions. A server ID is an
-        // auto-generated positive integer, so this impossible sentinel makes the "keep none" case
-        // explicit while still preserving fleet-wide rule/alert/history rows with serverId == 0,
-        // and those about a device (below 0, see AlertSubjects), which no host owns.
-        val ids = keepServerIds.ifEmpty { setOf(Int.MIN_VALUE) }.toList()
-        db.withTransaction {
-            db.metricHistoryDao().deleteExceptServers(ids)
-            db.alertRuleDao().deleteExceptServers(ids)
-            db.activeAlertDao().deleteExceptServers(ids)
-            db.alertHistoryDao().deleteExceptServers(ids)
-            db.portForwardDao().deleteExceptServers(ids)
-            db.stackRegistryDao().deleteExceptServers(ids)
-            db.persistentSessionDao().deleteExceptServers(ids)
-            db.ansiblePlaybookDao().deleteExceptControlHosts(ids)
-            db.terraformConfigDao().deleteExceptControlHosts(ids)
-            db.appSettingDao().deleteSftpBookmarksExcept(ids.map { "sftp_bookmarks_$it" })
-            detachJumpDependents(getAllServers().map { it.id }.filterTo(mutableSetOf()) { it !in keepServerIds })
-            db.serverDao().deleteServersExcept(ids)
-        }
-    }
+    suspend fun dependentCounts(serverIds: Set<Int>): HostDependentCounts = hostOwned.fold(
+        HostDependentCounts(jumpDependents = JumpHostLinks.dependentsOf(getAllServers(), serverIds).size),
+    ) { counts, owned -> owned.count(counts, serverIds) }
 
     // Metric functions
     fun getMetricsForServerFlow(serverId: Int): Flow<List<MetricHistoryEntity>> = db.metricHistoryDao().getMetricsForServerFlow(serverId)

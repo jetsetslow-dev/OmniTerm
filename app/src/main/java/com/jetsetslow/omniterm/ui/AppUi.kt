@@ -1483,8 +1483,8 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
         onPauseOrDispose { }
     }
     val licenseState by licenseController.state.collectAsStateWithLifecycle()
-    SafeLaunchedEffect(licenseState.enabled, licenseState.unlocked) {
-        viewModel.updateLicenseEntitlement(licenseState.enabled, licenseState.unlocked)
+    SafeLaunchedEffect(licenseState.enabled, licenseState.unlock) {
+        viewModel.updateLicenseEntitlement(licenseState.enabled, licenseState.unlock)
     }
     // Upsell/ads gating: nothing monetization-related is shown while Billing is still resolving
     // (so a paying user never flashes the free-tier UI). The free-plan banner and ad are shown
@@ -1927,6 +1927,15 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                     if (viewModel.hostLimitReconciliationRequired) {
                         HostLimitReconciliationDialog(viewModel)
                     }
+                    viewModel.hostLimitNotice?.let { notice ->
+                        AlertDialog(
+                            onDismissRequest = { viewModel.dismissHostLimitNotice() },
+                            text = { Text(notice, Modifier.verticalScrollWithIndicators(rememberScrollState())) },
+                            confirmButton = {
+                                TextButton(onClick = { viewModel.dismissHostLimitNotice() }) { Text(stringResource(R.string.ok)) }
+                            },
+                        )
+                    }
 
                     // Android 17 gates all direct local TCP/UDP traffic behind a runtime permission.
                     // Prompt after a host exists (or when entering a network tool), so a fresh install
@@ -2092,11 +2101,16 @@ private fun SavedSessionRemovalDialog(viewModel: AppViewModel, saved: Persistent
 }
 
 @Composable
-private fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
+internal fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
-    var selectedId by remember(servers) { mutableStateOf(servers.firstOrNull()?.id) }
-    var endTmuxSessions by remember { mutableStateOf(false) }
-    val tmuxCount = viewModel.tmuxSessionsOnHosts(servers.map { it.id }.filter { it != selectedId }.toSet()).size
+    val removal = viewModel.hostLimitRemoval
+    val running = viewModel.hostLimitRemovalRunning
+    val selectedId = viewModel.hostLimitKeepId
+    // Read again when a host is added, renamed or deleted meanwhile, not on every status change.
+    SafeLaunchedEffect(servers.map { it.id to it.name }) { viewModel.chooseHostToKeep() }
+    var endTmuxSessions by rememberSaveable { mutableStateOf(false) }
+    val tmuxCount = viewModel.tmuxSessionsOnHosts(removal?.hosts?.keys.orEmpty()).size
+    val confirm = rememberConfirm()
     AlertDialog(
         onDismissRequest = {},
         title = { Text(stringResource(R.string.choose_host_to_keep)) },
@@ -2106,18 +2120,31 @@ private fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    viewModel.hostLimitReconciliationReason.ifBlank {
-                        stringResource(R.string.free_build_one_host_fallback)
-                    },
+                    viewModel.hostLimitReconciliationReason,
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                // Above the choices, so a long list of hosts cannot push it out of sight.
+                val others = servers.size - 1
+                if (others > 0) {
+                    Text(
+                        when {
+                            viewModel.hostLimitRemovalChanged -> stringResource(R.string.host_limit_list_changed)
+                            others == 1 -> stringResource(R.string.host_limit_one_other_deleted)
+                            else -> stringResource(R.string.host_limit_n_others_deleted, others)
+                        },
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 servers.forEach { server ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .selectable(selected = selectedId == server.id, role = Role.RadioButton) { selectedId = server.id }
+                            .selectable(selected = selectedId == server.id, enabled = !running, role = Role.RadioButton) {
+                                viewModel.chooseHostToKeep(server.id)
+                            }
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -2138,6 +2165,20 @@ private fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
                         }
                     }
                 }
+                // The same text the delete dialogs show, from the same counts.
+                Text(
+                    if (removal == null) {
+                        stringResource(R.string.host_limit_reading_list)
+                    } else {
+                        hostDeleteMessage(
+                            confirm,
+                            stringResource(R.string.host_limit_hosts_deleted) + "\n" + removal.hosts.values.joinToString("\n") { "• $it" },
+                            removal.counts,
+                        ) + "\n\n" + stringResource(R.string.host_limit_what_stays)
+                    },
+                    fontSize = 13.sp,
+                    modifier = Modifier.testTag("host.limit.removal"),
+                )
                 if (tmuxCount > 0) {
                     Row(
                         modifier = Modifier
@@ -2145,6 +2186,7 @@ private fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
                             .clip(RoundedCornerShape(8.dp))
                             .toggleable(
                                 value = endTmuxSessions,
+                                enabled = !running,
                                 role = Role.Checkbox,
                                 onValueChange = { endTmuxSessions = it },
                             ),
@@ -2165,11 +2207,11 @@ private fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
         },
         confirmButton = {
             TextButton(
-                enabled = selectedId != null,
+                enabled = removal != null && !running,
                 onClick = {
-                    selectedId?.let { viewModel.keepOnlyHostAfterLimitChange(it, endTmuxSessions = endTmuxSessions && tmuxCount > 0) }
+                    removal?.let { viewModel.keepOnlyHostAfterLimitChange(it, endTmuxSessions = endTmuxSessions && tmuxCount > 0) }
                 },
-            ) { Text(stringResource(R.string.keep_selected)) }
+            ) { Text(stringResource(if (running) R.string.host_limit_deleting else R.string.keep_selected)) }
         },
     )
 }

@@ -987,6 +987,8 @@ paths = [
   ".gitignore",
   "scripts/**",
   "app/src/test/**",
+  "app/src/testOpenSource/**",
+  "app/src/testPlayStore/**",
   "app/schemas/**",
   "benchmark/**",
   "gradle/verification-metadata.xml",

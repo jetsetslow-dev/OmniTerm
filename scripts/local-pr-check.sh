@@ -83,7 +83,7 @@ declare -A INPUTS=(
   [scripts]='scripts/** .github/** app/src/androidTest/** gradle/libs.versions.toml *.gradle.kts **/*.gradle.kts'
   [duplicates]='app/src/main/java/** app/src/playStore/java/** app/src/openSource/java/** benchmark/src/** scripts/check-duplicates.py scripts/duplicate-code-baseline.json'
   [tunnel]='tunnel/** scripts/test-tunnel.sh scripts/go-toolchain.sh scripts/retry-network.sh scripts/check-licenses.py .github/workflows/dependency-review.yml'
-  [device]="app/** !app/src/test/** tunnel/** !tunnel/tools/** scripts/build-tunnel.sh scripts/go-toolchain.sh scripts/check-tunnel-seam.py $BUILD_LOGIC"
+  [device]="app/** !app/src/test/** !app/src/testOpenSource/** !app/src/testPlayStore/** tunnel/** !tunnel/tools/** scripts/build-tunnel.sh scripts/go-toolchain.sh scripts/check-tunnel-seam.py $BUILD_LOGIC"
   [sboms]="$BUILD_LOGIC scripts/generate-release-sboms.sh scripts/verify-native-sbom-baselines.py"
 )
 
