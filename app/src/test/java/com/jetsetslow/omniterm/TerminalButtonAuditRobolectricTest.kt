@@ -4,11 +4,16 @@ import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
@@ -154,10 +159,15 @@ class TerminalButtonAuditRobolectricTest {
         withContext(main) { shell.copyOptionsOpen = true }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Cancel").assertIsDisplayed()
+        // Swiped, as performScrollTo takes the whole card for the scrolling part and stops too early.
+        repeat(3) {
+            composeRule.onNode(hasScrollAction() and hasAnyDescendant(hasTestTag("terminal.clipboard.fullBuffer"))).performTouchInput { swipeUp() }
+            composeRule.waitForIdle()
+        }
+        composeRule.onNodeWithTag("terminal.clipboard.fullBuffer").assertIsDisplayed()
         composeRule.onNodeWithTag("terminal.copyOptions.more").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("terminal.clipboard.pasteHost").assertExists()
-        composeRule.onNodeWithTag("terminal.clipboard.fullBuffer").performScrollTo().assertIsDisplayed()
         val split = composeRule.onNodeWithTag("terminal.clipboard.fullBuffer", useUnmergedTree = true).fetchSemanticsNode().textLayouts().filter { it.splitsAWord() }
         assertTrue("split: ${split.map { it.layoutInput.text.text }}", split.isEmpty())
     }
