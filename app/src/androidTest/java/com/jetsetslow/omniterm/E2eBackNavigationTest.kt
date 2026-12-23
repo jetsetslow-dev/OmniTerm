@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasClickAction
@@ -12,6 +13,8 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -24,6 +27,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
@@ -42,10 +46,12 @@ class E2eBackNavigationTest {
     private val repository = AppRepository(AppDatabase.getDatabase(InstrumentationRegistry.getInstrumentation().targetContext))
     private val gestures get() = DeviceShell.run("settings get secure navigation_mode").trim() == "2"
     private lateinit var vm: AppViewModel
+    private lateinit var restoreLaunchIntent: () -> Unit
     private var hostId = 0
 
     @Before fun open() {
         assumeTrue(E2eArgs.on("omniterm_e2e_back"))
+        restoreLaunchIntent = composeRule.keepLaunchIntent()
         vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
         await("the lab host", 30_000) { vm.servers.value.any { it.name == HOST && vm.isPickableHost(it) } }
         hostId = vm.servers.value.single { it.name == HOST }.id
@@ -56,13 +62,15 @@ class E2eBackNavigationTest {
 
     @After fun close() {
         if (!::vm.isInitialized) return
+        restoreLaunchIntent()
         ui {
-            composeRule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             vm.isAppLocked = false
             vm.isAppLockEnabled = false
             vm.closeAllSessions()
         }
         runBlocking { removeSecondHost() }
+        val landscape = resumedMainActivity()?.resources?.configuration?.orientation == Configuration.ORIENTATION_LANDSCAPE
+        if (landscape) turn(Configuration.ORIENTATION_PORTRAIT)
     }
 
     @Test fun backReturnsThroughTheScreensAndSubTabsVisited() {
@@ -83,7 +91,7 @@ class E2eBackNavigationTest {
     @Test fun aToolsArrowClosesTheToolAndBackDoesNotReopenIt() {
         tab("Tools")
         expect("Tools")
-        composeRule.onAllNodes(hasText("Alerts") and hasClickAction()).onFirst().performClick()
+        composeRule.onAllNodes(hasText(composeRule.activity.getString(R.string.tools_alerts_rules)) and hasClickAction()).onFirst().performClick()
         expect("Alerts 0")
         composeRule.onAllNodes(hasContentDescription("Back") and hasClickAction()).onFirst().performClick()
         expect("Tools")
@@ -138,8 +146,8 @@ class E2eBackNavigationTest {
         val place = where()
         val places = vm.screenHistory
 
-        for (orientation in listOf(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, ActivityInfo.SCREEN_ORIENTATION_PORTRAIT)) {
-            ui { composeRule.activity.requestedOrientation = orientation }
+        for (orientation in listOf(Configuration.ORIENTATION_LANDSCAPE, Configuration.ORIENTATION_PORTRAIT)) {
+            turn(orientation)
             composeRule.waitForIdle()
             assertUnmoved("rotation", place, places, second)
         }
@@ -149,12 +157,15 @@ class E2eBackNavigationTest {
         assertUnmoved("the host going offline", place, places, second)
 
         ui { vm.isAppLockEnabled = true; vm.isAppLocked = true }
+        await("the lock screen") { shows(hasText(composeRule.activity.getString(R.string.unlock))) }
         composeRule.waitForIdle()
-        back()
+        assertTrue("the app is still locked", vm.isAppLockEnabled && vm.isAppLocked)
+        sendBack()
         await("Back on the lock screen leaves the app") { !composeRule.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
         assertFalse(composeRule.activity.isFinishing)
         DeviceShell.run("am start -W -n ${composeRule.activity.packageName}/${MainActivity::class.java.name}")
         await("the app is back") { composeRule.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
+        assertTrue("coming back does not unlock the app", vm.isAppLockEnabled && vm.isAppLocked)
         ui { vm.isAppLocked = false; vm.isAppLockEnabled = false }
         composeRule.waitForIdle()
         assertUnmoved("the lock screen", place, places, second)
@@ -175,11 +186,13 @@ class E2eBackNavigationTest {
             !vm.isTerminalConnecting && vm.currentSession?.isConnected == true
         }
         val session = checkNotNull(vm.currentSession)
+        assertTrue("the terminal opens with its keyboard", closeKeyboard())
         back()
         await("the leave question") { vm.showDisconnectTerminalDialog }
         back()
         await("Back closes the question") { !vm.showDisconnectTerminalDialog }
         expect("Term")
+        closeKeyboard()
         back()
         await("the leave question again") { vm.showDisconnectTerminalDialog }
         ui { vm.completeTerminalNavigation(disconnect = false) }
@@ -188,7 +201,8 @@ class E2eBackNavigationTest {
         composeRule.waitForIdle()
         expect("Term")
         ui { session.reconnecting = false; session.isConnected = true }
-        if (vm.currentScreen == Screen.Shell) back()
+        closeKeyboard()
+        back()
         expect("Monitor 0")
         assertEquals("the session runs on", true, vm.activeSessions.any { it.id == session.id })
         back(); expect("Hosts")
@@ -196,7 +210,7 @@ class E2eBackNavigationTest {
         repeat(2) { back(settle = false) }
         await("leaving with a live session asks") { shows(hasText("Exit OmniTerm?")) }
         back()
-        await("Back closes that question") { !shows(hasText("Exit OmniTerm?")) }
+        await("Back closes that question") { composeRule.onAllNodes(hasText("Exit OmniTerm?")).fetchSemanticsNodes().isEmpty() }
         assertFalse(composeRule.activity.isFinishing)
         assertEquals("the session runs on", true, vm.activeSessions.any { it.id == session.id })
     }
@@ -243,14 +257,52 @@ class E2eBackNavigationTest {
     /** One system Back; [settle] also lets the slide between two screens finish. */
     private fun back(settle: Boolean = true) {
         composeRule.waitForIdle()
+        sendBack()
+        if (settle) Thread.sleep(500)
+        composeRule.waitForIdle()
+    }
+
+    private fun sendBack() {
         if (gestures) {
             val decor = composeRule.activity.window.decorView
             EdgeSwipe(decor.height / 2f).committed(decor.width.toFloat())
         } else {
             DeviceShell.run("input keyevent KEYCODE_BACK")
         }
-        if (settle) Thread.sleep(500)
-        composeRule.waitForIdle()
+    }
+
+    /**
+     * An open keyboard takes the first Back: it closes, and the terminal neither asks nor moves.
+     * Returns whether one was open; the terminal raises its own, also after a dialog closes.
+     */
+    private fun closeKeyboard(): Boolean {
+        val opened = runCatching { await("the keyboard", 5_000) { keyboardShown() } }.isSuccess
+        if (!opened) return false
+        back()
+        await("Back closes the keyboard") { !keyboardShown() }
+        assertFalse("Back closed the keyboard and also asked to leave", vm.showDisconnectTerminalDialog)
+        assertEquals("Term", where())
+        return true
+    }
+
+    private fun keyboardShown() = composeRule.runOnUiThread {
+        ViewCompat.getRootWindowInsets(composeRule.activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+    }
+
+    /**
+     * Turns the screen and waits for the turn to end: Android cancels a swipe that is under way
+     * while the screen still turns, so a Back sent then never reaches the app.
+     */
+    private fun turn(orientation: Int) {
+        turnScreen(orientation) {
+            val requested = if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
+                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+            ui { composeRule.activity.requestedOrientation = requested }
+        }
+        InstrumentationRegistry.getInstrumentation().uiAutomation.waitForIdle(500, 10_000)
     }
 
     /** Taps a tab, in the bottom bar or in a screen's own row. */
