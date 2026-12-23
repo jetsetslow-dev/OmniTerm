@@ -24,6 +24,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -98,6 +99,58 @@ class FleetTargetBackupRobolectricTest {
             assertEquals(FleetTargets(FleetTargetMode.Tags, tags = listOf("db", "prod"), allTags = true), sets.getValue("Both"))
             assertEquals(FleetTargets(FleetTargetMode.Groups, groups = setOf("Rack 1")), sets.getValue("Racks"))
             assertEquals("the phone's own set of a name wins", FleetTargets(FleetTargetMode.Groups, groups = setOf("Office")), sets.getValue("prod"))
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+                withContext(Dispatchers.IO) { db.clearAllTables() }
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    /**
+     * A restore of the hosts forgets the user's pick: the restored hosts get this phone's ids, so
+     * the picked id here can be handed to a different host than the one picked.
+     */
+    @Test
+    fun aServersRestoreForgetsThePickedHost() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        val repo = AppRepository(db)
+        try {
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val model = withContext(main) { AppViewModel(application) }
+            store.put("backup", model)
+            val nas = repo.insertServer(host("nas", "")).toInt()
+            repo.insertServer(host("web", ""))
+
+            val uri = Uri.parse("content://backup-fixture/picked-host.json")
+            val bytes = ByteArrayOutputStream()
+            shadowOf(application.contentResolver).registerOutputStream(uri, bytes)
+            val exported = CompletableDeferred<Pair<Boolean, String>>()
+            withContext(main) { model.exportBackup(uri, PASSPHRASE, application, SELECTION) { ok, message -> exported.complete(ok to message) } }
+            val (exportOk, exportMessage) = withTimeout(10_000) { exported.await() }
+            assertTrue(exportMessage, exportOk)
+            waitWhileOnMain(main) { model.backupExportRunning }
+            val backup = bytes.toString(Charsets.UTF_8)
+
+            withContext(main) { model.selectedServerId = nas }
+            assertEquals(nas, withContext(main) { model.userPickedServerId })
+
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            repo.insertServer(host("spare", ""))
+            val restored = CompletableDeferred<Pair<Boolean, String>>()
+            withContext(main) { model.restoreEncryptedBackup(backup, PASSPHRASE, SELECTION) { ok, message -> restored.complete(ok to message) } }
+            val (restoreOk, restoreMessage) = withTimeout(10_000) { restored.await() }
+            assertTrue(restoreMessage, restoreOk)
+            waitWhileOnMain(main) { model.backupRestoreRunning }
+
+            assertNull("a servers restore forgets the pick", withContext(main) { model.userPickedServerId })
         } finally {
             try {
                 clearViewModelsAndAwaitTerminalJobs(store, main)

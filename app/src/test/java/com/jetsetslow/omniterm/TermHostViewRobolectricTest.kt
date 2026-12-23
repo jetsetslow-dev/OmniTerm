@@ -25,10 +25,12 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.MonitorScreen
 import com.jetsetslow.omniterm.ui.OfflineConnectDialog
 import com.jetsetslow.omniterm.ui.ShellScreen
+import com.jetsetslow.omniterm.ui.ShellSession
 import com.jetsetslow.omniterm.ui.TermSessionScope
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
@@ -331,6 +333,67 @@ class TermHostViewRobolectricTest {
         waitWhileOnMain(main, 10_000) { model.servers.value.any { it.id == b } }
         composeTestRule.waitUntil(10_000) { nodes(HOST_A).isNotEmpty() }
         assertNull(withContext(main) { model.userPickedServerId })
+    }
+
+    /**
+     * A launcher shortcut to B while A is the user's pick: B's failed connect shows on B's own
+     * card, not on A's view in its place.
+     */
+    @Test
+    fun aShortcutConnectThatFailsShowsThatHostWithItsError() = withTerm(savedOnA = false, savedOnB = false, offlineB = true, scope = TermSessionScope.ThisHost) { model, main, a, b ->
+        withContext(main) { model.selectedServerId = a }
+        withContext(main) { model.connectTerminalByServerId(b) }
+        waitWhileOnMain(main, 10_000) { !model.hasOwnConnectError(b) }
+        assertEquals("the shortcut's host becomes the pick", b, withContext(main) { model.userPickedServerId })
+        composeTerm(model)
+        composeTestRule.waitUntil(10_000) { nodes(HOST_B).isNotEmpty() }
+        assertTrue("the previous pick is not shown in its place", nodes(HOST_A).isEmpty())
+        val error = withContext(main) { model.terminalConnectError }
+        assertTrue("its error is on the card: $error", error != null && nodes(error).isNotEmpty())
+    }
+
+    /** A launcher shortcut's session, once ended, leaves its own host on Term, not the previous pick. */
+    @Test
+    fun aShortcutSessionThatEndsLeavesItsHostOnTerm() = withTerm(savedOnA = false, savedOnB = false, scope = TermSessionScope.ThisHost) { model, main, a, b ->
+        withContext(main) { model.selectedServerId = a }
+        withContext(main) { model.connectTerminalByServerId(b) }
+        waitWhileOnMain(main, 10_000) { model.currentSession?.serverId != b }
+        assertEquals("the shortcut's host becomes the pick", b, withContext(main) { model.userPickedServerId })
+        val sessionId = withContext(main) { checkNotNull(model.currentSession).id }
+        withContext(main) { model.disconnectSession(sessionId) }
+        waitWhileOnMain(main, 10_000) { model.currentSession != null }
+        composeTerm(model)
+        composeTestRule.waitUntil(10_000) { nodes(HOST_B).isNotEmpty() }
+        assertTrue("the previous pick is not shown in its place", nodes(HOST_A).isEmpty())
+    }
+
+    /**
+     * Split view focused on pane B, then left: the tab shows pane B's host, as the session in
+     * front, and still shows it once that session has ended.
+     */
+    @Test
+    fun leavingSplitViewShowsTheFocusedPanesHost() = withTerm(savedOnA = false, savedOnB = false, scope = TermSessionScope.ThisHost) { model, main, a, b ->
+        withContext(main) { model.selectedServerId = a }
+        val sessionA = ShellSession(a, HOST_A, IdleShell(), TerminalEmulator())
+        val sessionB = ShellSession(b, HOST_B, IdleShell(), TerminalEmulator())
+        withContext(main) {
+            TerminalSessionManager.addSession(sessionA)
+            TerminalSessionManager.addSession(sessionB)
+            model.currentSessionId = sessionA.id
+            model.enterMultiSsh()
+            model.assignMultiSshPane(2, sessionB.id)
+            model.setMultiSshFocus(2)
+            model.exitMultiSsh()
+        }
+        composeTerm(model)
+        composeTestRule.waitUntil(10_000) { nodes(HOST_B).isNotEmpty() }
+        assertEquals("leaving split makes the front session's host the pick", b, withContext(main) { model.userPickedServerId })
+
+        withContext(main) { model.disconnectSession(sessionB.id) }
+        waitWhileOnMain(main, 10_000) { model.currentSession != null }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText(HOST_B).assertExists()
+        assertTrue("the host before split is not shown in its place", nodes(HOST_A).isEmpty())
     }
 
     private fun nodes(text: String) = composeTestRule.onAllNodesWithText(text).fetchSemanticsNodes()

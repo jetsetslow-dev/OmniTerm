@@ -21,6 +21,7 @@ import com.jetsetslow.omniterm.ui.HostLimitReconciliationDialog
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
@@ -53,6 +54,24 @@ class HostLimitDialogRobolectricTest {
         compose.onNodeWithText(context.getString(R.string.keep_selected)).assertIsDisplayed().assertIsEnabled().performClick()
         compose.waitUntil(10_000) { runBlocking { hostNames() } == listOf("Beta") }
         assertEquals(emptyList<String>(), runBlocking { repository.getAllAnsiblePlaybooks() }.map { it.name })
+    }
+
+    /** Keeping one host forgets a pick of a host it removes, as the ordinary delete does. */
+    @Test
+    fun keepingOneHostForgetsAPickOfARemovedHost() {
+        withHostLimitFixture {
+            val (alpha, _, gamma) = addHosts("Alpha", "Beta", "Gamma")
+            onMain { model.updateLicenseEntitlement(enabled = true, unlock = UnlockState.CONFIRMED_NONE) }
+            until { model.hostLimitReconciliationRequired && model.servers.value.size == 3 }
+            onMain { model.selectedServerId = gamma }
+            assertEquals(gamma, onMain { model.userPickedServerId })
+
+            keep(choose(alpha))
+
+            until { runBlocking { hostNames() } == listOf("Alpha") }
+            assertEquals("keeping one host selects the kept host", alpha, onMain { model.selectedServerId })
+            assertNull("a pick of a removed host is forgotten there too", onMain { model.userPickedServerId })
+        }
     }
 
     /** At the largest font on a small phone the list scrolls and the button stays on screen. */

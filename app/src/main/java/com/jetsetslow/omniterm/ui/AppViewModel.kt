@@ -4857,6 +4857,9 @@ class AppViewModel @JvmOverloads constructor(
             ?: multiSshSessionId1 ?: multiSshSessionId2
         activeSshTab = 0
         if (keep != null) currentSessionId = keep
+        // The session left in front is the user's context now: its host is the pick, so the
+        // tab still shows it once that session has ended.
+        activeSessions.find { it.id == keep }?.takeIf { it.serverId > 0 }?.let { selectedServerId = it.serverId }
         multiSshFocusedPane = 1
     }
 
@@ -12729,9 +12732,9 @@ class AppViewModel @JvmOverloads constructor(
      * persistence off: an exec shell is ephemeral and shouldn't be wrapped in tmux.
      */
     fun openTerminalWithCommand(srv: ServerEntity, initialCommand: String) {
-        selectedServerId = srv.id
         // Exec should always land in single-session view so the shell is front-and-centre.
         if (activeSshTab == 1) exitMultiSsh()
+        selectedServerId = srv.id
         navigateTo(Screen.Shell)
         connectTerminal(srv, forceDisablePersistence = true, initialCommand = initialCommand)
     }
@@ -12777,6 +12780,8 @@ class AppViewModel @JvmOverloads constructor(
             }
             // Let the servers flow catch up so downstream UI (selector bars etc.) sees the host.
             withTimeoutOrNull(5_000) { servers.first { list -> list.any { it.id == id } } }
+            // The tapped host becomes the pick, so a failed or ended session stays on it.
+            selectedServerId = id
             connectTerminal(server, forceDisablePersistence = false)
             navigateTo(Screen.Shell)
         }
@@ -31423,6 +31428,11 @@ class AppViewModel @JvmOverloads constructor(
                         applyRestoredLock(restoredLockSettings)
                     },
                     steps = listOf(
+                        // Restored hosts get this phone's ids, so the picked id can be another
+                        // host's now: forget the pick (the selection itself is left alone).
+                        "forgetting the picked host" to {
+                            if (result.first && closedSelection.servers) userPickedServerId = null
+                        },
                         "reconciling the host limit" to {
                             if (result.first) {
                                 reconcileHostLimit(R.string.host_limit_after_restore)
