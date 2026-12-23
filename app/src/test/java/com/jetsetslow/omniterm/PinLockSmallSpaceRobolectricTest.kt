@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -68,8 +69,8 @@ class PinLockSmallSpaceRobolectricTest {
         )
     }
 
-    @Test
-    fun unlockKeepsItsHeightAboveTheKeyboardAndOnlyTheRightPinUnlocks() {
+    /** Runs [check] on the lock screen of a locked app, shown in a space of [width] x [height]. */
+    private fun onLockScreen(width: Dp, height: Dp, check: (AppViewModel, AppRepository, onMain: (() -> Boolean) -> Boolean) -> Unit) {
         val application = ApplicationProvider.getApplicationContext<Application>()
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
@@ -86,17 +87,33 @@ class PinLockSmallSpaceRobolectricTest {
                 withContext(main) { model.isAppLocked = true }
                 model
             }
-            fun onMain(condition: () -> Boolean) = runBlocking { withContext(main) { condition() } }
 
             composeRule.setContent {
                 MyApplicationTheme {
                     CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
-                        // 1080 px less a 578 px number pad at 2.625 px per dp, as on the device.
-                        Box(Modifier.size(width = 914.dp, height = 191.dp)) { PinLockGateway(model) }
+                        Box(Modifier.size(width, height)) { PinLockGateway(model) }
                     }
                 }
             }
 
+            check(model, repo) { condition -> runBlocking { withContext(main) { condition() } } }
+        } finally {
+            runBlocking {
+                try {
+                    clearViewModelsAndAwaitTerminalJobs(store, main)
+                } finally {
+                    settingKeys.forEach { repo.deleteSetting(it) }
+                    Dispatchers.resetMain()
+                    main.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun unlockKeepsItsHeightAboveTheKeyboardAndOnlyTheRightPinUnlocks() =
+        // 1080 px less a 578 px number pad at 2.625 px per dp, as on the device.
+        onLockScreen(width = 914.dp, height = 191.dp) { model, repo, onMain ->
             val unlock = composeRule.onNodeWithText("Unlock")
             val height = unlock.fetchSemanticsNode().size.height
             val normal = with(composeRule.density) { 40.dp.roundToPx() }
@@ -116,16 +133,22 @@ class PinLockSmallSpaceRobolectricTest {
 
             tryPin("482915")
             composeRule.waitUntil(20_000) { onMain { !model.isAppLocked } }
-        } finally {
-            runBlocking {
-                try {
-                    clearViewModelsAndAwaitTerminalJobs(store, main)
-                } finally {
-                    settingKeys.forEach { repo.deleteSetting(it) }
-                    Dispatchers.resetMain()
-                    main.close()
-                }
-            }
         }
+
+    /** The column scrolls now, and a scroller must not keep the screen drawing while the app waits to be unlocked. */
+    @Test
+    fun theLockScreenComesToRestSideways() = comesToRest(width = 914.dp, height = 411.dp)
+
+    @Test
+    @Config(qualifiers = "w411dp-h914dp-port")
+    fun theLockScreenComesToRestUpright() = comesToRest(width = 411.dp, height = 914.dp)
+
+    @Test
+    @Config(qualifiers = "w411dp-h914dp-port")
+    fun theLockScreenComesToRestUprightAboveTheKeyboard() = comesToRest(width = 411.dp, height = 300.dp)
+
+    private fun comesToRest(width: Dp, height: Dp) = onLockScreen(width, height) { _, _, _ ->
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Unlock").performScrollTo().assertIsDisplayed()
     }
 }
