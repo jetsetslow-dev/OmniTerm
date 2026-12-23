@@ -5597,23 +5597,29 @@ class AppViewModel @JvmOverloads constructor(
     var toolPingCount by mutableStateOf(DEFAULT_PING_COUNT.toString())
     var hostPingCount by mutableStateOf(DEFAULT_PING_COUNT.toString())
 
+    // Every coroutine started from here names Dispatchers.Main, in this block and in the functions it
+    // calls. The scope alone is Main.immediate: it runs inline in the constructor, and goes on inline
+    // when a database read answers at once. It then reaches properties declared further down that are
+    // still null: ending an unfinished Fleet run failed at start that way (a debug build crashed).
+    // Main queues them all behind the constructor, in this order.
+    // AppViewModelStartupOrderRobolectricTest checks it.
     init {
         resumeMcpServer()
         loadPingCounts()
         TunnelManager.attach(repository)
         TunnelManager.follow(application)
+        // The shares of a tunnel whose hosts just moved route move with them (RouteChanges).
+        safeScope.launch(Dispatchers.Main) { RouteChanges.moves.collect { sharesMoved(it) } }
         // A tunnel may not be needed on some Wi-Fi (TunnelNetworks): as the phone joins or leaves
         // one, that tunnel's hosts leave the route they were on.
-        safeScope.launch {
-            var before = CurrentWifi.state.value.name
+        var before = CurrentWifi.state.value.name
+        safeScope.launch(Dispatchers.Main) {
             CurrentWifi.state.map { it.name }.distinctUntilChanged().collect { now ->
                 val was = before
                 before = now
                 if (was != now) followNetwork(was, now)
             }
         }
-        // The shares of a tunnel whose hosts just moved route move with them (RouteChanges).
-        safeScope.launch { RouteChanges.moves.collect { sharesMoved(it) } }
         // A new Activity/ViewModel must never revive an interactive broadcast from kept-alive shells.
         TerminalSessionManager.terminalTyping.stop()
         TerminalSessionManager.init(application)
@@ -5655,7 +5661,7 @@ class AppViewModel @JvmOverloads constructor(
         // unregistered again in onCleared.
         getApplication<Application>().registerActivityLifecycleCallbacks(telemetryLifecycleCallbacks)
 
-        safeScope.launch {
+        safeScope.launch(Dispatchers.Main) {
             restorablePersistentSessions = withContext(Dispatchers.IO) {
                 repository.getPersistentSessions()
             }
@@ -5671,16 +5677,16 @@ class AppViewModel @JvmOverloads constructor(
         }
         // A Fleet run of a previous process was cut off with it: end its still-running hosts
         // in the history (report only; remote tmux sessions are never killed from here).
-        safeScope.launch { reconcileInterruptedFleetRuns() }
+        safeScope.launch(Dispatchers.Main) { reconcileInterruptedFleetRuns() }
         // A compose deploy a dead process left mid-flight: read it back and say it unconfirmed.
-        safeScope.launch { checkPersistedDeployIntent() }
-        safeScope.launch {
+        safeScope.launch(Dispatchers.Main) { checkPersistedDeployIntent() }
+        safeScope.launch(Dispatchers.Main) {
             withContext(Dispatchers.IO) { repository.getLastSampleTimes() }.forEach { noteSeen(it.serverId, it.lastAt) }
         }
 
         // Auto-start is deliberately app-lifetime scoped: definitions start only after an explicit
         // opt-in, never during backup restore, and onCleared() tears every tunnel down.
-        safeScope.launch {
+        safeScope.launch(Dispatchers.Main) {
             repository.getAllPortForwards().filter { it.autoStart }.forEach(::startTunnel)
         }
 
@@ -5776,7 +5782,7 @@ class AppViewModel @JvmOverloads constructor(
     // Ensures the cold-start lock is evaluated once, not on every settings write.
     private var coldStartLockEvaluated = false
     private fun loadSecuritySettings() {
-        safeScope.launch {
+        safeScope.launch(Dispatchers.Main) {
             // Read the authoritative snapshot before allowing an external launch action to run.
             // allSettings starts with an artificial empty StateFlow value, so waiting only for its
             // collector lets a cold-start shortcut connect with saved credentials before app lock
@@ -5839,11 +5845,7 @@ class AppViewModel @JvmOverloads constructor(
             relockIfNeeded()
             drainPendingExternalLaunches()
         }.invokeOnCompletion { securitySettingsReady.complete(Unit) }
-        safeScope.launch {
-            // NOTE: allSettings is a StateFlow, so this collect body runs its first iteration
-            // synchronously inside the ViewModel constructor (Main.immediate launches undispatched).
-            // Every property assigned in here must be declared ABOVE the init block, or its
-            // mutableStateOf delegate is still null and the app crashes on startup.
+        safeScope.launch(Dispatchers.Main) {
             allSettings.collect { stored ->
                 // allSettings starts with an empty placeholder. When the start-up read above has
                 // already answered, the placeholder must not undo what it set: App Lock would read
@@ -19971,7 +19973,7 @@ class AppViewModel @JvmOverloads constructor(
     val pingRunning: Boolean get() = toolPing.running
     val pingLines: List<String> get() = toolPing.lines
 
-    private fun loadPingCounts() = safeScope.launch {
+    private fun loadPingCounts() = safeScope.launch(Dispatchers.Main) {
         repository.getSetting(TOOL_PING_COUNT_KEY)?.let { toolPingCount = it }
         repository.getSetting(HOST_PING_COUNT_KEY)?.let { hostPingCount = it }
         repository.getSetting(HOST_SCAN_PINGS_KEY)?.let { hostScanPings = it }
@@ -28201,7 +28203,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** The server stays on across restarts of the app while the user has it on. */
     private fun resumeMcpServer() {
-        safeScope.launch {
+        safeScope.launch(Dispatchers.Main) {
             if (repository.getSetting(McpSettings.ENABLED) == "true") McpService.start(getApplication())
         }
     }
