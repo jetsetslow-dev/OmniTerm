@@ -34,8 +34,9 @@ DEBIAN_BUILD="20261026-2643"
 DEBIAN_URL="https://cloud.debian.org/images/cloud/trixie/$DEBIAN_BUILD/debian-13-genericcloud-amd64-$DEBIAN_BUILD.qcow2"
 DEBIAN_SHA512="3ace18e33bdd036edb49d1f79342bd01d2ab980e35194edb0b410435cd543538d286a0bd13bbb0835f7862306e3d385ce2f6a70d8ecf0bd961111166adbc1b8e"
 K3S_VERSION="v1.36.5+k3s1"
-# The get.k3s.io installer script at pin time, fetched and verified on the host (up_k3s),
-# then embedded in the VM's cloud-init: the VM never pipes a network script into sh.
+# The k3s installer script of one fixed commit (get.k3s.io serves a moving one), fetched and
+# verified on the host (up_k3s), then embedded in the VM's cloud-init: the VM never pipes a
+# network script into sh.
 K3S_INSTALLER_SHA256="c2a2643dd7c259121a876d16538844c60928de3d38ae98f22f7b95a7ffcfab9d"
 K3S_API_PORT=16443
 
@@ -322,7 +323,7 @@ EOF
 
 up_k3s() {
   fetch "$DEBIAN_URL" "debian-13-genericcloud-amd64-$DEBIAN_BUILD.qcow2" sha512 "$DEBIAN_SHA512"
-  fetch "https://get.k3s.io" "k3s-installer.sh" sha256 "$K3S_INSTALLER_SHA256"
+  fetch "https://raw.githubusercontent.com/k3s-io/k3s/2b723db54007ab1509fc86ee2712ecc93cc49843/install.sh" "k3s-installer.sh" sha256 "$K3S_INSTALLER_SHA256"
   if [ ! -f "$LAB/k3s.qcow2" ]; then
     forget_host k3s
     "$QEMU_IMG" create -q -f qcow2 -b "$LAB/debian-13-genericcloud-amd64-$DEBIAN_BUILD.qcow2" -F qcow2 "$LAB/k3s.qcow2" 20G

@@ -378,8 +378,10 @@ bash "$WORK/oslab-test.sh" || fail "os-lab secret_file extraction failed"
 # piped from the network into sh inside the VM.
 grep -q 'K3S_INSTALLER_SHA256=' "$ROOT/scripts/os-lab/os-lab.sh" ||
   fail "os-lab does not pin the k3s installer checksum"
-grep -q 'fetch "https://get.k3s.io"' "$ROOT/scripts/os-lab/os-lab.sh" ||
-  fail "os-lab does not fetch the k3s installer on the host"
+grep -qF 'fetch "https://raw.githubusercontent.com/k3s-io/k3s/2b723db54007ab1509fc86ee2712ecc93cc49843/install.sh"' \
+  "$ROOT/scripts/os-lab/os-lab.sh" || fail "os-lab does not fetch the k3s installer of a fixed commit on the host"
+grep -qE 'fetch +"?https://get\.k3s\.io' "$ROOT/scripts/os-lab/os-lab.sh" &&
+  fail "os-lab fetches the k3s installer from get.k3s.io, whose content changes"
 grep -q 'curl -sfL https://get.k3s.io |' "$ROOT/scripts/os-lab/os-lab.sh" &&
   fail "os-lab pipes a network installer into sh inside the VM"
 
