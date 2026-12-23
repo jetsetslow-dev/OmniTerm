@@ -1580,6 +1580,12 @@
     <string name="proxy_password_optional">"Proxy password (optional)"</string>
     <string name="leave">"LEAVE"</string>
     <string name="bg">"BG"</string>
+    <string name="leave_tmux_session_resumable">"Leave current tmux session resumable"</string>
+    <string name="send_current_session_to_background">"Send current session to background"</string>
+    <string name="stack_split_panes">"Stack split panes"</string>
+    <string name="show_split_panes_side_by_side">"Show split panes side by side"</string>
+    <string name="disable_read_only_terminal_mode">"Disable read-only terminal mode"</string>
+    <string name="enable_read_only_terminal_mode">"Enable read-only terminal mode"</string>
     <string name="connected">"Connected"</string>
     <string name="disconnected">"Disconnected"</string>
     <string name="no_app_on_this_device_can">"No app on this device can open links"</string>

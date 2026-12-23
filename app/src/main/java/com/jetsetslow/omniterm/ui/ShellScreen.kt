@@ -703,20 +703,6 @@ fun ShellScreen(viewModel: AppViewModel) {
                             modifier = Modifier.weight(1f).horizontalScrollWithIndicators(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            // Disconnect is ALWAYS available whenever a session exists — including
-                            // mid-reconnect (it cancels any in-flight reconnect and tears the
-                            // session down).
-                            CompactIconButton(
-                                onClick = { actionSession?.let { viewModel.requestDisconnectSession(it.id) } },
-                                modifier = Modifier.testTag("term.disconnect.quick"),
-                                enabled = actionSession != null,
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ExitToApp,
-                                    contentDescription = stringResource(R.string.disconnect_current_session),
-                                    tint = OmniTheme.status.error,
-                                )
-                            }
                             CompactIconButton(
                                 onClick = { actionSession?.let { confirm.askLeaveOrBackgroundSession(viewModel, it) } },
                                 modifier = Modifier.testTag("term.quick.leave"),
@@ -724,7 +710,11 @@ fun ShellScreen(viewModel: AppViewModel) {
                             ) {
                                 Icon(
                                     Icons.Filled.Archive,
-                                    contentDescription = if (persistent) "Leave current tmux session resumable" else "Send current session to background",
+                                    contentDescription = if (persistent) {
+                                        stringResource(R.string.leave_tmux_session_resumable)
+                                    } else {
+                                        stringResource(R.string.send_current_session_to_background)
+                                    },
                                 )
                             }
                             if (viewModel.isMultiSsh) {
@@ -738,7 +728,11 @@ fun ShellScreen(viewModel: AppViewModel) {
                                 ) {
                                     Icon(
                                         if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) Icons.Filled.ViewColumn else Icons.Filled.ViewModule,
-                                        contentDescription = if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) "Stack split panes" else "Show split panes side by side",
+                                        contentDescription = if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) {
+                                            stringResource(R.string.stack_split_panes)
+                                        } else {
+                                            stringResource(R.string.show_split_panes_side_by_side)
+                                        },
                                     )
                                 }
                             } else {
@@ -766,7 +760,11 @@ fun ShellScreen(viewModel: AppViewModel) {
                             ) {
                                 Icon(
                                     if (viewModel.terminalReadOnly) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                                    contentDescription = if (viewModel.terminalReadOnly) "Disable read-only terminal mode" else "Enable read-only terminal mode",
+                                    contentDescription = if (viewModel.terminalReadOnly) {
+                                        stringResource(R.string.disable_read_only_terminal_mode)
+                                    } else {
+                                        stringResource(R.string.enable_read_only_terminal_mode)
+                                    },
                                 )
                             }
                             // A dropped session that isn't already retrying gets a manual reconnect
@@ -782,6 +780,24 @@ fun ShellScreen(viewModel: AppViewModel) {
                                         contentDescription = stringResource(R.string.reconnect_current_session),
                                     )
                                 }
+                            }
+                            VerticalDivider(
+                                modifier = Modifier.padding(horizontal = 6.dp).height(20.dp).testTag("term.quick.divider"),
+                                color = chrome.border,
+                            )
+                            // Disconnect is ALWAYS available whenever a session exists — including
+                            // mid-reconnect (it cancels any in-flight reconnect and tears the
+                            // session down). It comes last, after the harmless actions.
+                            CompactIconButton(
+                                onClick = { actionSession?.let { viewModel.requestDisconnectSession(it.id) } },
+                                modifier = Modifier.testTag("term.disconnect.quick"),
+                                enabled = actionSession != null,
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ExitToApp,
+                                    contentDescription = stringResource(R.string.disconnect_current_session),
+                                    tint = OmniTheme.status.error,
+                                )
                             }
                         }
                         Box {
