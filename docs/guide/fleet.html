@@ -37,6 +37,17 @@
 <p>Under <strong>Tools &rarr; Scripts</strong> save scripts and mark them for quick per-host use, Fleet, or both, and choose the OS or system each is for (Linux, FreeBSD, macOS, Windows, Proxmox, Home Assistant, TrueNAS, OpenWrt, pfSense and others). A script runs only on hosts it is meant for.</p>
 <h3>Values asked at run time</h3>
 <p>Write <code>{{name}}</code> in a script, for example <code>qm start {{vmid}}</code>, and OmniTerm asks for the value on each run; <code>{{name=default}}</code> sets a starting value. Each value reaches the host as one quoted word, so it can never run as a command of its own.</p>
+<h2>Schedules</h2>
+<p><strong>Fleet &rarr; Schedules</strong> runs a saved script on its hosts at set times, in the background, with nobody there to confirm it.</p>
+<ul>
+<li><strong>New schedule</strong> asks for a name, the script, the hosts and when it repeats: <strong>Every</strong> 15 or 30 minutes, or 1, 2, 6 or 12 hours; <strong>Daily</strong> at a time; or <strong>Weekly</strong> on a day at a time (24-hour, in the phone's time zone).</li>
+<li><strong>Hosts</strong> come from Broadcast's current picks, one of your saved sets, or the same picker; groups and tags take the hosts that match when the schedule runs, so a host you tag later is included. A host that is offline then fails and says so, and a host with Auto refresh off is skipped.</li>
+<li>Only scripts that are safe to run unattended: a script that looks destructive is refused, and every <code>{{value}}</code> needs a default (<code>{{name=value}}</code>). A host the script is not for (another OS) is skipped.</li>
+<li>Android picks the exact moment to save battery, so a run can start a few minutes late and needs a network. A phone that sleeps through several runs makes up only one when it wakes, and schedules keep running after the phone restarts.</li>
+<li>Each card shows its next run and how its last run went; tap that to open the run in Broadcast's <strong>History</strong>, where it is marked as scheduled. The switch pauses a schedule, <strong>Run now</strong> runs it once without changing when it runs next, and <strong>Delete</strong> removes it (a run in progress stops).</li>
+<li><strong>Notifications</strong> are <strong>Off</strong>, <strong>Running and failures</strong> (new schedules start here) or <strong>Always</strong>, on their own <strong>Scheduled Fleet runs</strong> channel. A schedule that could not run says why; tap it to open Schedules.</li>
+</ul>
+<p>App backups include schedules in the <strong>Automation &amp; AI assistants</strong> section, with their scripts and hosts; a restored schedule is paused until you turn it on.</p>
 
 <nav class="pager" aria-label="Previous and next page"><a href="monitoring.html">&larr; Monitoring and alerts</a><a href="automation.html">Automation and MCP &rarr;</a></nav>
 <p class="edit"><a href="https://github.com/jetsetslow-dev/OmniTerm/blob/main/README.md">The README</a> is the full reference for every feature. Found a mistake? <a href="https://github.com/jetsetslow-dev/OmniTerm/issues">Open an issue</a>.</p>

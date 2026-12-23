@@ -24,7 +24,24 @@
 
 <p>Under <strong>Tools &rarr; App backup</strong>, export or restore a selective backup. Every section is ticked unless you untick it, except crash logs.</p>
 <h2>What it can contain</h2>
-<p>Hosts (with their VPN tunnels, Telnet connections, Kubernetes clusters, tmux sessions and Compose stacks), SSH keys, credential profiles, scripts, alert data, saved shares, settings including App Lock, Fleet history, monitoring history, the AI assistant log, and automation tokens with the AI assistant's settings. Backups never copy files from your remote hosts.</p>
+<p>The sections are:</p>
+<ul>
+<li><strong>Servers</strong>: your hosts, with their VPN tunnels, saved Telnet connections, Kubernetes clusters, SNMP devices (with communities and passwords), Proxmox servers (with API tokens and the certificate you trusted), tmux sessions, Compose stacks, saved Fleet target sets, and the Ansible playbooks and Terraform configs kept for them. Pinned SSH host keys travel too.</li>
+<li><strong>SSH keys</strong> (with certificates), <strong>credential profiles</strong>, <strong>scripts</strong>, <strong>alert rules</strong>, <strong>active alerts</strong> and <strong>alert history</strong>.</li>
+<li><strong>Wake on LAN</strong> targets, <strong>network shares</strong> (with their VPN tunnels) and <strong>SSH tunnels</strong>.</li>
+<li><strong>Settings &amp; customizations</strong>, App Lock included.</li>
+<li><strong>Fleet history</strong>, <strong>monitoring history</strong> and the <strong>AI assistant log</strong>.</li>
+<li><strong>Automation &amp; AI assistants</strong>: automation tokens with their uses, Fleet schedules, and the AI assistant's settings and token.</li>
+<li><strong>Crash logs</strong>, only if you tick them.</li>
+</ul>
+<h2>What it leaves out</h2>
+<ul>
+<li>Files on your remote hosts are never copied.</li>
+<li>Settings that belong to this phone: whether biometrics or the automation, AI assistant and background checks are on, failed PIN attempts and lockout, and Files' last folder on each host.</li>
+<li>A Tailscale tunnel's device keys stay on this phone; a restored tunnel signs in again as a new device.</li>
+<li>The values you typed for a script's <code>{{placeholders}}</code> are not kept in Fleet history.</li>
+<li>Built-in scripts and default alert presets you never changed are not copied; a fresh install has them.</li>
+</ul>
 <h2>Protection</h2>
 <ul>
 <li>Backups with sensitive sections are encrypted with AES-256-GCM using a key derived from your passphrase. OmniTerm does not store the passphrase; keep it safe.</li>
@@ -34,7 +51,7 @@
 <h2>Restoring</h2>
 <ul>
 <li>Restoring adds what the phone does not have, so restoring the same backup twice changes nothing.</li>
-<li>Automation and the AI assistant come back <strong>off</strong>; turn them on when you are ready.</li>
+<li>Automation and the AI assistant come back <strong>off</strong>; turn them on when you are ready. Fleet schedules come back paused.</li>
 <li>The backup's App Lock PIN replaces the phone's, so know that PIN. A backup made with the lock off never turns the phone's lock off. Fingerprint unlock is per phone.</li>
 <li>A restored host whose tunnel was not in the backup stays unreachable until you pick a tunnel or None; it never connects directly by itself.</li>
 <li>A backup over about 12 MB compressed is not saved; untick Monitoring history or Fleet history.</li>
