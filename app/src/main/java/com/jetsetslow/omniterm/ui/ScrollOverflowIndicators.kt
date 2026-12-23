@@ -250,8 +250,13 @@ internal fun Modifier.scrollOverflowIndicators(
             if (moreLeft) hint(beforeArrow, start, bottom(beforeArrow) / 2)
             if (moreRight) hint(afterArrow, start + beforeArrow.size.width + pad * 2, bottom(afterArrow) / 2)
         } else if (inStrip) {
-            // Both labels share the strip; only the arrows do where both words do not fit.
-            val words = !(above && below) || before.size.width + after.size.width + pad * 4 <= size.width
+            // Both labels share the strip; only the arrows do where the words do not fit.
+            val words = when {
+                above && below -> before.size.width + after.size.width + pad * 4 <= size.width
+                above -> before.size.width + pad * 2 <= size.width
+                below -> after.size.width + pad * 2 <= size.width
+                else -> true
+            }
             if (above) (if (words) before else beforeArrow).let { hint(it, 0f, bottom(it)) }
             if (below) (if (words) after else afterArrow).let { hint(it, right(it), bottom(it)) }
         } else {
