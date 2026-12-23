@@ -157,6 +157,8 @@ import kotlinx.coroutines.sync.withPermit
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
 
 /** Notification channel for fired monitoring alerts (distinct from the session-service channel). */
@@ -2313,6 +2315,19 @@ class AppViewModel @JvmOverloads constructor(
      * builds and tests still crash on it. CrashGuardSourceTest keeps every launch on this scope.
      */
     private val safeScope = viewModelScope + CrashGuard.handler("AppViewModel", tellUser = true)
+
+    // Stores the job before starting it: safeScope is Main.immediate, so a load that ends before
+    // its first suspension reaches its finally inline, before a plain assignment would store it.
+    private fun launch(
+        store: (Job) -> Unit,
+        context: CoroutineContext = EmptyCoroutineContext,
+        block: suspend CoroutineScope.() -> Unit,
+    ): Job {
+        val job = safeScope.launch(context, start = CoroutineStart.LAZY, block = block)
+        store(job)
+        job.start()
+        return job
+    }
 
     // Before anything below can start work: see LiveAppViewModels.
     init {
@@ -11972,7 +11987,7 @@ class AppViewModel @JvmOverloads constructor(
         for (host in hosts) {
             wakeRechecks.remove(host.id)?.cancel()
             wakingHosts[host.id] = true
-            wakeRechecks[host.id] = safeScope.launch {
+            launch({ wakeRechecks[host.id] = it }) {
                 try {
                     for (waitMs in WAKE_RECHECK_DELAYS_MS) {
                         delay(waitMs)
@@ -12151,7 +12166,7 @@ class AppViewModel @JvmOverloads constructor(
         bulkTestResults = emptyList()
         bulkTestTotal = targets.size
         bulkTestRunning = true
-        bulkTestJob = safeScope.launch {
+        launch({ bulkTestJob = it }) {
             try {
                 for (srv in targets) {
                     currentCoroutineContext().ensureActive()
@@ -12237,7 +12252,7 @@ class AppViewModel @JvmOverloads constructor(
         bulkEditDone = 0
         bulkEditTotal = targets.size
         bulkEditRunning = true
-        bulkEditJob = safeScope.launch {
+        launch({ bulkEditJob = it }) {
             val skipped = mutableListOf<String>()
             // Hosts timed out and reported skipped whose saves were still in flight (a
             // cancellation-ignoring save can land after the bounded join gives up on it):
@@ -15820,7 +15835,7 @@ class AppViewModel @JvmOverloads constructor(
         if (session.remoteClipboardBusy) return
         session.remoteClipboardBusy = true
         session.remoteClipboardError = null
-        session.remoteClipboardJob = safeScope.launch {
+        launch({ session.remoteClipboardJob = it }) {
             try {
                 work()
             } catch (e: CancellationException) {
@@ -17473,7 +17488,7 @@ class AppViewModel @JvmOverloads constructor(
         // steal the dialog the running run owns, and say nothing about itself.
         // Tracked so deleting the run's control host can cancel it (see removeServer); a
         // refused second attempt's job ends at once and never replaces the winner's.
-        val job = safeScope.launch {
+        val job = launch({ if (automationRunJob?.isActive != true) automationRunJob = it }) {
             try {
                 run()
             } catch (e: CancellationException) {
@@ -17492,9 +17507,6 @@ class AppViewModel @JvmOverloads constructor(
                 if (automationRunJob == coroutineContext[Job]) automationRunJob = null
             }
         }
-        // Only the first live job is tracked: a refusing second attempt must not replace (and
-        // then clear) the winner's tracked job.
-        if (automationRunJob?.isActive != true) automationRunJob = job
         job.invokeOnCompletion { if (automationRunJob === job) automationRunJob = null }
     }
 
@@ -17820,7 +17832,7 @@ class AppViewModel @JvmOverloads constructor(
         // SSH-error results were never cached). The next verb asks the host again.
         invalidateAllStackProfiles(srv.id)
         dockerJob?.cancel()
-        dockerJob = safeScope.launch {
+        launch({ dockerJob = it }) {
             dockerLoading = true
             dockerError = null
             dockerListErrors = emptyMap()
@@ -18260,7 +18272,7 @@ class AppViewModel @JvmOverloads constructor(
         val cluster = kubeCluster(srv.id)
         val key = kubeKey(srv.id)
         kubeJobs[key]?.cancel()
-        kubeJobs[key] = safeScope.launch {
+        launch({ kubeJobs[key] = it }) {
             kubeLoading[key] = true
             try {
                 val snapshot = if (cluster != null) {
@@ -19555,7 +19567,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadServices() {
         val srv = selectedServer ?: return
         servicesJob?.cancel()
-        servicesJob = safeScope.launch {
+        launch({ servicesJob = it }) {
             servicesLoading = true
             try {
                 val output = executeSshCommand(srv, RemoteCommands.servicesFor(hostOs(srv)))
@@ -19622,7 +19634,7 @@ class AppViewModel @JvmOverloads constructor(
         if (logsJob?.isActive == true && logsJobView == view) return
         logsJob?.cancel()
         logsJobView = view
-        logsJob = safeScope.launch {
+        launch({ logsJob = it }) {
             logsLoading = true
             try {
                 // journalctl only exists on systemd hosts; pass the probed OS so BSD/macOS/Windows
@@ -19684,7 +19696,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadHostMetrics(manual: Boolean = false) {
         val srv = selectedServer ?: return
         hostMetricsJob?.cancel()
-        hostMetricsJob = safeScope.launch {
+        launch({ hostMetricsJob = it }) {
             metricsLoading = true
             try {
                 telemetryProbeMutexes.computeIfAbsent(srv.id) { Mutex() }.withLock {
@@ -19725,7 +19737,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadProcesses() {
         val srv = selectedServer ?: return
         processesJob?.cancel()
-        processesJob = safeScope.launch {
+        launch({ processesJob = it }) {
             processesLoading = true
             try {
                 val output = executeSshCommand(srv, RemoteCommands.processesFor(hostOs(srv)))
@@ -19913,7 +19925,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadCron() {
         val srv = selectedServer ?: return
         cronJob?.cancel()
-        cronJob = safeScope.launch {
+        launch({ cronJob = it }) {
             cronLoading = true
             try {
                 cronStatus = ""
@@ -19956,7 +19968,7 @@ class AppViewModel @JvmOverloads constructor(
         // Writing a file we were never allowed to read would replace contents nobody has seen.
         if (!cronReadable) return onResult(false, "This host's crontab could not be read, so it will not be written.")
         cronJob?.cancel()
-        cronJob = safeScope.launch {
+        launch({ cronJob = it }) {
             cronLoading = true
             try {
                 val normalized = text.trimEnd() + "\n"
@@ -21167,7 +21179,7 @@ class AppViewModel @JvmOverloads constructor(
         } else {
             "Scanning share services for $protocolLabel."
         }
-        networkShareScanJob = safeScope.launch(Dispatchers.IO) {
+        launch({ networkShareScanJob = it }, Dispatchers.IO) {
             val operationId = "share-scan-${UUID.randomUUID()}"
             LongOperationNotifications.start(
                 getApplication(),
@@ -21470,7 +21482,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadShareDir(path: String? = null, clearError: Boolean = true) {
         val share = browsingShare ?: return
         shareJob?.cancel()
-        shareJob = safeScope.launch {
+        launch({ shareJob = it }) {
             shareLoading = true
             if (clearError) shareError = null
             try {
@@ -21910,7 +21922,7 @@ class AppViewModel @JvmOverloads constructor(
         val matcher: (String) -> Boolean =
             if (shareSearchWildcard) { val rx = globToRegexVm(query); { n -> rx.matches(n) } }
             else { { n -> n.contains(query, ignoreCase = true) } }
-        shareSearchJob = safeScope.launch {
+        launch({ shareSearchJob = it }) {
             shareSearchRunning = true
             shareSearchResults = null
             try {
@@ -23340,7 +23352,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadPaneB(path: String?) {
         val srv = servers.value.firstOrNull { it.id == paneBServerId } ?: return
         paneBJob?.cancel()
-        paneBJob = safeScope.launch {
+        launch({ paneBJob = it }) {
             paneBLoading = true
             paneBError = null
             try {
@@ -23455,7 +23467,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun loadSftp(path: String? = null, clearError: Boolean = true, goHome: Boolean = false): Job {
         sftpJob?.cancel()
-        sftpJob = safeScope.launch {
+        return launch({ sftpJob = it }) {
             val targetServerId = selectedServerId
             val srv = selectedServer ?: return@launch
             val client = sftpClientFor(srv)
@@ -23513,7 +23525,6 @@ class AppViewModel @JvmOverloads constructor(
                 if (sftpJob == coroutineContext[Job]) sftpLoading = false
             }
         }
-        return requireNotNull(sftpJob)
     }
 
     private suspend fun enrichSftpFolderSizes(
@@ -23644,7 +23655,7 @@ class AppViewModel @JvmOverloads constructor(
         val q = sftpSearchQuery.trim()
         if (q.isEmpty()) return
         sftpSearchJob?.cancel()
-        sftpSearchJob = safeScope.launch {
+        launch({ sftpSearchJob = it }) {
             if (!requireUnixShell(srv, "Searching files") { sftpError = it }) return@launch
             val operationId = "file-search-${UUID.randomUUID()}"
             LongOperationNotifications.start(

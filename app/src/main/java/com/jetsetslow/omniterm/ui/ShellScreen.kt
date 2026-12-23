@@ -143,6 +143,7 @@ import com.jetsetslow.omniterm.data.term.TerminalSnapshot
 import com.jetsetslow.omniterm.ui.theme.OmniShapes
 import com.jetsetslow.omniterm.ui.theme.OmniSpace
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -2478,7 +2479,7 @@ private fun PaneTerminalContent(
         // Round-2 N11: the job lives on the session in the process scope, not in this pane's
         // composition scope — rotation recreating the pane must not cancel a capture the user
         // asked for and then silently leave the dialog showing stale text.
-        currentSession.copyCaptureJob = TerminalSessionManager.scope.launch {
+        val captureJob = TerminalSessionManager.scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val capture = viewModel.terminalBufferTextFullAsync(currentSession)
                 withContext(Dispatchers.Main) {
@@ -2517,6 +2518,8 @@ private fun PaneTerminalContent(
                 }
             }
         }
+        currentSession.copyCaptureJob = captureJob
+        captureJob.start()
     }
 
     /** The capture failure, where a capture can be asked for; empty when there is none. */
