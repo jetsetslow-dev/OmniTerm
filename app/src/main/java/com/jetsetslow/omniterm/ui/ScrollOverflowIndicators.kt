@@ -23,11 +23,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -240,11 +240,17 @@ internal fun Modifier.scrollOverflowIndicators(
         arrowStrip -> beforeArrow.size.width + afterArrow.size.width + pad * 4
         else -> 0
     }
-    // What the last measure kept, tried first by the next one. Not state: a changed value must not ask for another measure.
-    val keptBefore = remember { intArrayOf(0) }
-    // Read while measuring and drawing, so scrolling recomposes nothing.
     val room = { available: Int ->
         if (strip > 0 && available != Constraints.Infinity && available >= strip * 3 && overflows(available)) strip else 0
+    }
+    // The strip the last measure kept, tried first by the next one. Not state: changing it must not ask for another measure.
+    val keptBefore = remember { intArrayOf(0) }
+    val given = remember { mutableIntStateOf(0) }
+    val measureAgain = remember { mutableIntStateOf(0) }
+    val roomNow by rememberUpdatedState(room)
+    // A tab row's content can grow without the row around it being measured again; everything else is settled below.
+    LaunchedEffect(Unit) {
+        snapshotFlow { roomNow(given.intValue) }.collect { if (it != keptBefore[0]) measureAgain.intValue++ }
     }
     this.semantics {
         stateDescription = listOfNotNull(
@@ -285,15 +291,17 @@ internal fun Modifier.scrollOverflowIndicators(
             if (below) hint(after, right(after), bottom(after))
         }
     }.layout { measurable, constraints ->
+        measureAgain.intValue
         val available = if (horizontal) constraints.maxWidth else constraints.maxHeight
+        given.intValue = available
         fun measured(kept: Int) =
             measurable.measure(if (horizontal) constraints.offset(horizontal = -kept) else constraints.offset(vertical = -kept))
         var kept = keptBefore[0]
         var content = measured(kept)
-        // Asked after this measure, and as a derived value. A dialog is measured at several widths in every
-        // frame, and the scroller's length differs between them: an answer left by the previous width would be
-        // the wrong one, and reading the length itself would ask for another measure each time, without end.
-        val needed by derivedStateOf { room(available) }
+        // Asked after this measure and without observing it. A dialog is measured at several widths in every frame and
+        // the content's length differs between them: an answer left by the previous width would be the wrong one, and
+        // observing the length would ask for another measure each time, without end.
+        val needed = Snapshot.withoutReadObservation { room(available) }
         if (needed != kept) {
             kept = needed
             keptBefore[0] = kept

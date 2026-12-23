@@ -12,6 +12,7 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.KubeContextConfig
+import com.jetsetslow.omniterm.data.KubeView
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.TelnetHostEntity
 import com.jetsetslow.omniterm.data.TunnelEntity
@@ -267,7 +268,8 @@ class KubeTelnetEditRobolectricTest {
 
             repo.deleteTunnel(wg)
             compose.onNodeWithTag("kube.import.save").performClick()
-            waitWhileOnMain(main, 15_000) { model.kubeErrors.keys.none { it.startsWith("cluster:") } }
+            // A list that fails is kept with the tab's other lists; kubeErrors is for a host without kubectl.
+            waitWhileOnMain(main, 15_000) { model.kubeSnapshots.none { (key, shown) -> key.startsWith("cluster:") && KubeView.Pods in shown.errors } }
             assertNobodyCalled(direct)
             assertEquals("saved with it", listOf(wg), repo.getAllKubeClusters().map { it.tunnelId })
         }

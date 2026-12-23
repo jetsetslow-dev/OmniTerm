@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.jetsetslow.omniterm.ui.OverflowLazyColumn
 import com.jetsetslow.omniterm.ui.horizontalScrollWithIndicators
 import com.jetsetslow.omniterm.ui.rememberTailFollowingLazyListState
+import com.jetsetslow.omniterm.ui.scrollOverflowIndicators
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import com.jetsetslow.omniterm.ui.verticalScrollWithIndicators
 import kotlinx.coroutines.runBlocking
@@ -266,6 +268,7 @@ class ScrollOverflowIndicatorsRobolectricTest {
 
     /** In a real dialog it kept the screen drawing, and the battery draining, for as long as the dialog was open. */
     @Test
+    @Config(qualifiers = "w360dp-h800dp")
     fun aDialogThatScrollsComesToRest() {
         lateinit var scroll: ScrollState
         compose.setContent {
@@ -284,5 +287,28 @@ class ScrollOverflowIndicatorsRobolectricTest {
         }
         compose.waitForIdle()
         assertTrue("the dialog's text does not scroll, so this shows nothing", scroll.maxValue > 0)
+    }
+
+    /** A tab row scrolls inside its own frame, which is not measured again when a tab's name grows. */
+    @Test
+    fun contentThatGrowsInsideAFrameOfFixedSizeGetsItsStrip() {
+        lateinit var scroll: ScrollState
+        var width by mutableIntStateOf(190)
+        compose.setContent {
+            scroll = rememberScrollState()
+            MyApplicationTheme {
+                Box(Modifier.size(200.dp, 48.dp).scrollOverflowIndicators(scroll, horizontal = true, arrowStrip = true)) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(scroll)) { Box(Modifier.size(width.dp, 48.dp)) }
+                }
+            }
+        }
+        compose.waitForIdle()
+        val whole = scroll.viewportSize
+        width = 600
+        compose.waitForIdle()
+        assertTrue("the arrows cover the content", scroll.viewportSize < whole)
+        width = 190
+        compose.waitForIdle()
+        assertEquals("the strip stayed although the content fits again", whole, scroll.viewportSize)
     }
 }
