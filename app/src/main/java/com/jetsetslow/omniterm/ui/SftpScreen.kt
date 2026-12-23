@@ -771,15 +771,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
     Column(modifier = Modifier.fillMaxSize()) {
         if (selectionMode) {
             // Selection toolbar: mirrors the SFTP Files tab (select-all, download, copy/cut, delete).
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { viewModel.shareClearSelection() }) {
-                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel_selection_2))
-                }
-                Text(
-                    stringResource(R.string.selected, viewModel.shareSelected.size),
-                    fontFamily = OmniFonts.mono, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                )
+            SelectionBar(stringResource(R.string.selected, viewModel.shareSelected.size), onClear = { viewModel.shareClearSelection() }) {
                 IconButton(onClick = { viewModel.shareSelectAll() }) {
                     Icon(Icons.Filled.SelectAll, contentDescription = stringResource(R.string.select_all_2))
                 }
@@ -2042,18 +2034,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 if (selectionMode) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        IconButton(onClick = { viewModel.sftpClearSelection() }) {
-                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel_selection_2))
-                        }
-                        Text(
-                            stringResource(R.string.selected_2, viewModel.sftpSelected.size),
-                            fontFamily = OmniFonts.mono,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Row {
+                    SelectionBar(stringResource(R.string.selected_2, viewModel.sftpSelected.size), onClear = { viewModel.sftpClearSelection() }) {
                         IconButton(onClick = { viewModel.sftpSelectAll() }) {
                             Icon(Icons.Filled.SelectAll, contentDescription = stringResource(R.string.select_all_2))
                         }
@@ -4023,3 +4004,17 @@ private fun fileSortFields(current: SftpSortOption, tagPrefix: String, onChoose:
     onChoose = { onChoose(it.field.option(it.direction)) },
     tag = { "$tagPrefix.${it.name.lowercase()}" },
 )
+
+/** What is selected, and what can be done with it. The actions go under the count where both do not fit in one row. */
+@Composable
+internal fun SelectionBar(count: String, onClear: () -> Unit, actions: @Composable RowScope.() -> Unit) {
+    FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClear) {
+                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel_selection_2))
+            }
+            Text(count, fontFamily = OmniFonts.mono, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, content = actions)
+    }
+}
