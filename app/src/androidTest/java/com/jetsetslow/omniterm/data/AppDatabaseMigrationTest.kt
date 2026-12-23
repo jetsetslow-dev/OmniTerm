@@ -13,7 +13,7 @@ import org.junit.runner.RunWith
 class AppDatabaseMigrationTest {
     private companion object {
         /** Keep in step with AppDatabase's @Database(version = …). */
-        const val CURRENT_VERSION = 38
+        const val CURRENT_VERSION = 39
     }
 
     @get:Rule
@@ -1000,6 +1000,35 @@ class AppDatabaseMigrationTest {
                 ),
                 rows,
             )
+        }
+        context.deleteDatabase(databaseName)
+    }
+
+    @Test
+    fun migrationToThirtyNineLeavesEveryClusterAndTelnetHostDirect() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-38-kube-telnet"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 38).use { db ->
+            db.execSQL("INSERT INTO telnet_hosts (name, host, port) VALUES ('switch', '192.0.2.10', 23)")
+            db.execSQL(
+                "INSERT INTO kube_clusters (name, server, caPem, clientCertPem, clientKeyPem, token, namespace) " +
+                    "VALUES ('lab', 'https://192.0.2.20:6443', '', '', '', '', 'default')"
+            )
+        }
+        helper.runMigrationsAndValidate(databaseName, 39, true, *AppDatabase.ALL_MIGRATIONS).use { db ->
+            db.query("SELECT host, port, tunnelId FROM telnet_hosts WHERE name = 'switch'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("192.0.2.10", cursor.getString(0))
+                assertEquals(23, cursor.getInt(1))
+                assertTrue("a Telnet host saved before goes direct", cursor.isNull(2))
+            }
+            db.query("SELECT server, namespace, tunnelId FROM kube_clusters WHERE name = 'lab'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("https://192.0.2.20:6443", cursor.getString(0))
+                assertEquals("default", cursor.getString(1))
+                assertTrue("a cluster saved before goes direct", cursor.isNull(2))
+            }
         }
         context.deleteDatabase(databaseName)
     }

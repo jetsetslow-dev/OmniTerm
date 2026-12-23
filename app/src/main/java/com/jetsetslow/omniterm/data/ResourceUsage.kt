@@ -17,7 +17,7 @@ sealed interface SharedResource {
  * what frees the resource.
  */
 data class ResourceUser(val kind: Kind, val id: Int, val name: String, val via: String? = null) {
-    enum class Kind { HOST, PROFILE, SHARE, SNMP_DEVICE, PROXMOX_SERVER }
+    enum class Kind { HOST, PROFILE, SHARE, SNMP_DEVICE, PROXMOX_SERVER, KUBE_CLUSTER, TELNET_HOST }
 
     val direct: Boolean get() = via == null
 }
@@ -32,6 +32,8 @@ data class UsageRows(
     val shares: List<NetworkShareEntity> = emptyList(),
     val snmpDevices: List<SnmpDeviceEntity> = emptyList(),
     val proxmoxServers: List<ProxmoxServerEntity> = emptyList(),
+    val kubeClusters: List<KubeClusterEntity> = emptyList(),
+    val telnetHosts: List<TelnetHostEntity> = emptyList(),
 ) {
     /** These rows with every secret column blanked, as a screen holds them: usage reads none of them. */
     fun referencesOnly() = UsageRows(
@@ -40,6 +42,8 @@ data class UsageRows(
         shares = shares.map { it.copy(password = "") },
         snmpDevices = snmpDevices.map { it.copy(community = "", authPassword = "", privPassword = "") },
         proxmoxServers = proxmoxServers.map { it.copy(tokenSecret = "") },
+        kubeClusters = kubeClusters.map { it.copy(clientKeyPem = "", token = "") },
+        telnetHosts = telnetHosts,
     )
 }
 
@@ -48,7 +52,7 @@ data class UsageRows(
  * "used by" line. A new reference column belongs here, in [usageOf]'s branch for what it points at,
  * and nowhere else.
  *
- * Telnet hosts, Kubernetes clusters, Wake-on-LAN targets and MCP reference none of the three.
+ * Wake-on-LAN targets and MCP reference none of the three.
  */
 object ResourceUsage {
 
@@ -99,7 +103,9 @@ object ResourceUsage {
         rows.servers.filter { it.tunnelId == id }.map { ResourceUser(ResourceUser.Kind.HOST, it.id, it.name) } +
             rows.shares.filter { it.tunnelId == id }.map { ResourceUser(ResourceUser.Kind.SHARE, it.id, it.name) } +
             rows.snmpDevices.filter { it.tunnelId == id }.map { ResourceUser(ResourceUser.Kind.SNMP_DEVICE, it.id, it.name) } +
-            rows.proxmoxServers.filter { it.tunnelId == id }.map { ResourceUser(ResourceUser.Kind.PROXMOX_SERVER, it.id, it.name) }
+            rows.proxmoxServers.filter { it.tunnelId == id }.map { ResourceUser(ResourceUser.Kind.PROXMOX_SERVER, it.id, it.name) } +
+            rows.kubeClusters.filter { it.tunnelId == id }.map { ResourceUser(ResourceUser.Kind.KUBE_CLUSTER, it.id, it.name) } +
+            rows.telnetHosts.filter { it.tunnelId == id }.map { ResourceUser(ResourceUser.Kind.TELNET_HOST, it.id, it.name) }
 }
 
 /** One line saying why a delete was refused: what still uses it, and that those change first. */

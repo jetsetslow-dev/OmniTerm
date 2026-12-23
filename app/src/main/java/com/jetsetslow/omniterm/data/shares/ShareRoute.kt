@@ -43,7 +43,7 @@ data class ShareRoute(val tunnelId: Int?, val tunnelHost: String = "", val owner
         const val DIRECT_CONNECT_MS = 10_000
 
         /** As Proxmox VE's through a tunnel: the first connection may wait for the tunnel to start. */
-        const val TUNNEL_CONNECT_MS = 30_000
+        const val TUNNEL_CONNECT_MS = HostRoute.TUNNEL_CONNECT_MS
 
         /** How long an availability check through a tunnel waits; a direct one keeps its 1.2 s. */
         const val TUNNEL_CHECK_MS = 15_000
@@ -53,8 +53,7 @@ data class ShareRoute(val tunnelId: Int?, val tunnelHost: String = "", val owner
          * first, so the tunnel is found and started, as a host's connection does.
          */
         suspend fun now(repository: AppRepository, share: NetworkShareEntity): ShareRoute {
-            val tunnel = HostRoute.tunnelNow(repository, share.tunnelId) ?: return DIRECT
-            TunnelManager.attach(repository)
+            val tunnel = HostRoute.routeNow(repository, share.tunnelId) ?: return DIRECT
             return forTunnel(share, tunnel)
         }
 

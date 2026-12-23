@@ -32,6 +32,8 @@ import com.jetsetslow.omniterm.data.SshKeyEntity
 import com.jetsetslow.omniterm.data.StackRegistryEntity
 import com.jetsetslow.omniterm.data.TelnetHostEntity
 import com.jetsetslow.omniterm.data.TerraformConfigEntity
+import com.jetsetslow.omniterm.data.TunnelEntity
+import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.UseOutcome
 import com.jetsetslow.omniterm.data.WolTargetEntity
 import com.jetsetslow.omniterm.data.mcp.McpSettings
@@ -42,6 +44,7 @@ import com.jetsetslow.omniterm.ui.BackupHistory
 import com.jetsetslow.omniterm.ui.BackupSelection
 import com.jetsetslow.omniterm.ui.HostSort
 import com.jetsetslow.omniterm.ui.KEEP_ALIVE_PROMPT_SETTING
+import com.jetsetslow.omniterm.ui.MISSING_TUNNEL_ID
 import com.jetsetslow.omniterm.ui.TermSessionScope
 import com.jetsetslow.omniterm.ui.backupTooLargeToRestore
 import com.jetsetslow.omniterm.ui.hashPinForStorage
@@ -1168,6 +1171,52 @@ class HistoryBackupRobolectricTest {
             AlertSubjects.snmp(snmpId),
             repo.getAllRules().single { it.notes == "snmp rule" }.serverId,
         )
+    }
+
+    /**
+     * A Telnet connection and a Kubernetes cluster come back through the tunnel they were saved
+     * with, under that tunnel's id on this phone (OB-1).
+     */
+    @Test
+    fun telnetAndKubernetesComeBackThroughTheirTunnels() = withModel { model, main, repo, db ->
+        val tunnel = repo.insertTunnel(TunnelEntity(name = "home-wg", kind = TunnelKinds.WIREGUARD, config = "conf-home"))
+        repo.insertTelnetHost(TelnetHostEntity(name = "switch", host = "switch.lan", port = 23, tunnelId = tunnel))
+        repo.insertKubeCluster(KubeClusterEntity(name = "lab", server = "https://k8s.lan:6443", token = "t", tunnelId = tunnel))
+        val backup = export(model, main, BackupSelection())
+
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        restore(model, main, backup, BackupSelection())
+
+        val restored = repo.getAllTunnels().single { it.name == "home-wg" }.id
+        assertEquals(restored, repo.getAllTelnetHosts().single().tunnelId)
+        assertEquals(restored, repo.getAllKubeClusters().single().tunnelId)
+    }
+
+    /**
+     * A backup made before Telnet and Kubernetes had tunnels brings them back direct, as they were
+     * saved; one whose tunnel the backup does not carry points at a missing tunnel, so it fails
+     * closed instead of going direct.
+     */
+    @Test
+    fun telnetAndKubernetesFromAnOlderBackupComeBackAsSaved() = withModel { model, main, repo, db ->
+        val backup = JSONObject()
+            .put("format", "omniterm-backup").put("schema", 5)
+            .put(
+                "kubeClusters", JSONArray()
+                    .put(JSONObject().put("name", "old").put("server", "https://old.lan:6443").put("token", "t"))
+                    .put(JSONObject().put("name", "gone").put("server", "https://gone.lan:6443").put("token", "t").put("tunnelId", 42)),
+            )
+            .put(
+                "telnetHosts", JSONArray()
+                    .put(JSONObject().put("name", "old").put("host", "old.lan").put("port", 23))
+                    .put(JSONObject().put("name", "gone").put("host", "gone.lan").put("port", 23).put("tunnelId", 42)),
+            )
+            .toString()
+
+        restore(model, main, backup, BackupSelection())
+
+        assertEquals(mapOf("old" to null, "gone" to MISSING_TUNNEL_ID), repo.getAllTelnetHosts().associate { it.name to it.tunnelId })
+        assertEquals(mapOf("old" to null, "gone" to MISSING_TUNNEL_ID), repo.getAllKubeClusters().associate { it.name to it.tunnelId })
     }
 
     /**

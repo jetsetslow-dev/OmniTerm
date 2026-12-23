@@ -44,7 +44,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     // against the exact prior shape. Versions ≤7 predate schema export (several v5 builds shipped
     // with differing schemas), so upgrades from those still fall back to a destructive wipe — but
     // from v8 on, a version bump without a Migration must fail loudly instead of deleting data.
-    version = 38,
+    version = 39,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -400,6 +400,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Kubernetes clusters and Telnet hosts can go through a VPN tunnel; rows saved before go direct. */
+        internal val MIGRATION_38_39 = object : Migration(38, 39) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `kube_clusters` ADD COLUMN `tunnelId` INTEGER")
+                db.execSQL("ALTER TABLE `telnet_hosts` ADD COLUMN `tunnelId` INTEGER")
+            }
+        }
+
         /** Wake-on-LAN targets gain an optional SecureOn password; rows saved before have none. */
         private val MIGRATION_36_37 = object : Migration(36, 37) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -633,6 +641,7 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_35_36,
             MIGRATION_36_37,
             MIGRATION_37_38,
+            MIGRATION_38_39,
         )
 
         fun getDatabase(context: Context): AppDatabase {

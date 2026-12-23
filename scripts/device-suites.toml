@@ -246,6 +246,14 @@ fixtures = ["omniterm-test-wireguard", "omniterm-test-internal-a", "omniterm-tes
 lab_host = true
 seconds = 160
 
+[suite.kube-telnet-tunnel]
+# A Kubernetes cluster and a Telnet host reached through a WireGuard tunnel only, and their screens.
+run = "E2eKubeTelnetTunnelTest"
+args = ["omniterm_e2e_kube_telnet=yes", "wg_client_key", "wg_server_pub"]
+fixtures = ["omniterm-test-wireguard", "omniterm-test-internal-a"]
+lab_host = false
+seconds = 120
+
 [suite.tailscale]
 run = "E2eTailscaleTunnelTest"
 args = ["omniterm_e2e_tailscale=yes", "ts_key", "ts_behind", "user", "pass"]
@@ -745,7 +753,7 @@ seconds = 60
 
 
 [area.tunnels]
-suites = ["vpn", "tailscale", "nebula", "access", "share-wireguard", "share-tailscale", "share-nebula", "proxmox-tailnet", "incoming", "direct-ssh-failure-feedback"]
+suites = ["vpn", "kube-telnet-tunnel", "tailscale", "nebula", "access", "share-wireguard", "share-tailscale", "share-nebula", "proxmox-tailnet", "incoming", "direct-ssh-failure-feedback"]
 
 [area.shares]
 suites = ["share-wireguard", "share-tailscale", "share-nebula", "crash-smoke", "file-transfer-lifecycle-stress", "files-ui-stress", "remote-files-stress"]
@@ -764,6 +772,9 @@ suites = ["terminal", "paste-confirm", "terminal-copy-links", "term-hosts", "app
 
 [area.jump-host]
 suites = ["jump-host-link", "jump-host-screens", "vpn", "terminal-network-recovery-stress", "app-surfaces", "crash-smoke"]
+
+[area.stream-connect]
+suites = ["kube-telnet-tunnel", "crash-smoke"]
 
 [area.ping]
 suites = ["ping", "crash-smoke"]
@@ -790,7 +801,7 @@ suites = ["app-surfaces", "back-navigation", "crash-smoke", "foreground-service-
 suites = ["compose-builder-ui-stress", "compose-builder-back-navigation", "compose-builder-state-sync", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke", "ansible-playbook", "terraform-plan", "automation-editors", "data-safety"]
 
 [area.kubernetes]
-suites = ["kubernetes-cluster", "kubernetes-via-host", "crash-smoke"]
+suites = ["kubernetes-cluster", "kubernetes-via-host", "kube-telnet-tunnel", "crash-smoke"]
 
 [area.backup]
 suites = ["backup-cancellation-feedback", "backup-checks", "backup-selection-feedback", "crash-smoke"]
@@ -891,6 +902,10 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/JumpHostPicker.kt",
 ]
 areas = ["jump-host"]
+
+[[rule]]
+paths = ["app/src/main/java/com/jetsetslow/omniterm/ui/StreamConnectDialogs.kt"]
+areas = ["stream-connect"]
 
 [[rule]]
 paths = [

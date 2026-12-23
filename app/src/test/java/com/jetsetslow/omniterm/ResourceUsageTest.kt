@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
+import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.ProxmoxServerEntity
 import com.jetsetslow.omniterm.data.ResourceUsage
@@ -9,6 +10,7 @@ import com.jetsetslow.omniterm.data.ResourceUser.Kind
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.SharedResource
 import com.jetsetslow.omniterm.data.SnmpDeviceEntity
+import com.jetsetslow.omniterm.data.TelnetHostEntity
 import com.jetsetslow.omniterm.data.UsageRows
 import com.jetsetslow.omniterm.data.inUseRefusal
 import org.junit.Assert.assertEquals
@@ -48,6 +50,8 @@ class ResourceUsageTest {
         shares = listOf(share(20, authProfileId = 7), share(21, authProfileId = 8), share(22, tunnelId = 50)),
         snmpDevices = listOf(SnmpDeviceEntity(id = 30, name = "Switch", host = "switch.invalid", tunnelId = 50)),
         proxmoxServers = listOf(ProxmoxServerEntity(id = 40, name = "PVE", host = "pve.invalid", tunnelId = 50)),
+        kubeClusters = listOf(KubeClusterEntity(id = 60, name = "Lab", server = "https://k8s.invalid:6443", tunnelId = 50), KubeClusterEntity(id = 61, name = "Direct", server = "https://k9s.invalid:6443")),
+        telnetHosts = listOf(TelnetHostEntity(id = 70, name = "Core switch", host = "core.invalid", port = 23, tunnelId = 50), TelnetHostEntity(id = 71, name = "Direct", host = "edge.invalid", port = 23)),
     )
 
     private fun List<ResourceUser>.keys() = map { Triple(it.kind, it.id, it.via) }.toSet()
@@ -128,10 +132,10 @@ class ResourceUsageTest {
     }
 
     @Test
-    fun tunnelIsUsedByHostsSharesSnmpDevicesAndProxmoxServers() {
+    fun tunnelIsUsedByEveryKindThatCanGoThroughOne() {
         val users = ResourceUsage.usageOf(SharedResource.Tunnel(50), rows)
         assertEquals(
-            setOf(Triple(Kind.HOST, 10, null), Triple(Kind.SHARE, 22, null), Triple(Kind.SNMP_DEVICE, 30, null), Triple(Kind.PROXMOX_SERVER, 40, null)),
+            setOf(Triple(Kind.HOST, 10, null), Triple(Kind.SHARE, 22, null), Triple(Kind.SNMP_DEVICE, 30, null), Triple(Kind.PROXMOX_SERVER, 40, null), Triple(Kind.KUBE_CLUSTER, 60, null), Triple(Kind.TELNET_HOST, 70, null)),
             users.keys(),
         )
         assertEquals(users, ResourceUsage.blockers(SharedResource.Tunnel(50), rows))
@@ -147,6 +151,8 @@ class ResourceUsageTest {
             shares = listOf(share(20, authProfileId = 8).copy(password = secret)),
             snmpDevices = listOf(SnmpDeviceEntity(id = 30, name = "Switch", host = "s.invalid", community = secret, authPassword = secret, privPassword = secret, tunnelId = 50)),
             proxmoxServers = listOf(ProxmoxServerEntity(id = 40, name = "PVE", host = "p.invalid", tokenSecret = secret, tunnelId = 50)),
+            kubeClusters = listOf(KubeClusterEntity(id = 60, name = "Lab", server = "https://k8s.invalid:6443", clientKeyPem = secret, token = secret, tunnelId = 50)),
+            telnetHosts = listOf(TelnetHostEntity(id = 70, name = "Core switch", host = "core.invalid", port = 23, tunnelId = 50)),
         )
         val stripped = full.referencesOnly()
         assertTrue("a secret survived: $stripped", !stripped.toString().contains(secret))
@@ -159,7 +165,7 @@ class ResourceUsageTest {
     fun refusalNamesEveryUser() {
         val users = ResourceUsage.blockers(SharedResource.Tunnel(50), rows)
         assertEquals(
-            "Still used by Host 10, Share 22, Switch, PVE. Change them to use something else, or nothing, first.",
+            "Still used by Host 10, Share 22, Switch, PVE, Lab, Core switch. Change them to use something else, or nothing, first.",
             inUseRefusal(users),
         )
     }

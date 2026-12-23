@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
+import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.ProxmoxServerEntity
 import com.jetsetslow.omniterm.data.ResourceUsage
@@ -35,6 +36,7 @@ import com.jetsetslow.omniterm.data.ResourceUser
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.SharedResource
 import com.jetsetslow.omniterm.data.SnmpDeviceEntity
+import com.jetsetslow.omniterm.data.TelnetHostEntity
 
 /**
  * Deleting a key, credential profile or tunnel ([resource], shown as [name]). While anything uses it
@@ -176,6 +178,8 @@ private fun UsageUserList(users: List<ResourceUser>, onOpen: (ResourceUser) -> U
                         ResourceUser.Kind.SHARE -> R.string.in_use_kind_share
                         ResourceUser.Kind.SNMP_DEVICE -> R.string.in_use_kind_snmp
                         ResourceUser.Kind.PROXMOX_SERVER -> R.string.in_use_kind_proxmox
+                        ResourceUser.Kind.KUBE_CLUSTER -> R.string.in_use_kind_kube
+                        ResourceUser.Kind.TELNET_HOST -> R.string.in_use_kind_telnet
                     },
                 )
                 val via = user.via?.let { " · " + stringResource(R.string.in_use_via, it) }.orEmpty()
@@ -197,6 +201,8 @@ private class UsageEditors(private val viewModel: AppViewModel) {
         data object Share : Open
         data class Snmp(val draft: SnmpDeviceDraft) : Open
         data class Proxmox(val draft: ProxmoxServerDraft) : Open
+        data class Kube(val cluster: KubeClusterEntity) : Open
+        data class Telnet(val host: TelnetHostEntity) : Open
     }
 
     private var open by mutableStateOf<Open?>(null)
@@ -205,6 +211,8 @@ private class UsageEditors(private val viewModel: AppViewModel) {
     var shares: List<NetworkShareEntity> = emptyList()
     var snmpDevices: List<SnmpDeviceEntity> = emptyList()
     var proxmoxServers: List<ProxmoxServerEntity> = emptyList()
+    var kubeClusters: List<KubeClusterEntity> = emptyList()
+    var telnetHosts: List<TelnetHostEntity> = emptyList()
 
     fun open(user: ResourceUser) {
         open = when (user.kind) {
@@ -214,6 +222,8 @@ private class UsageEditors(private val viewModel: AppViewModel) {
             ResourceUser.Kind.SHARE -> shares.find { it.id == user.id }?.takeIf { viewModel.beginShareDialog(it) }?.let { Open.Share }
             ResourceUser.Kind.SNMP_DEVICE -> snmpDevices.find { it.id == user.id }?.let { Open.Snmp(SnmpDeviceDraft(it)) }
             ResourceUser.Kind.PROXMOX_SERVER -> proxmoxServers.find { it.id == user.id }?.let { Open.Proxmox(ProxmoxServerDraft(it)) }
+            ResourceUser.Kind.KUBE_CLUSTER -> kubeClusters.find { it.id == user.id }?.let(Open::Kube)
+            ResourceUser.Kind.TELNET_HOST -> telnetHosts.find { it.id == user.id }?.let(Open::Telnet)
         }
     }
 
@@ -231,6 +241,8 @@ private class UsageEditors(private val viewModel: AppViewModel) {
             }
             is Open.Snmp -> SnmpDeviceDialog(viewModel, now.draft, done)
             is Open.Proxmox -> ProxmoxServerDialog(viewModel, now.draft, done)
+            is Open.Kube -> KubeClusterEditDialog(viewModel, now.cluster, done)
+            is Open.Telnet -> TelnetHostEditDialog(viewModel, now.host, done)
         }
     }
 }
@@ -244,5 +256,7 @@ private fun rememberUsageEditors(viewModel: AppViewModel): UsageEditors {
     editors.shares = viewModel.networkShares.collectAsStateWithLifecycle().value
     editors.snmpDevices = viewModel.snmpDevices.collectAsStateWithLifecycle().value
     editors.proxmoxServers = viewModel.proxmoxServers.collectAsStateWithLifecycle().value
+    editors.kubeClusters = viewModel.kubeClusters.collectAsStateWithLifecycle().value
+    editors.telnetHosts = viewModel.telnetHosts.collectAsStateWithLifecycle().value
     return editors
 }

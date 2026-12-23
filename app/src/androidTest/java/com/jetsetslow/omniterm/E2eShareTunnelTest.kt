@@ -59,7 +59,7 @@ class E2eShareTunnelTest {
         val networkHost = E2eArgs.require("network_host")
         withModel { vm ->
             val tunnelName = "E2E share WireGuard $stamp"
-            val tunnelId = saveTunnel(vm, tunnelName, wireGuardTestConf(clientKey, serverPub, endpoint = "10.0.2.2:51820", dns = "10.77.0.1"), TunnelKinds.WIREGUARD)
+            val tunnelId = composeRule.saveNewTunnel(vm, tunnelName, wireGuardTestConf(clientKey, serverPub, endpoint = "10.0.2.2:51820", dns = "10.77.0.1"), TunnelKinds.WIREGUARD)
             // Names only the tunnel's DNS knows (lab.vpn is 10.77.0.1 inside it), for each protocol.
             throughTunnel(
                 vm, tunnelId, tunnelName, user, pass, address = "shares.lab.vpn", sftpAddress = "internal-a.lab.vpn", sftpPort = 22,
@@ -81,7 +81,7 @@ class E2eShareTunnelTest {
 
             // A tunnel whose peer never answers: nothing answers at its Endpoint.
             val brokenName = "E2E share broken $stamp"
-            val brokenId = saveTunnel(vm, brokenName, wireGuardTestConf(clientKey, serverPub, endpoint = "10.0.2.2:51829", dns = null), TunnelKinds.WIREGUARD)
+            val brokenId = composeRule.saveNewTunnel(vm, brokenName, wireGuardTestConf(clientKey, serverPub, endpoint = "10.0.2.2:51829", dns = null), TunnelKinds.WIREGUARD)
             // Directly it is this machine's published SMB port; through the tunnel, 10.77.0.1 is inside
             // its AllowedIPs, so the dial waits on the silent peer instead of being refused at once.
             val stranded = addShare(
@@ -132,7 +132,7 @@ class E2eShareTunnelTest {
         withModel { vm ->
             val tunnelName = "E2E share Tailnet $stamp"
             val config = TailscaleSettings(E2eArgs.tailnetControl(), authKey, "omniterm-e2e-shares-$stamp").toConfig()
-            val tunnelId = saveTunnel(vm, tunnelName, config, TunnelKinds.TAILSCALE)
+            val tunnelId = composeRule.saveNewTunnel(vm, tunnelName, config, TunnelKinds.TAILSCALE)
             // The fixture's address on the internal network, which the tailnet's subnet router routes.
             throughTunnel(vm, tunnelId, tunnelName, user, pass, address = behind, sftpAddress = null, sftpPort = 0, shot = "share-tunnel-tailscale")
         }
@@ -145,7 +145,7 @@ class E2eShareTunnelTest {
         val pass = E2eArgs.require("pass")
         withModel { vm ->
             val tunnelName = "E2E share Nebula $stamp"
-            val tunnelId = saveTunnel(vm, tunnelName, config, TunnelKinds.NEBULA)
+            val tunnelId = composeRule.saveNewTunnel(vm, tunnelName, config, TunnelKinds.NEBULA)
             // The fixture node forwards its share ports to the shares fixture, and :22 to internal-a.
             throughTunnel(vm, tunnelId, tunnelName, user, pass, address = "10.88.0.3", sftpAddress = "10.88.0.3", sftpPort = 22, shot = "share-tunnel-nebula")
         }
@@ -211,15 +211,6 @@ class E2eShareTunnelTest {
         val id = runBlocking { repository.insertNetworkShare(share) }.toInt()
         addedShares += id
         return share.copy(id = id)
-    }
-
-    private fun saveTunnel(vm: AppViewModel, name: String, config: String, kind: String): Int {
-        var saved: String? = "pending"
-        composeRule.runOnUiThread { vm.saveTunnel(null, name, config, null, kind) { saved = it } }
-        composeRule.waitUntil(15_000) { saved != "pending" }
-        assertEquals(null, saved)
-        composeRule.waitUntil(15_000) { vm.tunnels.value.any { it.name == name } }
-        return vm.tunnels.value.single { it.name == name }.id
     }
 
     private fun saveWifiList(vm: AppViewModel, tunnelId: Int, name: String, wifi: List<String>) {

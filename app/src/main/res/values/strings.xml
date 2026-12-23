@@ -904,6 +904,9 @@
     <string name="telnet_is_not_encrypted">"Telnet is not encrypted: anything typed, passwords included, can be read on the network. Use it for gear that has no SSH."</string>
     <string name="remove_saved_telnet">"Remove %1$s"</string>
     <string name="telnet_delete_saved_text">"The saved connection is removed from this phone. The device itself is not changed."</string>
+    <string name="edit_saved_telnet">"Edit %1$s"</string>
+    <string name="telnet_edit_title">"Edit Telnet connection"</string>
+    <string name="tunnel_only_note">"Reached only through this tunnel, never directly; on a Wi-Fi the tunnel goes direct on, at its own address."</string>
     <string name="save_this_connection">"Save this connection"</string>
     <string name="name_optional">"Name (optional)"</string>
     <string name="no_usb_serial_adapter">"No USB serial adapter is plugged in. Connect one with a USB OTG cable or adapter, then refresh."</string>
@@ -1828,6 +1831,8 @@
     <string name="in_use_kind_share">"Share"</string>
     <string name="in_use_kind_snmp">"SNMP device"</string>
     <string name="in_use_kind_proxmox">"Proxmox server"</string>
+    <string name="in_use_kind_kube">"Kubernetes cluster"</string>
+    <string name="in_use_kind_telnet">"Telnet connection"</string>
     <string name="in_use_checking">"Checking what uses it…"</string>
     <plurals name="used_by_hosts">
         <item quantity="one">"Used by %1$d host"</item>
@@ -2057,6 +2062,8 @@
     <string name="kube_remove_cluster">"Remove %1$s"</string>
     <string name="kube_remove_cluster_title">"Remove saved cluster?"</string>
     <string name="kube_remove_cluster_message">"Forget %1$s and its credentials on this phone? The cluster itself is not changed."</string>
+    <string name="kube_edit_cluster">"Edit %1$s"</string>
+    <string name="kube_edit_title">"Edit cluster"</string>
     <string name="kube_import_title">"Import kubeconfig"</string>
     <string name="kube_import_explainer">"Pick the contexts to save. The phone connects to each cluster itself, so its address must be one the phone can reach: a kubeconfig made on the cluster's own machine often says 127.0.0.1."</string>
     <string name="kube_import_none">"None of this file's contexts can be used from the phone."</string>
@@ -2568,7 +2575,7 @@
         <item quantity="one">"%d connection"</item>
         <item quantity="other">"%d connections"</item>
     </plurals>
-    <string name="vpn_used_by_none">"Nothing uses it yet. Pick it in the settings of a host, share, SNMP device or Proxmox server."</string>
+    <string name="vpn_used_by_none">"Nothing uses it yet. Pick it in the settings of a host, share, SNMP device, Proxmox server, Kubernetes cluster or saved Telnet connection."</string>
     <string name="vpn_used_by">"Used by %1$s"</string>
     <string name="vpn_edit">"Edit"</string>
     <string name="vpn_stop">"Stop"</string>

@@ -427,18 +427,25 @@ data class ServerLastSample(val serverId: Int, val lastAt: Long)
 /** The first and last time a host's metrics were recorded, null with none; a query result. */
 data class MetricHistorySpan(val firstAt: Long?, val lastAt: Long?)
 
-/** A saved Telnet connection: network gear and other hosts reached by Telnet rather than SSH. */
+/**
+ * A saved Telnet connection: network gear and other hosts reached by Telnet rather than SSH.
+ * [tunnelId] works as a host's does: through the tunnel only, never directly, except on a Wi-Fi
+ * the tunnel is not needed on.
+ */
 @Entity(tableName = "telnet_hosts")
 data class TelnetHostEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val name: String,
     val host: String,
     val port: Int = 23,
+    val tunnelId: Int? = null,
 )
 
 /**
  * A Kubernetes cluster reached from the phone itself, saved from one context of an imported
- * kubeconfig. [clientKeyPem] and [token] are encrypted at the repository boundary.
+ * kubeconfig. [clientKeyPem] and [token] are encrypted at the repository boundary. [tunnelId]
+ * works as a host's does: the API is reached through the tunnel only, never directly, except on a
+ * Wi-Fi the tunnel is not needed on.
  */
 @Entity(tableName = "kube_clusters")
 data class KubeClusterEntity(
@@ -450,6 +457,7 @@ data class KubeClusterEntity(
     val clientKeyPem: String = "",
     val token: String = "",
     val namespace: String = "",
+    val tunnelId: Int? = null,
 )
 
 /**

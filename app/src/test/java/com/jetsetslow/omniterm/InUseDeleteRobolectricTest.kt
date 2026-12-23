@@ -7,12 +7,14 @@ import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
+import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.ProxmoxServerEntity
 import com.jetsetslow.omniterm.data.ResourceUser
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.SnmpDeviceEntity
 import com.jetsetslow.omniterm.data.SshKeyEntity
+import com.jetsetslow.omniterm.data.TelnetHostEntity
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.BackupSelection
@@ -165,7 +167,9 @@ class InUseDeleteRobolectricTest {
         repo.sftpShare("media", tunnelId = tunnel)
         repo.insertSnmpDevice(SnmpDeviceEntity(name = "switch", host = "switch.invalid", tunnelId = tunnel))
         repo.insertProxmoxServer(ProxmoxServerEntity(name = "pve", host = "pve.invalid", tunnelId = tunnel))
-        assertEquals(setOf("nas", "media", "switch", "pve"), repo.deleteTunnel(tunnel).names())
+        repo.insertKubeCluster(KubeClusterEntity(name = "k8s", server = "https://k8s.invalid:6443", tunnelId = tunnel))
+        repo.insertTelnetHost(TelnetHostEntity(name = "console", host = "console.invalid", port = 23, tunnelId = tunnel))
+        assertEquals(setOf("nas", "media", "switch", "pve", "k8s", "console"), repo.deleteTunnel(tunnel).names())
         assertNotNull(repo.getTunnel(tunnel))
     }
 

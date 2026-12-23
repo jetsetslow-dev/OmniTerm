@@ -286,7 +286,7 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
         null -> {}
     }
     deleting?.let { tunnel ->
-        // Refused while a host, share, SNMP device or Proxmox server goes through it, listing them.
+        // Refused while anything goes through it, listing what does.
         DeleteSharedResourceDialog(
             viewModel = viewModel,
             resource = SharedResource.Tunnel(tunnel.id),

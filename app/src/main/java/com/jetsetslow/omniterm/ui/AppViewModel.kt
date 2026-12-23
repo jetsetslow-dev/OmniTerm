@@ -12793,24 +12793,68 @@ class AppViewModel @JvmOverloads constructor(
         safeScope.launch { repository.deleteTelnetHost(host) }
     }
 
+    /** Why [address]:[port] cannot be a Telnet connection, or null when it can. */
+    private fun telnetAddressError(address: String, port: Int): String? = when {
+        address.isEmpty() || address.any { it.isWhitespace() } -> "Enter a host name or IP address."
+        port !in 1..65535 -> "Port must be 1-65535."
+        else -> null
+    }
+
+    /**
+     * Saves [host] with a new [name], [address], [port] and [tunnelId] (null: direct). [onResult]
+     * gets null when saved, else why not: another saved connection to the same address and port
+     * is refused, as a second one is never saved from the Telnet sheet.
+     */
+    fun updateTelnetHost(host: TelnetHostEntity, name: String, address: String, port: Int, tunnelId: Int?, onResult: (String?) -> Unit) {
+        val target = address.trim()
+        telnetAddressError(target, port)?.let { return onResult(it) }
+        val label = name.trim().ifEmpty { if (port == TelnetSession.DEFAULT_PORT) target else "$target:$port" }
+        safeScope.launch {
+            // From the database: the sheet's list is only kept while something shows it.
+            repository.getAllTelnetHosts().firstOrNull { it.id != host.id && it.host.equals(target, ignoreCase = true) && it.port == port }?.let {
+                return@launch onResult("A connection to $target:$port is already saved as \"${it.name}\".")
+            }
+            repository.insertTelnetHost(host.copy(name = label, host = target, port = port, tunnelId = tunnelId))
+            onResult(null)
+        }
+    }
+
+    /**
+     * The tunnel a Telnet connection to [address]:[port] goes through: its saved connection's.
+     * One typed by hand to a saved address takes that tunnel too, so a host with a tunnel is
+     * never reached directly; with two saved (edited to the same address), the tunnel wins.
+     * [openedThrough] is the tunnel it had when it was opened: a retry after the saved connection
+     * was removed, or moved to another address, still goes through it.
+     */
+    internal suspend fun telnetTunnel(address: String, port: Int, openedThrough: Int?): Int? {
+        val saved = savedTelnetAt(address, port)
+        return if (saved.isEmpty()) openedThrough else saved.firstNotNullOfOrNull { it.tunnelId }
+    }
+
+    /** Saves a Telnet connection from the form; one saved at that address already only takes the [picked] tunnel. */
+    private suspend fun saveTelnetFromForm(name: String, address: String, port: Int, picked: Int?) {
+        val saved = savedTelnetAt(address, port)
+        if (saved.isEmpty()) repository.insertTelnetHost(TelnetHostEntity(name = name, host = address, port = port, tunnelId = picked))
+        if (picked != null) saved.forEach { repository.insertTelnetHost(it.copy(tunnelId = picked)) }
+    }
+
+    private suspend fun savedTelnetAt(address: String, port: Int): List<TelnetHostEntity> =
+        repository.getAllTelnetHosts().filter { it.host.equals(address, ignoreCase = true) && it.port == port }
+
     /**
      * Opens a Telnet terminal on [host]:[port], first saving it as [name] when [save] and it is
-     * not saved already. Like Quick connect, it needs Unlock on the free Play build, whose
-     * connections all go through the limited host list.
+     * not saved already. The tunnel [picked] in the form is used from this first dial on. Like Quick connect, it needs Unlock on the free Play build, whose
+     * connections all go through the limited host list. [openedThrough]: see [telnetTunnel].
      */
-    fun connectTelnet(name: String, host: String, port: Int, save: Boolean, onValidationError: (String) -> Unit) {
+    fun connectTelnet(name: String, host: String, port: Int, save: Boolean, openedThrough: Int? = null, picked: Int? = null, onValidationError: (String) -> Unit) {
         if (!isQuickConnectAvailable) {
             telnetSheetOpen = false
             onValidationError(quickConnectLockedMessage())
             return
         }
         val address = host.trim()
-        if (address.isEmpty() || address.any { it.isWhitespace() }) {
-            onValidationError("Enter a host name or IP address.")
-            return
-        }
-        if (port !in 1..65535) {
-            onValidationError("Port must be 1-65535.")
+        telnetAddressError(address, port)?.let {
+            onValidationError(it)
             return
         }
         if (isTerminalConnecting) {
@@ -12818,16 +12862,26 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         val label = name.trim().ifEmpty { if (port == TelnetSession.DEFAULT_PORT) address else "$address:$port" }
-        if (save && telnetHosts.value.none { it.host.equals(address, ignoreCase = true) && it.port == port }) {
-            safeScope.launch { repository.insertTelnetHost(TelnetHostEntity(name = label, host = address, port = port)) }
-        }
         telnetSheetOpen = false
         val shown = ServerEntity(id = nextAdHocServerId--, name = label, host = address, port = port, username = "", status = "online")
+        var tunnelId = openedThrough
+        // Both until it is saved: from then on the saved connection's own tunnel decides, so a retry follows an edit.
+        var unsaved = save
+        var chosen = picked
         connectStreamTerminal(
             shown, TerminalTransport.Telnet,
             failurePrefix = "Could not connect to $address:$port",
-            retry = { connectTelnet(label, address, port, save = false, onValidationError) },
-        ) { cols, rows -> TelnetSession.open(address, port, cols, rows) }
+            retry = { connectTelnet(label, address, port, unsaved, tunnelId, chosen, onValidationError) },
+        ) { cols, rows ->
+            if (unsaved) {
+                saveTelnetFromForm(label, address, port, chosen)
+                unsaved = false
+                chosen = null
+            }
+            // Through its tunnel only, or directly on a Wi-Fi the tunnel is not needed on.
+            tunnelId = chosen ?: telnetTunnel(address, port, tunnelId)
+            TelnetSession.open(address, port, cols, rows, HostRoute.routeNow(repository, tunnelId))
+        }
     }
 
     private val usbManager: UsbManager?
@@ -17930,7 +17984,7 @@ class AppViewModel @JvmOverloads constructor(
     /** Why a cluster could not be reached at all: no kubectl, or a config it cannot read. */
     val kubeErrors = mutableStateMapOf<String, String>()
     private val kubeJobs = mutableMapOf<String, Job>()
-    private val kubeApis = mutableMapOf<Int, Pair<KubeClusterEntity, KubeApi>>()
+    private val kubeApis = mutableMapOf<Int, Triple<KubeClusterEntity, Int?, KubeApi>>()
 
     /** Where [serverId]'s Kubernetes tab keeps its state: under the saved cluster it shows, or the host. */
     fun kubeKey(serverId: Int): String = kubeSources[serverId]?.let { "cluster:$it" } ?: "host:$serverId"
@@ -17941,9 +17995,17 @@ class AppViewModel @JvmOverloads constructor(
     fun kubeCluster(serverId: Int): KubeClusterEntity? =
         kubeSources[serverId]?.let { id -> kubeClusters.value.firstOrNull { it.id == id } }
 
-    private fun kubeApi(cluster: KubeClusterEntity): KubeApi {
-        kubeApis[cluster.id]?.takeIf { it.first == cluster }?.let { return it.second }
-        return KubeApi(cluster).also { kubeApis[cluster.id] = cluster to it }
+    /**
+     * [cluster]'s API client along its route now ([HostRoute.routeNow]): through its tunnel only,
+     * or directly on a Wi-Fi the tunnel is not needed on. A client made for another route is not reused.
+     * The row is read again as stored: a tunnel just picked for it counts before the screen's list
+     * has caught up, so a reload right after the edit does not go direct.
+     */
+    internal suspend fun kubeApi(shown: KubeClusterEntity): KubeApi {
+        val cluster = repository.getKubeCluster(shown.id) ?: shown
+        val tunnelNow = HostRoute.routeNow(repository, cluster.tunnelId)
+        kubeApis[cluster.id]?.takeIf { it.first == cluster && it.second == tunnelNow }?.let { return it.third }
+        return KubeApi(cluster, tunnelNow).also { kubeApis[cluster.id] = Triple(cluster, tunnelNow, it) }
     }
 
     /** Whether [srv]'s cluster/host Kubernetes load is running now (the reload button's spinner). */
@@ -18245,10 +18307,11 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Saves the picked contexts of an imported kubeconfig, replacing any saved one with the same
-     * name and address, and shows the first on [serverId]'s tab.
+     * Saves the picked contexts of an imported kubeconfig, updating any saved one with the same
+     * context name in place ([kubeClustersFromImport]), and shows the first on [serverId]'s tab.
+     * They are saved with the [tunnelId] picked in the import, so the first request goes through it.
      */
-    fun saveKubeClusters(serverId: Int, contexts: List<KubeContextConfig>) {
+    fun saveKubeClusters(serverId: Int, contexts: List<KubeContextConfig>, tunnelId: Int? = null) {
         if (contexts.isEmpty()) return
         // The parse/save boundary, again: the import dialog gates its Save button on the same
         // check, and anything reaching here with an address OmniTerm cannot dial (spaces, plain
@@ -18262,21 +18325,8 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         safeScope.launch {
-            val existing = repository.getAllKubeClusters()
-            val ids = contexts.map { c ->
-                val replaces = existing.firstOrNull { it.name == c.name && it.server == c.server }
-                repository.insertKubeCluster(
-                    KubeClusterEntity(
-                        id = replaces?.id ?: 0,
-                        name = c.name,
-                        server = c.server,
-                        caPem = c.caPem.orEmpty(),
-                        clientCertPem = c.clientCertPem.orEmpty(),
-                        clientKeyPem = c.clientKeyPem.orEmpty(),
-                        token = c.token.orEmpty(),
-                        namespace = c.namespace.orEmpty(),
-                    ),
-                ).toInt()
+            val ids = kubeClustersFromImport(repository.getAllKubeClusters(), contexts, tunnelId).map { cluster ->
+                repository.insertKubeCluster(cluster).toInt()
             }
             val first = ids.first()
             // Wait (boundedly) for the row itself: the source is only set once kubeCluster()
@@ -18316,6 +18366,33 @@ class AppViewModel @JvmOverloads constructor(
         kubeApis.remove(clusterId)
         safeScope.launch { repository.deleteKubeCluster(clusterId) }
         shownOn.forEach { id -> loadKubernetes(servers.value.firstOrNull { it.id == id }) }
+    }
+
+    /**
+     * Saves [cluster] with a new [name], [server] address and [tunnelId] (null: direct), and
+     * reloads the tabs showing it along the new route. [onResult] gets null when saved, else why not.
+     * Its credentials and namespace are kept; a new kubeconfig import replaces those.
+     */
+    fun updateKubeCluster(cluster: KubeClusterEntity, name: String, server: String, tunnelId: Int?, onResult: (String?) -> Unit) {
+        val newName = name.trim()
+        val address = server.trim()
+        when {
+            newName.isEmpty() -> return onResult("Enter a name.")
+            !KubeConfigFile.isValidServerAddress(address, requireHttps = true) ->
+                return onResult("Enter the cluster's https:// address, as in its kubeconfig.")
+            kubeClusters.value.any { it.id != cluster.id && it.name == newName } ->
+                return onResult("A cluster named \"$newName\" is already saved.")
+        }
+        safeScope.launch {
+            repository.insertKubeCluster(cluster.copy(name = newName, server = address, tunnelId = tunnelId))
+            val key = "cluster:${cluster.id}"
+            kubeApis.remove(cluster.id)
+            kubeSnapshots.remove(key)
+            kubeErrors.remove(key)
+            onResult(null)
+            awaitKubeClusterInBounded(kubeClusters, cluster.id)
+            kubeSources.filterValues { it == cluster.id }.keys.forEach { id -> loadKubernetes(servers.value.firstOrNull { it.id == id }) }
+        }
     }
 
     /**
@@ -28477,7 +28554,7 @@ class AppViewModel @JvmOverloads constructor(
         val telnetArr = org.json.JSONArray()
         for (t in if (closedSelection.servers) telnetHosts else emptyList()) {
             telnetArr.put(org.json.JSONObject().apply {
-                put("name", t.name); put("host", t.host); put("port", t.port)
+                put("name", t.name); put("host", t.host); put("port", t.port); put("tunnelId", t.tunnelId ?: 0)
             })
         }
         // Saved Kubernetes clusters too; their keys and tokens make the backup one to encrypt.
@@ -28486,6 +28563,7 @@ class AppViewModel @JvmOverloads constructor(
             kubeArr.put(org.json.JSONObject().apply {
                 put("name", c.name); put("server", c.server); put("caPem", c.caPem); put("clientCertPem", c.clientCertPem)
                 put("clientKeyPem", c.clientKeyPem); put("token", c.token); put("namespace", c.namespace)
+                put("tunnelId", c.tunnelId ?: 0)
             })
         }
         // SNMP devices too: their communities and passwords make the backup one to encrypt.
@@ -30362,7 +30440,9 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 continue
             }
-            val telnetHost = TelnetHostEntity(name = telnetName, host = address, port = port)
+            // Through the tunnel it was saved with (restored above); a backup from before tunnels has none.
+            val telnetTunnelId = o.optInt("tunnelId", 0).takeIf { it != 0 }?.let { state.tunnelIdMap[it] ?: MISSING_TUNNEL_ID }
+            val telnetHost = TelnetHostEntity(name = telnetName, host = address, port = port, tunnelId = telnetTunnelId)
             repository.insertTelnetHost(telnetHost)
             existingTelnet[telnetKey] = telnetHost
             state.importedTelnet++
@@ -30389,10 +30469,13 @@ class AppViewModel @JvmOverloads constructor(
                 clientKeyPem = o.optString("clientKeyPem"),
                 token = o.optString("token"),
                 namespace = o.optString("namespace"),
+                // Through the tunnel it was saved with (restored above); a backup from before tunnels has none.
+                tunnelId = o.optInt("tunnelId", 0).takeIf { it != 0 }?.let { state.tunnelIdMap[it] ?: MISSING_TUNNEL_ID },
             )
             val existingCluster = existingKube["$name|$server"]
             if (existingCluster != null) {
-                if (existingCluster.copy(id = 0) != cluster) {
+                // The route is the phone's own choice: a cluster that differs only in its tunnel is the same one.
+                if (existingCluster.copy(id = 0, tunnelId = null) != cluster.copy(tunnelId = null)) {
                     state.skippedDivergentKube.add(
                         "Skipped Kubernetes cluster \"$name\": a cluster with this name and " +
                             "address but different settings is already saved here, and is unchanged.",
