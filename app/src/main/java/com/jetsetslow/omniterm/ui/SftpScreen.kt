@@ -2034,6 +2034,11 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     var columnHeightPx by remember { mutableStateOf(0f) }
     val density = androidx.compose.ui.platform.LocalDensity.current
 
+    val srvId = viewModel.selectedServerId
+    val hasHostTransfers = srvId != null && viewModel.sftpTransfers.any {
+        it.serverId == srvId && it.status == SftpTransferStatus.InProgress
+    }
+
     Column(
         modifier = Modifier.fillMaxSize()
             .onSizeChanged { columnHeightPx = it.height.toFloat() },
@@ -2068,7 +2073,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                             Icon(Icons.Filled.SelectAll, contentDescription = stringResource(R.string.select_all_2))
                         }
                         IconButton(
-                            enabled = selectedRemoteFileNames.isNotEmpty(),
+                            enabled = selectedRemoteFileNames.isNotEmpty() && !hasHostTransfers,
                             onClick = {
                                 pendingFolderDownloadNames = selectedRemoteFileNames
                                 if (selectedRemoteFileNames.size >= largeBatchFileThreshold || selectedRemoteBytes >= largeBatchBytesThreshold) {
@@ -2517,10 +2522,6 @@ fun SftpFilesTab(viewModel: AppViewModel) {
 
         // Windows-style aggregate progress for transfers on this host (uploads/downloads) and any
         // running cross-endpoint paste. Full per-file history stays on the Transfers tab.
-        val srvId = viewModel.selectedServerId
-        val hasHostTransfers = srvId != null && viewModel.sftpTransfers.any {
-            it.serverId == srvId && it.status == SftpTransferStatus.InProgress
-        }
         if (hasHostTransfers || viewModel.crossPasteRunning) {
             Spacer(modifier = Modifier.height(8.dp))
             TransferAggregateBar(viewModel, endpointId = if (viewModel.crossPasteRunning) null else srvId)

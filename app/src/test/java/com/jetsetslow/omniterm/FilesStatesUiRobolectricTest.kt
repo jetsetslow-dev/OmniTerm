@@ -338,6 +338,41 @@ class FilesStatesUiRobolectricTest {
         composeTestRule.onNodeWithTag("sftp.file.download").assertIsNotEnabled()
     }
 
+    @Test
+    fun selectionDownloadIsDisabledWhileATransferRunsOnThisHost() = withModel { model, main, repository ->
+        val serverId = runBlocking {
+            repository.insertServer(ServerEntity(name = "Box", host = "127.0.0.1", port = 1, username = "fixture")).toInt()
+        }
+        runBlocking {
+            waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == serverId } }
+            coEvery { anyConstructed<JschSftp>().home() } returns "/"
+            coEvery { anyConstructed<JschSftp>().list("/") } returns listOf(SftpFile("a.txt", false, 1L, ""))
+            withContext(main) { model.selectedServerId = serverId }
+            withContext(main) { model.loadSftp("/") }.join()
+        }
+
+        setFilesContent { SftpFilesTab(model) }
+
+        runBlocking { withContext(main) { model.sftpSelected.add("a.txt") } }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Download selected files").assertIsEnabled()
+        val item = SftpTransferItem(
+            serverId = serverId, serverName = "Box", direction = "Download", name = "other.txt",
+            remotePath = "/other.txt", status = SftpTransferStatus.InProgress,
+        )
+        runBlocking { withContext(main) { model.sftpTransfers.add(item) } }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Download selected files").assertIsNotEnabled()
+        runBlocking {
+            withContext(main) {
+                model.sftpTransfers.remove(item)
+                model.sftpTransfers.add(item.copy(status = SftpTransferStatus.Success))
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Download selected files").assertIsEnabled()
+    }
+
     private fun setFilesContent(content: @Composable () -> Unit) {
         composeTestRule.setContent {
             MyApplicationTheme {
