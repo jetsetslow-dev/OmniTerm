@@ -4432,8 +4432,12 @@ fun AddServerSheet(
         saveAfterVerification()
     }
 
+    val editorTitle =
+        if (isDuplicate) stringResource(R.string.duplicate_host)
+        else if (serverToEdit == null) stringResource(R.string.add_linux_remote_host)
+        else stringResource(R.string.edit_linux_remote_host)
     EditorDialog(
-        title = if (isDuplicate) stringResource(R.string.duplicate_host) else if (serverToEdit == null) stringResource(R.string.add_linux_remote_host) else stringResource(R.string.edit_linux_remote_host),
+        title = null,
         hasChanges = hasChanges,
         saving = savingServer,
         onClose = onDismiss,
@@ -4459,6 +4463,7 @@ fun AddServerSheet(
                     .heightIn(max = 560.dp)
                     .verticalScrollWithIndicators(rememberScrollState())
             ) {
+                Text(editorTitle, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(bottom = 8.dp))
                 if (onImportSshConfig != null && serverToEdit == null && prefillFrom == null && prefillAddress == null) {
                     TextButton(onClick = onImportSshConfig, modifier = Modifier.testTag("addHost.importSshConfig")) {
                         Icon(Icons.Filled.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))

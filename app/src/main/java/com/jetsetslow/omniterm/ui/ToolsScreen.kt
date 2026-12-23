@@ -861,7 +861,15 @@ fun AlertsToolView(viewModel: AppViewModel) {
             // Honest scope: rules are evaluated by the in-app telemetry poller, so alerts only
             // fire while OmniTerm is open. There is no background/push delivery.
             OmniCard(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Short screens at large text used to let this card fill the view: it scrolls
+                // itself so the tabs and the list under it stay visible.
+                Column(
+                    modifier = Modifier
+                        .padding(12.dp)
+                        .heightIn(max = 220.dp)
+                        .verticalScrollWithIndicators(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,

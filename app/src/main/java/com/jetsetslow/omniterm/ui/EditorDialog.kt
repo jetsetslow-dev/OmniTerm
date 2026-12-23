@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material3.AlertDialog
@@ -16,6 +17,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -130,7 +132,7 @@ fun EditorActionBar(
  */
 @Composable
 fun EditorDialog(
-    title: String,
+    title: String?,
     hasChanges: () -> Boolean,
     saving: Boolean,
     onClose: () -> Unit,
@@ -152,7 +154,7 @@ fun EditorDialog(
             }
         },
         modifier = modifier,
-        title = { Text(title) },
+        title = if (title == null) null else { { Text(title) } },
         text = content,
         confirmButton = actions,
     )
@@ -184,7 +186,7 @@ fun EditorTabRow(
     tags: List<String>,
     modifier: Modifier = Modifier,
 ) {
-    PrimaryTabRow(selectedTabIndex = selected, modifier = modifier) {
+    val tabs: @Composable () -> Unit = {
         labels.forEachIndexed { index, label ->
             val marked = index in flagged
             Tab(selected = selected == index, onClick = { onSelect(index) }, modifier = Modifier.testTag(tags[index])) {
@@ -205,6 +207,20 @@ fun EditorTabRow(
                 }
             }
         }
+    }
+    // As SubtabRow: a name wider than its equal share of the row scrolls instead of breaking.
+    val contentOverflows = tabsOverflow(tabs)
+    if (contentOverflows) {
+        val scroll = rememberScrollState()
+        PrimaryScrollableTabRow(
+            selectedTabIndex = selected,
+            modifier = modifier.scrollOverflowIndicators(scroll, horizontal = true, arrowStrip = true),
+            scrollState = scroll,
+            minTabWidth = 0.dp,
+            tabs = tabs,
+        )
+    } else {
+        PrimaryTabRow(selectedTabIndex = selected, modifier = modifier, tabs = tabs)
     }
 }
 

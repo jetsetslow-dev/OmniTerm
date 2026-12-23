@@ -1478,7 +1478,8 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                 .padding(24.dp)
                 .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(12.dp))
                 .border(1.dp, chrome.border, RoundedCornerShape(12.dp))
-                .padding(28.dp),
+                .padding(28.dp)
+                .verticalScrollWithIndicators(rememberScrollState()),
         ) {
             Text(">_", color = OmniTheme.status.info, fontSize = 34.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
@@ -3990,6 +3991,7 @@ private fun PaneTerminalContent(
         }
 
         currentSession.copyDialogKind?.let { kind ->
+            SafeLaunchedEffect(kind) { keyboard?.hide() }
             val title = stringResource(
                 when (kind) {
                     CopyDialogKind.Visible -> R.string.visible_screen

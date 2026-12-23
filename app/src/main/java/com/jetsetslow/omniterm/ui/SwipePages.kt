@@ -429,27 +429,7 @@ fun SubtabRow(
             width = Dp.Unspecified,
         )
     }
-    var contentOverflows by remember { mutableStateOf(false) }
-    if (scrollableWhenOverflow) {
-        // Measure the tabs at the width each one asks for, against an equal share of the row's
-        // width. They are never placed, and the clearing semantics keep them out of the merged tree.
-        Layout(
-            content = tabs,
-            modifier = Modifier.clearAndSetSemantics { },
-            measurePolicy = { measurables, constraints ->
-                val share = if (measurables.isEmpty() || constraints.maxWidth == Constraints.Infinity) {
-                    Int.MAX_VALUE
-                } else {
-                    constraints.maxWidth / measurables.size
-                }
-                val overflows = measurables.any { measurable ->
-                    measurable.measure(Constraints(maxWidth = Constraints.Infinity, maxHeight = constraints.maxHeight)).width > share
-                }
-                if (overflows != contentOverflows) contentOverflows = overflows
-                layout(0, 0) { }
-            },
-        )
-    }
+    val contentOverflows = if (scrollableWhenOverflow) tabsOverflow(tabs) else false
     if (scrollable || (scrollableWhenOverflow && contentOverflows)) {
         // Tabs as wide as their label (Material's 90 dp minimum pushed the last of five off a
         // phone's edge), and an arrow wherever more of them are out of sight.
@@ -467,4 +447,31 @@ fun SubtabRow(
     } else {
         PrimaryTabRow(selectedTabIndex = selected, modifier = modifier, containerColor = containerColor, indicator = indicator, tabs = tabs)
     }
+}
+
+/**
+ * Measures [tabs] at the width each asks for against an equal share of the row, and says whether
+ * any is wider: the row then scrolls instead of splitting a name. They are never placed, and the
+ * clearing semantics keep them out of the merged tree.
+ */
+@Composable
+internal fun tabsOverflow(tabs: @Composable () -> Unit): Boolean {
+    var overflows by remember { mutableStateOf(false) }
+    Layout(
+        content = tabs,
+        modifier = Modifier.clearAndSetSemantics { },
+        measurePolicy = { measurables, constraints ->
+            val share = if (measurables.isEmpty() || constraints.maxWidth == Constraints.Infinity) {
+                Int.MAX_VALUE
+            } else {
+                constraints.maxWidth / measurables.size
+            }
+            val wider = measurables.any { measurable ->
+                measurable.measure(Constraints(maxWidth = Constraints.Infinity, maxHeight = constraints.maxHeight)).width > share
+            }
+            if (wider != overflows) overflows = wider
+            layout(0, 0) { }
+        },
+    )
+    return overflows
 }
