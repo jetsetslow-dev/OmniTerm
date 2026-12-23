@@ -26,7 +26,7 @@
 <h2>What stays on the device</h2>
 <p>Hosts, credentials, keys, scripts, alert rules, history and settings are stored locally. Credentials, private keys, sudo and proxy passwords are encrypted with AES-GCM using an Android Keystore key (hardware-backed where the device supports it). OmniTerm runs no backend for telemetry, analytics, advertising, crash reporting or credential sync.</p>
 <h2>Where traffic goes</h2>
-<p>Directly from the phone to the hosts and proxies you configure, or through a VPN tunnel you chose for a host. The exceptions are those you turn on: alert forwarding to the address you enter, automation results to the app that asked, and MCP answers to the assistant presenting its token. The Play Store build also contacts Google for ads, consent and billing; the open-source build has no ad SDK.</p>
+<p>Directly from the phone to the hosts and proxies you configure, or through a VPN tunnel you chose for a host, share, Kubernetes cluster, Telnet connection, SNMP device or Proxmox VE server. The exceptions are those you turn on: alert forwarding to the address you enter, automation results to the app that asked, and MCP answers to the assistant presenting its token. The Play Store build also contacts Google for ads, consent and billing; the open-source build has no ad SDK.</p>
 <h2>Protections</h2>
 <ul>
 <li>SSH host-key pinning; a changed key is rejected until reviewed. Resuming a saved tmux session asks about the host key too, and after a change <strong>Remove &amp; reconnect</strong> asks you to trust the new key.</li>

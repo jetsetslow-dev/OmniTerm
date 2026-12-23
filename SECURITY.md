@@ -12,7 +12,7 @@ You can expect an acknowledgement within three business days and an initial
 severity/impact assessment within seven business days. Remediation timing depends
 on complexity and user risk; we aim to coordinate disclosure within 90 days unless
 active exploitation or ecosystem coordination requires a different timeline. Include steps to
-reproduce, the app version (Settings → About → Device & diagnostics), and the
+reproduce, the app version (Tools → About OmniTerm → Device & diagnostics), and the
 Android version you tested on.
 
 Please also include the affected feature/protocol, impact, prerequisites, and a

@@ -28,7 +28,7 @@
 <ul>
 <li>Only scripts safe to run unattended are accepted: destructive-looking scripts are refused and every <code>{{value}}</code> needs a default.</li>
 <li><strong>Tasker</strong>: add an action, choose Plugin, then OmniTerm, and paste the token. It sets <code>%output</code>, <code>%exit</code> and <code>%failed_hosts</code>.</li>
-<li><strong>Other apps or adb</strong>: broadcast <code>com.jetsetslow.omniterm.action.RUN_SCRIPT</code> to the package <code>com.jetsetslow.omniterm</code> with the token in <code>com.jetsetslow.omniterm.extra.TOKEN</code>. Add <code>REPLY_PACKAGE</code> and <code>REPLY_ACTION</code> extras to get the result back at your app only.</li>
+<li><strong>Other apps or adb</strong>: broadcast <code>com.jetsetslow.omniterm.action.RUN_SCRIPT</code> to the package <code>com.jetsetslow.omniterm.app</code> (<code>com.jetsetslow.omniterm.app.oss</code> for the open-source build) with the token in <code>com.jetsetslow.omniterm.extra.TOKEN</code>. Add <code>REPLY_PACKAGE</code> and <code>REPLY_ACTION</code> extras to get the result back at your app only.</li>
 <li>A token OmniTerm does not know gets no answer. Each run is kept in Fleet history, marked as an automation. Keep tokens private: anyone holding one can run its script.</li>
 </ul>
 <h2>AI assistants (MCP)</h2>
