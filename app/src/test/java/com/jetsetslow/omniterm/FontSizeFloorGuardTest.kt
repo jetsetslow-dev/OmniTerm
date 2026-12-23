@@ -30,7 +30,7 @@ class FontSizeFloorGuardTest {
         "ui/AuthCreateDialogs.kt" to 3,
         "ui/CodeEditor.kt" to 3,
         "ui/ComposeBuilder.kt" to 4,
-        "ui/FleetScreen.kt" to 9,
+        "ui/FleetScreen.kt" to 7,
         "ui/KubernetesTab.kt" to 2,
         "ui/MetricHistoryCard.kt" to 2,
         "ui/MonitorScreen.kt" to 8,
