@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -324,6 +325,36 @@ class TerminalStatesRobolectricTest {
             "no confirmation for a session that cannot go to the background",
             compose.onAllNodesWithText("Send Session to Background?").fetchSemanticsNodes().isEmpty(),
         )
+    }
+
+    /**
+     * BT-13: an empty pane's label is the string resource, and the pane header separates the
+     * disconnect chip from the Leave/Background action.
+     */
+    @Test
+    fun thePaneHeaderSeparatesDisconnectAndNamesAnEmptyPaneFromResources() = withShell { model, _, hosts ->
+        withContext(main) {
+            ShellSession(hosts.first(), "States A", IdleShell(), TerminalEmulator()).apply {
+                isConnected = true
+                persistent = true
+                TerminalSessionManager.addSession(this)
+                model.currentSessionId = id
+            }
+            model.enterMultiSsh()
+        }
+        show(model)
+        compose.waitForIdle()
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        assertTrue(
+            "an empty pane is labelled",
+            compose.onAllNodesWithText(app.getString(R.string.empty_pane)).fetchSemanticsNodes().isNotEmpty(),
+        )
+        val leave = compose.onNodeWithText(app.getString(R.string.leave), useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val divider = compose.onNodeWithTag("term.paneHeader.divider", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val disconnect = compose.onNodeWithText("✕", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("the divider comes after Leave", divider.left >= leave.right)
+        assertTrue("Disconnect comes after the divider", disconnect.left >= divider.right)
     }
 
     private fun openNewSessionPicker() {

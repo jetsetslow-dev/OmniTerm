@@ -1917,7 +1917,7 @@ private fun MultiSshTerminalView(viewModel: AppViewModel, confirm: ConfirmContro
     @Composable
     fun paneContent(paneIndex: Int, session: ShellSession?, modifier: Modifier) {
         val isFocused = focused == paneIndex
-        val accessibilityLabel = session?.serverName ?: "Empty pane"
+        val accessibilityLabel = session?.serverName ?: stringResource(R.string.empty_pane)
         TerminalPaneFrame(
             paneIndex = paneIndex,
             label = accessibilityLabel,
@@ -2081,7 +2081,7 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val hostLabel = session?.let { s -> servers.find { it.id == s.serverId }?.name ?: s.serverName }
     val label = when {
-        session == null -> "Empty pane"
+        session == null -> stringResource(R.string.empty_pane)
         session.persistent -> "${hostLabel.orEmpty()} · ${displayTmuxSessionName(session.tmuxName)}"
         else -> hostLabel.orEmpty()
     }
@@ -2147,6 +2147,10 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
                     .semantics {
                         contentDescription = leaveDescription
                     },
+            )
+            VerticalDivider(
+                modifier = Modifier.padding(horizontal = 4.dp).height(16.dp).testTag("term.paneHeader.divider"),
+                color = chrome.border,
             )
             // Solid chip, not a bare glyph: the close affordance must read on every terminal
             // palette and stay a comfortable tap target.
