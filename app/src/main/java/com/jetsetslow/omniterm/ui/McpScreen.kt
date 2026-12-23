@@ -273,7 +273,7 @@ fun McpToolView(viewModel: AppViewModel) {
         AlertDialog(
             onDismissRequest = { revoking = false },
             title = { Text(stringResource(R.string.mcp_revoke_title)) },
-            text = { Text(stringResource(R.string.mcp_revoke_text)) },
+            text = { Text(stringResource(R.string.mcp_revoke_text), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(onClick = { viewModel.revokeMcpToken(); revoking = false }, modifier = Modifier.testTag("mcp.revoke.confirm")) {
                     Text(stringResource(R.string.automation_revoke), color = MaterialTheme.colorScheme.error)

@@ -156,7 +156,7 @@ private fun CheckingUsageDialog(onDismiss: () -> Unit) {
         modifier = Modifier.testTag("usage.checking"),
         onDismissRequest = onDismiss,
         text = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.verticalScrollWithIndicators(rememberScrollState())) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(12.dp))
                 Text(stringResource(R.string.in_use_checking))

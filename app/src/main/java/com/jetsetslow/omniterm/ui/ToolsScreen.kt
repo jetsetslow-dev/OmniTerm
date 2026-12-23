@@ -861,7 +861,15 @@ fun AlertsToolView(viewModel: AppViewModel) {
             // Honest scope: rules are evaluated by the in-app telemetry poller, so alerts only
             // fire while OmniTerm is open. There is no background/push delivery.
             OmniCard(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Short screens at large text used to let this card fill the view: it scrolls
+                // itself so the tabs and the list under it stay visible.
+                Column(
+                    modifier = Modifier
+                        .padding(12.dp)
+                        .heightIn(max = 220.dp)
+                        .verticalScrollWithIndicators(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2046,7 +2054,7 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                 onDismissRequest = { viewModel.cancelPresetOffConfirm() },
                                 title = { Text(stringResource(titleRes)) },
                                 text = {
-                                    Text(presetOffMessage(confirm, confirm.str(baseRes), pending.tokens, pending.schedules))
+                                    Text(presetOffMessage(confirm, confirm.str(baseRes), pending.tokens, pending.schedules), Modifier.verticalScrollWithIndicators(rememberScrollState()))
                                 },
                                 confirmButton = {
                                     TextButton(onClick = { viewModel.confirmPresetOff() }) {
@@ -2841,7 +2849,7 @@ private fun PingTab(viewModel: AppViewModel) {
     // A ping runs while this tab is on screen, and stops when it goes.
     StopPingWhenLeft { why -> viewModel.stopPing(why) }
 
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp).verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TargetHostFields(viewModel)
         PingCountField(viewModel.toolPingCount, { viewModel.toolPingCount = it })
         val count = viewModel.toolPingCountOrNull()
@@ -2871,10 +2879,10 @@ private fun PingTab(viewModel: AppViewModel) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (run.lines.isNotEmpty()) {
-            OmniCard(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            OmniCard(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
                 StreamOutputBox(
                     failureHighlighted(run.lines, ::isPingFailureLine),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxWidth(),
                     look = StreamOutputLook.Plain,
                 )
             }
@@ -2888,7 +2896,7 @@ private fun TracerouteTab(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
     // A trace runs while this tab is on screen, and stops when it goes (as Ping does).
     StopPingWhenLeft { viewModel.stopTraceroute() }
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp).verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TargetHostFields(viewModel)
         Button(
             onClick = {
@@ -2915,10 +2923,10 @@ private fun TracerouteTab(viewModel: AppViewModel) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (viewModel.tracerouteLines.isNotEmpty()) {
-            OmniCard(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            OmniCard(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
                 StreamOutputBox(
                     failureHighlighted(viewModel.tracerouteLines, ::isTracerouteFailureLine),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxWidth(),
                     look = StreamOutputLook.Plain,
                 )
             }
@@ -2930,7 +2938,7 @@ private fun TracerouteTab(viewModel: AppViewModel) {
 @Composable
 private fun PortScanTab(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp).verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TargetHostFields(
             viewModel,
             targetLabelRes = R.string.target_host_ip_scan_pointer,
@@ -2985,7 +2993,7 @@ private fun PortScanTab(viewModel: AppViewModel) {
             )
         }
 
-        SelectionContainer(modifier = Modifier.weight(1f)) {
+        SelectionContainer(modifier = Modifier.heightIn(max = 320.dp)) {
             val results = viewModel.portScannerResults
             OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
@@ -3517,7 +3525,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
             onDismissRequest = { showAuthOption = false },
             title = { Text(stringResource(R.string.add_authentication_source)) },
             text = {
-                Column {
+                OverflowDialogBody {
                     ListItem(modifier = Modifier.clickable { showAuthOption = false; showCreateProfile = true }) {
                         Text(stringResource(R.string.profile_user_pass))
                     }
@@ -4479,10 +4487,12 @@ internal fun BackupReadProgressDialog(decrypting: Boolean) {
         properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
         title = { Text(if (decrypting) stringResource(R.string.decrypting_backup) else stringResource(R.string.reading_backup)) },
         text = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                CircularProgressIndicator()
-                Spacer(Modifier.height(16.dp))
-                Text(stringResource(R.string.this_may_take_a_little_while))
+            OverflowDialogBody(modifier = Modifier.fillMaxWidth()) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(16.dp))
+                    Text(stringResource(R.string.this_may_take_a_little_while))
+                }
             }
         },
         confirmButton = {},
@@ -5647,7 +5657,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
             onDismissRequest = { closePinDialog() },
             title = { Text(stringResource(R.string.configure_security_pin)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (viewModel.pinStorageUnreadable) {
                         Text(
                             stringResource(R.string.pin_storage_unreadable),
@@ -5747,7 +5757,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
             onDismissRequest = { showPinResetGate = false },
             title = { Text(stringResource(R.string.reset_pin_with_screen_lock)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.pin_storage_unreadable), fontSize = 14.sp)
                     if (!pinResetDeviceAvailable) {
                         Text(stringResource(R.string.pin_reset_no_screen_lock), fontSize = 12.sp)
@@ -5779,7 +5789,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
             onDismissRequest = { showPinResetForm = false },
             title = { Text(stringResource(R.string.reset_pin_with_screen_lock)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PinEntryField(
                         value = newPin,
                         onValueChange = { newPin = it },
@@ -5825,7 +5835,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         AlertDialog(
             onDismissRequest = { viewModel.cancelSettingsDiscard() },
             title = { Text(stringResource(R.string.discard_changes)) },
-            text = { Text(stringResource(R.string.you_have_unsaved_settings_changes_leave)) },
+            text = { Text(stringResource(R.string.you_have_unsaved_settings_changes_leave), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(onClick = { resetDrafts(); viewModel.discardSettingsAndLeave() }) {
                     Text(stringResource(R.string.discard), color = OmniTheme.status.error)
@@ -6463,7 +6473,7 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
         if (isIpAddress(viewModel.dnsLookupTarget)) listOf("PTR") else emptyList()
     val dismissKeyboard = rememberDismissKeyboard()
 
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp).verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SavedHostTargetPicker(viewModel, viewModel.dnsLookupTarget) { viewModel.dnsLookupTarget = it }
         OutlinedTextField(
             value = viewModel.dnsLookupTarget,
@@ -6531,7 +6541,7 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
             )
         }
 
-        SelectionContainer(modifier = Modifier.weight(1f)) {
+        SelectionContainer(modifier = Modifier.heightIn(max = 320.dp)) {
             OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (viewModel.dnsLookupResults.isEmpty() && !viewModel.isDnsLookupRunning && viewModel.dnsLookupError == null) {
                     item { EmptyState(stringResource(R.string.dns_lookup_prompt)) }
@@ -6557,7 +6567,7 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
 @Composable
 private fun WhoisTab(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp).verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SavedHostTargetPicker(viewModel, viewModel.whoisTarget) { viewModel.whoisTarget = it }
         OutlinedTextField(
             value = viewModel.whoisTarget,
@@ -6600,11 +6610,11 @@ private fun WhoisTab(viewModel: AppViewModel) {
         }
 
         if (viewModel.whoisResult.isNotBlank()) {
-            OmniCard(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            OmniCard(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
                 val scrollState = rememberScrollState()
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
                         .padding(10.dp)
                         .verticalScrollWithIndicators(scrollState)
                 ) {
@@ -6625,7 +6635,7 @@ private fun WhoisTab(viewModel: AppViewModel) {
 @Composable
 private fun SpeedTestTab(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp).verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.measures_this_device_s_download_throughput),
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

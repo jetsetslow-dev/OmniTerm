@@ -203,7 +203,7 @@ private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
         AlertDialog(
             onDismissRequest = { viewModel.setKubeImportError(srv.id, null) },
             title = { Text(stringResource(R.string.kube_import_title)) },
-            text = { Text(message) },
+            text = { Text(message, Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = { TextButton(onClick = { viewModel.setKubeImportError(srv.id, null) }) { Text(stringResource(R.string.ok)) } },
         )
     }
@@ -742,20 +742,22 @@ private fun ScaleDialog(deployment: KubeDeployment, streaming: Boolean, onDismis
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.kube_scale_title, deployment.name)) },
         text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it.filter(Char::isDigit).take(4) },
-                label = { Text(stringResource(R.string.kube_replicas)) },
-                singleLine = true,
-                isError = replicas == null,
-                supportingText = if (replicas == null) {
-                    { Text(stringResource(R.string.kube_replicas_error, Kube.MAX_REPLICAS)) }
-                } else {
-                    null
-                },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth().testTag("kube.scale.replicas"),
-            )
+            OverflowDialogBody {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it.filter(Char::isDigit).take(4) },
+                    label = { Text(stringResource(R.string.kube_replicas)) },
+                    singleLine = true,
+                    isError = replicas == null,
+                    supportingText = if (replicas == null) {
+                        { Text(stringResource(R.string.kube_replicas_error, Kube.MAX_REPLICAS)) }
+                    } else {
+                        null
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth().testTag("kube.scale.replicas"),
+                )
+            }
         },
         confirmButton = {
             TextButton(onClick = { replicas?.let(onScale) }, enabled = replicas != null && !streaming, modifier = Modifier.testTag("kube.scale.confirm")) {

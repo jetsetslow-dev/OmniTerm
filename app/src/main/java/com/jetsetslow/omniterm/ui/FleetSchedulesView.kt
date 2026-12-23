@@ -115,7 +115,7 @@ internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEn
         AlertDialog(
             onDismissRequest = { viewModel.cancelFleetScheduleDelete() },
             title = { Text(stringResource(R.string.fleet_schedule_delete_title)) },
-            text = { Text(stringResource(R.string.fleet_schedule_delete_body, schedule.name)) },
+            text = { Text(stringResource(R.string.fleet_schedule_delete_body, schedule.name), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(
                     onClick = { viewModel.confirmFleetScheduleDelete() },

@@ -8,9 +8,14 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jetsetslow.omniterm.data.AlertSubjects
 import com.jetsetslow.omniterm.data.DeviceChecks
@@ -24,12 +29,14 @@ import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -179,5 +186,52 @@ class ToolsStatesRobolectricTest {
         compose.onNodeWithText("Enter a host name and run a query", substring = true).assertExists()
         compose.runOnIdle { state.dnsError = "No records found." }
         compose.onNodeWithText("Enter a host name and run a query", substring = true).assertDoesNotExist()
+    }
+
+    /** The network tool forms scroll at large text on a small phone, so their action stays reachable. */
+    @Test
+    @Config(qualifiers = "w320dp-h470dp")
+    fun theNetworkToolFormScrollsAtLargeText() {
+        RuntimeEnvironment.setFontScale(1.8f)
+        val state = NetworkState(tab = 2)
+        show { NetworkToolView(networkModel(state)) }
+        compose.onAllNodes(hasStateDescription("More below"))[0].assertExists()
+        compose.onNodeWithTag("ping.start").performScrollTo().assertIsDisplayed()
+    }
+
+    /** A short traceroute result takes its content's height, not the whole 320 dp cap. */
+    @Test
+    fun aShortTracerouteOutputTakesItsContentHeight() {
+        val model = networkModel(NetworkState(tab = 3)).apply {
+            every { tracerouteRunning } returns false
+            every { tracerouteLines } returns listOf("1  one hop")
+        }
+        show { NetworkToolView(model) }
+        assertShorterThanTheCap("1  one hop")
+    }
+
+    /** A short whois result takes its content's height, not the whole 320 dp cap. */
+    @Test
+    fun aShortWhoisOutputTakesItsContentHeight() {
+        val model = networkModel(NetworkState(tab = 6)).apply {
+            every { whoisTarget } returns ""
+            every { isWhoisRunning } returns false
+            every { whoisError } returns null
+            every { whoisResult } returns "one line"
+        }
+        show { NetworkToolView(model) }
+        assertShorterThanTheCap("one line")
+    }
+
+    /** The output area around [text] is under 100 dp: a one-line result fits there many times over. */
+    private fun assertShorterThanTheCap(text: String) {
+        var node = compose.onNodeWithText(text).fetchSemanticsNode().parent
+        while (node != null && !node.config.contains(SemanticsActions.ScrollBy)) node = node.parent
+        val scroller = checkNotNull(node) { "no scroller above \"$text\"" }
+        val cap = with(compose.density) { 100.dp.roundToPx() }
+        assertTrue(
+            "the output around \"$text\" is ${scroller.boundsInRoot.height} px tall, not content-sized",
+            scroller.boundsInRoot.height < cap,
+        )
     }
 }

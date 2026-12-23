@@ -158,6 +158,13 @@ class HostEditorActionsRobolectricTest {
         composeTestRule.onNodeWithText(app.getString(R.string.jump_password_optional)).assertExists()
     }
 
+    /** The title moved into the scrolling form; TalkBack still gets it as a heading, not body text. */
+    @Test
+    fun theEditorTitleIsAHeadingInTheScrollingForm() = withEditor { _, _ ->
+        val title = composeTestRule.onNodeWithText("Add Linux Remote Host").fetchSemanticsNode()
+        check(title.config.contains(SemanticsProperties.Heading)) { "the editor title is plain body text" }
+    }
+
     @Test
     fun backWithUnsavedChangesAsksBeforeItDiscardsThem() = withEditor { _, _ ->
         // Nothing typed: Back closes it straight away.

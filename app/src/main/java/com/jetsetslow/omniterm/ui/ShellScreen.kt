@@ -884,6 +884,7 @@ fun ShellScreen(viewModel: AppViewModel) {
             text = {
                 Text(
                     stringResource(R.string.the_ssh_host_key_for_has, HostDisplay.host(changedSrv)),
+                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 )
             },
             confirmButton = {
@@ -916,7 +917,7 @@ fun HostKeyApprovalDialog(viewModel: AppViewModel) {
         onDismissRequest = { viewModel.approveHostKey(false) },
         title = { Text(stringResource(R.string.trust_this_server)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.a_new_ssh_host_key_was))
                 // Deliberately NOT routed through HostDisplay: the user is authenticating this
                 // specific host against its fingerprint, so masking the identity would defeat the
@@ -988,7 +989,7 @@ fun InteractiveAuthDialog(viewModel: AppViewModel) {
         onDismissRequest = { viewModel.answerInteractiveAuth(null) },
         title = { Text(stringResource(R.string.sign_in_to, pending.hostName)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 pending.request.name.takeIf { it.isNotBlank() }?.let { Text(it, fontWeight = FontWeight.Bold) }
                 pending.request.instruction.takeIf { it.isNotBlank() }?.let {
                     Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1478,7 +1479,8 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                 .padding(24.dp)
                 .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(12.dp))
                 .border(1.dp, chrome.border, RoundedCornerShape(12.dp))
-                .padding(28.dp),
+                .padding(28.dp)
+                .verticalScrollWithIndicators(rememberScrollState()),
         ) {
             Text(">_", color = OmniTheme.status.info, fontSize = 34.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
@@ -3990,6 +3992,7 @@ private fun PaneTerminalContent(
         }
 
         currentSession.copyDialogKind?.let { kind ->
+            SafeLaunchedEffect(kind) { keyboard?.hide() }
             val title = stringResource(
                 when (kind) {
                     CopyDialogKind.Visible -> R.string.visible_screen

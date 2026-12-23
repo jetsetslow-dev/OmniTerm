@@ -709,6 +709,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                 Text(
                     stringResource(R.string.you_selected_file_s_about_this, selectedShareFileNames.size, formatBytes(selectedShareBytes)),
                     fontSize = 14.sp,
+                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 )
             },
             confirmButton = {
@@ -731,6 +732,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                 Text(
                     stringResource(R.string.you_selected_file_s_they_will, pendingLargeUploadUris.size),
                     fontSize = 14.sp,
+                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 )
             },
             confirmButton = {
@@ -1337,15 +1339,17 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
             onDismissRequest = { renameTargetName = null },
             title = { Text(stringResource(R.string.rename_2, target.name)) },
             text = {
-                OutlinedTextField(
-                    value = renameInput,
-                    onValueChange = { renameInput = it },
-                    label = { Text(stringResource(R.string.new_name)) },
-                    singleLine = true,
-                    colors = omniTextFieldColors(),
-                    isError = nameError != null,
-                    supportingText = nameError?.let { message -> { Text(message) } },
-                )
+                OverflowDialogBody {
+                    OutlinedTextField(
+                        value = renameInput,
+                        onValueChange = { renameInput = it },
+                        label = { Text(stringResource(R.string.new_name)) },
+                        singleLine = true,
+                        colors = omniTextFieldColors(),
+                        isError = nameError != null,
+                        supportingText = nameError?.let { message -> { Text(message) } },
+                    )
+                }
             },
             confirmButton = {
                 Button(
@@ -2403,6 +2407,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                     Text(
                         stringResource(R.string.you_selected_file_s_about_this_2, selectedRemoteFileNames.size, formatBytes(selectedRemoteBytes)),
                         fontSize = 14.sp,
+                        modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                     )
                 },
                 confirmButton = {
@@ -2425,6 +2430,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                     Text(
                         stringResource(R.string.you_selected_file_s_they_will_2, pendingLargeUploadUris.size),
                         fontSize = 14.sp,
+                        modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                     )
                 },
                 confirmButton = {
@@ -2957,7 +2963,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                 onDismissRequest = { showSudoConfirmDialog = false },
                 title = { Text(stringResource(R.string.enable_sudo_mode)) },
                 text = {
-                    Column {
+                    OverflowDialogBody {
                         Text(stringResource(R.string.all_file_operations_will_run_as))
                         Spacer(Modifier.height(12.dp))
                         CheckboxRow(dontShowAgain, { dontShowAgain = it }, stringResource(R.string.don_t_show_again), fontSize = 13.sp)
@@ -2997,14 +3003,16 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                 onDismissRequest = { renameTargetName = null },
                 title = { Text(stringResource(R.string.rename_file)) },
                 text = {
-                    OutlinedTextField(
-                        value = renameInput,
-                        onValueChange = { renameInput = it },
-                        label = { Text(stringResource(R.string.new_name_2)) },
-                        modifier = Modifier.fillMaxWidth(),
-                        isError = renameNameError != null,
-                        supportingText = renameNameError?.let { message -> { Text(message) } },
-                    )
+                    OverflowDialogBody {
+                        OutlinedTextField(
+                            value = renameInput,
+                            onValueChange = { renameInput = it },
+                            label = { Text(stringResource(R.string.new_name_2)) },
+                            modifier = Modifier.fillMaxWidth(),
+                            isError = renameNameError != null,
+                            supportingText = renameNameError?.let { message -> { Text(message) } },
+                        )
+                    }
                 },
                 confirmButton = {
                     Button(
@@ -3377,7 +3385,7 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
         AlertDialog(
             onDismissRequest = { confirmClearTransfers = false },
             title = { Text(stringResource(R.string.clear_transfer_history)) },
-            text = { Text(stringResource(R.string.this_clears_completed_transfer_rows_running)) },
+            text = { Text(stringResource(R.string.this_clears_completed_transfer_rows_running), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -3396,7 +3404,7 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
         AlertDialog(
             onDismissRequest = { confirmCancelAllTransfers = false },
             title = { Text(stringResource(R.string.cancel_all_transfers_title)) },
-            text = { Text(stringResource(R.string.cancel_all_transfers_body)) },
+            text = { Text(stringResource(R.string.cancel_all_transfers_body), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -3767,7 +3775,7 @@ private fun BookmarkEditDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(onClick = { menuExpanded = true }, modifier = Modifier.fillMaxWidth()) {
                         Icon(
@@ -4008,18 +4016,20 @@ private fun NewNameDialog(@StringRes title: Int, @StringRes label: Int, onDismis
         onDismissRequest = onDismiss,
         title = { Text(stringResource(title)) },
         text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text(stringResource(label)) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { if (valid) onCreate(name.trim()) }),
-                colors = omniTextFieldColors(),
-                isError = nameError != null,
-                supportingText = nameError?.let { message -> { Text(message) } },
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
-            )
+            OverflowDialogBody {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(stringResource(label)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { if (valid) onCreate(name.trim()) }),
+                    colors = omniTextFieldColors(),
+                    isError = nameError != null,
+                    supportingText = nameError?.let { message -> { Text(message) } },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                )
+            }
         },
         confirmButton = { Button(enabled = valid, onClick = { onCreate(name.trim()) }) { Text(stringResource(R.string.create)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
