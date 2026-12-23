@@ -67,7 +67,7 @@ class E2eHostChecksTest {
             composeRule.onNodeWithContentDescription("Choose hosts").performClick()
             composeRule.onNodeWithText(HOST).performClick()
             composeRule.onNodeWithText("Done").performClick()
-            composeRule.onNodeWithText(HostChecks.REBOOT_REQUIRED).performScrollTo().performClick()
+            composeRule.pickAlertMetric(HostChecks.REBOOT_REQUIRED)
             composeRule.onNodeWithText("Alerts when installed updates need a reboot", substring = true).performScrollTo()
             assertTrue("no threshold for a yes-or-no check", composeRule.onAllNodes(hasText("Threshold value", substring = true)).fetchSemanticsNodes().isEmpty())
             assertTrue("no window for a fact that holds until fixed", composeRule.onAllNodes(hasText("Trigger after breaching", substring = true)).fetchSemanticsNodes().isEmpty())

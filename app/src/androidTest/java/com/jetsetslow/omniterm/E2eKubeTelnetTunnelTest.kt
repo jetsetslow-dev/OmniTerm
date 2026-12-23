@@ -134,7 +134,10 @@ class E2eKubeTelnetTunnelTest {
         openKubernetesTab(hostId, null)
         openImport(hostId)
         composeRule.onNodeWithTag("kube.import.save").performClick()
-        composeRule.waitUntil(60_000) { composeRule.runOnIdle { vm.kubeCluster(hostId) != null && vm.kubeErrors[vm.kubeKey(hostId)] != null } }
+        // A saved cluster's failed request is shown with what was read, not as the tab's own error.
+        composeRule.waitUntil(60_000) {
+            composeRule.runOnIdle { vm.kubeCluster(hostId) != null && vm.kubeSnapshots[vm.kubeKey(hostId)]?.errors?.isNotEmpty() == true }
+        }
         assertEquals(tunnelId, runBlocking { repository.getAllKubeClusters().single { it.name == CLUSTER }.tunnelId })
         // Nothing else in this test uses the tunnel, so its first request brought it up.
         assertHandshake()
@@ -171,6 +174,7 @@ class E2eKubeTelnetTunnelTest {
         composeRule.saveScreen("kube-telnet-sheet-$theme")
         fillNewTelnetForm()
         composeRule.saveScreen("kube-telnet-telnet-new-$theme")
+        composeRule.closeKeyboard(hasTestTag("telnet.host"))
         composeRule.onNodeWithTag("telnet.edit.$id").performScrollTo().performClick()
         editorShowsTheTunnel("telnet.edit", "kube-telnet-telnet-edit-$theme")
         composeRule.onNodeWithTag("telnet.saved.$id.delete").performScrollTo().performClick()
@@ -219,6 +223,9 @@ class E2eKubeTelnetTunnelTest {
         awaitTag("$prefix.tunnel.$tunnelId")
         composeRule.onNodeWithTag("$prefix.tunnel.$tunnelId").performScrollTo().assertIsSelected()
         picture?.let { composeRule.saveScreen(it) }
+        // With the keyboard open, Back would close only that.
+        composeRule.closeKeyboard(hasTestTag("$prefix.save"))
+        composeRule.awaitWindowFocus(hasTestTag("$prefix.save"))
         Espresso.pressBack()
         awaitGone("$prefix.save")
     }

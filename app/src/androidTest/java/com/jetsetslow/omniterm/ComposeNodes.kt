@@ -4,7 +4,18 @@ import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.test.espresso.Espresso
 
 /** A rule's on/off switch in the Alerts rule list, to find that list by. */
 internal fun alertRuleSwitch() = SemanticsMatcher("an alert rule's switch") {
@@ -32,4 +43,37 @@ internal fun AndroidComposeTestRule<*, *>.showsNode(matcher: SemanticsMatcher): 
 internal fun AndroidComposeTestRule<*, *>.awaitWindowFocus(matcher: SemanticsMatcher) =
     waitUntil(10_000) {
         onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes().any { (it.root as? ViewRootForTest)?.view?.hasWindowFocus() == true }
+    }
+
+/**
+ * Picks [option] in the menu the choice tagged [row] opens (a `ChoiceRow`), as a person does: scroll
+ * to the choice, open it, scroll to the option, tap it. Fails unless the choice then shows [option].
+ */
+internal fun AndroidComposeTestRule<*, *>.pickChoice(row: String, option: String) {
+    // In the open menu only: the same words can stand on a card behind it.
+    val entry = hasText(option) and hasClickAction() and hasAnyAncestor(isPopup())
+    onNodeWithTag(row).performScrollTo().performClick()
+    waitUntil(10_000) { onAllNodes(entry).fetchSemanticsNodes().isNotEmpty() }
+    onNode(entry).performScrollTo().performClick()
+    waitUntil(10_000) {
+        onAllNodes(entry).fetchSemanticsNodes().isEmpty() &&
+            onAllNodes(hasTestTag(row) and hasText(option)).fetchSemanticsNodes().isNotEmpty()
+    }
+}
+
+/** Picks what an alert rule watches, in the open rule editor. */
+internal fun AndroidComposeTestRule<*, *>.pickAlertMetric(metric: String) = pickChoice("alertRule.metric", metric)
+
+/**
+ * Closes the keyboard if it is open over the window that shows [matcher], and waits until it is gone:
+ * typing in a field opens it, and Back then closes the keyboard and not the screen under it.
+ */
+internal fun AndroidComposeTestRule<*, *>.closeKeyboard(matcher: SemanticsMatcher) =
+    waitUntil(10_000) {
+        val views = onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes().mapNotNull { (it.root as? ViewRootForTest)?.view }
+        val open = runOnUiThread {
+            views.any { ViewCompat.getRootWindowInsets(it)?.isVisible(WindowInsetsCompat.Type.ime()) == true }
+        }
+        if (open) Espresso.closeSoftKeyboard()
+        views.isNotEmpty() && !open
     }

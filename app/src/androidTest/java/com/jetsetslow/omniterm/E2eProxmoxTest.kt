@@ -4,7 +4,6 @@ import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyDescendant
-import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -374,7 +373,7 @@ class E2eProxmoxTest {
             }
             composeRule.onNodeWithContentDescription("Add").performClick()
             await("the rule editor", 10_000) { composeRule.onAllNodes(hasText("Add Alert Rule Trigger")).fetchSemanticsNodes().isNotEmpty() }
-            composeRule.onNode(hasText(DeviceChecks.PROXMOX_GUEST_STOPPED) and hasClickAction()).performScrollTo().performClick()
+            composeRule.pickAlertMetric(DeviceChecks.PROXMOX_GUEST_STOPPED)
             composeRule.onNodeWithTag("alertRule.device.$subject").performScrollTo().performClick()
             await("its guests", 20_000) { composeRule.onAllNodes(hasTestTag("alertRule.item.101")).fetchSemanticsNodes().isNotEmpty() }
             assertTrue("a template is not a guest to run", composeRule.onAllNodes(hasTestTag("alertRule.item.9000")).fetchSemanticsNodes().isEmpty())

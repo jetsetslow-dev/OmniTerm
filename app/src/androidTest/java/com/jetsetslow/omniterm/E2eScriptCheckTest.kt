@@ -104,7 +104,7 @@ class E2eScriptCheckTest {
             composeRule.onNodeWithContentDescription("Choose hosts").performClick()
             composeRule.onNodeWithText(HOST).performClick()
             composeRule.onNodeWithText("Done").performClick()
-            composeRule.onNodeWithText(HostChecks.SCRIPT_CHECK).performScrollTo().performClick()
+            composeRule.pickAlertMetric(HostChecks.SCRIPT_CHECK)
             composeRule.onNodeWithText("Runs a saved script on the host once a minute", substring = true).performScrollTo()
 
             pickScript("alertRule.script", DESTRUCTIVE)

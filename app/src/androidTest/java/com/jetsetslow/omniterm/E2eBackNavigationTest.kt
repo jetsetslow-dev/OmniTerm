@@ -7,11 +7,14 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -116,7 +119,9 @@ class E2eBackNavigationTest {
         // Folders the user went down are climbed first, and never past the one they came in on.
         openFolder("/etc")
         openFolder("/etc/ssh")
-        composeRule.onAllNodes(hasContentDescription("Search this directory")).onFirst().performClick()
+        composeRule.onNodeWithTag("sftp.toolbar.more").performClick()
+        await("the toolbar's menu") { shows(hasTestTag("sftp.toolbar.search")) }
+        composeRule.onNodeWithTag("sftp.toolbar.search").performScrollTo().performClick()
         await("the search field") { vm.sftpSearchActive }
         composeRule.onAllNodes(hasSetTextAction()).onFirst().performClick()
         repeat(2) { if (vm.sftpSearchActive) back() } // the keyboard first, when it is up
