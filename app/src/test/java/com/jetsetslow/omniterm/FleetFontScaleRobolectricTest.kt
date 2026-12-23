@@ -104,6 +104,43 @@ class FleetFontScaleRobolectricTest {
     }
 
     @Test
+    fun fleetHeaderUpdatedWrapsBelowTheCountsAt360dpAndFontScale13() = withModel { model ->
+        compose.setContent {
+            val density = LocalDensity.current
+            MyApplicationTheme {
+                CompositionLocalProvider(
+                    LocalLifecycleOwner provides AnyThreadLifecycle,
+                    LocalDensity provides Density(density.density, fontScale = fontScale.floatValue),
+                ) {
+                    Box(Modifier.width(360.dp).height(760.dp)) { FleetScreen(model) }
+                }
+            }
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText(NAME, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.waitForIdle()
+
+        setScale(1.3f)
+        val online = boundsOf(compose.onNodeWithText(ONLINE, useUnmergedTree = true))
+        val updated = updatedBounds()
+        assertTrue(
+            "at 360 dp and font scale 1.3 the freshness wraps below the counts: online=$online updated=$updated",
+            updated.top >= online.bottom - 0.5f,
+        )
+    }
+
+    private fun boundsOf(node: androidx.compose.ui.test.SemanticsNodeInteraction) =
+        node.fetchSemanticsNode().boundsInWindow
+
+    private fun updatedBounds(): androidx.compose.ui.geometry.Rect {
+        val nodes = compose.onAllNodesWithText("Updated", substring = true, useUnmergedTree = true)
+            .fetchSemanticsNodes()
+        assertTrue("the freshness text is shown", nodes.isNotEmpty())
+        return nodes.first().boundsInWindow
+    }
+
+    @Test
     fun monitorBarNameAndHostLineFitAtEveryScale() = withModel { model ->
         compose.setContent {
             val density = LocalDensity.current
@@ -196,6 +233,7 @@ class FleetFontScaleRobolectricTest {
 
     private companion object {
         const val NAME = "prod-database-primary"
+        const val ONLINE = "1 / 1 Online"
         const val FLEET_SUMMARY_TAG = "fleet.summary"
         val SCALES = listOf(1f, 1.3f, 2f)
     }
