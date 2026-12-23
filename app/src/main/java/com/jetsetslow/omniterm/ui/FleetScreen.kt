@@ -97,7 +97,7 @@ fun FleetScreen(viewModel: AppViewModel) {
     Column(modifier = Modifier.fillMaxSize()) {
         if (!typingInLandscape()) {
             FleetSummaryBar(viewModel, srvList)
-            SubtabRow(pages) {
+            SubtabRow(pages, scrollableWhenOverflow = true, edgePadding = 0.dp) {
                 FleetTab.entries.forEach { tab ->
                     Tab(
                         selected = viewModel.fleetTabIndex == tab.ordinal,
@@ -610,7 +610,7 @@ fun FleetBroadcastView(
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.broadcast_controls), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
-                    stringResource(R.string.target_s, selectedTargetCount, if (viewModel.broadcastCommandText.isBlank()) stringResource(R.string.fleet_broadcast_no_command) else viewModel.broadcastCommandText),
+                    pluralStringResource(R.plurals.target_s, selectedTargetCount, selectedTargetCount, if (viewModel.broadcastCommandText.isBlank()) stringResource(R.string.fleet_broadcast_no_command) else viewModel.broadcastCommandText),
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

@@ -543,7 +543,7 @@
     <string name="pings_are_sent_from_this_device">"Pings are sent from this device, so they tell you whether the HOST is reachable on your current network — independent of SSH."</string>
     <string name="start_traceroute">"Start Traceroute"</string>
     <string name="traces_each_network_hop_from_this">"Traces each network hop from this device to the host. Uses the platform traceroute; if it isn't available, a clear message is shown."</string>
-    <string name="target_host_ip_scan_pointer">"Target Host IP (Scan pointer)"</string>
+    <string name="target_host_ip_scan_pointer">"Host or IP address"</string>
     <string name="ports_list_range_comma_split">"Ports list range (comma-split)"</string>
     <string name="initiate_range_scan">"Initiate Range Scan"</string>
     <string name="saved_targets">"Saved targets"</string>
@@ -843,7 +843,10 @@
     <string name="services_list_is_virtualized_for_responsive">"%1$s services · list is virtualized for responsive editing"</string>
     <string name="avg_score">"Avg Score: %1$s"</string>
     <string name="online_2">"%1$s / %2$s Online"</string>
-    <string name="target_s">"%1$s target(s) · %2$s"</string>
+    <plurals name="target_s">
+        <item quantity="one">"%1$d target · %2$s"</item>
+        <item quantity="other">"%1$d targets · %2$s"</item>
+    </plurals>
     <string name="command_presets">"Command presets"</string>
     <string name="save_command">"Save command"</string>
     <string name="this_will_stop_and_remove_the">"This will stop and remove the containers for %1$s. Volumes are not removed unless the compose file does so."</string>
