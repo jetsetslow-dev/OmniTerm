@@ -18,13 +18,13 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** The home-screen widget titled "OmniTerm Fleet" lists the hosts Fleet works on, not every host. */
+/** The home-screen widget is for a quick look at any host: leaving a host out of Fleet does not take it off the widget. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
-class WidgetFleetFilterRobolectricTest {
+class WidgetAllHostsRobolectricTest {
 
     @Test
-    fun theWidgetListsOnlyHostsIncludedInFleet() = runBlocking {
+    fun theWidgetAlsoListsAHostLeftOutOfFleet() = runBlocking {
         val application = ApplicationProvider.getApplicationContext<Application>()
         val db = AppDatabase.getDatabase(application)
         withContext(Dispatchers.IO) { db.clearAllTables() }
@@ -33,17 +33,17 @@ class WidgetFleetFilterRobolectricTest {
             val inFleet = repository.insertServer(
                 ServerEntity(name = "in fleet", host = "fleet.invalid", username = "fixture"),
             ).toInt()
-            repository.insertServer(
+            val leftOut = repository.insertServer(
                 ServerEntity(name = "left out", host = "out.invalid", username = "fixture", inFleet = false),
-            )
+            ).toInt()
             val service = Robolectric.buildService(OmniTermWidgetService::class.java).create().get()
             val factory = service.onGetViewFactory(
                 Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 1),
             )
             try {
                 withContext(Dispatchers.IO) { factory.onDataSetChanged() }
-                assertEquals(1, factory.count)
-                assertEquals(inFleet.toLong(), factory.getItemId(0))
+                val shown = (0 until factory.count).map { factory.getItemId(it) }.toSet()
+                assertEquals(setOf(inFleet.toLong(), leftOut.toLong()), shown)
             } finally {
                 factory.onDestroy()
             }
