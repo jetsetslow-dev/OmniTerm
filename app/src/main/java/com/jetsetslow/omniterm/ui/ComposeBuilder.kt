@@ -1765,8 +1765,12 @@ fun ComposeBuilder(viewModel: AppViewModel) {
     }
     // Persist in the same composition transaction. A queued LaunchedEffect from the previous tab
     // could otherwise run after a fast tab switch and overwrite the new mode with stale state.
+    // Read here, not only in the effect: the editor sits in a BoxWithConstraints, which redraws by
+    // itself, so without these reads typing would not run this again and the typed text would be lost.
+    val typedRawText = rawText
+    val shownRawMode = rawMode
     SideEffect {
-        viewModel.rememberComposeRawState(seedKey, rawText, rawMode)
+        viewModel.rememberComposeRawState(seedKey, typedRawText, shownRawMode)
     }
     // When true, the Raw YAML editor opens as a full-screen overlay matching the SFTP file editor's
     // look/feel (same chrome, find/replace, go-to-line, word-wrap). Edits write straight to rawText.
