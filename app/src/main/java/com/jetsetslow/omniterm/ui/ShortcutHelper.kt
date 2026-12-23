@@ -26,7 +26,7 @@ object ShortcutHelper {
         }
 
     private fun buildServerShortcut(context: Context, server: ServerEntity): ShortcutInfoCompat {
-        val name = server.name.takeIf { it.isNotBlank() } ?: server.host
+        val name = HostDisplay.name(server)
         return ShortcutInfoCompat.Builder(context, serverShortcutId(server.id))
             .setShortLabel(name)
             .setLongLabel("Connect to $name")

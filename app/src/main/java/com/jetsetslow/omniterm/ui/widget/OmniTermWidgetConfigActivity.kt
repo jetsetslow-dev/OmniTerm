@@ -24,6 +24,7 @@ import com.jetsetslow.omniterm.CrashGuard
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.ui.HostDisplay
 import com.jetsetslow.omniterm.ui.OverflowLazyColumn
 import com.jetsetslow.omniterm.ui.SafeLaunchedEffect
 import kotlinx.coroutines.CancellationException
@@ -66,6 +67,14 @@ class OmniTermWidgetConfigActivity : ComponentActivity() {
                 loading = true
                 loadError = null
                 try {
+                    // This screen can be a process's first entry, with no AppViewModel to load
+                    // the app-wide "Hide sensitive info" switch.
+                    HostDisplay.hideSensitiveInfo = withContext(Dispatchers.IO) {
+                        AppDatabase.getDatabase(this@OmniTermWidgetConfigActivity)
+                            .appSettingDao()
+                            .getSetting("hide_sensitive_info")?.value
+                            ?.toBooleanStrictOrNull() ?: false
+                    }
                     servers = withContext(Dispatchers.IO) {
                         AppDatabase.getDatabase(this@OmniTermWidgetConfigActivity)
                             .serverDao()
@@ -143,7 +152,7 @@ class OmniTermWidgetConfigActivity : ComponentActivity() {
                                         modifier = Modifier.clearAndSetSemantics {},
                                     )
                                     Spacer(modifier = Modifier.width(16.dp))
-                                    Text(server.name.takeIf { it.isNotBlank() } ?: server.host)
+                                    Text(HostDisplay.name(server))
                                 }
                             }
                         }
