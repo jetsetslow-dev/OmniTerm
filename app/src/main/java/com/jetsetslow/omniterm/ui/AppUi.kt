@@ -57,6 +57,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.selected
@@ -4472,7 +4473,7 @@ fun AddServerSheet(
                     .heightIn(max = 560.dp)
                     .verticalScrollWithIndicators(rememberScrollState())
             ) {
-                Text(editorTitle, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(bottom = 8.dp))
+                Text(editorTitle, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(bottom = 8.dp).semantics { heading() })
                 if (onImportSshConfig != null && serverToEdit == null && prefillFrom == null && prefillAddress == null) {
                     TextButton(onClick = onImportSshConfig, modifier = Modifier.testTag("addHost.importSshConfig")) {
                         Icon(Icons.Filled.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
