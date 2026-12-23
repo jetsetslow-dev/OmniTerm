@@ -11,6 +11,7 @@ import com.jetsetslow.omniterm.ui.HOMELAB_UPDATES_COMMAND
 import com.jetsetslow.omniterm.ui.builtInFleetPresetCommands
 import com.jetsetslow.omniterm.ui.fleetHostsScriptSkips
 import com.jetsetslow.omniterm.ui.homelabPresetScripts
+import com.jetsetslow.omniterm.ui.quickScriptFilterMetrics
 import com.jetsetslow.omniterm.ui.quickScriptMatchesHost
 import com.jetsetslow.omniterm.ui.quickScriptSystemOptions
 import com.jetsetslow.omniterm.ui.scriptTargetsHost
@@ -60,6 +61,20 @@ class ScriptTargetsTest {
         assertEquals("Proxmox", scriptTargetLabel(script(category = "Proxmox")))
         assertTrue(scriptTargetsAnyHost(script()))
         assertFalse(scriptTargetsAnyHost(script(os = "Windows")))
+    }
+
+    /** The built-in update check runs on every OS but Windows; a copy the user rewrote is theirs. */
+    @Test
+    fun theUpdatesPresetIsOfferedOnEveryOsButWindows() {
+        val updates = homelabPresetScripts.single { it.presetKey == "homelab.updates" }
+        // Darwin is macOS.
+        val offered = listOf("Linux", "Darwin", "FreeBSD", "Windows").associateWith { os ->
+            quickScriptMatchesHost(updates, metrics(os, os.lowercase()))
+        }
+        assertEquals(mapOf("Linux" to true, "Darwin" to true, "FreeBSD" to true, "Windows" to false), offered)
+        assertTrue("a host not read yet", quickScriptMatchesHost(updates, null))
+        assertFalse("the last known OS counts", quickScriptMatchesHost(updates, quickScriptFilterMetrics(null, "Windows")))
+        assertTrue(quickScriptMatchesHost(updates.copy(command = "winget upgrade"), metrics("Windows", "windows")))
     }
 
     @Test
@@ -153,14 +168,6 @@ class ScriptTargetsTest {
             brew.deleteRecursively()
             empty.deleteRecursively()
         }
-    }
-
-    /** IN-10: the update preset is not offered on a Windows host, where its sh script cannot run. */
-    @Test
-    fun theUpdatesPresetIsNotOfferedOnWindows() {
-        val updates = homelabPresetScripts.single { it.presetKey == "homelab.updates" }
-        assertFalse(scriptTargetsHost(updates, metrics("Windows", "windows")))
-        assertTrue(scriptTargetsHost(updates, metrics("Ubuntu 22.04", "linux")))
     }
 
     /** Every system a script can target is one the metrics probe can report. */

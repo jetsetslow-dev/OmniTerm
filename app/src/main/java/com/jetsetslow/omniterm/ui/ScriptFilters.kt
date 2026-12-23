@@ -13,7 +13,10 @@ val quickScriptSystemOptions = listOf(
 )
 
 fun quickScriptMatchesHost(script: QuickScriptEntity, metrics: HostMetrics?): Boolean =
-    script.availableForQuick && scriptTargetsHost(script, metrics)
+    script.availableForQuick && scriptTargetsHost(script, metrics) &&
+        // The built-in update check is an sh script for every OS but Windows. No target OS can say
+        // that. It goes by the command, so a copy the user rewrote is offered everywhere.
+        !(script.command == HOMELAB_UPDATES_COMMAND && metrics?.os.equals("Windows", ignoreCase = true))
 
 /**
  * [metrics] as the quick-script list reads them: the live reading, or else the OS the last probe
