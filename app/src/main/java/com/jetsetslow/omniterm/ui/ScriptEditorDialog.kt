@@ -107,7 +107,7 @@ fun SharedScriptEditorDialog(
         onDismissRequest = { attemptDismiss() },
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = emojiInput,
                     onValueChange = { emojiInput = it.take(6).uppercase() },

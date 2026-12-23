@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm.ui
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
@@ -173,6 +174,23 @@ fun Modifier.verticalScrollWithIndicators(state: ScrollState): Modifier =
 /** [arrowStrip] gives the cue a narrow strip of its own after the content (see [scrollOverflowIndicators]). */
 fun Modifier.horizontalScrollWithIndicators(state: ScrollState, arrowStrip: Boolean = false): Modifier =
     scrollOverflowIndicators(state, horizontal = true, arrowStrip = arrowStrip).horizontalScroll(state)
+
+/**
+ * A dialog's body: it scrolls with the edge hints when it does not fit, so large text or a low
+ * screen cuts nothing off. The dialog's buttons stay outside, in its action slots.
+ */
+@Composable
+fun OverflowDialogBody(
+    modifier: Modifier = Modifier,
+    verticalArrangement: Arrangement.Vertical = Arrangement.Top,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier.verticalScrollWithIndicators(rememberScrollState()),
+        verticalArrangement = verticalArrangement,
+        content = content,
+    )
+}
 
 /** [scrollOverflowIndicators] for a [ScrollState], whose end is unknown (not "more below") until its first layout. */
 internal fun Modifier.scrollOverflowIndicators(

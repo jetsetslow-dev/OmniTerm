@@ -2054,7 +2054,7 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                 onDismissRequest = { viewModel.cancelPresetOffConfirm() },
                                 title = { Text(stringResource(titleRes)) },
                                 text = {
-                                    Text(presetOffMessage(confirm, confirm.str(baseRes), pending.tokens, pending.schedules))
+                                    Text(presetOffMessage(confirm, confirm.str(baseRes), pending.tokens, pending.schedules), Modifier.verticalScrollWithIndicators(rememberScrollState()))
                                 },
                                 confirmButton = {
                                     TextButton(onClick = { viewModel.confirmPresetOff() }) {
@@ -3525,7 +3525,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
             onDismissRequest = { showAuthOption = false },
             title = { Text(stringResource(R.string.add_authentication_source)) },
             text = {
-                Column {
+                OverflowDialogBody {
                     ListItem(modifier = Modifier.clickable { showAuthOption = false; showCreateProfile = true }) {
                         Text(stringResource(R.string.profile_user_pass))
                     }
@@ -4487,10 +4487,12 @@ internal fun BackupReadProgressDialog(decrypting: Boolean) {
         properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
         title = { Text(if (decrypting) stringResource(R.string.decrypting_backup) else stringResource(R.string.reading_backup)) },
         text = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                CircularProgressIndicator()
-                Spacer(Modifier.height(16.dp))
-                Text(stringResource(R.string.this_may_take_a_little_while))
+            OverflowDialogBody(modifier = Modifier.fillMaxWidth()) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(16.dp))
+                    Text(stringResource(R.string.this_may_take_a_little_while))
+                }
             }
         },
         confirmButton = {},
@@ -5634,7 +5636,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
             onDismissRequest = { closePinDialog() },
             title = { Text(stringResource(R.string.configure_security_pin)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (viewModel.pinStorageUnreadable) {
                         Text(
                             stringResource(R.string.pin_storage_unreadable),
@@ -5734,7 +5736,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
             onDismissRequest = { showPinResetGate = false },
             title = { Text(stringResource(R.string.reset_pin_with_screen_lock)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.pin_storage_unreadable), fontSize = 14.sp)
                     if (!pinResetDeviceAvailable) {
                         Text(stringResource(R.string.pin_reset_no_screen_lock), fontSize = 12.sp)
@@ -5766,7 +5768,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
             onDismissRequest = { showPinResetForm = false },
             title = { Text(stringResource(R.string.reset_pin_with_screen_lock)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PinEntryField(
                         value = newPin,
                         onValueChange = { newPin = it },
@@ -5812,7 +5814,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         AlertDialog(
             onDismissRequest = { viewModel.cancelSettingsDiscard() },
             title = { Text(stringResource(R.string.discard_changes)) },
-            text = { Text(stringResource(R.string.you_have_unsaved_settings_changes_leave)) },
+            text = { Text(stringResource(R.string.you_have_unsaved_settings_changes_leave), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(onClick = { resetDrafts(); viewModel.discardSettingsAndLeave() }) {
                     Text(stringResource(R.string.discard), color = OmniTheme.status.error)

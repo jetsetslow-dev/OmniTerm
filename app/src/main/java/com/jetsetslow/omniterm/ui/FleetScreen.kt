@@ -990,7 +990,7 @@ fun FleetBroadcastView(
         AlertDialog(
             onDismissRequest = { viewModel.cancelClearBroadcastOutputs() },
             title = { Text(stringResource(R.string.clear_broadcast_output)) },
-            text = { Text(stringResource(R.string.this_clears_the_visible_fleet_broadcast)) },
+            text = { Text(stringResource(R.string.this_clears_the_visible_fleet_broadcast), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(
                     onClick = { viewModel.confirmClearBroadcastOutputs() },
@@ -2199,7 +2199,7 @@ internal fun FleetRunHistoryDialog(
         AlertDialog(
             onDismissRequest = { viewModel.cancelFleetHistoryClear() },
             title = { Text(stringResource(R.string.fleet_history_clear_title)) },
-            text = { Text(stringResource(R.string.fleet_history_clear_message)) },
+            text = { Text(stringResource(R.string.fleet_history_clear_message), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(
                     onClick = { viewModel.confirmFleetHistoryClear() },
@@ -2416,7 +2416,7 @@ private fun FleetRunDetailsDialog(
         AlertDialog(
             onDismissRequest = { viewModel.cancelFleetRunDelete() },
             title = { Text(stringResource(R.string.fleet_history_delete_title)) },
-            text = { Text(stringResource(R.string.fleet_history_delete_message)) },
+            text = { Text(stringResource(R.string.fleet_history_delete_message), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(
                     // Deletes and returns to the list (confirmFleetRunDelete clears the open run).

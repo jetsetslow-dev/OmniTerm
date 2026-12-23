@@ -1013,7 +1013,7 @@ fun MainAppScreen(viewModel: AppViewModel) {
         AlertDialog(
             onDismissRequest = { showExitDialog = false },
             title = { Text(stringResource(R.string.exit_omniterm)) },
-            text = { Text(stringResource(R.string.exiting_will_terminate_all_active_background)) },
+            text = { Text(stringResource(R.string.exiting_will_terminate_all_active_background), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1288,7 +1288,7 @@ fun OfflineConnectDialog(viewModel: AppViewModel) {
         onDismissRequest = { viewModel.dismissOfflineConnectPrompt() },
         title = { Text(stringResource(R.string.host_appears_offline)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     stringResource(R.string.didn_t_answer_on_its_ssh, HostDisplay.name(srv), HostDisplay.host(srv), srv.port),
                     fontSize = 13.sp,
@@ -1468,7 +1468,7 @@ fun PinLockGateway(viewModel: AppViewModel) {
             onDismissRequest = { showPinReset = false },
             title = { Text(stringResource(R.string.reset_pin_with_screen_lock)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PinEntryField(
                         value = newPin,
                         onValueChange = { newPin = it },
@@ -1781,7 +1781,8 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                             title = { Text(stringResource(R.string.battery_saver_available)) },
                             text = {
                                 Text(
-                                    stringResource(R.string.battery_reached_threshold_omniterm_can_release, viewModel.batterySaverEngagedAtPct, viewModel.batterySaverThresholdPct)
+                                    stringResource(R.string.battery_reached_threshold_omniterm_can_release, viewModel.batterySaverEngagedAtPct, viewModel.batterySaverThresholdPct),
+                                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                                 )
                             },
                             confirmButton = {
@@ -1823,7 +1824,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                         AlertDialog(
                             onDismissRequest = { viewModel.showKeepScreenOnBatteryWarning = false },
                             title = { Text(stringResource(R.string.keep_screen_on)) },
-                            text = { Text(stringResource(R.string.keeping_the_screen_on_prevents_display)) },
+                            text = { Text(stringResource(R.string.keeping_the_screen_on_prevents_display), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
                             confirmButton = {
                                 TextButton(
                                     onClick = {
@@ -1943,7 +1944,8 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                                             R.string.terminal_disconnect_session_body,
                                             session?.serverName ?: stringResource(R.string.this_terminal_session),
                                         )
-                                    }
+                                    },
+                                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                                 )
                             },
                             confirmButton = {
@@ -1966,7 +1968,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                         AlertDialog(
                             onDismissRequest = { viewModel.cancelPendingDisconnect() },
                             title = { Text(stringResource(R.string.disconnect_all_sessions)) },
-                            text = { Text(stringResource(R.string.disconnect_all_active_terminal_sessions_any)) },
+                            text = { Text(stringResource(R.string.disconnect_all_active_terminal_sessions_any), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
                             confirmButton = {
                                 TextButton(
                                     onClick = {
@@ -2104,7 +2106,10 @@ private fun LocalNetworkPermissionDialog(
         onDismissRequest = onNotNow,
         title = { Text(stringResource(R.string.local_network_access)) },
         text = {
-            Text(stringResource(R.string.local_network_access_explanation))
+            Text(
+                stringResource(R.string.local_network_access_explanation),
+                Modifier.verticalScrollWithIndicators(rememberScrollState()),
+            )
         },
         confirmButton = {
             Button(onClick = onGrant) {
@@ -2131,7 +2136,7 @@ private fun SavedSessionRemovalDialog(viewModel: AppViewModel, saved: Persistent
         onDismissRequest = { viewModel.cancelSavedSessionRemoval() },
         title = { Text(stringResource(R.string.remove_saved_session)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     stringResource(
                         R.string.forget_removes_it_from_this_device_only,
@@ -2482,7 +2487,7 @@ fun FirstRunDialog(onGrant: () -> Unit, onNotNow: () -> Unit) {
         onDismissRequest = onNotNow,
         title = { Text(stringResource(R.string.keep_sessions_active_in_background)) },
         text = {
-            Column {
+            OverflowDialogBody {
                 Text(stringResource(R.string.notification_access_and_a_battery_optimization))
                 Spacer(Modifier.height(8.dp))
                 Text(stringResource(R.string.please_tap_below_to_grant_them), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3383,7 +3388,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                 onDismissRequest = { showBulkGroupDialog = false },
                 title = { Text(stringResource(R.string.assign_group)) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.selected_server_s_will_be_moved, viewModel.selectedServerIdsForBulk.size))
                         Box {
                             OutlinedTextField(
@@ -3731,7 +3736,7 @@ fun ServersMainView(viewModel: AppViewModel) {
             AlertDialog(
                 onDismissRequest = { viewModel.bulkEditSkippedNames = emptyList() },
                 title = { Text(stringResource(R.string.bulk_edit_skipped_title)) },
-                text = { Text(stringResource(R.string.bulk_edit_skipped_body, bulkEditSkipped.joinToString(", "))) },
+                text = { Text(stringResource(R.string.bulk_edit_skipped_body, bulkEditSkipped.joinToString(", ")), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
                 confirmButton = {
                     TextButton(onClick = { viewModel.bulkEditSkippedNames = emptyList() }) {
                         Text(stringResource(R.string.ok))
@@ -4940,6 +4945,7 @@ fun AddServerSheet(
                         "This connection has not been tested. You can still save it and try SSH directly. " +
                             "OmniTerm will ask you to approve the host key when an SSH server answers."
                     },
+                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 )
             },
             confirmButton = {
@@ -4964,7 +4970,8 @@ fun AddServerSheet(
                         R.string.duplicate_host_body,
                         HostDisplay.name(duplicate),
                         HostDisplay.host(duplicate),
-                    )
+                    ),
+                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 )
             },
             confirmButton = {

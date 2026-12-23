@@ -126,7 +126,7 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text(stringResource(R.string.snmp_delete_title, device.name)) },
-            text = { Text(stringResource(R.string.snmp_delete_text)) },
+            text = { Text(stringResource(R.string.snmp_delete_text), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(onClick = { viewModel.deleteSnmpDevice(device); deleting = null }, modifier = Modifier.testTag("snmp.delete.confirm")) {
                     Text(stringResource(R.string.delete), color = OmniTheme.status.error)
