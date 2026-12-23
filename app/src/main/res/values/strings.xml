@@ -1312,6 +1312,8 @@
     <string name="choose_a_duration_up_to_24">"Choose a duration up to 24 hours"</string>
     <string name="hide_sensitive_info">"Hide sensitive info"</string>
     <string name="replaces_ips_hostnames_with_host_names">"Replaces IPs/hostnames with host names across the app — safe for screenshots and screen shares."</string>
+    <string name="hide_widget_details">"Hide details on widgets"</string>
+    <string name="hide_widget_details_summary">"Home-screen widgets show Host 1, Host 2 instead of host names, and no health or readings."</string>
     <string name="measurement_system">"Measurement system"</string>
     <string name="applies_to_temperatures_and_other_physical">"Applies to temperatures and other physical measurements throughout the app."</string>
     <string name="metric">"Metric"</string>
