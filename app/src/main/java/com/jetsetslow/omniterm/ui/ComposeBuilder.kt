@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -1959,7 +1960,9 @@ fun ComposeBuilder(viewModel: AppViewModel) {
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-    val lowScreen = maxHeight < 480.dp
+    // The window's height, not the room left in it: the keyboard shrinks the frame (the app
+    // applies imePadding around every screen), and that must not move Deploy into the form.
+    val lowScreen = LocalConfiguration.current.screenHeightDp < 480
     Column(modifier = Modifier.fillMaxSize()) {
         // ── outcome banner ──
         result?.let { (ok, msg) ->
