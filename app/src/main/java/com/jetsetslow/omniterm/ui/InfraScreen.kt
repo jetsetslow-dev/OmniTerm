@@ -939,6 +939,7 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
         )
     }
     fun volumeKey(vol: SimDockerVolume) = "${vol.runtime}:${vol.name}"
+    val canChange = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning && !viewModel.volumeUsersAsked
     val isSelectionMode = selection.isSelecting(server?.id)
     val picked = volumes.filter { selection.isPicked(server?.id, volumeKey(it)) }
 
@@ -955,7 +956,7 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
                 pruneTitle = R.string.prune_unused_volumes,
                 pruneMessage = R.string.remove_all_volumes_not_used_by,
                 onPrune = { viewModel.dockerPruneVolumes(expectedServerId = server?.id) },
-                mutatingEnabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
+                mutatingEnabled = canChange,
             )
         }
         if (volumes.isEmpty()) {
@@ -997,7 +998,7 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
                         RuntimeTag(vol.runtime)
                         OmniActionButton(
                             label = stringResource(R.string.remove),
-                            enabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
+                            enabled = canChange,
                             onClick = {
                                 if (vol.inUse) viewModel.removeDockerVolumes(listOf(vol), server, knownInUse = true)
                                 else confirm.ask(confirm.str(R.string.remove_volume), confirm.str(R.string.permanently_remove_volume, vol.name), confirmLabel = confirm.str(R.string.remove)) {

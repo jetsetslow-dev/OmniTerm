@@ -54,8 +54,8 @@ internal fun DeleteSharedResourceDialog(
 ) {
     val rows by viewModel.usageRows.collectAsStateWithLifecycle()
     var deleting by remember(resource) { mutableStateOf(false) }
-    // What the delete itself refused with, for the moment before the list catches up.
-    var refusedWith by remember(resource) { mutableStateOf<List<ResourceUser>>(emptyList()) }
+    // What the delete itself refused with, until the list catches up: a user edited away must not stay listed.
+    var refusedWith by remember(resource, rows) { mutableStateOf<List<ResourceUser>>(emptyList()) }
     val users = rows?.let { ResourceUsage.usageOf(resource, it) }
     val blockers = users?.filter { it.direct }?.ifEmpty { refusedWith }
     val editors = rememberUsageEditors(viewModel)

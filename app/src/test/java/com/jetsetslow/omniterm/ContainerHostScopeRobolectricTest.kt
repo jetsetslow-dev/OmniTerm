@@ -282,8 +282,10 @@ class ContainerHostScopeRobolectricTest {
             model.removeDockerVolumes(listOf(dataVolume), hostA)
             // A second tap before the host answered must not start a second removal over the first.
             model.removeDockerVolumes(listOf(dataVolume), hostA)
+            assertTrue("the Remove buttons wait for the answer", model.volumeUsersAsked)
         }
         withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        assertFalse(model.volumeUsersAsked)
         waitWhileOnMain(main) { model.actionStreamRunning }
         assertEquals(listOf(RemoteCommands.dockerVolumeRemove("data", "docker")), transport.streamed.map { it.second })
         assertEquals(null, model.volumesInUse)

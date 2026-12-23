@@ -147,6 +147,14 @@ class JumpHostLinksTest {
         assertNull(JumpHostLinks.uniqueMatch(listOf(bastion), emptyList(), "bastion.example.test", 2203, ""))
     }
 
+    /** One private address on two networks is two machines: the tunnel tells which one is meant. */
+    @Test
+    fun uniqueMatchTellsTwinsApartByTheirTunnel() {
+        val twins = listOf(bastion.copy(tunnelId = 7), bastion.copy(id = 5, name = "b2", tunnelId = 8), bastion.copy(id = 6, name = "b3"))
+        fun match(tunnelId: Int?) = JumpHostLinks.uniqueMatch(twins, emptyList(), "bastion.example.test", 2203, "jump", tunnelId)?.id
+        assertEquals(listOf(1, 5, 6, null), listOf(match(7), match(8), match(null), match(9)))
+    }
+
     @Test
     fun dependentsAreTheHostsLinkedToTheRemovedOnes() {
         val dependent = inner.via(bastion)

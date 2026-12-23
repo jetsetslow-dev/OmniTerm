@@ -17682,7 +17682,9 @@ class AppViewModel @JvmOverloads constructor(
         volumesInUse = null
     }
 
-    private var volumeUsersAsked = false
+    /** A host is being asked who uses a volume: the lists hold their Remove buttons until it answers. */
+    var volumeUsersAsked by mutableStateOf(false)
+        private set
 
     /**
      * Removes [volumes] on [server], unless a container uses one of them: then nothing is removed

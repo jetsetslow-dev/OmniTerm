@@ -125,6 +125,20 @@ class StackCardsRobolectricTest {
         }
     }
 
+    /** A restored backup can hold a stack without its folder: Compose can do nothing there, but it can be forgotten. */
+    @Test
+    fun aStackTakenDownWithoutItsFolderCanBeForgotten() {
+        val folderless = stackSummaries(
+            emptyList(), listOf(StackRegistryEntity(serverId = 1, runtime = "docker", project = "media", workingDir = "", configFiles = "")),
+        ).single()
+        val done = mutableListOf<String>()
+        val callbacks = StackCardCallbacks({ done += it }, { done += "edit" }, { done += "forget" }, {}, {}, {})
+        compose.setContent { MyApplicationTheme { StackCard(folderless, false, true, true, false, callbacks) } }
+        compose.onNodeWithTag("infra.stack.docker.media.forget").tap()
+        compose.waitForIdle()
+        assertEquals(listOf("forget"), done)
+    }
+
     private fun recording(done: MutableList<String>) = StackServiceCallbacks(
         onContainerAction = { _, action -> done += action.verb },
         onContainerLogs = { done += "logs" },
