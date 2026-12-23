@@ -24236,7 +24236,7 @@ class AppViewModel @JvmOverloads constructor(
                         // account; the checked download also refuses a short-on-cancel return.
                         val expectedSize = sftpEntries.firstOrNull { it.name == name }?.size ?: 0L
                         val copied = withContext(Dispatchers.IO) {
-                            context.contentResolver.openOutputStream(destUri).use { output ->
+                            context.contentResolver.openOutputStream(destUri, "wt").use { output ->
                                 output ?: throw java.io.IOException("Could not open destination for $name.")
                                 downloadRemoteFileChecked(client, remotePath, output, transferId, expectedSize)
                             }
@@ -24725,7 +24725,8 @@ class AppViewModel @JvmOverloads constructor(
         remotePath: String,
         transferId: String,
     ): Long = withContext(Dispatchers.IO) {
-        context.contentResolver.openOutputStream(uri).use { output ->
+        // "t": the user may pick an existing, longer file, whose end would otherwise stay behind.
+        context.contentResolver.openOutputStream(uri, "wt").use { output ->
             output ?: throw java.io.IOException("Could not open destination.")
             client.downloadTo(remotePath, output, transferProgress(transferId))
         }.also {
@@ -29195,7 +29196,8 @@ class AppViewModel @JvmOverloads constructor(
                         // A file the restore would refuse is no backup: say so instead of writing it.
                         tooLarge = backupTooLargeToRestore(json, payload, encrypted)
                         if (tooLarge != null) return@withContext false
-                        context.contentResolver.openOutputStream(uri)?.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                        // "t": a longer file saved over would otherwise keep its old end after the backup.
+                        context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
                             ?: return@withContext false
                         true
                     } catch (e: CancellationException) {
