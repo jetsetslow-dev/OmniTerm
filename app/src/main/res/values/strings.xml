@@ -2639,6 +2639,7 @@
     <string name="vpn_edit">"Edit"</string>
     <string name="vpn_stop">"Stop"</string>
     <string name="vpn_delete">"Delete"</string>
+    <string name="vpn_delete_running">"Stop the tunnel to delete it."</string>
     <string name="vpn_save">"Save"</string>
     <string name="vpn_delete_title">"Delete %1$s?"</string>
     <string name="vpn_delete_body">"Its configuration, with its private key, is removed from this phone."</string>
