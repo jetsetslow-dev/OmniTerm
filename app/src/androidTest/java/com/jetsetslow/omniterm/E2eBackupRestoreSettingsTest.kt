@@ -54,7 +54,8 @@ import java.io.File
  * counts, a Ping rule's count, Host Scan's pings, SNMP and ports, the host sort, the answer to
  * "Keep sessions active in background?", and a share's VPN tunnel and tunnel address. Each is
  * shown on its screen before the backup and after the restore. Two runs, with a clean install
- * between them:
+ * between them, as `scripts/backup-restore-settings.sh` does (the backup-restore-settings suite). By
+ * hand:
  * 1. `./scripts/test-hosts.sh suite E2eBackupRestoreSettingsTest#makeABackupWithTheSettingsChanged omniterm_e2e_backup_settings=make`;
  * 2. copy `files/e2e-settings-backup` off the phone (`run-as`), `adb uninstall` the app, install it
  *    again and copy the file back;

@@ -62,6 +62,8 @@ expect([a for a, e in CONFIG["area"].items() if "crash-smoke" not in e["suites"]
 expect(suites(["scripts/crash-smoke.sh"]), ["crash-smoke"], "a change to the crash smoke script")
 expect(scope.suite_line("crash-smoke", CONFIG).split("\t"), ["crash-smoke", "scripts/crash-smoke.sh", "0", "-", "-", "-"],
        "a script suite's line")
+for path in ("scripts/backup-restore-settings.sh", scope.ANDROID_TEST + "E2eBackupRestoreSettingsTest.kt"):
+    expect("backup-restore-settings" in suites([path]), True, f"{path} selects its script suite")
 expect(suites(["README.md", "docs/RELEASE_RUNBOOK.md", "scripts/local-pr-check.sh", ".github/dependabot.yml",
                "app/src/test/java/com/jetsetslow/omniterm/XTest.kt"]), [], "docs, tooling and JVM tests")
 expect(suites([APP + "ui/SomethingNew.kt"]), SMOKE, "an unknown path gets the smoke set")
@@ -162,6 +164,9 @@ expect(any("not both or neither" in p for p in broken(lambda c: c["suite"]["cras
        True, "a suite with both a class and a script")
 expect(any("a script suite runs scripts/<name>.sh" in p
            for p in broken(lambda c: c["suite"]["crash-smoke"]["args"].append("ts_key"))), True, "a script suite given a secret")
+expect(any("never runs E2eGoneTest" in p
+           for p in broken(lambda c: c["suite"]["backup-restore-settings"].update(test="E2eGoneTest"))), True,
+       "a script suite for a class its script does not run")
 expect(any("a script suite runs scripts/<name>.sh" in p
            for p in broken(lambda c: c["suite"]["crash-smoke"].update(script="/tmp/x.sh"))), True, "a script outside scripts/")
 expect(any("no [area.smoke]" in p for p in broken(lambda c: c["area"].pop("smoke"))), True, "no smoke area")

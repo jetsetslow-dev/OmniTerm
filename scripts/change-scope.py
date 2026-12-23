@@ -59,9 +59,8 @@ BUILD_LOGIC = [
     "gradle/**", "*.gradle.kts", "**/*.gradle.kts", "gradle.properties", "gradlew", "gradlew.bat",
     "app/proguard-rules.pro", "tunnel/go.mod", "tunnel/go.sum",
 ]
-# E2e*Test classes no suite runs, on purpose: E2eLabSeedTest seeds a physical lab by hand, and
-# E2eBackupRestoreSettingsTest is a documented multi-step procedure the sweep cannot express.
-UNMAPPED_E2E_TESTS = {"E2eBackupRestoreSettingsTest", "E2eLabSeedTest"}
+# E2e*Test classes no suite runs, on purpose: E2eLabSeedTest seeds a physical lab by hand.
+UNMAPPED_E2E_TESTS = {"E2eLabSeedTest"}
 # Whatever selects and runs the suites: a change here after a suite passed invalidates that
 # pass (its definition may be what changed), like BUILD_LOGIC does for the build itself.
 HARNESS_LOGIC = [
@@ -275,6 +274,11 @@ def runner(suite):
     return suite.get("run") or suite["script"]
 
 
+def test_class(suite):
+    """The E2e class a suite is for: its `run`, or the one a script suite names as `test`; else None."""
+    return suite.get("run", suite.get("test", "")).split("#")[0] or None
+
+
 def catalog_coordinates(text):
     """{"group:name" or plugin id: version} from a version catalog."""
     if text is None:
@@ -322,7 +326,7 @@ def areas_for(paths, libraries, config):
     def add(area, why):
         found.setdefault(area, []).append(why)
 
-    runs = {name: suite["run"].split("#")[0] for name, suite in config["suite"].items() if "run" in suite}
+    runs = {name: test_class(suite) for name, suite in config["suite"].items()}
     scripts = {suite["script"]: name for name, suite in config["suite"].items() if "script" in suite}
     for path in paths:
         if path in scripts:
@@ -480,6 +484,9 @@ def map_problems(config, dependabot=None):
             # but it must be a repository script that can take nothing it is not given.
             if not re.fullmatch(r"scripts/[\w.-]+\.sh", suite["script"]) or suite["args"] or suite.get("lab_host"):
                 problems.append(f"suite {name}: a script suite runs scripts/<name>.sh, with no args and no lab host")
+            elif "test" in suite and suite["test"] not in (
+                    (ROOT / suite["script"]).read_text() if (ROOT / suite["script"]).exists() else ""):
+                problems.append(f"suite {name}: {suite['script']} never runs {suite['test']}")
             continue
         cls = suite["run"].split("#")[0]
         source = ROOT / ANDROID_TEST / f"{cls}.kt"
@@ -498,7 +505,7 @@ def map_problems(config, dependabot=None):
                 problems.append(f"suite {name}: {key} must be exactly yes (the class compares it to \"yes\"), not {value}")
             if not sep and key not in known:
                 problems.append(f"suite {name}: test-hosts.sh suite does not fill in {key}")
-    runs = {s["run"].split("#")[0] for s in config["suite"].values() if "run" in s}
+    runs = {test_class(s) for s in config["suite"].values()}
     for source in sorted((ROOT / ANDROID_TEST).glob("E2e*Test.*")):
         if source.suffix in (".kt", ".java") and source.stem not in runs and source.stem not in UNMAPPED_E2E_TESTS:
             problems.append(f"{source.stem}: an E2e test class no suite runs (add a suite, or allowlist it in change-scope.py)")

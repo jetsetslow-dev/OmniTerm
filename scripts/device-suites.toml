@@ -15,6 +15,8 @@
 #                 `script` instead of `run`: a repository script, run with ANDROID_SERIAL set and
 #                 no arguments on its own clean install after every other suite; exit 0 passes.
 #                 Until the script is on the branch, the sweep and the gate say so and skip it.
+#                 `test` names the E2e class it runs when no other suite does, so a change to that
+#                 class selects it.
 # [area.<name>]   the suites one part of the app needs. [area.smoke] is also what a path or a
 #                 library no rule matches gets.
 # [[rule]]        changed paths to areas; the FIRST rule whose glob matches a path decides it.
@@ -374,6 +376,16 @@ args = ["omniterm_e2e_automation_editors=yes"]
 fixtures = []
 lab_host = true
 seconds = 60
+
+[suite.backup-restore-settings]
+# E2eBackupRestoreSettingsTest's two halves, with the app's data cleared between them: settings go
+# into a backup, and come back from it on what is a new install. One run of a class cannot do that.
+script = "scripts/backup-restore-settings.sh"
+test = "E2eBackupRestoreSettingsTest"
+args = []
+fixtures = []
+lab_host = false
+seconds = 240
 
 [suite.backup-cancellation-feedback]
 run = "E2eBackupCancellationFeedbackTest"
@@ -818,7 +830,7 @@ suites = ["compose-builder-ui-stress", "compose-builder-back-navigation", "compo
 suites = ["kubernetes-cluster", "kubernetes-via-host", "kube-telnet-tunnel", "crash-smoke"]
 
 [area.backup]
-suites = ["backup-cancellation-feedback", "backup-checks", "backup-selection-feedback", "crash-smoke"]
+suites = ["backup-cancellation-feedback", "backup-checks", "backup-selection-feedback", "backup-restore-settings", "crash-smoke"]
 
 [area.editor]
 suites = ["code-editor-cursor-visibility", "code-editor-gutter", "markdown-preview", "crash-smoke"]
