@@ -87,15 +87,7 @@ internal class MainActivityHarness {
 
     fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
-    fun idleUntil(what: String, timeoutMs: Long = 10_000, done: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        idle()
-        while (!done()) {
-            check(System.currentTimeMillis() < deadline) { "$what: not within $timeoutMs ms" }
-            Thread.sleep(10)
-            idle()
-        }
-    }
+    fun idleUntil(what: String, timeoutMs: Long = 10_000, done: () -> Boolean) = idleMainUntil(what, timeoutMs, done)
 
     fun closeAll() {
         open.toList().forEach { controller ->
