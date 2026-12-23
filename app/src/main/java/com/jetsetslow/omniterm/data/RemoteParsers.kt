@@ -163,6 +163,29 @@ object RemoteCommands {
         "if command -v podman >/dev/null 2>&1 && ot 10 podman ps >/dev/null 2>&1; then found=1; ot 15 podman network ls --format 'podman\\t{{.ID}}\\t{{.Name}}\\t{{.Driver}}' 2>/dev/null; fi; " +
         "if [ \"\$found\" = 0 ]; then if $CR --version | grep -qi podman; then $CR network ls --format 'podman\\t{{.ID}}\\t{{.Name}}\\t{{.Driver}}'; else $CR network ls --format 'docker\\t{{.ID}}\\t{{.Name}}\\t{{.Driver}}'; fi; fi"
 
+    /** The row [dockerNetworkInspect] prints, read back by [RemoteParsers.parseDockerNetworks]. */
+    const val NETWORK_INSPECT_ROW = "netinspect"
+
+    /**
+     * One bounded, read-only `network inspect` per runtime for [networks], each network named by
+     * its shell-quoted name (a name comes from the host). Docker keeps a network's addresses in
+     * `.IPAM.Config` and Podman in `.Subnets`, so each runtime gets its own template; each row is
+     * [NETWORK_INSPECT_ROW], the runtime, the name, the container count, then every subnet and
+     * gateway. A runtime that fails prints nothing and the list stays as it was.
+     */
+    fun dockerNetworkInspect(networks: List<SimDockerNetwork>): String {
+        if (networks.isEmpty()) return ""
+        return OT_HELPER + networks.groupBy { it.runtime }.entries.joinToString("; ") { (runtime, rows) ->
+            val names = rows.joinToString(" ") { shellQuote(it.name) }
+            val format = if (runtime == "podman") {
+                "$NETWORK_INSPECT_ROW\\tpodman\\t{{.Name}}\\t{{len .Containers}}\\t{{range .Subnets}}{{.Subnet}}\\t{{.Gateway}}\\t{{end}}"
+            } else {
+                "$NETWORK_INSPECT_ROW\\tdocker\\t{{.Name}}\\t{{len .Containers}}\\t{{range .IPAM.Config}}{{.Subnet}}\\t{{.Gateway}}\\t{{end}}"
+            }
+            "ot 15 ${runtimeCommand(runtime)} network inspect --format '$format' $names 2>/dev/null"
+        }
+    }
+
     // ── Remote OS detection ──
     // Cheap one-shot probe run once per host (result cached in AppViewModel), before anything
     // else, so it goes to the login shell as written and every login shell has to read it alike.
@@ -2817,10 +2840,34 @@ object RemoteParsers {
             }
             .toList()
 
-    fun parseDockerNetworks(output: String): List<SimDockerNetwork> =
-        runtimeRows(output, fields = 3)
-            .map { (runtime, t) -> SimDockerNetwork(id = t[0].take(12), name = t[1], driver = t[2], runtime = runtime) }
+    fun parseDockerNetworks(output: String): List<SimDockerNetwork> {
+        // Detail rows come from the separate inspect, keyed by runtime and name: a network it
+        // does not name keeps the listing's own fields, and an inspect that failed printed none.
+        val details = output.lineSequence()
+            .map { it.trimEnd().split('\t') }
+            .filter { it.size > 3 && it[0] == RemoteCommands.NETWORK_INSPECT_ROW }
+            .associate { t ->
+                (t[1] to t[2]) to Triple(
+                    t.getOrElse(4) { "" }.trim(),
+                    t.getOrElse(5) { "" }.trim(),
+                    t[3].trim().toIntOrNull() ?: 0,
+                )
+            }
+        return runtimeRows(output, fields = 3)
+            .map { (runtime, t) ->
+                val (subnet, gateway, containers) = details[runtime to t[1]] ?: Triple("", "", 0)
+                SimDockerNetwork(
+                    id = t[0].take(12),
+                    name = t[1],
+                    driver = t[2],
+                    subnet = subnet,
+                    gateway = gateway,
+                    containerCount = containers,
+                    runtime = runtime,
+                )
+            }
             .toList()
+    }
 
     /** Dispatch host-metrics parsing by the detected remote OS (from the @OS section). */
     fun parseMetrics(output: String, host: String = ""): HostMetrics {

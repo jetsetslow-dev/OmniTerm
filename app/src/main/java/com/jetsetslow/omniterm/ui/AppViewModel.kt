@@ -2157,7 +2157,7 @@ internal val homelabPresetScripts: List<QuickScriptEntity> = listOf(
     QuickScriptEntity(0, "RST", "HA: restart core", "ha core restart 2>/dev/null || docker restart homeassistant", "cyan", false, "Home Assistant", presetKey = "homelab.ha_restart_core"),
     QuickScriptEntity(0, "SUP", "HA: supervisor logs", "ha supervisor logs 2>/dev/null | tail -100", "cyan", false, "Home Assistant", presetKey = "homelab.ha_supervisor_logs"),
     QuickScriptEntity(0, "TMP", "Temperature", "if [ \"\$(uname -s 2>/dev/null)\" = Linux ]; then max=\"\"; for f in /sys/class/thermal/thermal_zone*/temp; do [ -r \"\$f\" ] || continue; v=\$(cat \"\$f\" 2>/dev/null); case \"\$v\" in ''|*[!0-9]*) continue;; esac; [ -z \"\$max\" ] || [ \"\$v\" -gt \"\$max\" ] && max=\"\$v\"; done; if [ -n \"\$max\" ]; then awk -v t=\"\$max\" 'BEGIN { printf \"CPU %.1f°C\\n\", t / 1000 }'; elif command -v vcgencmd >/dev/null 2>&1; then vcgencmd measure_temp; else echo \"No thermal sensor exposed\"; fi; else echo \"Temperature preset supports Linux hosts\"; fi", "red", false, "Linux", presetKey = "homelab.temperature"),
-    QuickScriptEntity(0, "UPD", "Updates available", HOMELAB_UPDATES_COMMAND, "amber", false, "Homelab", presetKey = "homelab.updates"),
+    QuickScriptEntity(0, "UPD", "Updates available", HOMELAB_UPDATES_COMMAND, "amber", false, "Homelab", targetOs = "Linux", presetKey = "homelab.updates"),
     QuickScriptEntity(0, "RBT", "Reboot required?", HOMELAB_REBOOT_COMMAND, "amber", false, "Homelab", presetKey = "homelab.reboot_required"),
     QuickScriptEntity(0, "CPU", "Top 10 by CPU", "ps aux --sort=-%cpu | head -11", "purple", false, "Homelab", presetKey = "homelab.top_cpu"),
     QuickScriptEntity(0, "CTR", "Docker stats", "docker stats --no-stream 2>/dev/null || podman stats --no-stream", "purple", false, "Homelab", presetKey = "homelab.docker_stats"),
@@ -17356,10 +17356,7 @@ class AppViewModel @JvmOverloads constructor(
             val control = servers.value.find { it.id == playbook.controlHostId }
                 ?: error("Its control host no longer exists. Pick another in the editor.")
             val targets = fleetHosts(servers.value)
-                .filter {
-                    playbook.targetGroup.isBlank() || playbook.targetGroup == "all" ||
-                        it.groupName == playbook.targetGroup
-                }
+                .filter { automationTargetMatchesGroup(playbook.targetGroup, it.groupName) }
             check(targets.isNotEmpty()) {
                 if (playbook.targetGroup.isBlank() || playbook.targetGroup == "all") "No saved hosts to target."
                 else "No saved hosts in group '${playbook.targetGroup}'."
@@ -17690,7 +17687,22 @@ class AppViewModel @JvmOverloads constructor(
 
                         val netOut = networksAsync.await()
                         if (srv.id != selectedServerId) return@coroutineScope
-                        dockerNetworks = RemoteParsers.parseDockerNetworks(listedOrNone(INFRA_TAB_NETWORKS, netOut))
+                        val listedNetworks = listedOrNone(INFRA_TAB_NETWORKS, netOut)
+                        val networks = RemoteParsers.parseDockerNetworks(listedNetworks)
+                        // One bounded inspect per runtime fills in each network's subnet, gateway
+                        // and container count. A failed inspect keeps the plain listing.
+                        val inspectCommand = RemoteCommands.dockerNetworkInspect(networks)
+                        val inspectOut = if (inspectCommand.isEmpty()) "" else try {
+                            executeSshCommand(srv, inspectCommand)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            ""
+                        }
+                        if (srv.id != selectedServerId) return@coroutineScope
+                        dockerNetworks = RemoteParsers.parseDockerNetworks(
+                            if (inspectOut.isBlank()) listedNetworks else listedNetworks + "\n" + inspectOut,
+                        )
 
                         val runtimesOut = runtimesAsync.await()
                         if (srv.id != selectedServerId) return@coroutineScope

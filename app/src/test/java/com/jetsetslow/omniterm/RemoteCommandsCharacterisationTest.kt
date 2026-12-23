@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.SimDockerImage
+import com.jetsetslow.omniterm.data.SimDockerNetwork
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -64,6 +65,24 @@ class RemoteCommandsCharacterisationTest {
             "podman stats --no-stream --format $format $quotedHostileId 2>&1; $cores",
             RemoteCommands.dockerStats(hostileId, "podman"),
         )
+    }
+
+    @Test
+    fun dockerNetworkInspectQuotesNamesAndBranchesPerRuntime() {
+        val networks = listOf(
+            SimDockerNetwork(id = "abc123456789", name = hostileId, driver = "bridge", runtime = "docker"),
+            SimDockerNetwork(id = "def123456789", name = "bridge", driver = "bridge", runtime = "docker"),
+            SimDockerNetwork(id = "0123456789ab", name = "podman", driver = "bridge", runtime = "podman"),
+        )
+        val dockerFormat = "'netinspect\\tdocker\\t{{.Name}}\\t{{len .Containers}}\\t{{range .IPAM.Config}}{{.Subnet}}\\t{{.Gateway}}\\t{{end}}'"
+        val podmanFormat = "'netinspect\\tpodman\\t{{.Name}}\\t{{len .Containers}}\\t{{range .Subnets}}{{.Subnet}}\\t{{.Gateway}}\\t{{end}}'"
+        assertEquals(
+            RemoteCommands.OT_HELPER +
+                "ot 15 docker network inspect --format $dockerFormat $quotedHostileId 'bridge' 2>/dev/null; " +
+                "ot 15 podman network inspect --format $podmanFormat 'podman' 2>/dev/null",
+            RemoteCommands.dockerNetworkInspect(networks),
+        )
+        assertEquals("nothing to inspect is no command", "", RemoteCommands.dockerNetworkInspect(emptyList()))
     }
 
     @Test

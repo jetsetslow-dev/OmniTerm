@@ -155,6 +155,14 @@ class ScriptTargetsTest {
         }
     }
 
+    /** IN-10: the update preset is not offered on a Windows host, where its sh script cannot run. */
+    @Test
+    fun theUpdatesPresetIsNotOfferedOnWindows() {
+        val updates = homelabPresetScripts.single { it.presetKey == "homelab.updates" }
+        assertFalse(scriptTargetsHost(updates, metrics("Windows", "windows")))
+        assertTrue(scriptTargetsHost(updates, metrics("Ubuntu 22.04", "linux")))
+    }
+
     /** Every system a script can target is one the metrics probe can report. */
     @Test
     fun everyTargetSystemIsDetected() {

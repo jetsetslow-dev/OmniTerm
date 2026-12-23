@@ -24,6 +24,7 @@ import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ComposeStackDraft
 import com.jetsetslow.omniterm.ui.INFRA_TAB_IMAGES
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -319,6 +320,42 @@ class ContainerHostScopeRobolectricTest {
         delay(300)
         assertTrue("nothing streamed to either host", transport.streamed.isEmpty())
         assertTrue(model.actionStreamOutput, model.actionStreamOutput.contains("Action skipped"))
+    }
+
+    /**
+     * IN-5: a container's Stats runs one sample in the action panel, and closing the panel stops
+     * the command on the host instead of leaving it running.
+     */
+    @Test
+    fun closingThePanelStopsTheContainerStatsCommand() = withHosts { model, transport, a, _ ->
+        val gate = CompletableDeferred<Unit>()
+        transport.streamGate = gate
+        withContext(main) { model.dockerContainerStats("c0ffee000001", "web", "docker", expectedServerId = a) }
+        withTimeout(5_000) { while (!transport.streamStarted.isCompleted) delay(10) }
+        assertTrue(model.actionStreamRunning)
+        val command = transport.streamed.single().second
+        assertTrue(command, command.startsWith("docker stats --no-stream"))
+        withContext(main) { model.closeActionStream() }
+        withTimeout(5_000) { transport.streamCancelled.await() }
+        assertFalse("the panel is closed", model.actionStreamRunning)
+        assertEquals("", model.actionStreamOutput)
+    }
+
+    /** IN-6: the network rows are filled by their inspect, and a failed inspect still lists them. */
+    @Test
+    fun networkRowsAreFilledByTheirInspectAndSurviveItsFailure() = withHosts { model, transport, a, _ ->
+        transport.networks = "docker\tnet1234567890\tbridge\tbridge\n"
+        transport.networkInspect = "SSH Error: connection lost"
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { transport.networkInspects.get() == 0 || model.dockerLoading }
+        assertEquals(listOf("bridge"), model.dockerNetworks.map { it.name })
+        assertEquals("", model.dockerNetworks.single().subnet)
+
+        transport.networkInspect = "netinspect\tdocker\tbridge\t1\t172.17.0.0/16\t172.17.0.1\n"
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { model.dockerNetworks.singleOrNull()?.subnet != "172.17.0.0/16" }
+        assertEquals("172.17.0.1", model.dockerNetworks.single().gateway)
+        assertEquals(1, model.dockerNetworks.single().containerCount)
     }
 
     /**
@@ -1337,6 +1374,10 @@ class ContainerHostScopeRobolectricTest {
         @Volatile var planFilePresent = false
         /** What `DOCKER_PS` answers, for the deploy read-back. */
         @Volatile var psOutput = ""
+        /** What `DOCKER_NETWORKS` answers, and what the network inspect that follows answers. */
+        @Volatile var networks = ""
+        @Volatile var networkInspect = ""
+        val networkInspects = java.util.concurrent.atomic.AtomicInteger(0)
         /** What `DOCKER_IMAGES` answers; an SSH error when the listing cannot be read. */
         @Volatile var imagesOutput = ""
         /** What the deploy script answers (its command carries the success sentinel's name). */
@@ -1351,6 +1392,8 @@ class ContainerHostScopeRobolectricTest {
         /** When set, a streamed action waits on it (and signals [streamStarted]) before finishing. */
         @Volatile var streamGate: CompletableDeferred<Unit>? = null
         val streamStarted = CompletableDeferred<Unit>()
+        /** Completed when a streamed action was cancelled while held on [streamGate]. */
+        val streamCancelled = CompletableDeferred<Unit>()
         /** What `compose config --profiles` answers, and how often it was asked. */
         @Volatile var profilesOutput = ""
         val profileExecs = java.util.concurrent.atomic.AtomicInteger(0)
@@ -1372,6 +1415,11 @@ class ContainerHostScopeRobolectricTest {
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
             execs.add(command)
             if (command == RemoteCommands.DOCKER_VOLUMES) return volumes
+            if (command == RemoteCommands.DOCKER_NETWORKS) return networks
+            if ("network inspect" in command) {
+                networkInspects.incrementAndGet()
+                return networkInspect
+            }
             if (command == RemoteCommands.DOCKER_IMAGES) return imagesOutput
             if (command == RemoteCommands.DOCKER_PS) {
                 psStarted.complete(Unit)
@@ -1408,7 +1456,12 @@ class ContainerHostScopeRobolectricTest {
                 terraformInitStarted.complete(Unit)
                 terraformInitGate?.await()
             }
-            streamGate?.await()
+            try {
+                streamGate?.await()
+            } catch (e: CancellationException) {
+                streamCancelled.complete(Unit)
+                throw e
+            }
             if ("terraform destroy" in command) {
                 onChunk(destroyOutput)
                 return destroyOutput

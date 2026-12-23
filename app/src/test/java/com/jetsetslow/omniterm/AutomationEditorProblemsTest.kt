@@ -92,6 +92,7 @@ class AutomationEditorProblemsTest {
         assertTrue(automationTargetMatchesGroup("all", "prod"))
         assertTrue(automationTargetMatchesGroup("all", null))
         assertTrue(automationTargetMatchesGroup("", "prod"))
+        assertTrue(automationTargetMatchesGroup("", null))
         assertTrue(automationTargetMatchesGroup("prod", "prod"))
         assertFalse(automationTargetMatchesGroup("prod", "dev"))
         assertFalse(automationTargetMatchesGroup("prod", null))
