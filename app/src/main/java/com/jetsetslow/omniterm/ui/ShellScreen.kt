@@ -4505,34 +4505,45 @@ private fun rowGlyphAt(row: TermRow, targetCol: Int): CursorGlyph? {
     return CursorGlyph(" ", targetCol, 1)
 }
 
+/**
+ * One row of keys needs this much width: below it HOME and PGUP no longer fit their caps, and the
+ * 20 symbols, which share the same room, get narrower than 24 dp to the touch. A phone in
+ * landscape has it; a split-screen or pop-up window may not.
+ */
+private val ONE_ROW_KEY_BAR_MIN_WIDTH = 600.dp
+
 @Composable
 internal fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
-    val chrome = shellChromePalette()
-    var showSymbols by remember { mutableStateOf(false) }
+    val symbols = remember { mutableStateOf(false) }
     if (compact) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .background(chrome.keyBackground)
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-        ) {
-            // SYM and FN are always the last two caps in the row, so the layer toggles stay
-            // together at its end.
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth >= ONE_ROW_KEY_BAR_MIN_WIDTH) OneRowKeyBar(viewModel, symbols) else TwoRowKeyBar(viewModel, symbols)
+        }
+    } else {
+        TwoRowKeyBar(viewModel, symbols)
+    }
+}
+
+@Composable
+private fun OneRowKeyBar(viewModel: AppViewModel, symbols: MutableState<Boolean>) {
+    val chrome = shellChromePalette()
+    var showSymbols by symbols
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(chrome.keyBackground)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+    ) {
+        // Like the two-row bar, every layer keeps SYM and FN (NAV in the FN layer) at one screen
+        // position and size, so a layer swaps in under the finger: they are the last two caps, in
+        // a block of their own that takes 2 of 20 columns whatever number of keys a layer has.
+        Row(Modifier.weight(18f)) {
             when {
-                showSymbols -> {
+                showSymbols ->
                     // The same 20 symbols as the two-row bar, in the same order: row 1 then row 2.
                     listOf("~", "_", ".", ":", ";", "'", "\"", "`", "|", "\\", "\$", "&", "*", "(", ")", "[", "]", "{", "}", "!").forEach { symbol ->
                         KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
                     }
-                    KeyCap("SYM", Modifier.weight(1f)) {
-                        showSymbols = false
-                        viewModel.isFunctionSetVisible = false
-                    }
-                    KeyCap("FN", Modifier.weight(1f)) {
-                        showSymbols = false
-                        viewModel.isFunctionSetVisible = true
-                    }
-                }
                 viewModel.isFunctionSetVisible -> {
                     (1..12).forEach { number ->
                         val key = when (number) {
@@ -4542,11 +4553,6 @@ internal fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                         }
                         KeyCap("F$number", Modifier.weight(1f)) { viewModel.sendKey(key) }
                     }
-                    KeyCap("SYM", Modifier.weight(1f)) {
-                        viewModel.isFunctionSetVisible = false
-                        showSymbols = true
-                    }
-                    KeyCap("NAV", Modifier.weight(1f)) { viewModel.isFunctionSetVisible = false }
                 }
                 else -> {
                     // Same left-to-right zone order as the two-row bar, flattened onto one line. An
@@ -4576,13 +4582,26 @@ internal fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                     KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
                     KeyCap("DEL", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.DELETE) }
                     KeyCap("↵", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ENTER) }
-                    KeyCap("SYM", Modifier.weight(1f)) { showSymbols = true }
-                    KeyCap("FN", Modifier.weight(1f)) { viewModel.isFunctionSetVisible = true }
                 }
             }
         }
-        return
+        Row(Modifier.weight(2f)) {
+            KeyCap("SYM", Modifier.weight(1f)) {
+                viewModel.isFunctionSetVisible = false
+                showSymbols = !showSymbols
+            }
+            KeyCap(if (viewModel.isFunctionSetVisible && !showSymbols) "NAV" else "FN", Modifier.weight(1f)) {
+                viewModel.isFunctionSetVisible = showSymbols || !viewModel.isFunctionSetVisible
+                showSymbols = false
+            }
+        }
     }
+}
+
+@Composable
+private fun TwoRowKeyBar(viewModel: AppViewModel, symbols: MutableState<Boolean>) {
+    val chrome = shellChromePalette()
+    var showSymbols by symbols
     Column(
         Modifier
             .fillMaxWidth()
