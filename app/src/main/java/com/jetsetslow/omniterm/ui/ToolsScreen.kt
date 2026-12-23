@@ -735,6 +735,32 @@ internal fun AlertNotificationBlockedNote(alertsEnabled: Boolean, notificationsA
 internal fun alertNotificationsAllowed(context: android.content.Context): Boolean =
     androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
 
+/**
+ * Whether Android shows OmniTerm's notifications now, read again on every return to the app, and the
+ * question to allow them: Android 13 and later asks once it is missing, older versions have none.
+ */
+@Composable
+internal fun rememberNotificationAccess(): Pair<Boolean, () -> Unit> {
+    val context = LocalContext.current
+    var allowed by remember { mutableStateOf(alertNotificationsAllowed(context)) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) allowed = alertNotificationsAllowed(context)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { allowed = alertNotificationsAllowed(context) }
+    return allowed to {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU && !alertNotificationsAllowed(context)) {
+            launcher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+}
+
 /** The alert rule editor's work, held by the ViewModel across rotation (see [KeyedEditorDraftSlot]). */
 @Stable
 class AlertRuleDraft(val initial: AlertRuleEntity?, measurementSystem: MeasurementSystem) {
@@ -820,20 +846,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
     // Rules still fire with notifications blocked, but nothing reaches the shade — a working feature
     // the user cannot see. Re-read on every resume so returning from system settings updates it.
     val context = LocalContext.current
-    var notificationsAllowed by remember { mutableStateOf(alertNotificationsAllowed(context)) }
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                notificationsAllowed = alertNotificationsAllowed(context)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    val notificationPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
-    ) { notificationsAllowed = alertNotificationsAllowed(context) }
+    val (notificationsAllowed, askForNotifications) = rememberNotificationAccess()
     // A mute can expire without a database emission (for example while the host is offline), so a
     // lightweight minute tick keeps the Active/Muted partition honest even with no telemetry.
     val now by rememberResumedMinuteTick()
@@ -868,11 +881,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                                 viewModel.saveAlertsEnabled(enabled)
                                 // Asked when alerts are turned on, so the system prompt arrives with
                                 // the context that explains it. Turning alerts off asks nothing.
-                                if (enabled && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
-                                    !alertNotificationsAllowed(context)
-                                ) {
-                                    notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                                }
+                                if (enabled) askForNotifications()
                             },
                         )
                     }

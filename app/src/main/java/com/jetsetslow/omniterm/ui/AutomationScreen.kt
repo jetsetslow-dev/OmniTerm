@@ -238,16 +238,19 @@ private fun GrantCard(
             )
         }
         Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val permission = rememberRunNotifyPermission()
             ChoiceRow(
                 label = stringResource(R.string.run_notify_title),
                 current = runNotifyLabel(grant.notify),
                 groups = listOf(MenuGroup(null, RunNotify.ALL.map { choice ->
                     MenuAction(runNotifyLabel(choice), "automation.grant.${grant.id}.notify.$choice", selected = choice == RunNotify.of(grant.notify)) {
                         viewModel.saveAutomationNotify(grant.id, choice)
+                        permission.askFor(choice)
                     }
                 })),
                 testTag = "automation.grant.${grant.id}.notify",
             )
+            RunNotifyBlockedNote(grant.notify, permission, "automation.grant.${grant.id}.notify")
             TextButton(
                 onClick = { showUses = !showUses },
                 modifier = Modifier.testTag("automation.grant.${grant.id}.uses"),

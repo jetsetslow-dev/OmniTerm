@@ -2534,6 +2534,7 @@
     <string name="run_notify_off">"Off"</string>
     <string name="run_notify_failures">"Running and failures"</string>
     <string name="run_notify_always">"Always"</string>
+    <string name="run_notify_blocked">"Android does not let OmniTerm show notifications, so nothing will be shown. Allow them in Android's settings for OmniTerm."</string>
     <string name="run_notify_help">"Running and failures shows a run while it runs, then goes away when every host succeeds, or stays naming the hosts that failed. Always also keeps a success. Tap one to open the run in Fleet → History."</string>
     <string name="mcp_refused_token">"A request without the right token was refused."</string>
     <string name="mcp_refused_origin">"A request from a web page or another address was refused."</string>
