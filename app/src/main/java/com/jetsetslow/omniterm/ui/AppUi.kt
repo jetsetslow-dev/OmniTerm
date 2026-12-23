@@ -40,6 +40,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -4884,9 +4885,12 @@ internal fun ManualRefreshErrorBanner(viewModel: AppViewModel, modifier: Modifie
 internal fun screenHost(
     viewModel: AppViewModel,
     onlineOnly: Boolean = false,
+    savedHosts: State<List<ServerEntity>> = viewModel.servers.collectAsStateWithLifecycle(),
     onHostChange: (ServerEntity?) -> Unit = {},
 ): ServerEntity? {
-    val servers by viewModel.servers.collectAsStateWithLifecycle()
+    // Read once: the effect below runs later and must judge the same list [srv] was picked from. Hosts
+    // read from the database in between made it take "none drawn yet" for "no host".
+    val servers = savedHosts.value
     // The host shown here stays when a check finds it offline, also after a rotation or a restart:
     // a status change must never move the user to another host.
     var shownHostId by rememberSaveable { mutableStateOf<Int?>(null) }

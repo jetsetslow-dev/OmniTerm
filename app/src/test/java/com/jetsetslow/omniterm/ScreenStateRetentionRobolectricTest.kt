@@ -6,8 +6,11 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -89,6 +92,47 @@ class ScreenStateRetentionRobolectricTest {
     private fun scrollListTo(index: Int) {
         composeRule.runOnIdle { runBlocking { list!!.scrollToItem(index) } }
         composeRule.waitForIdle()
+    }
+
+    // The same screen in two processes: one name and position, but two objects with two hashes.
+    private enum class BeforeRestart { List }
+    private enum class AfterRestart { List }
+
+    /** [saved] as the next process reads it: the same values, with its own enum constants. */
+    private fun readBack(saved: Any?): Any? = when (saved) {
+        is Map<*, *> -> saved.entries.associate { readBack(it.key) to readBack(it.value) }
+        is List<*> -> saved.map(::readBack)
+        is BeforeRestart -> AfterRestart.valueOf(saved.name)
+        else -> saved
+    }
+
+    /** Files forgot the host it showed when Android had closed the app, and moved from SFTP to Bookmarks. */
+    @Test
+    fun whatAScreenSavedComesBackAfterTheProcessIsRestarted() {
+        var registry = SaveableStateRegistry(null) { true }
+        var place by mutableStateOf<Enum<*>?>(BeforeRestart.List)
+        var born = -1
+        seed = 1
+        composeRule.setContent {
+            place?.let { shown ->
+                CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
+                    MyApplicationTheme {
+                        ScreenSwipeHost(shown, rememberSwipeMotion()) { born = rememberSaveable { seed } }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, born)
+        val saved = composeRule.runOnIdle { registry.performSave() }
+        place = null
+        composeRule.waitForIdle()
+        seed = 2
+        @Suppress("UNCHECKED_CAST")
+        registry = SaveableStateRegistry(readBack(saved) as Map<String, List<Any?>>) { true }
+        place = AfterRestart.List
+        composeRule.waitForIdle()
+        assertEquals(1, born)
     }
 
     @Test
