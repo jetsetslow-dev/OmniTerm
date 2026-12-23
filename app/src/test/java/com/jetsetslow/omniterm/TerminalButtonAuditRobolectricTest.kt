@@ -153,7 +153,8 @@ class TerminalButtonAuditRobolectricTest {
     }
 
     @Test
-    @Config(sdk = [35], qualifiers = "w320dp-h711dp", fontScale = 2f)
+    // Short enough that the buttons alone are taller than the window.
+    @Config(sdk = [35], qualifiers = "w320dp-h520dp", fontScale = 2f)
     fun copyDialogKeepsItsMenuAndCancelOnScreenWithLargeText() = withTerminal { _, shell, main ->
         withContext(main) { shell.copyOptionsOpen = true }
         composeRule.waitForIdle()
