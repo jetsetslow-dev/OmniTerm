@@ -35,11 +35,14 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -5935,7 +5938,7 @@ fun AboutToolView(viewModel: AppViewModel) {
                 stringResource(R.string.build, com.jetsetslow.omniterm.BuildConfig.VERSION_CODE),
                 fontSize = 11.sp,
                 fontFamily = OmniFonts.mono,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
                 stringResource(R.string.build_source_available_for_noncommercial_use, com.jetsetslow.omniterm.BuildConfig.DISTRIBUTION_NAME) +
@@ -6342,6 +6345,10 @@ private fun ScoreField(
     error: String? = null,
     onValue: (String) -> Unit,
 ) {
+    val labelStyle = TextStyle(fontSize = OmniTextSize.Tag)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val labelWidth = with(density) { measurer.measure(label, labelStyle).size.width.toDp() }
     OutlinedTextField(
         value = value,
         onValueChange = { onValue(it.filter { ch -> ch.isDigit() || ch == '.' }) },
@@ -6350,12 +6357,14 @@ private fun ScoreField(
                 label,
                 maxLines = 1,
                 softWrap = false,
-                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = 10.sp, stepSize = 0.5.sp),
+                style = labelStyle,
             )
         },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        modifier = modifier.width(82.dp),
+        // The field's 16 dp insets on each side, so a 10 sp label is never cut: the fields that no
+        // longer fit side by side wrap instead.
+        modifier = modifier.width(maxOf(82.dp, labelWidth + 32.dp)),
         isError = error != null,
     )
 }
@@ -6430,15 +6439,16 @@ private fun HealthScoringCard(viewModel: AppViewModel) {
             val scoringOrderError = cpuErrors.order ?: memErrors.order
                 ?: diskErrors.order ?: latErrors.order
 
+            @OptIn(ExperimentalLayoutApi::class)
             @Composable
             fun block(name: String, unit: String, f: TierFields, e: TierErrors) {
                 Text(stringResource(R.string.threshold_then_penalty, name, unit), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), maxItemsInEachRow = 3) {
                     ScoreField("warn ≥", f.warn, error = e.warn?.resolve() ?: e.order) { f.warn = it }
                     ScoreField("high ≥", f.high, error = e.high?.resolve() ?: e.order) { f.high = it }
                     ScoreField("crit ≥", f.crit, error = e.crit?.resolve() ?: e.order) { f.crit = it }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), maxItemsInEachRow = 3) {
                     ScoreField("-pts", f.warnPen, error = e.warnPen?.resolve()) { f.warnPen = it }
                     ScoreField("-pts", f.highPen, error = e.highPen?.resolve()) { f.highPen = it }
                     ScoreField("-pts", f.critPen, error = e.critPen?.resolve()) { f.critPen = it }

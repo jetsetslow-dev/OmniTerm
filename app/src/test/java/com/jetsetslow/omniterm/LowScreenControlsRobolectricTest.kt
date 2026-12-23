@@ -12,8 +12,10 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
@@ -41,6 +43,7 @@ import com.jetsetslow.omniterm.ui.SavedJumpHostPicker
 import com.jetsetslow.omniterm.ui.Screen
 import com.jetsetslow.omniterm.ui.TerminalAlertsButton
 import kotlinx.coroutines.withContext
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
@@ -269,6 +272,26 @@ class LowScreenControlsRobolectricTest {
     @Test
     fun theHealthScoringLabelsStayOnOneLine() = lowScreen(Screen.HealthScoring) {
         assertOneLine(hasText("warn ≥"))
+    }
+
+    /**
+     * The labels were auto-sized down to 6 sp to keep three fields in a row. At 10 sp they do not
+     * fit three per row, so the fields wrap instead.
+     */
+    @Test
+    fun theHealthScoringFieldsWrapInsteadOfShrinkingTheirLabels() = lowScreen(Screen.HealthScoring) {
+        fun shown(what: SemanticsMatcher): SemanticsNodeInteraction =
+            compose.onAllNodes(what, useUnmergedTree = true).onFirst()
+        val warn = shown(hasText("warn ≥"))
+        val layouts = mutableListOf<TextLayoutResult>()
+        warn.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        val label = layouts.single()
+        assertFalse("the label is cut", label.hasVisualOverflow)
+        val field = shown(hasSetTextAction()).getUnclippedBoundsInRoot()
+        val fieldWidth = field.right - field.left
+        assertTrue("the field is still $fieldWidth wide", fieldWidth > 82.dp)
+        val crit = shown(hasText("crit ≥")).getUnclippedBoundsInRoot()
+        assertTrue("the third field is still on the first row: $crit beside ${warn.getUnclippedBoundsInRoot()}", crit.top > warn.getUnclippedBoundsInRoot().top)
     }
 
     @Test

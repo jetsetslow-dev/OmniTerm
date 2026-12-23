@@ -2444,7 +2444,7 @@ fun PodmanModifiersEditor(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(stringResource(R.string.rootless_keep_id_mapping), fontSize = 12.sp)
+                Text(stringResource(R.string.rootless_keep_id_mapping), fontSize = 12.sp, modifier = Modifier.weight(1f))
                 val keepIdCd = stringResource(R.string.rootless_keep_id_mapping)
                 Switch(
                     checked = keepIdEnabled,
@@ -2547,8 +2547,8 @@ private fun ComposeServiceEditorCard(
 
             if (svc.isExpanded) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.comment_out), fontSize = 12.sp, color = OmniTheme.status.muted)
+                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.comment_out), fontSize = 12.sp, color = OmniTheme.status.muted, modifier = Modifier.weight(1f))
                         Switch(checked = svc.isCommentedOut, onCheckedChange = { v -> onUpdate { it.copy(isCommentedOut = v) } })
                     }
                     ActionMenuButton(

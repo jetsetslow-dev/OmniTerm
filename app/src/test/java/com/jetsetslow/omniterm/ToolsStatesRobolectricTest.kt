@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm
 
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -7,6 +8,9 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasStateDescription
@@ -20,6 +24,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jetsetslow.omniterm.data.AlertSubjects
 import com.jetsetslow.omniterm.data.DeviceChecks
 import com.jetsetslow.omniterm.data.ProxmoxServerEntity
+import com.jetsetslow.omniterm.ui.AboutToolView
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.DeviceRuleFields
 import com.jetsetslow.omniterm.ui.DnsRecord
@@ -39,6 +44,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import kotlin.math.abs
 
 /**
  * The Tools screens' states (audit rows ST-TO-7, ST-TO-8, ST-TO-10, ST-TO-11, ST-TO-12): a
@@ -99,6 +105,34 @@ class ToolsStatesRobolectricTest {
         every { hostScanResults } returns emptyList()
         every { isLanScanInProgress } returns false
         every { lanScanOutcome } answers { state.lanOutcome }
+    }
+
+    /** The About screen's build line was dimmed to 60% opacity, unreadable beside the version line. */
+    @Test
+    fun theAboutBuildLineIsAsReadableAsItsVersionLine() {
+        var textColor = Color.Unspecified
+        val model = model()
+        show {
+            textColor = MaterialTheme.colorScheme.onSurfaceVariant
+            AboutToolView(model)
+        }
+        /** How far the closest pixel of [text] is from the full text colour: 0 when it is drawn opaque. */
+        fun closestPixel(text: String): Float {
+            val pixels = compose.onNodeWithText(text).captureToImage().toPixelMap()
+            var closest = 1f
+            for (x in 0 until pixels.width) {
+                for (y in 0 until pixels.height) {
+                    val p = pixels[x, y]
+                    if (p.alpha < 0.98f) continue
+                    val away = maxOf(abs(p.red - textColor.red), abs(p.green - textColor.green), abs(p.blue - textColor.blue))
+                    closest = minOf(closest, away)
+                }
+            }
+            return closest
+        }
+        val version = closestPixel("Version ${BuildConfig.VERSION_NAME}")
+        val build = closestPixel("Build ${BuildConfig.VERSION_CODE}")
+        assertTrue("the build line is $build away from the text colour, the version line $version", build <= version + 0.02f)
     }
 
     /** ST-TO-7: a failed device read keeps saying "Reading the device…", with no retry. */
