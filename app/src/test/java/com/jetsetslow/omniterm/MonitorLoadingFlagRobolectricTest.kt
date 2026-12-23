@@ -8,10 +8,15 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.SftpFile
+import com.jetsetslow.omniterm.data.ssh.JschSftp
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
+import io.mockk.coEvery
+import io.mockk.mockkConstructor
+import io.mockk.unmockkConstructor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -154,6 +159,129 @@ class MonitorLoadingFlagRobolectricTest {
         }
     }
 
+    /**
+     * A second SFTP load replacing a running one and ending before its try (no host selected)
+     * must still clear sftpLoading: the cancelled first load leaves the flag to the job that
+     * replaced it, and that job never reaches its own finally.
+     */
+    @Test
+    fun sftpLoadReplacedByOneWithNoHostClearsItsLoadingFlag() {
+        val store = ViewModelStore()
+        val gate = CountDownLatch(1)
+        val entered = AtomicInteger(0)
+        mockkConstructor(JschSftp::class)
+        try {
+            val model = startedModel(store, FixtureTransport("Linux\r\n"), monitorHost("Linux fixture", "linux.invalid"))
+            coEvery { anyConstructed<JschSftp>().list(any()) } coAnswers {
+                entered.incrementAndGet()
+                withContext(Dispatchers.IO) { gate.await(15, TimeUnit.SECONDS) }
+                emptyList<SftpFile>()
+            }
+
+            val first = model.loadSftp("/old")
+            idleMainUntil("the first SFTP load to reach the host") { entered.get() >= 1 }
+            assertTrue("the first load is running", model.sftpLoading)
+
+            model.selectedServerId = 999_999
+            val second = model.loadSftp("/new")
+            idleMainUntil("the second load to end") { second.isCompleted }
+
+            gate.countDown()
+            idleMainUntil("the cancelled first load to finish") { first.isCompleted }
+            assertFalse("sftpLoading stays on after the load that replaced it ended", model.sftpLoading)
+        } finally {
+            gate.countDown()
+            unmockkConstructor(JschSftp::class)
+            teardown(store)
+        }
+    }
+
+    /**
+     * Building the SFTP client for the replacement load throws (an incomplete proxy): the
+     * error must reach the user as sftpError in the same words as other load errors, and
+     * sftpLoading must clear.
+     */
+    @Test
+    fun sftpLoadWhoseClientBuildThrowsReportsTheErrorAndClearsItsFlag() {
+        val store = ViewModelStore()
+        val gate = CountDownLatch(1)
+        val entered = AtomicInteger(0)
+        mockkConstructor(JschSftp::class)
+        try {
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            val repository = AppRepository(AppDatabase.getDatabase(application))
+            val model = startedModel(store, FixtureTransport("Linux\r\n"), monitorHost("Linux fixture", "linux.invalid"))
+            val proxyId = runBlocking { repository.insertServer(incompleteProxyHost()).toInt() }
+            idleMainUntil("the proxy host to load") { model.servers.value.any { it.id == proxyId } }
+            coEvery { anyConstructed<JschSftp>().list(any()) } coAnswers {
+                entered.incrementAndGet()
+                withContext(Dispatchers.IO) { gate.await(15, TimeUnit.SECONDS) }
+                emptyList<SftpFile>()
+            }
+
+            val first = model.loadSftp("/old")
+            idleMainUntil("the first SFTP load to reach the host") { entered.get() >= 1 }
+            assertTrue("the first load is running", model.sftpLoading)
+
+            model.selectedServerId = proxyId
+            val second = model.loadSftp("/new")
+            idleMainUntil("the second load to end") { second.isCompleted }
+
+            gate.countDown()
+            idleMainUntil("the cancelled first load to finish") { first.isCompleted }
+            assertFalse("sftpLoading stays on after the load that replaced it ended", model.sftpLoading)
+            assertTrue(model.sftpError.orEmpty(), model.sftpError.orEmpty().contains("Proxy is incomplete"))
+        } finally {
+            gate.countDown()
+            unmockkConstructor(JschSftp::class)
+            teardown(store)
+        }
+    }
+
+    /**
+     * A second recursive search replacing a running one and ending at the Unix-shell check
+     * (a Windows host) must still clear sftpSearchRunning.
+     */
+    @Test
+    fun sftpSearchReplacedByOneOnAWindowsHostClearsItsRunningFlag() {
+        val store = ViewModelStore()
+        val transport = SearchGateTransport()
+        try {
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            val repository = AppRepository(AppDatabase.getDatabase(application))
+            val model = startedModel(store, transport, monitorHost("Linux fixture", "linux.invalid"))
+            val windowsId = runBlocking {
+                repository.insertServer(monitorHost("Windows fixture", "windows.invalid")).toInt()
+            }
+            idleMainUntil("the Windows host to load") { model.servers.value.any { it.id == windowsId } }
+            // Prime the OS cache for the Windows host, so the second search ends at the
+            // Unix-shell check without probing again.
+            model.selectedServerId = windowsId
+            model.loadServices()
+            idleMainUntil("the priming services load to finish") { !model.servicesLoading }
+
+            model.selectedServerId = model.servers.value.first { it.host == "linux.invalid" }.id
+            model.sftpSearchQuery = "needle"
+            model.runSftpSearch()
+            idleMainUntil("the first search to reach the host") { transport.entered.get() >= 1 }
+            assertTrue("the first search is running", model.sftpSearchRunning)
+
+            model.selectedServerId = windowsId
+            model.runSftpSearch()
+            idleMainUntil("the Windows refusal to be reported") { model.sftpError.orEmpty().contains("needs a Linux") }
+
+            transport.gate.countDown()
+            idleMainUntil("the cancelled first search to return") { transport.returned.get() >= 1 }
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(50)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse("sftpSearchRunning stays on after the search that replaced it ended", model.sftpSearchRunning)
+        } finally {
+            transport.gate.countDown()
+            teardown(store)
+        }
+    }
+
     /** Builds the model on this (main) thread, as MainActivity does, and selects [host]. */
     private fun startedModel(store: ViewModelStore, transport: SshTransport, host: ServerEntity): AppViewModel {
         val application = ApplicationProvider.getApplicationContext<Application>()
@@ -225,6 +353,43 @@ class MonitorLoadingFlagRobolectricTest {
                 returned.incrementAndGet()
             }
             return "SSH Error: fixture down"
+        }
+
+        override suspend fun execStream(
+            creds: SshCredentials,
+            command: String,
+            stdin: String?,
+            onChunk: suspend (String) -> Unit,
+        ): String = ""
+
+        override suspend fun testConnection(creds: SshCredentials): String? = null
+
+        override suspend fun openShell(
+            creds: SshCredentials,
+            cols: Int,
+            rows: Int,
+            onPhaseChange: ((String) -> Unit)?,
+        ): TerminalSession = IdleShell()
+    }
+
+    /** Answers the OS probe per host; holds the recursive-search exec at a gate. */
+    private class SearchGateTransport : SshTransport {
+        val gate = CountDownLatch(1)
+        val entered = AtomicInteger(0)
+        val returned = AtomicInteger(0)
+
+        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
+            if (command == RemoteCommands.OS_PROBE) {
+                return withContext(Dispatchers.IO) { if (creds.host == "windows.invalid") "Windows\r\n" else "Linux\r\n" }
+            }
+            if (command.contains("find")) {
+                entered.incrementAndGet()
+                withContext(Dispatchers.IO) {
+                    gate.await(15, TimeUnit.SECONDS)
+                    returned.incrementAndGet()
+                }
+            }
+            return ""
         }
 
         override suspend fun execStream(

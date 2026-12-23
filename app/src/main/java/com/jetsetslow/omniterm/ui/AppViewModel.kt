@@ -23474,13 +23474,13 @@ class AppViewModel @JvmOverloads constructor(
         sftpJob?.cancel()
         return launch({ sftpJob = it }) {
             val targetServerId = selectedServerId
-            val srv = selectedServer ?: return@launch
-            val client = sftpClientFor(srv)
-            sftpLoading = true
-            // Mutating ops (paste/delete/save) manage their own error+status banner and then ask for
-            // a refresh — they pass clearError=false so this reload doesn't wipe the message.
-            if (clearError) sftpError = null
             try {
+                val srv = selectedServer ?: return@launch
+                val client = sftpClientFor(srv)
+                sftpLoading = true
+                // Mutating ops (paste/delete/save) manage their own error+status banner and then ask for
+                // a refresh — they pass clearError=false so this reload doesn't wipe the message.
+                if (clearError) sftpError = null
                 val target = path ?: if (goHome) client.home() else sftpPath.ifBlank { client.home() }
                 val listing = client.list(target)
                 if (selectedServerId != targetServerId) return@launch  // host changed; discard.
@@ -23661,20 +23661,22 @@ class AppViewModel @JvmOverloads constructor(
         if (q.isEmpty()) return
         sftpSearchJob?.cancel()
         launch({ sftpSearchJob = it }) {
-            if (!requireUnixShell(srv, "Searching files") { sftpError = it }) return@launch
             val operationId = "file-search-${UUID.randomUUID()}"
-            LongOperationNotifications.start(
-                getApplication(),
-                operationId,
-                "Searching files for “$q”",
-                destination = "transfers",
-            )
             var succeeded = false
-            sftpSearchRunning = true
-            sftpSearchResults = null
-            sftpSearchTruncated = false
-            sftpError = null
+            var notified = false
             try {
+                if (!requireUnixShell(srv, "Searching files") { sftpError = it }) return@launch
+                LongOperationNotifications.start(
+                    getApplication(),
+                    operationId,
+                    "Searching files for “$q”",
+                    destination = "transfers",
+                )
+                notified = true
+                sftpSearchRunning = true
+                sftpSearchResults = null
+                sftpSearchTruncated = false
+                sftpError = null
                 val base = sftpPath.ifBlank { "/" }
                 val pattern = if (sftpSearchWildcard) q else "*$q*"
                 // NUL-delimited end to end (`find -print0` through sftpFindSearchScript's
@@ -23704,7 +23706,7 @@ class AppViewModel @JvmOverloads constructor(
                 sftpError = e.message ?: "Search failed"
             } finally {
                 if (sftpSearchJob == coroutineContext[Job]) sftpSearchRunning = false
-                LongOperationNotifications.finish(getApplication(), operationId, succeeded)
+                if (notified) LongOperationNotifications.finish(getApplication(), operationId, succeeded)
             }
         }
     }
