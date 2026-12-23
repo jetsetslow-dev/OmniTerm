@@ -96,6 +96,28 @@ private fun TunnelKindRow(label: String, tag: String, onPick: () -> Unit) {
     }
 }
 
+/** Asks which kind of tunnel to add. The choices scroll, so large text or a low screen cuts none off. */
+@Composable
+internal fun AddTunnelDialog(onDismiss: () -> Unit, onPick: (kind: String) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.vpn_add_tunnel)) },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
+            ) {
+                TunnelKindRow(stringResource(R.string.vpn_add_wireguard), "vpn.add.wireguard") { onPick(TunnelKinds.WIREGUARD) }
+                TunnelKindRow(stringResource(R.string.vpn_add_tailscale), "vpn.add.tailscale") { onPick(TunnelKinds.TAILSCALE) }
+                TunnelKindRow(stringResource(R.string.vpn_add_nebula), "vpn.add.nebula") { onPick(TunnelKinds.NEBULA) }
+                TunnelKindRow(stringResource(R.string.vpn_add_access), "vpn.add.access") { onPick(TunnelKinds.CLOUDFLARE_ACCESS) }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
 /** The key a VPN tunnel editor's draft is held under: the tunnel id (0 for a new one) and its kind. */
 internal fun vpnEditorDraftKey(initial: TunnelEntity?, kind: String): String =
     "vpn:${initial?.id ?: 0}:$kind"
@@ -249,34 +271,10 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
     }
 
     if (choosingKind) {
-        AlertDialog(
-            onDismissRequest = { choosingKind = false },
-            title = { Text(stringResource(R.string.vpn_add_tunnel)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TunnelKindRow(stringResource(R.string.vpn_add_wireguard), "vpn.add.wireguard") {
-                        choosingKind = false
-                        viewModel.openVpnEditor(null, TunnelKinds.WIREGUARD)
-                    }
-                    TunnelKindRow(stringResource(R.string.vpn_add_tailscale), "vpn.add.tailscale") {
-                        choosingKind = false
-                        viewModel.openVpnEditor(null, TunnelKinds.TAILSCALE)
-                    }
-                    TunnelKindRow(stringResource(R.string.vpn_add_nebula), "vpn.add.nebula") {
-                        choosingKind = false
-                        viewModel.openVpnEditor(null, TunnelKinds.NEBULA)
-                    }
-                    TunnelKindRow(stringResource(R.string.vpn_add_access), "vpn.add.access") {
-                        choosingKind = false
-                        viewModel.openVpnEditor(null, TunnelKinds.CLOUDFLARE_ACCESS)
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { choosingKind = false }) { Text(stringResource(R.string.cancel)) }
-            },
-        )
+        AddTunnelDialog(onDismiss = { choosingKind = false }) { kind ->
+            choosingKind = false
+            viewModel.openVpnEditor(null, kind)
+        }
     }
 
     when (editorDraft) {

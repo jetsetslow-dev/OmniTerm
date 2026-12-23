@@ -164,7 +164,7 @@ internal fun HostPowerButtons(srv: ServerEntity, onReboot: () -> Unit, onShutDow
 
 /** Asks before rebooting or shutting down [srv]; the command it names runs only on confirm. */
 @Composable
-private fun HostPowerDialog(
+internal fun HostPowerDialog(
     srv: ServerEntity,
     shutDown: Boolean,
     command: String,
@@ -189,6 +189,7 @@ private fun HostPowerDialog(
                     canWake -> stringResource(R.string.shut_down_host_runs_on_wake, command, HostDisplay.host(srv))
                     else -> stringResource(R.string.shut_down_host_runs_on, command, HostDisplay.host(srv))
                 },
+                modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()).testTag("monitor.power.message"),
             )
         },
         confirmButton = {
