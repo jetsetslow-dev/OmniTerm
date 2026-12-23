@@ -269,10 +269,11 @@ private fun Modifier.scrollOverflowIndicators(
         snapshotFlow { roomNow(given.intValue) }.collect { if (it != keptBefore[0]) measureAgain.intValue++ }
     }
     this.semantics {
-        stateDescription = listOfNotNull(
+        val description = listOfNotNull(
             beforeLabel.drop(2).takeIf { beforeVisible() },
             afterLabel.drop(2).takeIf { afterVisible() },
         ).joinToString(", ")
+        if (description.isNotEmpty()) stateDescription = description
         fun jump(name: String, toEnd: Boolean) = CustomAccessibilityAction(name) { mover.jump(toEnd); true }
         val jumps = listOfNotNull(
             jump(jumpBefore, toEnd = endIsBefore).takeIf { beforeVisible() },
