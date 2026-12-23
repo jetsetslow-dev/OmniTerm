@@ -13,17 +13,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.jetsetslow.omniterm.ui.OverflowLazyColumn
 import com.jetsetslow.omniterm.ui.horizontalScrollWithIndicators
@@ -62,6 +67,20 @@ class ScrollOverflowIndicatorsRobolectricTest {
             System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
                 System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
         )
+    }
+
+    /**
+     * Measures what follows at each of [widths] in turn, as a dialog's window does in every frame, and
+     * fails a screen that never stops asking for another measure: waiting for it to be idle would not end.
+     */
+    private fun Modifier.measuredAt(vararg widths: Dp): Modifier {
+        var passes = 0
+        return layout { measurable, constraints ->
+            check(++passes < 200) { "the scroller asks for another measure without end" }
+            val sizes = widths.map { constraints.copy(minWidth = 0, maxWidth = it.roundToPx()) }.ifEmpty { listOf(constraints) }
+            val content = sizes.map(measurable::measure).last()
+            layout(content.width, content.height) { content.place(0, 0) }
+        }
     }
 
     /** What the list keeps for itself out of [frame] px: 0 when it fits, the label's strip when it scrolls. */
@@ -211,5 +230,59 @@ class ScrollOverflowIndicatorsRobolectricTest {
         compose.runOnUiThread { runBlocking { withStrip.scrollTo(withStrip.maxValue / 2) } }
         compose.waitForIdle()
         assertEquals("the row changed size in the middle", atStart, withStrip.viewportSize)
+    }
+
+    /** The two widths want different answers; the one shown, measured last, is the one that counts. */
+    @Test
+    fun aScrollerMeasuredAtTwoWidthsEveryFrameComesToRest() {
+        lateinit var scroll: ScrollState
+        var atFullWidth by mutableIntStateOf(190)
+        compose.setContent {
+            scroll = rememberScrollState()
+            MyApplicationTheme {
+                Box(Modifier.heightIn(max = 200.dp)) {
+                    Column(remember { Modifier.measuredAt(150.dp, 300.dp) }.verticalScrollWithIndicators(scroll)) {
+                        Box(
+                            Modifier.layout { measurable, constraints ->
+                                val height = if (constraints.maxWidth < 300.dp.roundToPx()) 600.dp else atFullWidth.dp
+                                val box = measurable.measure(Constraints.fixed(100.dp.roundToPx(), height.roundToPx()))
+                                layout(box.width, box.height) { box.place(0, 0) }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        val fits = scroll.viewportSize
+        assertEquals("a strip was taken from content that fits at the width shown", 0, scroll.maxValue)
+        atFullWidth = 400
+        compose.waitForIdle()
+        assertTrue("content that scrolls has no strip", scroll.maxValue > 0 && scroll.viewportSize < fits)
+        atFullWidth = 190
+        compose.waitForIdle()
+        assertEquals("the strip stayed although the content fits again", 0, scroll.maxValue)
+    }
+
+    /** In a real dialog it kept the screen drawing, and the battery draining, for as long as the dialog was open. */
+    @Test
+    fun aDialogThatScrollsComesToRest() {
+        lateinit var scroll: ScrollState
+        compose.setContent {
+            scroll = rememberScrollState()
+            MyApplicationTheme {
+                AlertDialog(
+                    onDismissRequest = {},
+                    confirmButton = {},
+                    text = {
+                        Column(remember { Modifier.measuredAt() }.verticalScrollWithIndicators(scroll)) {
+                            repeat(20) { Text("A line long enough to wrap differently at each width. ".repeat(4)) }
+                        }
+                    },
+                )
+            }
+        }
+        compose.waitForIdle()
+        assertTrue("the dialog's text does not scroll, so this shows nothing", scroll.maxValue > 0)
     }
 }

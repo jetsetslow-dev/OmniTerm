@@ -617,7 +617,7 @@ class TunnelRoutingTest {
             assertThrows(TunnelCannotCarry::class.java) { runBlocking { TelnetSession.open("telnet.lan", direct.port, 80, 24, tunnelId = 1) } }
             val cluster = KubeClusterEntity(name = "lab", server = "https://kube.lan:${direct.port}", token = "t")
             val refused = assertThrows(Exception::class.java) { runBlocking { KubeApi(cluster, tunnelId = 1).namespaces() } }
-            assertThat(generateSequence(refused) { it.cause }.any { it is TunnelCannotCarry }).isTrue()
+            assertThat(generateSequence<Throwable>(refused) { it.cause }.any { it is TunnelCannotCarry }).isTrue()
             assertThat(engine.dials).isEmpty()
             assertWithMessage("nothing reached the direct address").that(direct.acceptedSoFar()).isEqualTo(0)
         }
