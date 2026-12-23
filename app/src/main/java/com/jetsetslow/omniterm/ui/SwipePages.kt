@@ -200,9 +200,13 @@ fun Modifier.swipeTabs(motion: SwipeMotion): Modifier = pointerInput(motion) {
  * while it is off screen, as a back stack entry does: Back, or a tab tapped again, returns to it
  * where the user left it instead of scrolled to the top. A screen [keep] no longer wants is
  * forgotten once it has left, so a screen popped by Back opens fresh the next time.
+ *
+ * The state is kept under the screen's name, not the enum constant: Compose mixes the key's hash
+ * into the key of each saved value, and a constant's hash is another one in each process, so after
+ * a restart nothing saved in a screen was found again.
  */
 @Composable
-fun <T : Any> ScreenSwipeHost(
+fun <T : Enum<*>> ScreenSwipeHost(
     target: T,
     motion: SwipeMotion,
     modifier: Modifier = Modifier,
@@ -213,7 +217,7 @@ fun <T : Any> ScreenSwipeHost(
     val saved = remember { mutableSetOf<T>() }
     SafeLaunchedEffect(target) {
         saved.filter { it != target && !keep(it) }.forEach { screen ->
-            states.removeState(screen)
+            states.removeState(screen.name)
             saved.remove(screen)
         }
     }
@@ -265,7 +269,7 @@ fun <T : Any> ScreenSwipeHost(
             },
         ) {
             saved.add(screen)
-            states.SaveableStateProvider(screen) { content(screen) }
+            states.SaveableStateProvider(screen.name) { content(screen) }
         }
     }
 }
