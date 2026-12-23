@@ -1,10 +1,13 @@
 package com.jetsetslow.omniterm
 
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.ui.AddTunnelDialog
@@ -44,7 +47,7 @@ class LargeTextDialogsRobolectricTest {
         var picked = ""
         compose.setContent { MyApplicationTheme { AddTunnelDialog(onDismiss = {}, onPick = { picked = it }) } }
 
-        compose.onNodeWithText("More below", substring = true).assertIsDisplayed()
+        compose.onNode(hasStateDescription("More below")).assertIsDisplayed() // the hint is drawn, not a text node
         compose.onNodeWithTag("vpn.add.access").performScrollTo().assertIsDisplayed().performClick()
 
         compose.runOnIdle { assertEquals(TunnelKinds.CLOUDFLARE_ACCESS, picked) }
@@ -61,8 +64,10 @@ class LargeTextDialogsRobolectricTest {
             }
         }
 
-        compose.onNodeWithText("More below", substring = true).assertIsDisplayed()
+        compose.onNode(hasStateDescription("More below")).assertIsDisplayed() // the hint is drawn, not a text node
         compose.onNodeWithText("Shut down").assertIsDisplayed()
-        compose.onNodeWithText("sudo poweroff", substring = true).performScrollTo()
+        // The message is itself what scrolls, so it has no parent to scroll it into view.
+        compose.onNodeWithTag("monitor.power.message").performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 100_000f) }
+        compose.onNode(hasStateDescription("More above")).assertIsDisplayed()
     }
 }
