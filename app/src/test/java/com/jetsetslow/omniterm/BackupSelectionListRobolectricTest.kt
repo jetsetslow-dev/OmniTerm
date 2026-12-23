@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.ui.BackupContents
@@ -41,6 +42,28 @@ class BackupSelectionListRobolectricTest {
     fun aBackupWithOnlySchedulesTicksTheAutomationRow() {
         assertTrue(backupSelectionFromContents(BackupContents(servers = 1, fleetSchedules = 2)).automation)
         assertFalse(backupSelectionFromContents(BackupContents(servers = 1)).automation)
+    }
+
+    /** DA-BACKUP-4: with no SSH host in the file, its other connections could not be ticked at all. */
+    @Test
+    fun aBackupWithoutHostsStillOffersWhatIsSavedWithThem() {
+        val withoutHosts = listOf(
+            BackupContents(vpnTunnels = 1), BackupContents(telnetHosts = 1), BackupContents(kubeClusters = 1),
+            BackupContents(snmpDevices = 1), BackupContents(proxmoxServers = 1),
+        )
+        for (contents in withoutHosts) assertTrue("$contents", backupSelectionFromContents(contents).servers)
+        assertTrue(backupSelectionFromContents(BackupContents(proxmoxServers = 1, alertRules = 1, activeAlerts = 1)).activeAlerts)
+        assertFalse("nothing of the section is in the file", backupSelectionFromContents(BackupContents(scripts = 1)).servers)
+        assertFalse("a tmux session needs its host", backupSelectionFromContents(BackupContents(tmuxSessions = 1)).servers)
+        assertFalse("so does an SSH tunnel", backupSelectionFromContents(BackupContents(telnetHosts = 1, portForwards = 1)).portForwards)
+    }
+
+    @Test
+    fun theServersRowCanBeTickedForABackupWithoutHosts() {
+        var changed: BackupSelection? = null
+        show(BackupSelection.NONE, BackupContents(telnetHosts = 2)) { changed = it }
+        compose.onNodeWithText("Servers *", substring = true).performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(true, changed?.servers) }
     }
 
     @Test
@@ -97,7 +120,7 @@ class BackupSelectionListRobolectricTest {
 
     private fun text(id: Int) = ApplicationProvider.getApplicationContext<android.content.Context>().getString(id)
 
-    private fun show(selection: BackupSelection, contents: BackupContents?) = compose.setContent {
-        MyApplicationTheme { Column(Modifier.verticalScroll(rememberScrollState())) { BackupSelectionList("Sections", selection, contents, {}) } }
+    private fun show(selection: BackupSelection, contents: BackupContents?, onChange: (BackupSelection) -> Unit = {}) = compose.setContent {
+        MyApplicationTheme { Column(Modifier.verticalScroll(rememberScrollState())) { BackupSelectionList("Sections", selection, contents, onChange) } }
     }
 }

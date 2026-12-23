@@ -4491,14 +4491,15 @@ internal fun BackupReadProgressDialog(decrypting: Boolean) {
 
 internal fun backupSelectionFromContents(contents: BackupContents): BackupSelection {
     val hasServers = contents.servers > 0
+    val hasServerRows = backupHasServerRows(contents)
     val hasAlertRules = contents.alertRules > 0
     return BackupSelection(
-        servers = hasServers,
+        servers = hasServerRows,
         sshKeys = contents.sshKeys > 0,
         credentialProfiles = contents.credentialProfiles > 0,
         scripts = contents.scripts > 0,
         alertRules = contents.alertRules > 0,
-        activeAlerts = contents.activeAlerts > 0 && hasServers && hasAlertRules,
+        activeAlerts = contents.activeAlerts > 0 && hasServerRows && hasAlertRules,
         alertHistory = contents.alertHistory > 0,
         wolTargets = contents.wolTargets > 0,
         networkShares = contents.networkShares > 0,
@@ -4510,6 +4511,15 @@ internal fun backupSelectionFromContents(contents: BackupContents): BackupSelect
         automation = backupAutomationCount(contents) > 0 && hasServers,
     ).withReferentialClosure()
 }
+
+/**
+ * Whether the Servers section has something to restore: hosts, or the entries saved with them that
+ * need no host (DA-BACKUP-4). tmux sessions, stacks, playbooks, Terraform configurations and target
+ * sets are left out, since they come back only on a host of the same backup.
+ */
+private fun backupHasServerRows(contents: BackupContents): Boolean =
+    contents.servers + contents.vpnTunnels + contents.telnetHosts + contents.kubeClusters +
+        contents.snmpDevices + contents.proxmoxServers > 0
 
 /** What the Automation & AI assistants row counts, and what ticks it: tokens, the assistant's settings and Fleet's schedules. */
 private fun backupAutomationCount(contents: BackupContents): Int =
@@ -4563,7 +4573,7 @@ internal fun BackupSelectionList(
         // (see hasSensitiveData). Every section except Active alerts can carry secrets — hostnames,
         // keys, credentials, paths, command fragments — so they're all starred. The legend below
         // explains the marker once instead of repeating "(sensitive)" on every row.
-        BackupSelectionRow("Servers *", contents?.servers, selection.servers, { onChange(selection.withServersSelected(it)) }, contents == null || contents.servers > 0)
+        BackupSelectionRow("Servers *", contents?.servers, selection.servers, { onChange(selection.withServersSelected(it)) }, contents == null || backupHasServerRows(contents))
         val serverExtras = contents?.let(::backupServerExtras)
         Text(
             if (serverExtras != null) stringResource(R.string.backup_servers_bring, serverExtras)
@@ -4576,7 +4586,7 @@ internal fun BackupSelectionList(
         BackupSelectionRow("Credential profiles *", contents?.credentialProfiles, selection.credentialProfiles, { onChange(selection.copy(credentialProfiles = it)) }, contents == null || contents.credentialProfiles > 0)
         BackupSelectionRow("Scripts *", contents?.scripts, selection.scripts, { onChange(selection.withScriptsSelected(it)) }, contents == null || contents.scripts > 0)
         BackupSelectionRow("Alert rules *", contents?.alertRules, selection.alertRules, { onChange(selection.withAlertRulesSelected(it)) }, contents == null || contents.alertRules > 0)
-        BackupSelectionRow("Active alerts", contents?.activeAlerts, selection.activeAlerts, { onChange(selection.withActiveAlertsSelected(it)) }, contents == null || (contents.activeAlerts > 0 && contents.alertRules > 0 && contents.servers > 0))
+        BackupSelectionRow("Active alerts", contents?.activeAlerts, selection.activeAlerts, { onChange(selection.withActiveAlertsSelected(it)) }, contents == null || (contents.activeAlerts > 0 && contents.alertRules > 0 && backupHasServerRows(contents)))
         BackupSelectionRow("Alert history *", contents?.alertHistory, selection.alertHistory, { onChange(selection.withAlertHistorySelected(it)) }, contents == null || contents.alertHistory > 0)
         BackupSelectionRow("Wake on LAN *", contents?.wolTargets, selection.wolTargets, { onChange(selection.copy(wolTargets = it)) }, contents == null || contents.wolTargets > 0)
         BackupSelectionRow("Network shares *", contents?.networkShares, selection.networkShares, { onChange(selection.copy(networkShares = it)) }, contents == null || contents.networkShares > 0)
