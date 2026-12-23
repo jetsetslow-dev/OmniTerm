@@ -74,7 +74,9 @@ class RemoteCommandsCharacterisationTest {
             SimDockerNetwork(id = "def123456789", name = "bridge", driver = "bridge", runtime = "docker"),
             SimDockerNetwork(id = "0123456789ab", name = "podman", driver = "bridge", runtime = "podman"),
         )
+        // Docker's inspect prints a bare \\t as it stands, so its tabs are template strings.
         val dockerFormat = "'netinspect\\tdocker\\t{{.Name}}\\t{{len .Containers}}\\t{{range .IPAM.Config}}{{.Subnet}}\\t{{.Gateway}}\\t{{end}}'"
+            .replace("\\t", "{{\"\\t\"}}")
         val podmanFormat = "'netinspect\\tpodman\\t{{.Name}}\\t{{len .Containers}}\\t{{range .Subnets}}{{.Subnet}}\\t{{.Gateway}}\\t{{end}}'"
         assertEquals(
             RemoteCommands.OT_HELPER +
