@@ -404,7 +404,6 @@ fun ShellScreen(viewModel: AppViewModel) {
     val scheme = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-    val compactIme = typingInLandscape()
     val currentSession = viewModel.currentSession
     // OSC 10/11 color queries (TerminalEmulator.colorQueryResponder): every active session's
     // emulator answers with the colors this theme actually draws, so a background session (not
@@ -545,13 +544,17 @@ fun ShellScreen(viewModel: AppViewModel) {
         else -> TermBody.ConnectCard
     }
 
-    Column(
+    Box(
         Modifier
             .fillMaxSize()
             .background(chrome.background)
             // Status bar is handled by the app bar above; only lift the key bar above the keyboard.
             .imePadding(),
     ) {
+    // A keyboard on a low screen leaves the terminal no room for a line of output: the host bar
+    // steps aside as it already does in landscape while typing.
+    val compactIme = typingInLandscape() || (WindowInsets.isImeVisible && screenIsLow())
+    Column(Modifier.fillMaxSize()) {
         if (TerminalSessionManager.keepAliveServiceFailed) {
             Row(
                 Modifier
@@ -878,6 +881,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                 else TerminalKeyBar(viewModel, compact = compactIme)
             }
         }
+    }
     }
 
     viewModel.hostKeyChangedServer?.let { changedSrv ->

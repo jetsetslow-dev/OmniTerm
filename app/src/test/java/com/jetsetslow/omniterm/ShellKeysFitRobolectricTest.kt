@@ -1,8 +1,10 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import android.view.View
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
@@ -11,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -26,6 +29,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
@@ -33,6 +39,7 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.HOST_BAR_NAME_TAG
 import com.jetsetslow.omniterm.ui.ShellScreen
 import com.jetsetslow.omniterm.ui.StickyModifierState
 import com.jetsetslow.omniterm.ui.TerminalKeyBar
@@ -308,6 +315,90 @@ class ShellKeysFitRobolectricTest {
         width.value = 590.dp
         compose.waitForIdle()
         assertEquals("two rows in a narrow window", 2, caps().values.map { it.top }.distinct().size)
+    }
+
+    /**
+     * A 320 dp phone at text 2.0 with the keyboard open leaves the terminal no room for a line:
+     * the host bar steps aside as it already does in landscape while typing, so two lines stay.
+     */
+    @Test
+    @Config(qualifiers = "w320dp-h480dp")
+    fun aTerminalWithTheKeyboardOpenKeepsTwoOutputLinesAtLargeText() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val transport = RecordingShellTransport()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        try {
+            TerminalSessionManager.clearAll()
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val id = AppRepository(db).insertServer(
+                ServerEntity(name = "low-terminal", host = "low.invalid", username = "fixture"),
+            ).toInt()
+            val model = withContext(main) { AppViewModel(application, transport) }
+            store.put("low-terminal", model)
+            waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id && it.status == "online" } }
+            withContext(main) {
+                model.selectedServerId = id
+                model.connectTerminal()
+            }
+            withTimeout(10_000) { transport.shells.receive() }
+            waitWhileOnMain(main, 10_000) { model.currentSession?.isConnected != true }
+            val sessionId = checkNotNull(model.currentSession).id
+
+            var view: View? = null
+            compose.setContent {
+                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
+                    MyApplicationTheme(fontScale = 2f) {
+                        view = LocalView.current
+                        Box(Modifier.fillMaxSize()) { ShellScreen(model) }
+                    }
+                }
+            }
+            compose.waitUntil(10_000) {
+                runCatching { compose.onNodeWithTag("terminal.canvas.$sessionId").fetchSemanticsNode() }.isSuccess
+            }
+            compose.waitForIdle()
+
+            fun lineHeightPx(): Float {
+                val density = compose.density
+                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    typeface = android.graphics.Typeface.MONOSPACE
+                    textSize = with(density) { model.terminalFontSize.sp.toPx() }
+                }
+                return paint.fontMetrics.let { it.descent - it.ascent }
+            }
+            fun outputLines(): Float =
+                compose.onNodeWithTag("terminal.canvas.$sessionId").fetchSemanticsNode().boundsInRoot.height / lineHeightPx()
+
+            val before = outputLines()
+            // The keyboard as the window gets it on a small phone: 300 dp at the bottom.
+            compose.runOnUiThread {
+                val insets = WindowInsetsCompat.Builder()
+                    .setInsets(
+                        WindowInsetsCompat.Type.ime(),
+                        androidx.core.graphics.Insets.of(0, 0, 0, with(compose.density) { 300.dp.roundToPx() }),
+                    )
+                    .setVisible(WindowInsetsCompat.Type.ime(), true)
+                    .build()
+                ViewCompat.dispatchApplyWindowInsets(checkNotNull(view), insets)
+            }
+            compose.waitForIdle()
+
+            val lines = outputLines()
+            assertTrue("only $lines output lines with the keyboard open at text 2.0 (without it $before)", lines >= 2f)
+            compose.onNodeWithTag(HOST_BAR_NAME_TAG, useUnmergedTree = true).assertDoesNotExist()
+            compose.waitForIdle()
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+                withContext(Dispatchers.IO) { db.clearAllTables() }
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
     }
 
     private companion object {
