@@ -2,8 +2,16 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyChild
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -187,6 +195,82 @@ class TerminalButtonAuditRobolectricTest {
         val heights = listOf("Close", "Copy unwrapped", "Copy all")
             .associateWith { composeRule.onNodeWithText(it).fetchSemanticsNode().boundsInWindow.height / composeRule.density.density }
         assertTrue("buttons are cut, heights on screen: $heights dp", heights.values.all { it >= 36f })
+    }
+
+    // Usual phones and the smallest ones, with large text: whichever way the dialog is laid out there, nothing in it may be cut.
+    @Test @Config(sdk = [35], qualifiers = "w914dp-h411dp-land", fontScale = 1.5f)
+    fun copyDialogIsWholeAt914x411Text15() = assertCopyDialogWhole(copyActionsWithoutScroll = true)
+
+    @Test @Config(sdk = [35], qualifiers = "w914dp-h411dp-land", fontScale = 2f)
+    fun copyDialogIsWholeAt914x411Text20() = assertCopyDialogWhole(copyActionsWithoutScroll = true)
+
+    @Test @Config(sdk = [35], qualifiers = "w411dp-h914dp", fontScale = 1.5f)
+    fun copyDialogIsWholeAt411x914Text15() = assertCopyDialogWhole(copyActionsWithoutScroll = true)
+
+    @Test @Config(sdk = [35], qualifiers = "w411dp-h914dp", fontScale = 2f)
+    fun copyDialogIsWholeAt411x914Text20() = assertCopyDialogWhole(copyActionsWithoutScroll = true)
+
+    @Test @Config(sdk = [35], qualifiers = "w851dp-h393dp-land", fontScale = 1.5f)
+    fun copyDialogIsWholeAt851x393Text15() = assertCopyDialogWhole()
+
+    @Test @Config(sdk = [35], qualifiers = "w851dp-h393dp-land", fontScale = 2f)
+    fun copyDialogIsWholeAt851x393Text20() = assertCopyDialogWhole()
+
+    @Test @Config(sdk = [35], qualifiers = "w393dp-h851dp", fontScale = 1.5f)
+    fun copyDialogIsWholeAt393x851Text15() = assertCopyDialogWhole()
+
+    @Test @Config(sdk = [35], qualifiers = "w393dp-h851dp", fontScale = 2f)
+    fun copyDialogIsWholeAt393x851Text20() = assertCopyDialogWhole()
+
+    @Test @Config(sdk = [35], qualifiers = "w780dp-h360dp-land", fontScale = 1.5f)
+    fun copyDialogIsWholeAt780x360Text15() = assertCopyDialogWhole()
+
+    @Test @Config(sdk = [35], qualifiers = "w780dp-h360dp-land", fontScale = 2f)
+    fun copyDialogIsWholeAt780x360Text20() = assertCopyDialogWhole()
+
+    @Test @Config(sdk = [35], qualifiers = "w360dp-h780dp", fontScale = 1.5f)
+    fun copyDialogIsWholeAt360x780Text15() = assertCopyDialogWhole()
+
+    @Test @Config(sdk = [35], qualifiers = "w360dp-h780dp", fontScale = 2f)
+    fun copyDialogIsWholeAt360x780Text20() = assertCopyDialogWhole()
+
+    @Test @Config(sdk = [35], qualifiers = "w640dp-h320dp-land", fontScale = 2f)
+    fun copyDialogIsWholeAt640x320Text20() = assertCopyDialogWhole()
+
+    @Test @Config(sdk = [35], qualifiers = "w320dp-h711dp", fontScale = 2f)
+    fun copyDialogIsWholeAt320x711Text20() = assertCopyDialogWhole()
+
+    /**
+     * The menu and Cancel stand whole on screen at once; every copy action does too, or after a scroll
+     * unless [copyActionsWithoutScroll]. A squeezed button still counts as displayed, so heights decide.
+     */
+    private fun assertCopyDialogWhole(copyActionsWithoutScroll: Boolean = false) = withTerminal { _, shell, main ->
+        withContext(main) { shell.copyOptionsOpen = true }
+        composeRule.waitForIdle()
+        fun fault(name: String, node: SemanticsNodeInteraction): String? {
+            val laidOut = node.fetchSemanticsNode()
+            val density = composeRule.density.density
+            val shown = laidOut.boundsInWindow.height / density
+            val height = laidOut.size.height / density
+            val textCut = laidOut.textLayouts().any { it.isCut() || it.splitsAWord() }
+            return "$name: $shown of $height dp, text cut: $textCut".takeIf { shown < height - 1 || height < 36 || textCut }
+        }
+        // Unmerged: the card takes taps, so in the merged tree it stands in for the list inside it.
+        fun button(label: String) = composeRule.onNode(
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button) and hasAnyChild(hasText(label)),
+            useUnmergedTree = true,
+        )
+        val faults = listOfNotNull(
+            fault("menu", composeRule.onNodeWithTag("terminal.copyOptions.more", useUnmergedTree = true)),
+            fault("Cancel", button("Cancel")),
+        ) + listOf("Paste from clipboard", "Copy host clipboard", "Find in terminal", "Visible screen", "Full buffer").mapNotNull { label ->
+            val action = button(label)
+            val scrolls = composeRule.onAllNodes(hasScrollAction() and hasAnyDescendant(hasText(label)), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+            if (scrolls && !copyActionsWithoutScroll) action.performScrollTo()
+            fault(label, action)
+        }
+        assertTrue(faults.joinToString("\n"), faults.isEmpty())
     }
 
     private fun texts(text: String) = composeRule.onAllNodesWithText(text).fetchSemanticsNodes()

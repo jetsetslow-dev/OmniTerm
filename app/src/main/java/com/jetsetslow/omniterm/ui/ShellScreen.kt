@@ -3864,8 +3864,10 @@ private fun PaneTerminalContent(
                         }
                         // With large text or in a short window the actions alone are taller than the card, which cut
                         // the menu and Cancel off. Everything but that last row then scrolls as one.
-                        val textHeight = LocalConfiguration.current.screenHeightDp / LocalDensity.current.fontScale
-                        val short = textHeight < if (wideLayout) 300 else 480
+                        // The buttons keep their height at every text size and only the text grows, so the room needed
+                        // is a fixed part (system bars included) plus a part for the text.
+                        val textScale = LocalDensity.current.fontScale
+                        val short = LocalConfiguration.current.screenHeightDp < if (wideLayout) 240 + 70 * textScale else 250 + 300 * textScale
                         Column(
                             Modifier.fillMaxWidth().padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
