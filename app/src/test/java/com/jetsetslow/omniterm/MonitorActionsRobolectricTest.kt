@@ -287,7 +287,7 @@ class MonitorActionsRobolectricTest {
         // A read that throws is the same failed state, not the previous screen left as it was.
         transport.execHook = null
         transport.execFailure = { command -> if (command == RemoteCommands.PROCESSES) IllegalStateException("socket closed") else null }
-        composeTestRule.onNodeWithText("Retry").performClick()
+        main.heldDuring { composeTestRule.onNodeWithText("Retry").performClick() }
         runBlocking { waitWhileOnMain(main, 10_000) { model.processesError != "socket closed" } }
         composeTestRule.onNodeWithText("socket closed", substring = true).assertExists()
 
@@ -295,7 +295,7 @@ class MonitorActionsRobolectricTest {
         transport.execHook = { command ->
             if (command == RemoteCommands.PROCESSES) "PID USER %CPU %MEM VSZ ELAPSED STAT COMMAND\n101 root 12.0 1.5 2048 01:00 S rsync" else null
         }
-        composeTestRule.onNodeWithText("Retry").performClick()
+        main.heldDuring { composeTestRule.onNodeWithText("Retry").performClick() }
         runBlocking { waitWhileOnMain(main, 10_000) { model.processes.isEmpty() } }
         composeTestRule.onNodeWithText("rsync").assertExists()
         composeTestRule.onNodeWithText("Could not load processes").assertDoesNotExist()
@@ -414,12 +414,14 @@ class MonitorActionsRobolectricTest {
         chip("INFO").assertIsNotSelected()
     }
 
-    private fun setContent(content: @Composable () -> Unit) {
+    /** Shows [content] and lets its first load start, in the order a device has (see [heldDuring]). */
+    private fun setContent(content: @Composable () -> Unit) = main.heldDuring {
         composeTestRule.setContent {
             MyApplicationTheme {
                 CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) { content() }
             }
         }
+        composeTestRule.waitForIdle()
     }
 
     private fun isLinuxAarch64(): Boolean =
