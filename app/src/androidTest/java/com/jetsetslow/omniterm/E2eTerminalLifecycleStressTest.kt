@@ -270,12 +270,13 @@ class E2eTerminalLifecycleStressTest {
             // Overview can still be settling after that second, and its cards are not readable until it
             // has: wait for the card itself, not for a guessed time.
             // On a new device the launcher first shows its own tip there, and hides the cards from
-            // accessibility until someone taps it away.
+            // accessibility until someone taps it away. While the tip closes the card can already be
+            // read, but a swipe does not reach it: wait for the tip to be gone as well.
             var tipTapped = false
             await("OmniTerm card in Recents before the swipe", 10_000) {
-                recentsContainsOmniTermCard().also { shown ->
-                    if (!shown && !tipTapped) tipTapped = device.tapTextStartingWith(RECENTS_TIP)
-                }
+                val shown = recentsContainsOmniTermCard()
+                if (!shown && !tipTapped) tipTapped = device.tapTextStartingWith(RECENTS_TIP)
+                shown && !device.hasText(RECENTS_TIP, contains = true)
             }
             instrumentation.uiAutomation.executeShellCommand(
                 "input swipe ${displayWidth / 2} ${(displayHeight * 2) / 3} " +
