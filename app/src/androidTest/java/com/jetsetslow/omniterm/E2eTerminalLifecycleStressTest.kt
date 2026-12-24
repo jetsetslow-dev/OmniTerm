@@ -278,10 +278,16 @@ class E2eTerminalLifecycleStressTest {
                 if (!shown && !tipTapped) tipTapped = device.tapTextStartingWith(RECENTS_TIP)
                 shown && !device.hasText(RECENTS_TIP, contains = true)
             }
-            instrumentation.uiAutomation.executeShellCommand(
-                "input swipe ${displayWidth / 2} ${(displayHeight * 2) / 3} " +
-                    "${displayWidth / 2} ${displayHeight / 12} 200",
-            ).close()
+            // The launcher dismisses a card for a fast swipe or a long one. On a slow emulator the last
+            // move lies too far before the lift to count as speed, so a short swipe springs back: drag
+            // the card nearly the whole display instead, which is enough at any speed.
+            val start = displayHeight * 79 / 100
+            val end = displayHeight / 100
+            DeviceShell.run("input motionevent DOWN ${displayWidth / 2} $start")
+            for (step in 1..4) {
+                DeviceShell.run("input motionevent MOVE ${displayWidth / 2} ${start + (end - start) * step / 4}")
+            }
+            DeviceShell.run("input motionevent UP ${displayWidth / 2} $end")
             await("OmniTerm card dismissed from Recents", 10_000) { !recentsContainsOmniTermCard() }
             await("sessions after Recents swipe", 10_000) { TerminalSessionManager.activeSessions.size == 2 }
 
