@@ -5,6 +5,7 @@ import android.os.Looper
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -65,6 +66,17 @@ class SnmpTunnelPickerRobolectricTest {
         compose.onNodeWithTag("snmp.tunnel.none").assertIsSelected()
         compose.onNodeWithTag("snmp.tunnel.$home").assertIsNotEnabled()
         assertNull("Direct is saved", save().tunnelId)
+    }
+
+    @Test
+    fun changingTheFormClearsTheLastTestResult() = withForm { _, _ ->
+        fun results() = compose.onAllNodes(hasTestTag("snmp.test.result")).fetchSemanticsNodes().size
+        compose.onNodeWithTag("snmp.test").performScrollTo().performClick()
+        compose.waitUntil(10_000) { results() == 1 }
+        compose.onNodeWithTag("snmp.test.result").assertTextContains("VPN tunnel", substring = true)
+        compose.onNodeWithTag("snmp.tunnel.none").performScrollTo().performClick()
+        compose.onNodeWithTag("snmp.tunnel.none").assertIsSelected()
+        assertEquals("the result of the tunnel is gone once Direct is picked", 0, results())
     }
 
     /** Opens the form of a device saved with a tunnel; [body] gets the tunnel id and a Save action. */

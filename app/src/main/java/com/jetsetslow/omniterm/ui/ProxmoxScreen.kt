@@ -425,7 +425,7 @@ internal fun ProxmoxServerDialog(viewModel: AppViewModel, draft: ProxmoxServerDr
             OutlinedTextField(s.tunnelHost, { s = s.copy(tunnelHost = it.trim()) }, label = { Text(stringResource(R.string.proxmox_tunnel_host)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("proxmox.field.tunnelHost"))
         }
         OutlinedTextField(s.notes, { s = s.copy(notes = it) }, label = { Text(stringResource(R.string.notes_optional)) }, modifier = Modifier.fillMaxWidth())
-        DeviceFormTest("proxmox") {
+        DeviceFormTest("proxmox", entered()) {
             viewModel.proxmoxApi(entered()).overview()
             null
         }

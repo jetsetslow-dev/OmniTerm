@@ -381,7 +381,7 @@ internal fun SnmpDeviceDialog(viewModel: AppViewModel, draft: SnmpDeviceDraft, o
         }
         TunnelChoice(viewModel, d.tunnelId, { d = d.copy(tunnelId = it) }, stringResource(R.string.snmp_tunnel_note), "snmp", tunnelsEnabled = TUNNELS_CARRY_UDP)
         OutlinedTextField(d.notes, { d = d.copy(notes = it) }, label = { Text(stringResource(R.string.notes_optional)) }, modifier = Modifier.fillMaxWidth())
-        DeviceFormTest("snmp") {
+        DeviceFormTest("snmp", entered()) {
             when (val outcome = viewModel.snmpOutcome(entered())) {
                 is SnmpDevices.Outcome.Answered -> null
                 is SnmpDevices.Outcome.Failed -> outcome.reason

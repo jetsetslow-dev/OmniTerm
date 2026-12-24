@@ -81,12 +81,14 @@ internal fun DeviceFormDialog(
 /**
  * A device form's Test, tagged `<tagPrefix>.test`, and what it found under it
  * (`<tagPrefix>.test.result`): [onTest] probes the draft as typed and returns null when it
- * answered, or why it failed, and never saves the draft. Save never depends on it.
+ * answered, or why it failed, and never saves the draft. Save never depends on it. [entered] is
+ * what is tested: once it changes, the result no longer describes the form and is dropped, also
+ * when a test of the earlier values answers late.
  */
 @Composable
-internal fun DeviceFormTest(tagPrefix: String, onTest: suspend () -> String?) {
+internal fun DeviceFormTest(tagPrefix: String, entered: Any, onTest: suspend () -> String?) {
     var running by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var result by remember(entered) { mutableStateOf<Pair<Boolean, String>?>(null) }
     val connected = stringResource(R.string.connected)
     val scope = rememberCoroutineScope()
     OutlinedButton(
