@@ -21258,7 +21258,7 @@ class AppViewModel @JvmOverloads constructor(
             }
         }
         withContext(Dispatchers.Main) {
-            networkShareScanStatus = "Scan complete: ${networkShareScanHits.size} candidate share service(s)."
+            networkShareScanStatus = "Scan complete: " + getApplication<Application>().resources.getQuantityString(R.plurals.count_candidate_share_services, networkShareScanHits.size, networkShareScanHits.size) + "."
         }
         return true
     }

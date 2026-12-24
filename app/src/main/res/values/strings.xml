@@ -3251,7 +3251,7 @@
         <item quantity="other">"%1$d items"</item>
     </plurals>
     <plurals name="skipped_symbolic_links_to_folders">
-        <item quantity="one">"Skipped symbolic link to folders: %1$s"</item>
+        <item quantity="one">"Skipped symbolic link to a folder: %1$s"</item>
         <item quantity="other">"Skipped symbolic links to folders: %1$s"</item>
     </plurals>
     <plurals name="items_of_total_to_destination">
@@ -3267,7 +3267,7 @@
         <item quantity="other">"%1$d folders skipped (enable \"Include folders\" to copy them)"</item>
     </plurals>
     <plurals name="symbolic_links_to_folders_skipped_count">
-        <item quantity="one">"%1$d symbolic link to folders skipped"</item>
+        <item quantity="one">"%1$d symbolic link to a folder skipped"</item>
         <item quantity="other">"%1$d symbolic links to folders skipped"</item>
     </plurals>
     <plurals name="you_are_pasting_items">
@@ -3275,12 +3275,12 @@
         <item quantity="other">"You're pasting %1$d items, about %2$s"</item>
     </plurals>
     <plurals name="nested_overwrite_at_least">
-        <item quantity="one">"At least %1$d file inside the folder contents will be overwritten"</item>
-        <item quantity="other">"At least %1$d files inside the folder contents will be overwritten"</item>
+        <item quantity="one">"At least %1$d file inside the folders will be overwritten"</item>
+        <item quantity="other">"At least %1$d files inside the folders will be overwritten"</item>
     </plurals>
     <plurals name="nested_overwrite_files_inside">
-        <item quantity="one">"%1$d file inside the folder contents will be overwritten"</item>
-        <item quantity="other">"%1$d files inside the folder contents will be overwritten"</item>
+        <item quantity="one">"%1$d file inside the folders will be overwritten"</item>
+        <item quantity="other">"%1$d files inside the folders will be overwritten"</item>
     </plurals>
     <plurals name="count_fleet_runs">
         <item quantity="one">"%1$d Fleet run"</item>

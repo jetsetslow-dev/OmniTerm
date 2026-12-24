@@ -42,6 +42,6 @@ object RefreshOutcome {
             }
         }
         if (problems.isEmpty()) return null
-        return "Refresh problem on ${problems.size} host(s): ${problems.joinToString("; ")}"
+        return "Refresh problem on ${problems.size} ${if (problems.size == 1) "host" else "hosts"}: ${problems.joinToString("; ")}"
     }
 }
