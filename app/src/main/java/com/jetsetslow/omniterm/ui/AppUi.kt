@@ -264,7 +264,7 @@ fun ServerSelectorBar(
                     },
                 )
                 // Wrapped, the name and the address took up to half of a very low screen; the picker this opens has them whole.
-                val low = screenIsLow(360f)
+                val low = screenIsLow(400f)
                 val connection: @Composable RowScope.() -> Unit = {
                     // Monitor, Term, Files and Containers: how this host's connection goes, if through a tunnel.
                     TunnelRouteBadge(srv.id, use = routeUse)

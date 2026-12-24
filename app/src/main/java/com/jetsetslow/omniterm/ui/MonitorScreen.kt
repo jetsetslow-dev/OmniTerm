@@ -1137,52 +1137,6 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             )
         }
-        viewModel.processMissingTool?.takeIf { !firstRead && it == HostTool.NvidiaSmi }?.let { tool ->
-            HostToolNotice(
-                viewModel, srv, tool, stringResource(R.string.processes_gpu_tool_missing),
-                Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            ) { viewModel.loadProcesses() }
-        }
-        if (!firstRead) Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // The sort chips: one per reading, an arrow on the one in use; a second tap turns it round.
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SortChips(
-                    SortFields(
-                        fields = listOfNotNull(
-                            ProcessSort.Cpu,
-                            ProcessSort.Mem,
-                            ProcessSort.Disk.takeIf { viewModel.processDiskReported },
-                            ProcessSort.Gpu.takeIf { viewModel.processGpuReported },
-                        ),
-                        choice = SortChoice(viewModel.shownProcessSort, viewModel.processSortDirection),
-                        naturalUp = { false },
-                        label = { stringResource(it.label) },
-                        onChoose = viewModel::sortProcessesBy,
-                        tag = { "processes.sort.${it.settingValue}" },
-                    ),
-                )
-            }
-            Text(stringResource(R.string.procs, simProcesses.size), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-
-        if (!viewModel.processesLoading && simProcesses.isEmpty()) {
-            // Every host runs *something*, so an empty list after a read is the parse failing, not
-            // an idle machine; "no processes" would be a confident false statement about the host.
-            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                Text(
-                    stringResource(R.string.the_process_list_came_back_empty),
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.testTag("monitor.processes.empty"),
-                )
-            }
-        }
-
         OverflowLazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f),
             // A refresh re-sorts by use: pulled at the top, the list showed wherever the old top
@@ -1193,6 +1147,55 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
             ),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            // They scroll with the list: fixed above it, they left it no room on a low screen with large text.
+            viewModel.processMissingTool?.takeIf { !firstRead && it == HostTool.NvidiaSmi }?.let { tool ->
+                item(key = "tool") {
+                    HostToolNotice(
+                        viewModel, srv, tool, stringResource(R.string.processes_gpu_tool_missing),
+                        Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                    ) { viewModel.loadProcesses() }
+                }
+            }
+            if (!firstRead) item(key = "sort") {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // The sort chips: one per reading, an arrow on the one in use; a second tap turns it round.
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SortChips(
+                            SortFields(
+                                fields = listOfNotNull(
+                                    ProcessSort.Cpu,
+                                    ProcessSort.Mem,
+                                    ProcessSort.Disk.takeIf { viewModel.processDiskReported },
+                                    ProcessSort.Gpu.takeIf { viewModel.processGpuReported },
+                                ),
+                                choice = SortChoice(viewModel.shownProcessSort, viewModel.processSortDirection),
+                                naturalUp = { false },
+                                label = { stringResource(it.label) },
+                                onChoose = viewModel::sortProcessesBy,
+                                tag = { "processes.sort.${it.settingValue}" },
+                            ),
+                        )
+                    }
+                    Text(stringResource(R.string.procs, simProcesses.size), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (!viewModel.processesLoading && simProcesses.isEmpty()) item(key = "empty") {
+                // Every host runs *something*, so an empty list after a read is the parse failing, not
+                // an idle machine; "no processes" would be a confident false statement about the host.
+                Box(Modifier.fillMaxWidth().fillParentMaxHeight(0.5f), contentAlignment = Alignment.Center) {
+                    Text(
+                        stringResource(R.string.the_process_list_came_back_empty),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("monitor.processes.empty"),
+                    )
+                }
+            }
             uniqueItems(simProcesses, key = { it.pid }) { proc ->
                 val isExpanded = viewModel.expandedProcessPid == proc.pid
                 OmniCard(

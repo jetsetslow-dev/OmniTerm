@@ -11,12 +11,15 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -32,17 +35,21 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import com.jetsetslow.omniterm.billing.UnlockState
 import com.jetsetslow.omniterm.data.PortForwardEntity
+import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.HOST_BAR_DETAIL_TAG
 import com.jetsetslow.omniterm.ui.HOST_BAR_NAME_TAG
+import com.jetsetslow.omniterm.ui.MonitorTab
 import com.jetsetslow.omniterm.ui.SavedJumpHostPicker
 import com.jetsetslow.omniterm.ui.Screen
 import com.jetsetslow.omniterm.ui.TerminalAlertsButton
 import kotlinx.coroutines.withContext
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
@@ -334,17 +341,70 @@ class LowScreenControlsRobolectricTest {
         assertTrue("${what.description}: lines $counts", counts.isNotEmpty() && counts.all { it == 1 })
     }
 
+    /**
+     * The app's own "medium" text is 0.92 of the phone's size, so the largest text comes out at 1.84: the bar
+     * kept its lines there, took half the screen, and with the sort chips left no process in sight.
+     */
+    @Test
+    @Config(qualifiers = "w320dp-h711dp")
+    fun theProcessesShowAndTheirSortChipsScrollAway() {
+        RuntimeEnvironment.setFontScale(1.84f)
+        processes {
+            val dp = compose.density.density
+            val name = compose.onAllNodesWithTag(HOST_BAR_NAME_TAG, useUnmergedTree = true).onFirst().fetchSemanticsNode()
+            assertTrue("the name is ${name.size.height / dp} dp high", name.size.height <= 56 * dp)
+            val first = compose.onNode(hasText("process-1") and hasClickAction()).fetchSemanticsNode().boundsInRoot
+            assertTrue("${first.height / dp} dp of the first process show", first.height >= 40 * dp)
+            for (label in listOf("CPU", "MEM", "DISK")) assertOneLine(hasText(label) and hasAnyAncestor(sortChip))
+            compose.onNodeWithText("$PROCESS_COUNT Procs").assertIsDisplayed()
+
+            compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("process-1"))).performScrollToIndex(PROCESS_COUNT / 2)
+            compose.waitForIdle()
+            compose.onAllNodes(sortChip).assertCountEquals(0)
+        }
+    }
+
+    /** At the usual size the chips and the count share one row above the first process. */
+    @Test
+    @Config(qualifiers = "w411dp-h914dp")
+    fun atTheUsualSizeTheSortChipsAndTheCountShareOneRow() {
+        RuntimeEnvironment.setFontScale(0.92f)
+        processes {
+            val chips = compose.onAllNodes(sortChip).fetchSemanticsNodes().map { it.boundsInRoot }
+            val count = compose.onNodeWithText("$PROCESS_COUNT Procs").fetchSemanticsNode().boundsInRoot
+            val first = compose.onNode(hasText("process-1") and hasClickAction()).fetchSemanticsNode().boundsInRoot
+            val dp = compose.density.density
+            assertEquals(3, chips.size)
+            chips.forEach { assertEquals("a chip and the count are level", it.center.y, count.center.y, dp) }
+            assertEquals("the count ends where the processes do", first.right, count.right, dp)
+            assertTrue("the first process is under the chips", first.top >= chips.maxOf { it.bottom })
+        }
+    }
+
+    private val sortChip = SemanticsMatcher("a sort chip") { it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("processes.sort.") == true }
+
+    private fun processes(body: suspend HostsScreen.() -> Unit) = lowScreen(
+        Screen.Monitor,
+        { model.activeMonitorTab = MonitorTab.Processes.ordinal },
+        transport = RecordingShellTransport { _, command -> if (command == RemoteCommands.PROCESSES) PROCESSES else "" },
+    ) {
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("$PROCESS_COUNT Procs").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        body()
+    }
+
     private fun network(tab: Int, body: suspend HostsScreen.() -> Unit) = lowScreen(Screen.Network, { model.activeNetworkTab = tab }, body = body)
 
     private fun lowScreen(
         screen: Screen,
         tab: HostsScreen.() -> Unit = {},
         seed: Boolean = false,
+        transport: RecordingShellTransport = RecordingShellTransport(),
         body: suspend HostsScreen.() -> Unit,
     ) = withHostsScreen(
         compose,
         ServerEntity(name = "A fixture host", host = "low.invalid", username = "fixture"),
-        RecordingShellTransport(),
+        transport,
         seed = { if (seed) it.insertPortForward(PortForwardEntity(name = "fixture-forward", serverId = it.getAllServers().first().id, bindPort = 18080, destPort = 80)) },
     ) {
         // Every launch marks the saved hosts offline until they have been checked again, and an offline host's tabs show less.
@@ -376,5 +436,16 @@ class LowScreenControlsRobolectricTest {
         const val SPEED = 7
         const val TUNNELS = 8
         const val MONITOR_LOGS = 4
+        const val PROCESS_COUNT = 40
+
+        val PROCESSES = buildString {
+            appendLine("PID USER %CPU %MEM VSZ ELAPSED STAT COMMAND")
+            for (n in 1..PROCESS_COUNT) appendLine("${100 + n} root ${90 - n}.0 1.5 2048 01:00 S process-$n")
+            for ((time, bytes) in listOf(1000000000L to 1000, 2000000000L to 2000)) {
+                appendLine("${RemoteCommands.PROCESS_SAMPLE_MARKER} $time")
+                appendLine("/proc/101/io:read_bytes: $bytes")
+                appendLine("/proc/101/io:write_bytes: 500")
+            }
+        }
     }
 }
