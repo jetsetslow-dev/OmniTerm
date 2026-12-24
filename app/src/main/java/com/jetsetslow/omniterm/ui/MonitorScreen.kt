@@ -1204,8 +1204,10 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(proc.name, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    OmniBadge(proc.state, color = if (proc.state == "R") OmniTheme.status.ok else OmniTheme.status.info)
+                                    if (proc.state.isNotBlank()) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        OmniBadge(proc.state, color = if (proc.state == "R") OmniTheme.status.ok else OmniTheme.status.info)
+                                    }
                                 }
                                 Text(
                                     stringResource(R.string.pid, proc.pid, proc.owner) + (if (proc.uptime.isNotBlank()) " · up ${proc.uptime}" else ""),

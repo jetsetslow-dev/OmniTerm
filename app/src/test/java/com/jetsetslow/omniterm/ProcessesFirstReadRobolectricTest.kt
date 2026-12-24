@@ -156,6 +156,26 @@ class ProcessesFirstReadRobolectricTest {
         }
     }
 
+    /** A BusyBox row has no state: it must not draw the empty badge pill beside its name. */
+    @Test
+    fun aProcessWithoutAStateDrawsNoBadge() {
+        withProcesses { _, transport ->
+            transport.answer.complete(PROCESSES_WITHOUT_CPU_USE)
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodesWithText("busybox-ps").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // The idle row has a state and draws its badge; the BusyBox row has none, so no
+            // badge is drawn for it: no empty text is laid out for a badge beside its name.
+            composeTestRule.onAllNodesWithText("S").assertCountEquals(2)
+            assertEquals(
+                "an empty badge was drawn for the stateless process",
+                0,
+                composeTestRule.onAllNodes(hasText(""), useUnmergedTree = true).fetchSemanticsNodes().size,
+            )
+        }
+    }
+
     private fun isLinuxAarch64(): Boolean =
         System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
             System.getProperty("os.arch").equals("aarch64", ignoreCase = true)

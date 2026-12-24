@@ -235,6 +235,78 @@ class ProcessUsageParserTest {
     }
 
     @Test
+    fun `busybox ps w on the alpine fixture is not read as eight columns`() {
+        // What `ps w` really prints on the Alpine (BusyBox) fixture host, verbatim: PID USER
+        // TIME COMMAND, where TIME is a clock reading, never a number.
+        val busybox = """
+            PID   USER     TIME  COMMAND
+                1 root      0:08 sshd: /usr/sbin/sshd -D -e -p 2222 -o PasswordAuthentication=yes -o PermitRootLogin=no -o AllowTcpForwarding=yes -o UsePAM=no -o PerSourcePenalties=no [listener] 0 of 10-100 startups
+            30539 omniterm  0:00 -sh
+        """.trimIndent()
+        val procs = RemoteParsers.parseProcesses(busybox)
+        assertEquals(2, procs.size)
+        assertEquals(
+            "sshd: /usr/sbin/sshd -D -e -p 2222 -o PasswordAuthentication=yes -o PermitRootLogin=no -o " +
+                "AllowTcpForwarding=yes -o UsePAM=no -o PerSourcePenalties=no [listener] 0 of 10-100 startups",
+            procs[0].name,
+        )
+        assertEquals("0:08", procs[0].uptime)
+        assertEquals("", procs[0].state)
+        assertTrue("no CPU column, so no reading: ${procs[0].cpu}", procs[0].cpu.isNaN())
+        assertEquals("-sh", procs[1].name)
+    }
+
+    @Test
+    fun `procps ps eo keeps its eight columns exactly`() {
+        // What `ps -eo pid,user,%cpu,%mem,vsz,etime,stat,comm` really prints on a procps host,
+        // verbatim: numbers in %CPU and %MEM, a size in VSZ, an elapsed clock, then STAT.
+        val procps = """
+            PID USER     %CPU %MEM    VSZ     ELAPSED STAT COMMAND
+                1 root      0.0  0.0  26984  1-12:58:48 Ss   systemd
+                4 root      0.0  0.0      0  1-12:58:48 I<   kworker/R-rcu_gp
+              101 root     12.0  1.5   2048       01:00 S    rsync
+        """.trimIndent()
+        val procs = RemoteParsers.parseProcesses(procps)
+        val systemd = procs.single { it.pid == 1 }
+        assertEquals("systemd", systemd.name)
+        assertEquals("1-12:58:48", systemd.uptime)
+        assertEquals("S", systemd.state)
+        assertEquals(0f, systemd.cpu, 0.001f)
+        assertEquals(0f, systemd.mem, 0.001f)
+        assertEquals("26.4 MB", systemd.vms)
+        val kworker = procs.single { it.pid == 4 }
+        assertEquals("kworker/R-rcu_gp", kworker.name)
+        assertEquals("I", kworker.state)
+        val rsync = procs.single { it.pid == 101 }
+        assertEquals("rsync", rsync.name)
+        assertEquals("01:00", rsync.uptime)
+        assertEquals("S", rsync.state)
+        assertEquals(12f, rsync.cpu, 0.001f)
+        assertEquals(1.5f, rsync.mem, 0.001f)
+        assertEquals("2.0 MB", rsync.vms)
+    }
+
+    @Test
+    fun `numbers in the cpu and mem columns alone do not make eight columns`() {
+        // BusyBox without a TIME column prints PID USER COMMAND (verbatim header from a
+        // BusyBox ps w). A command beginning with numbers fills the %CPU and %MEM slots with
+        // numbers, so the other fixed columns have to fit too: VSZ a size, ELAPSED a clock,
+        // STAT a state. Each line below breaks one of them.
+        val busybox = """
+            PID   USER     COMMAND
+             7373 root      2 5 sshd -D -p 2222 -o PasswordAuthentication=yes
+             7374 root      2 5 4096 sshd -D -p 2222 -o PasswordAuthentication=yes
+             7375 root      2 5 4096 01:00 sshd -D -p 2222 -o PasswordAuthentication=yes
+        """.trimIndent()
+        val procs = RemoteParsers.parseProcesses(busybox)
+        assertEquals(listOf(7373, 7374, 7375), procs.map { it.pid })
+        procs.forEach { proc ->
+            assertTrue("no CPU column, so no reading: ${proc.cpu}", proc.cpu.isNaN())
+            assertEquals("", proc.state)
+        }
+    }
+
+    @Test
     fun `a cpu sort puts an unreported process last both ways`() {
         // The old 0 put it first when the sort was turned round, claiming it was idler than all.
         val mixed = """

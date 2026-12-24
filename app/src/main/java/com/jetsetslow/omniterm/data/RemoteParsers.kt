@@ -2406,6 +2406,13 @@ object RemoteParsers {
                 .substringBefore(RemoteCommands.PROCESS_SECTION_PREFIX),
         )
 
+    // ELAPSED as the 8-column producers print it: [days-]hh:mm:ss, with the hours (or the days)
+    // dropped when zero: "01:00", "01:02:03", "10-00:00", "1-12:58:48".
+    private val PROCESS_ETIME_RE = Regex("""(\d+-)?\d+:\d{2}(:\d{2})?""")
+    // First letter of a STAT value: running, sleeping, disk wait, zombie, stopped, traced,
+    // swapping, dead, kernel idle, parked.
+    private const val PROCESS_STAT_FIRST = "RSDZTtWXKIP"
+
     /**
      * The processes in [output] with CPU as a share of the whole machine. `ps` and Windows' counters
      * count one core as 100%, so a process on four threads reads 350%: it is divided by [cores]
@@ -2422,17 +2429,24 @@ object RemoteParsers {
                 val pid = t.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
                 val cpu = t.getOrNull(2)?.toFloatOrNull()
                 val mem = t.getOrNull(3)?.toFloatOrNull()
+                val vsz = t.getOrNull(4)?.toLongOrNull()
+                val etime = t.getOrNull(5)
+                val stat = t.getOrNull(6)
                 when {
                     // The 8-column producers (procps, BSD/macOS, Windows' emulation) put numbers
-                    // in both %CPU and %MEM; BusyBox puts TIME, or VSZ and STAT, in those columns.
-                    t.size >= 8 && cpu != null && mem != null -> UsageShare.cpuShare(cpu, cores).let { share -> SimProcess(
+                    // in both %CPU and %MEM, a size in VSZ, a clock in ELAPSED and a state in
+                    // STAT; BusyBox puts TIME, or VSZ and STAT, in those columns, and a BusyBox
+                    // command beginning with numbers can fill the first two without the rest.
+                    t.size >= 8 && cpu != null && mem != null && vsz != null &&
+                        etime != null && PROCESS_ETIME_RE.matches(etime) &&
+                        stat != null && stat[0] in PROCESS_STAT_FIRST -> UsageShare.cpuShare(cpu, cores).let { share -> SimProcess(
                         pid = pid,
                         owner = t[1],
                         cpu = share.percent,
                         cpuCores = share.cores,
                         cpuNormalised = share.normalised,
                         mem = UsageShare.clamp(mem),
-                        vms = humanBytes((t[4].toLongOrNull() ?: 0L) * 1024L),
+                        vms = humanBytes(vsz * 1024L),
                         uptime = t[5],
                         state = t[6].take(1),
                         name = t[7],
