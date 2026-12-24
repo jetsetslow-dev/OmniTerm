@@ -237,6 +237,7 @@ class LowScreenControlsRobolectricTest {
         }
         compose.waitUntil(10_000) { compose.onAllNodesWithText("SSH key").fetchSemanticsNodes().isNotEmpty() }
         listOf("Password", "SSH key", "Profile").forEach { assertOneLine(hasText(it)) }
+        listOf("Password", "SSH key", "Profile").forEach { assertWhole(hasText(it)) }
     }
 
     @Test

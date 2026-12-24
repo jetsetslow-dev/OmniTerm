@@ -1691,8 +1691,8 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                             FilterChip(
                                 selected = authType == key,
                                 onClick = { authType = key },
-                                label = { Text(stringResource(labelRes), fontSize = 11.sp) },
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                label = { Text(stringResource(labelRes), fontSize = 11.sp, softWrap = false) },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp).wrapContentWidth(unbounded = true),
                             )
                         }
                 }
@@ -1792,8 +1792,8 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                             FilterChip(
                                 selected = proxyType == key,
                                 onClick = { proxyType = key },
-                                label = { Text(stringResource(labelRes), fontSize = 11.sp) },
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                label = { Text(stringResource(labelRes), fontSize = 11.sp, softWrap = false) },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp).wrapContentWidth(unbounded = true),
                             )
                         }
                 }
