@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -152,8 +153,9 @@ class MetricHistoryCardRobolectricTest {
                 }
             }
             // Loaded and empty: the button's place before any chart exists.
-            composeTestRule.onNodeWithTag("history.none").assertExists()
-            composeTestRule.waitForIdle()
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodesWithTag("history.none").fetchSemanticsNodes().isNotEmpty()
+            }
             val before = composeTestRule.onNodeWithTag("history.retention").getUnclippedBoundsInRoot()
 
             runBlocking {
