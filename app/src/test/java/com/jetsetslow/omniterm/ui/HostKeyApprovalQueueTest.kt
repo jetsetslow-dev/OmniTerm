@@ -37,9 +37,13 @@ class HostKeyApprovalQueueTest {
     }
 
     /** A connect waiting on [question] with a time limit of [limitMs], as JSch's thread does. */
-    private fun kotlinx.coroutines.CoroutineScope.connect(question: HostKeyApprovalRequest, limitMs: Long): Deferred<Boolean> =
+    private fun kotlinx.coroutines.CoroutineScope.connect(
+        question: HostKeyApprovalRequest,
+        limitMs: Long,
+        onAsking: () -> Unit = {},
+    ): Deferred<Boolean> =
         async(Dispatchers.IO) {
-            askingHostKeysAsCaller { SshHostKeyTrust.awaitApproval({}, question, limitMs) }
+            askingHostKeysAsCaller { SshHostKeyTrust.awaitApproval({ onAsking() }, question, limitMs) }
         }
 
     @Test
@@ -84,7 +88,9 @@ class HostKeyApprovalQueueTest {
     fun `cancelling a connection refuses its question whether shown or waiting`() = runBlocking {
         val (a, b, c) = listOf(ask("a"), ask("b"), ask("c"))
         val connections = listOf(a, b).map { question ->
-            connect(question, 60_000)
+            val asking = CompletableDeferred<Unit>()
+            // Cancelled before it has started, a connection asks nothing and has no question to refuse.
+            connect(question, 60_000) { asking.complete(Unit) }.also { withTimeout(10_000) { asking.await() } }
         }
 
         // The waiting one goes without disturbing the one on screen.
