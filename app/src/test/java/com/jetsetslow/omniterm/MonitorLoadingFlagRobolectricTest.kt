@@ -15,9 +15,16 @@ import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
 import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockkConstructor
+import io.mockk.mockkObject
 import io.mockk.unmockkConstructor
+import io.mockk.unmockkObject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertFalse
@@ -283,6 +290,60 @@ class MonitorLoadingFlagRobolectricTest {
     }
 
     /** Builds the model on this (main) thread, as MainActivity does, and selects [host]. */
+    /**
+     * Stop, tapped before the scan's own thread has started it: Dispatchers.IO is kept full here,
+     * so the scan is certainly cancelled before its first step there. The flag must still clear,
+     * or no later scan would start.
+     */
+    @Test
+    fun shareScanStoppedBeforeItStartsClearsItsRunningFlag() {
+        val store = ViewModelStore()
+        val gate = CountDownLatch(1)
+        val held = AtomicInteger(0)
+        val holders = CoroutineScope(Dispatchers.IO)
+        try {
+            val model = startedModel(store, FixtureTransport("Linux\r\n"), monitorHost("Linux fixture", "linux.invalid"))
+            val limit = maxOf(64, Runtime.getRuntime().availableProcessors())
+            repeat(limit) {
+                holders.launch {
+                    held.incrementAndGet()
+                    gate.await(30, TimeUnit.SECONDS)
+                }
+            }
+            idleMainUntil("every IO thread to be held") { held.get() == limit }
+
+            model.scanNetworkShares("192.0.2.1/32")
+            assertTrue("the scan is running", model.networkShareScanRunning)
+            model.cancelNetworkShareScan()
+
+            gate.countDown()
+            idleMainUntil("the stopped scan to clear its running flag") { !model.networkShareScanRunning }
+        } finally {
+            gate.countDown()
+            holders.cancel()
+            teardown(store)
+        }
+    }
+
+    /** The scan's notification cannot be shown: that ends the scan, and must not leave it "running". */
+    @Test
+    fun shareScanWhoseNotificationThrowsClearsItsRunningFlag() {
+        val store = ViewModelStore()
+        mockkObject(LongOperationNotifications)
+        try {
+            val model = startedModel(store, FixtureTransport("Linux\r\n"), monitorHost("Linux fixture", "linux.invalid"))
+            // A CancellationException: any other would end the test's process through CrashGuard.
+            every { LongOperationNotifications.start(any(), any(), any(), any(), any()) } throws CancellationException("fixture")
+
+            model.scanNetworkShares("192.0.2.1/32")
+
+            idleMainUntil("the failed scan to clear its running flag") { !model.networkShareScanRunning }
+        } finally {
+            unmockkObject(LongOperationNotifications)
+            teardown(store)
+        }
+    }
+
     private fun startedModel(store: ViewModelStore, transport: SshTransport, host: ServerEntity): AppViewModel {
         val application = ApplicationProvider.getApplicationContext<Application>()
         val repository = AppRepository(AppDatabase.getDatabase(application))

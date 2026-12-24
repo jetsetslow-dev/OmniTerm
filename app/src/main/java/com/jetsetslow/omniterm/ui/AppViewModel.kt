@@ -21174,77 +21174,79 @@ class AppViewModel @JvmOverloads constructor(
         } else {
             "Scanning share services for $protocolLabel."
         }
-        launch({ networkShareScanJob = it }, Dispatchers.IO) {
+        // The try starts inline on Main, before anything can cancel it: its finally always clears the flag.
+        launch({ networkShareScanJob = it }) {
             val operationId = "share-scan-${UUID.randomUUID()}"
-            LongOperationNotifications.start(
-                getApplication(),
-                operationId,
-                "Scanning for network shares",
-                destination = "network",
-            )
             var succeeded = false
-            val ports = listOf("SMB" to 445, "FTP" to 21, "SFTP" to 22, "NFS" to 2049, "WEBDAV" to 80, "WEBDAV" to 443)
-                .filter { it.first in enabledProtocols }
-            val semaphore = Semaphore(64)
-            val found = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
             try {
-                if (input.isBlank()) withContext(Dispatchers.Main) { refreshLanScan(force = false) }
-                val typed = LanNetwork.targets(input, if (input.isBlank()) lanLinks() else emptyList())
-                val targets = if (input.isBlank() && hostScanResults.isNotEmpty()) {
-                    withContext(Dispatchers.Main) { hostScanResults.filter { it.isOnline }.map { it.ip } }
-                } else {
-                    (typed as? LanNetwork.Scope.Subnet)?.hosts.orEmpty()
+                succeeded = withContext(Dispatchers.IO) {
+                    LongOperationNotifications.start(
+                        getApplication(),
+                        operationId,
+                        "Scanning for network shares",
+                        destination = "network",
+                    )
+                    probeNetworkShares(input, enabledProtocols, protocolLabel)
                 }
-                if (targets.isEmpty()) {
-                    withContext(Dispatchers.Main) {
-                        networkShareScanStatus = (typed as? LanNetwork.Scope.Refused)?.reason ?: "No host on this network answered."
-                    }
-                    return@launch
-                }
-                withContext(Dispatchers.Main) {
-                    networkShareScanStatus = "Scanning ${targets.size} host(s) for $protocolLabel."
-                    networkShareScanProgress = 0f
-                }
-                val probes = targets.size * ports.size
-                val probed = java.util.concurrent.atomic.AtomicInteger()
-                coroutineScope {
-                    targets.forEach { host ->
-                        ports.forEach { (protocol, port) ->
-                            launch {
-                                semaphore.withPermit {
-                                    val open = canConnect(host, port, timeoutMs = 700)
-                                    val done = probed.incrementAndGet()
-                                    withContext(Dispatchers.Main) { networkShareScanProgress = done.toFloat() / probes }
-                                    if (open) {
-                                        val key = "$host:$port"
-                                        if (found.add(key)) {
-                                            if (protocol == "SMB") {
-                                                try {
-                                                    val shares = enumerateSmbShares(host, port)
-                                                    if (shares.isNotEmpty()) {
-                                                        shares.forEach { shareName ->
-                                                            withContext(Dispatchers.Main) {
-                                                                networkShareScanHits.add(
-                                                                    NetworkShareScanHit(
-                                                                        address = host,
-                                                                        protocol = protocol,
-                                                                        port = port,
-                                                                        label = "SMB Share: $shareName on $host",
-                                                                        sharePath = shareName
-                                                                    )
-                                                                )
-                                                            }
-                                                        }
-                                                    } else {
-                                                        withContext(Dispatchers.Main) {
-                                                            networkShareScanHits.add(NetworkShareScanHit(host, protocol, port))
-                                                        }
-                                                    }
-                                                } catch (e: CancellationException) {
-                                                    throw e
-                                                } catch(e: Exception) {
+            } finally {
+                networkShareScanRunning = false
+                if (networkShareScanJob == coroutineContext[Job]) networkShareScanJob = null
+                LongOperationNotifications.finish(getApplication(), operationId, succeeded)
+            }
+        }
+    }
+
+    /** [scanNetworkShares]' work, off the main thread: true once every host was probed, false when there was none. */
+    private suspend fun probeNetworkShares(input: String, enabledProtocols: Set<String>, protocolLabel: String): Boolean {
+        val ports = listOf("SMB" to 445, "FTP" to 21, "SFTP" to 22, "NFS" to 2049, "WEBDAV" to 80, "WEBDAV" to 443)
+            .filter { it.first in enabledProtocols }
+        val semaphore = Semaphore(64)
+        val found = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        if (input.isBlank()) withContext(Dispatchers.Main) { refreshLanScan(force = false) }
+        val typed = LanNetwork.targets(input, if (input.isBlank()) lanLinks() else emptyList())
+        val targets = if (input.isBlank() && hostScanResults.isNotEmpty()) {
+            withContext(Dispatchers.Main) { hostScanResults.filter { it.isOnline }.map { it.ip } }
+        } else {
+            (typed as? LanNetwork.Scope.Subnet)?.hosts.orEmpty()
+        }
+        if (targets.isEmpty()) {
+            withContext(Dispatchers.Main) {
+                networkShareScanStatus = (typed as? LanNetwork.Scope.Refused)?.reason ?: "No host on this network answered."
+            }
+            return false
+        }
+        withContext(Dispatchers.Main) {
+            networkShareScanStatus = "Scanning ${targets.size} host(s) for $protocolLabel."
+            networkShareScanProgress = 0f
+        }
+        val probes = targets.size * ports.size
+        val probed = java.util.concurrent.atomic.AtomicInteger()
+        coroutineScope {
+            targets.forEach { host ->
+                ports.forEach { (protocol, port) ->
+                    launch {
+                        semaphore.withPermit {
+                            val open = canConnect(host, port, timeoutMs = 700)
+                            val done = probed.incrementAndGet()
+                            withContext(Dispatchers.Main) { networkShareScanProgress = done.toFloat() / probes }
+                            if (open) {
+                                val key = "$host:$port"
+                                if (found.add(key)) {
+                                    if (protocol == "SMB") {
+                                        try {
+                                            val shares = enumerateSmbShares(host, port)
+                                            if (shares.isNotEmpty()) {
+                                                shares.forEach { shareName ->
                                                     withContext(Dispatchers.Main) {
-                                                        networkShareScanHits.add(NetworkShareScanHit(host, protocol, port))
+                                                        networkShareScanHits.add(
+                                                            NetworkShareScanHit(
+                                                                address = host,
+                                                                protocol = protocol,
+                                                                port = port,
+                                                                label = "SMB Share: $shareName on $host",
+                                                                sharePath = shareName
+                                                            )
+                                                        )
                                                     }
                                                 }
                                             } else {
@@ -21252,6 +21254,16 @@ class AppViewModel @JvmOverloads constructor(
                                                     networkShareScanHits.add(NetworkShareScanHit(host, protocol, port))
                                                 }
                                             }
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch(e: Exception) {
+                                            withContext(Dispatchers.Main) {
+                                                networkShareScanHits.add(NetworkShareScanHit(host, protocol, port))
+                                            }
+                                        }
+                                    } else {
+                                        withContext(Dispatchers.Main) {
+                                            networkShareScanHits.add(NetworkShareScanHit(host, protocol, port))
                                         }
                                     }
                                 }
@@ -21259,18 +21271,12 @@ class AppViewModel @JvmOverloads constructor(
                         }
                     }
                 }
-                withContext(Dispatchers.Main) {
-                    networkShareScanStatus = "Scan complete: ${networkShareScanHits.size} candidate share service(s)."
-                }
-                succeeded = true
-            } finally {
-                withContext(NonCancellable + Dispatchers.Main) {
-                    networkShareScanRunning = false
-                    if (networkShareScanJob == coroutineContext[Job]) networkShareScanJob = null
-                }
-                LongOperationNotifications.finish(getApplication(), operationId, succeeded)
             }
         }
+        withContext(Dispatchers.Main) {
+            networkShareScanStatus = "Scan complete: ${networkShareScanHits.size} candidate share service(s)."
+        }
+        return true
     }
 
     /**
