@@ -7,7 +7,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -97,17 +96,21 @@ internal fun InteractiveAuth.askingFor(user: WaitingForUser, connection: Job): I
             ask { auth.signWithSecurityKey(request) }
 
         private suspend fun <T> ask(question: suspend () -> T?): T? = user.during {
-            // JSch asks on its own thread, in a coroutine the connection's cancelling does not reach. A
-            // failure is this question's result; it must not cancel the connection as a failed child would.
-            val asked = CoroutineScope(currentCoroutineContext() + connection).async { runCatching { question() } }
-            try {
-                asked.await().getOrThrow()
-            } catch (_: CancellationException) {
-                currentCoroutineContext().ensureActive()
-                null
-            } finally {
-                withContext(NonCancellable) { asked.cancelAndJoin() }
+            val answer = coroutineScope {
+                // JSch asks on its own thread, in a coroutine the connection's cancelling does not reach. A
+                // failure is this question's result; it must not cancel the connection as a failed child would.
+                val asked = async(connection) { runCatching { question() } }
+                try {
+                    asked.await()
+                } catch (cancelled: CancellationException) {
+                    ensureActive()
+                    Result.failure(cancelled)
+                } finally {
+                    withContext(NonCancellable) { asked.cancelAndJoin() }
+                }
             }
+            // A question that was withdrawn has no answer.
+            answer.getOrElse { if (it is CancellationException) null else throw it }
         }
     }
 }

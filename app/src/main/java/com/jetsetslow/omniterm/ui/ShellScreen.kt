@@ -936,7 +936,7 @@ private const val REPLACED_QUESTION_MS = 1_000L
 private fun canAnswer(question: Any?): Boolean {
     var nothingBefore by remember { mutableStateOf(true) }
     var settled by remember { mutableStateOf<Any?>(null) }
-    LaunchedEffect(question) {
+    SafeLaunchedEffect(question) {
         if (question == null || !nothingBefore) delay(REPLACED_QUESTION_MS)
         settled = question
         nothingBefore = question == null
