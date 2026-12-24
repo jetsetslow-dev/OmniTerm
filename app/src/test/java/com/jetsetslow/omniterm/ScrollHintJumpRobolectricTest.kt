@@ -457,9 +457,10 @@ class ScrollHintJumpRobolectricTest {
                 items(200) { Text("$it", Modifier.width((20 + it * 11 % 200).dp)) }
             }
         }
-        touch { click(bottomRight) }
+        touch { click(centerRight - Offset(inset, 0f)) }
         assertFalse(list.canScrollForward)
-        touch { click(bottomLeft) }
+        // Both arrows are in the strip after the content, the left one first.
+        touch { click(centerRight - Offset(30.dp.toPx(), 0f)) }
         assertFalse(list.canScrollBackward)
     }
 

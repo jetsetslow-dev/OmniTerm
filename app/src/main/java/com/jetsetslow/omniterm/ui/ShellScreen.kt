@@ -715,7 +715,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                         )
                         TerminalOpenPicker(viewModel, actionSession, modifier = Modifier.widthIn(min = 56.dp, max = 120.dp))
                         Row(
-                            modifier = Modifier.weight(1f).horizontalScrollWithIndicators(rememberScrollState()),
+                            modifier = Modifier.weight(1f).horizontalScrollWithIndicators(rememberScrollState(), arrowStrip = true),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             CompactIconButton(

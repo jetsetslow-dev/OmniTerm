@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasStateDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
@@ -25,6 +27,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import com.jetsetslow.omniterm.ui.EditorTabRow
 import com.jetsetslow.omniterm.ui.OverflowDialogBody
+import com.jetsetslow.omniterm.ui.OverflowLazyRow
 import com.jetsetslow.omniterm.ui.horizontalScrollWithIndicators
 import com.jetsetslow.omniterm.ui.verticalScrollWithIndicators
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
@@ -38,7 +41,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import kotlin.math.abs
 
 /** At 320x470 dp with text at 1.8x: a dialog body and a tab row scroll, and the rail keeps its hint. */
 @RunWith(RobolectricTestRunner::class)
@@ -152,6 +154,20 @@ class LargeTextScrollRobolectricTest {
         assertTrue("the hint is $hintWidth px wide, wider than an arrow", hintWidth in 1..limit)
     }
 
-    private fun near(a: Color, b: Color) =
-        abs(a.red - b.red) < 0.02f && abs(a.green - b.green) < 0.02f && abs(a.blue - b.blue) < 0.02f && a.alpha > 0.98f
+    /** A chip under the arrow cannot be read or tapped: a lazy row keeps the arrows beside its chips. */
+    @Test
+    fun noChipOfALazyRowLiesUnderTheArrow() {
+        var arrowColor = Color.Unspecified
+        compose.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                arrowColor = MaterialTheme.colorScheme.secondaryContainer
+                OverflowLazyRow(Modifier.width(320.dp).height(48.dp).testTag("chips")) {
+                    items(20) { Box(Modifier.size(70.dp, 48.dp).clickable {}) }
+                }
+            }
+        }
+        val (arrow, covered) = compose.buttonsUnderScrollArrows(hasTestTag("chips"), arrowColor)
+        assertTrue("no arrow is drawn, so this shows nothing", arrow != null)
+        assertTrue("the arrow at $arrow lies on $covered", covered.isEmpty())
+    }
 }

@@ -586,7 +586,7 @@ fun FullScreenCodeEditor(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .horizontalScrollWithIndicators(rememberScrollState())
+                            .horizontalScrollWithIndicators(rememberScrollState(), arrowStrip = true)
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically,

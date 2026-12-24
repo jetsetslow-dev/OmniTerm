@@ -220,7 +220,10 @@ internal fun ColumnAboveList(
     )
 }
 
-/** [arrowStrip] gives the cue a narrow strip of its own after the content (see [scrollOverflowIndicators]). */
+/**
+ * [arrowStrip] gives the cue a narrow strip of its own after the content (see [scrollOverflowIndicators]). A row of
+ * buttons or chips asks for it: an arrow drawn over a button hides it and takes its taps. A line of text does not need it.
+ */
 fun Modifier.horizontalScrollWithIndicators(state: ScrollState, arrowStrip: Boolean = false): Modifier =
     scrollOverflowIndicators(state, horizontal = true, arrowStrip = arrowStrip).horizontalScroll(state)
 
@@ -266,7 +269,8 @@ internal fun Modifier.scrollOverflowIndicators(
  * A tap on a label goes all the way to the end it points at, found by [edges]; TalkBack offers the same as actions.
  *
  * Sideways the words are too wide to give up that much of a row, so they are drawn over its edges;
- * with [arrowStrip] a row keeps a narrow strip after its content that holds only the arrows.
+ * with [arrowStrip] a row keeps a narrow strip after its content that holds only the arrows. Such a row may be as
+ * narrow as two strips, and its arrows stop growing with the text at 24 dp, so that large text leaves room for both.
  * [overflows] says whether the content is longer than the pixels it is given.
  */
 private fun Modifier.scrollOverflowIndicators(
@@ -284,8 +288,9 @@ private fun Modifier.scrollOverflowIndicators(
     val afterLabel = stringResource(if (horizontal) R.string.scroll_more_right else R.string.scroll_more_below)
     val before = measurer.measure(beforeLabel, style)
     val after = measurer.measure(afterLabel, style)
-    val beforeArrow = measurer.measure(beforeLabel.take(1), style)
-    val afterArrow = measurer.measure(afterLabel.take(1), style)
+    val arrowStyle = if (arrowStrip) with(LocalDensity.current) { style.copy(fontSize = minOf(12.sp.toDp(), 24.dp).toSp()) } else style
+    val beforeArrow = measurer.measure(beforeLabel.take(1), arrowStyle)
+    val afterArrow = measurer.measure(afterLabel.take(1), arrowStyle)
     // Sideways, "before" is the left: in a right-to-left row that is where the content goes on.
     val endIsBefore = horizontal && LocalLayoutDirection.current == LayoutDirection.Rtl
     val beforeVisible = if (endIsBefore) belowVisible else aboveVisible
@@ -301,8 +306,9 @@ private fun Modifier.scrollOverflowIndicators(
         arrowStrip -> beforeArrow.size.width + afterArrow.size.width + pad * 4
         else -> 0
     }
+    val stripsNeeded = if (horizontal) 2 else 3
     val room = { available: Int ->
-        if (strip > 0 && available != Constraints.Infinity && available >= strip * 3 && overflows(available)) strip else 0
+        if (strip > 0 && available != Constraints.Infinity && available >= strip * stripsNeeded && overflows(available)) strip else 0
     }
     // The strip the last measure kept, tried first by the next one. Not state: changing it must not ask for another measure.
     val keptBefore = remember { intArrayOf(0) }
@@ -423,6 +429,7 @@ fun OverflowLazyRow(
             { state.canScrollBackward },
             { state.canScrollForward },
             horizontal = true,
+            arrowStrip = true,
         ),
         state = state,
         contentPadding = contentPadding,
