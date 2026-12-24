@@ -328,8 +328,14 @@ chmod +x "$WORK/stubbin/docker"
 python3 -I -c 'import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("127.0.0.1",1080)); s.listen(1); time.sleep(600)' 2>/dev/null &
 squat_pid=$!
 trap 'kill "$squat_pid" 2>/dev/null || true; rm -rf "$WORK"' EXIT
-bash -c 'echo >/dev/tcp/127.0.0.1/1080' 2>/dev/null ||
-  fail "1080 is neither squatable nor already answering; cannot run the squatted-port case"
+# The listener starts in the background, so wait until the port answers: this shell can get here
+# first. It ends by itself when the port is taken, and then whoever holds the port answers.
+squat_deadline=$((SECONDS + 30))
+until bash -c 'echo >/dev/tcp/127.0.0.1/1080' 2>/dev/null; do
+  kill -0 "$squat_pid" 2>/dev/null && ((SECONDS < squat_deadline)) ||
+    fail "1080 is neither squatable nor already answering; cannot run the squatted-port case"
+  sleep 0.1
+done
 : >"$LOG"
 rc=0; out="$(cd "$TH" && PATH="$WORK/stubbin:$PATH" STUB_CLAIM_1080=0 CALLS="$LOG" ./scripts/test-hosts.sh up 2>&1)" || rc=$?
 [[ $rc -eq 1 && "$out" == *"port 1080 is already in use by something that is not a test host"* ]] ||
