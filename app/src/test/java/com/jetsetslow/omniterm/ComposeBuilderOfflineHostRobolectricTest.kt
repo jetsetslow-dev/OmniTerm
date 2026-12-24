@@ -13,12 +13,14 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
@@ -35,11 +37,13 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.Executors
@@ -169,9 +173,99 @@ class ComposeBuilderOfflineHostRobolectricTest {
         }
     }
 
+    /**
+     * The whole builder on a 320 dp phone at text 2.0, on a host with both runtimes: no text is
+     * cut or split, the header's button keeps its label beside the title, and the runtime chips
+     * keep theirs beside the "Runtime" label.
+     */
+    @Test
+    @Config(qualifiers = "w320dp-h800dp")
+    fun noTextInTheBuilderIsCutOrSplitAtSmallWidth() {
+        assumeFalse("Robolectric native runtime is not available on Linux aarch64 hosts.", isLinuxAarch64())
+        RuntimeEnvironment.setFontScale(2.0f)
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val transport = BothRuntimesHost()
+        var repository: AppRepository? = null
+        var serverId: Int? = null
+        try {
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            val repo = AppRepository(AppDatabase.getDatabase(application))
+            repository = repo
+            val model = runBlocking {
+                val id = repo.insertServer(
+                    ServerEntity(name = "Builder fixture", host = "fixture.invalid", username = "fixture", status = "online"),
+                ).toInt()
+                serverId = id
+                val model = withContext(main) { AppViewModel(application, transport) }
+                store.put("test", model)
+                waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id } }
+                withContext(main) { model.selectedServerId = id }
+                model
+            }
+            composeTestRule.setContent {
+                MyApplicationTheme {
+                    CompositionLocalProvider(
+                        LocalFullScreenEditorHost provides remember { FullScreenEditorHost() },
+                        LocalLifecycleOwner provides AnyThreadLifecycle,
+                    ) {
+                        ComposeBuilder(model)
+                    }
+                }
+            }
+            composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodesWithText("Deploy Stack").fetchSemanticsNodes().isNotEmpty() }
+            runBlocking { withContext(main) { model.loadDocker() } }
+            composeTestRule.waitUntil(10_000) {
+                model.availableContainerRuntimes.containsAll(setOf("docker", "podman")) &&
+                    composeTestRule.onAllNodesWithText("Podman").fetchSemanticsNodes().isNotEmpty()
+            }
+            // The header button (only once a draft is active) and the runtime picker are on
+            // screen: wait for the button before judging its label.
+            composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodesWithText("New / Clear").fetchSemanticsNodes().isNotEmpty() }
+            val layouts = composeTestRule.onRoot(useUnmergedTree = true).fetchSemanticsNode().textLayouts()
+            assertTrue("no text was laid out", layouts.isNotEmpty())
+            val bad = layouts.filter { it.splitsAWord() || it.isCut() || it.runsPastItsWidth() }
+                .map { "'${it.layoutInput.text.text}' lines=${it.lineCount} split=${it.splitsAWord()} cut=${it.isCut()} pastWidth=${it.runsPastItsWidth()} size=${it.size} maxWidth=${it.layoutInput.constraints.maxWidth}" }
+            assertTrue("cut or split texts: $bad", bad.isEmpty())
+        } finally {
+            runBlocking {
+                try {
+                    clearViewModelsAndAwaitTerminalJobs(store, main)
+                    repository?.let { repo -> serverId?.let { repo.getServerById(it)?.let { row -> repo.deleteServer(row) } } }
+                } finally {
+                    Dispatchers.resetMain()
+                    main.close()
+                }
+            }
+        }
+    }
+
     private fun isLinuxAarch64(): Boolean =
         System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
             System.getProperty("os.arch").equals("aarch64", ignoreCase = true)
+
+    /** A host with both container runtimes; every other command answers nothing. */
+    private class BothRuntimesHost : SshTransport {
+        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String =
+            if (command == RemoteCommands.DOCKER_RUNTIMES) "docker\npodman\n" else ""
+
+        override suspend fun execStream(
+            creds: SshCredentials,
+            command: String,
+            stdin: String?,
+            onChunk: suspend (String) -> Unit,
+        ): String = exec(creds, command, stdin)
+
+        override suspend fun testConnection(creds: SshCredentials): String? = null
+
+        override suspend fun openShell(
+            creds: SshCredentials,
+            cols: Int,
+            rows: Int,
+            onPhaseChange: ((String) -> Unit)?,
+        ): TerminalSession = IdleShell()
+    }
 
     /** A host the test takes down and brings back; every command answers nothing. */
     private class SwitchableHost : SshTransport {

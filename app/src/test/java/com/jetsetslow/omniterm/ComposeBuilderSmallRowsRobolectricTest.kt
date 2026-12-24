@@ -1,7 +1,10 @@
 package com.jetsetslow.omniterm
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
@@ -9,10 +12,13 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import com.jetsetslow.omniterm.ui.ComposeServiceDraft
 import com.jetsetslow.omniterm.ui.ComposeStackDraft
+import com.jetsetslow.omniterm.ui.TopLevelNetworkDraft
+import com.jetsetslow.omniterm.ui.TopLevelVolumeDraft
 import com.jetsetslow.omniterm.ui.ConfirmController
 import com.jetsetslow.omniterm.ui.PodmanModifiersEditor
 import com.jetsetslow.omniterm.ui.VisualEditor
@@ -92,5 +98,39 @@ class ComposeBuilderSmallRowsRobolectricTest {
         val toggle = compose.onAllNodes(isToggleable(), useUnmergedTree = true).fetchSemanticsNodes().first().boundsInRoot
         val needed = with(compose.density) { 48.dp.roundToPx() }
         assertTrue("the keep-ID switch is ${toggle.width / compose.density.density} dp wide, beside a $text", toggle.width >= needed)
+    }
+
+    /** Every text in the visual editor at 320 dp and text 2.0 keeps its words whole: none is cut or split. */
+    @Test
+    fun noTextInTheVisualEditorIsCutOrSplit() {
+        val draft = ComposeStackDraft(
+            runtime = "podman",
+            services = mutableListOf(
+                ComposeServiceDraft(
+                    serviceName = "web",
+                    image = "nginx",
+                    isExpanded = true,
+                    ports = mutableListOf("8080:80"),
+                    environment = mutableListOf("NODE_ENV=production"),
+                ),
+            ),
+            topVolumes = mutableListOf(TopLevelVolumeDraft(name = "data-volume", isCommentedOut = true)),
+            topNetworks = mutableListOf(TopLevelNetworkDraft(name = "frontend-net", external = true)),
+        )
+        compose.setContent {
+            MyApplicationTheme {
+                Box(Modifier.width(320.dp).height(800.dp)) {
+                    androidx.compose.foundation.layout.Column(Modifier.verticalScroll(rememberScrollState())) {
+                        VisualEditor(draft = draft, confirm = ConfirmController(), onChange = {})
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        val layouts = compose.onRoot(useUnmergedTree = true).fetchSemanticsNode().textLayouts()
+        assertTrue("no text was laid out", layouts.isNotEmpty())
+        val bad = layouts.filter { it.splitsAWord() || it.isCut() || it.runsPastItsWidth() }
+            .map { "'${it.layoutInput.text.text}' lines=${it.lineCount} split=${it.splitsAWord()} cut=${it.isCut()} pastWidth=${it.runsPastItsWidth()} size=${it.size} maxWidth=${it.layoutInput.constraints.maxWidth}" }
+        assertTrue("cut or split texts: $bad", bad.isEmpty())
     }
 }

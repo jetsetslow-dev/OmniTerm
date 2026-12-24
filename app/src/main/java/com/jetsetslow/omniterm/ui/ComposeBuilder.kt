@@ -2006,7 +2006,12 @@ fun ComposeBuilder(viewModel: AppViewModel) {
             modifier = Modifier.fillMaxWidth().weight(1f).verticalScrollWithIndicators(rememberScrollState()).padding(12.dp).imePadding(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+            androidx.compose.foundation.layout.FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Column {
                     Text(stringResource(R.string.compose_builder), fontWeight = FontWeight.Bold, fontSize = 20.sp, color = OmniTheme.status.info)
                     Text(if (isExisting) stringResource(R.string.editing_existing_stack) else stringResource(R.string.new_stack), fontSize = 11.sp, color = OmniTheme.status.muted)
@@ -2194,9 +2199,10 @@ fun ComposeBuilder(viewModel: AppViewModel) {
             // a duplicate beside it — so the runtime is shown but not editable.
             val bothRuntimes = viewModel.availableContainerRuntimes.containsAll(setOf("docker", "podman"))
             if (!isExisting && bothRuntimes) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                androidx.compose.foundation.layout.FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(stringResource(R.string.runtime), fontSize = 12.sp, color = OmniTheme.status.muted)
                     // Blank runtime deploys via the auto-resolver, which prefers Docker — so
@@ -2527,7 +2533,7 @@ private fun ComposeServiceEditorCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         if (svc.isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                         contentDescription = null, tint = OmniTheme.status.info,
@@ -2671,7 +2677,7 @@ private fun TopLevelSectionCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                         contentDescription = null, tint = accent,
@@ -2709,24 +2715,32 @@ private fun TopLevelEntryRow(
     removeDescription: String,
     onRemove: () -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        OutlinedTextField(
-            value = name,
-            onValueChange = onName,
-            label = { Text(nameLabel) },
-            placeholder = { Text(namePlaceholder) },
-            singleLine = true,
-            colors = omniTextFieldColors(),
-            modifier = Modifier.weight(1f).then(if (commentedOut) Modifier.alpha(0.45f) else Modifier),
-        )
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(stringResource(R.string.ext), fontSize = 10.sp, color = OmniTheme.status.muted)
-            Switch(checked = external, onCheckedChange = onExternal)
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = onName,
+                label = { Text(nameLabel) },
+                placeholder = { Text(namePlaceholder) },
+                singleLine = true,
+                colors = omniTextFieldColors(),
+                modifier = Modifier.weight(1f).then(if (commentedOut) Modifier.alpha(0.45f) else Modifier),
+            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(stringResource(R.string.ext), fontSize = 10.sp, color = OmniTheme.status.muted)
+                Switch(checked = external, onCheckedChange = onExternal)
+            }
+            IconButton(onClick = onRemove) { Icon(Icons.Filled.Delete, removeDescription, tint = OmniTheme.status.error, modifier = Modifier.size(20.dp)) }
         }
         if (commentedOut) {
-            Text(stringResource(R.string.commented), fontSize = 9.sp, color = OmniTheme.status.muted, fontFamily = OmniFonts.mono)
+            Text(
+                stringResource(R.string.commented),
+                fontSize = 9.sp,
+                color = OmniTheme.status.muted,
+                fontFamily = OmniFonts.mono,
+                modifier = Modifier.padding(top = 4.dp),
+            )
         }
-        IconButton(onClick = onRemove) { Icon(Icons.Filled.Delete, removeDescription, tint = OmniTheme.status.error, modifier = Modifier.size(20.dp)) }
     }
 }
 
