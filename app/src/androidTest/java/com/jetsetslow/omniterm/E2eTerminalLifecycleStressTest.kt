@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import android.app.NotificationManager
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.os.Build
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
@@ -264,7 +265,6 @@ class E2eTerminalLifecycleStressTest {
             // Quickstep and ADB share the same coordinate space; the accessibility snapshot's
             // disappearance is the authoritative swipe-dismiss signal even if ActivityScenario
             // retains its controlled Activity instance for instrumentation.
-            val (displayWidth, displayHeight) = physicalDisplaySize()
             instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_APP_SWITCH").close()
             delay(1_000)
             // Overview can still be settling after that second, and its cards are not readable until it
@@ -278,16 +278,16 @@ class E2eTerminalLifecycleStressTest {
                 if (!shown && !tipTapped) tipTapped = device.tapTextStartingWith(RECENTS_TIP)
                 shown && !device.hasText(RECENTS_TIP, contains = true)
             }
-            // The launcher dismisses a card for a fast swipe or a long one. On a slow emulator the last
-            // move lies too far before the lift to count as speed, so a short swipe springs back: drag
-            // the card nearly the whole display instead, which is enough at any speed.
-            val start = displayHeight * 79 / 100
-            val end = displayHeight / 100
-            DeviceShell.run("input motionevent DOWN ${displayWidth / 2} $start")
-            for (step in 1..4) {
-                DeviceShell.run("input motionevent MOVE ${displayWidth / 2} ${start + (end - start) * step / 4}")
-            }
-            DeviceShell.run("input motionevent UP ${displayWidth / 2} $end")
+            // The launcher dismisses a card for a fast swipe, or for one longer than the card is high. A
+            // slow emulator loses the speed, so rely on the length alone: from the card's bottom edge
+            // to the top of the display, held there before the finger lifts.
+            val card = requireNotNull(recentsCardBounds()) { "OmniTerm card left Recents before the swipe" }
+            val x = card.centerX()
+            val start = card.bottom - 10
+            DeviceShell.run("input motionevent DOWN $x $start")
+            for (step in 3 downTo 0) DeviceShell.run("input motionevent MOVE $x ${start * step / 4}")
+            delay(300)
+            DeviceShell.run("input motionevent UP $x 0")
             await("OmniTerm card dismissed from Recents", 10_000) { !recentsContainsOmniTermCard() }
             await("sessions after Recents swipe", 10_000) { TerminalSessionManager.activeSessions.size == 2 }
 
@@ -358,25 +358,15 @@ class E2eTerminalLifecycleStressTest {
         return result.get()
     }
 
-    private fun physicalDisplaySize(): Pair<Int, Int> {
-        val output = DeviceShell.run("wm size")
-        val match = requireNotNull(Regex("Physical size: (\\d+)x(\\d+)").find(output)) {
-            "Could not parse physical display size: $output"
-        }
-        return match.groupValues[1].toInt() to match.groupValues[2].toInt()
-    }
+    private fun recentsContainsOmniTermCard(): Boolean = recentsCardBounds() != null
 
-    private fun recentsContainsOmniTermCard(): Boolean {
-        val root = InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow ?: return false
-        fun containsCard(node: android.view.accessibility.AccessibilityNodeInfo): Boolean {
-            if (node.contentDescription?.toString() == "OmniTerm") return true
-            for (index in 0 until node.childCount) {
-                val child = node.getChild(index) ?: continue
-                if (containsCard(child)) return true
-            }
-            return false
+    private fun recentsCardBounds(): Rect? {
+        val root = InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow ?: return null
+        fun find(node: android.view.accessibility.AccessibilityNodeInfo): Rect? {
+            if (node.contentDescription?.toString() == "OmniTerm") return Rect().also(node::getBoundsInScreen)
+            return (0 until node.childCount).firstNotNullOfOrNull { index -> node.getChild(index)?.let(::find) }
         }
-        return containsCard(root)
+        return find(root)
     }
 
     private suspend fun await(label: String, timeoutMs: Long, predicate: () -> Boolean) {
