@@ -39,6 +39,7 @@ import com.jetsetslow.omniterm.data.AlertSubjects
 import com.jetsetslow.omniterm.data.Proxmox
 import com.jetsetslow.omniterm.data.ProxmoxApi
 import com.jetsetslow.omniterm.data.ProxmoxServerEntity
+import com.jetsetslow.omniterm.data.ProxmoxUntrusted
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import java.text.DateFormat
@@ -425,9 +426,16 @@ internal fun ProxmoxServerDialog(viewModel: AppViewModel, draft: ProxmoxServerDr
             OutlinedTextField(s.tunnelHost, { s = s.copy(tunnelHost = it.trim()) }, label = { Text(stringResource(R.string.proxmox_tunnel_host)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("proxmox.field.tunnelHost"))
         }
         OutlinedTextField(s.notes, { s = s.copy(notes = it) }, label = { Text(stringResource(R.string.notes_optional)) }, modifier = Modifier.fillMaxWidth())
+        // The form never offers to trust a certificate: only the saved server's card does, with its fingerprint.
+        val untrusted = stringResource(R.string.proxmox_test_untrusted)
+        val changed = stringResource(R.string.proxmox_test_changed)
         DeviceFormTest("proxmox", entered()) {
-            viewModel.proxmoxApi(entered()).overview()
-            null
+            try {
+                viewModel.proxmoxApi(entered()).overview()
+                null
+            } catch (e: ProxmoxUntrusted) {
+                if (e.changed) changed else untrusted
+            }
         }
     }
 }

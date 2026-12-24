@@ -1183,6 +1183,8 @@
     <string name="proxmox_trust_new">"The phone does not know the certificate %1$s presents. Compare its SHA-256 fingerprint with the one Proxmox shows (the node → System → Certificates, or pvenode cert info on the node) before you trust it."</string>
     <string name="proxmox_trust_changed">"The certificate %1$s presents is not the one you trusted. If you did not renew it, someone may be in the middle: compare the fingerprint before you trust it again."</string>
     <string name="proxmox_trust">"Trust"</string>
+    <string name="proxmox_test_untrusted">"This server\'s certificate is not trusted yet. Save the server, then check the certificate and trust it on the server\'s card."</string>
+    <string name="proxmox_test_changed">"This server\'s certificate is not the one you trusted. Save the server, then check the new certificate on the server\'s card before you trust it."</string>
     <string name="proxmox_version">"Proxmox VE %1$s"</string>
     <string name="proxmox_node_line">"%1$s: %2$s"</string>
     <string name="proxmox_online">"online"</string>

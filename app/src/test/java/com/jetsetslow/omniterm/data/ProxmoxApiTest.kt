@@ -14,23 +14,16 @@ import com.sun.net.httpserver.HttpsConfigurator
 import com.sun.net.httpserver.HttpsServer
 import kotlinx.coroutines.runBlocking
 import org.junit.After
-import org.junit.AfterClass
 import org.junit.Assert.assertThrows
 import org.junit.Before
 import org.junit.BeforeClass
 import org.junit.Test
-import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.nio.file.Files
-import java.security.KeyStore
-import java.security.cert.X509Certificate
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
-import javax.net.ssl.KeyManagerFactory
-import javax.net.ssl.SSLContext
 import kotlin.concurrent.thread
 
 /**
@@ -50,7 +43,7 @@ class ProxmoxApiTest {
     fun startServer() {
         synchronized(ProxmoxApi.logs) { ProxmoxApi.logs.clear() }
         https = HttpsServer.create(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0)
-        https.httpsConfigurator = HttpsConfigurator(serverContext)
+        https.httpsConfigurator = HttpsConfigurator(certificate.serverContext)
         https.createContext("/") { exchange -> exchange.use { answer(it) } }
         https.start()
     }
@@ -298,37 +291,17 @@ class ProxmoxApiTest {
     companion object {
         private const val TOKEN_ID = "monitor@pve!phone"
         private const val SECRET = "5f1c0d1e-test-only-secret"
-        private const val STORE_PASSWORD = "test-only"
         private const val JOB = "UPID:pve1:1:2:5:vzdump::root@pam:"
         /** A job of two guests, long enough to take two pages. */
         private val JOB_LOG = listOf("INFO: starting new backup job: vzdump 100 101 --mode snapshot", "INFO: Starting Backup of VM 100 (qemu)") +
             List(520) { "INFO: progress ${it / 5}% (read 1 GiB of 100 GiB)" } +
             listOf("INFO: Finished Backup of VM 100 (00:10:00)", "INFO: Starting Backup of VM 101 (qemu)", "ERROR: Backup of VM 101 failed - no space left on device", "INFO: Backup job finished with errors", "TASK ERROR: job errors")
-        private lateinit var serverContext: SSLContext
-        private lateinit var FINGERPRINT: String
-        private lateinit var dir: File
+        private lateinit var certificate: SelfSignedCertificate
+        private val FINGERPRINT get() = certificate.fingerprint
 
-        /** A self-signed certificate made with the JDK's keytool, as a Proxmox node makes its own. */
         @BeforeClass @JvmStatic
         fun makeCertificate() {
-            dir = Files.createTempDirectory("pve-cert").toFile()
-            val store = File(dir, "pve.p12")
-            val keytool = File(System.getProperty("java.home"), "bin/keytool").path
-            val made = ProcessBuilder(
-                keytool, "-genkeypair", "-alias", "pve", "-keyalg", "RSA", "-keysize", "2048", "-validity", "30",
-                "-dname", "CN=pve1.omniterm.invalid", "-storetype", "PKCS12", "-keystore", store.path,
-                "-storepass", STORE_PASSWORD, "-keypass", STORE_PASSWORD,
-            ).redirectErrorStream(true).start()
-            check(made.waitFor() == 0) { made.inputStream.readBytes().decodeToString() }
-            val keys = KeyStore.getInstance("PKCS12").apply { store.inputStream().use { load(it, STORE_PASSWORD.toCharArray()) } }
-            FINGERPRINT = CertificateTrust.fingerprint(keys.getCertificate("pve") as X509Certificate)
-            val managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(keys, STORE_PASSWORD.toCharArray()) }
-            serverContext = SSLContext.getInstance("TLS").apply { init(managers.keyManagers, null, null) }
-        }
-
-        @AfterClass @JvmStatic
-        fun removeCertificate() {
-            dir.deleteRecursively()
+            certificate = SelfSignedCertificate()
         }
     }
 }

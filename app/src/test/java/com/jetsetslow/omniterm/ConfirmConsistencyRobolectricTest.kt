@@ -4,9 +4,11 @@ import android.app.Application
 import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
@@ -16,6 +18,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ProxmoxServerEntity
+import com.jetsetslow.omniterm.data.SelfSignedCertificate
 import com.jetsetslow.omniterm.data.SnmpDeviceEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ProxmoxServerDialog
@@ -24,6 +27,8 @@ import com.jetsetslow.omniterm.ui.SnmpDeviceDialog
 import com.jetsetslow.omniterm.ui.SnmpDeviceDraft
 import com.jetsetslow.omniterm.ui.SnmpToolView
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
+import com.sun.net.httpserver.HttpsConfigurator
+import com.sun.net.httpserver.HttpsServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +50,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
@@ -128,20 +134,7 @@ class ConfirmConsistencyRobolectricTest {
     fun proxmoxFormTestProbesWithoutSaving() = withModel { repo, model, _ ->
         ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).use { server ->
             server.soTimeout = 20_000
-            compose.setContent {
-                MyApplicationTheme {
-                    CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
-                        ProxmoxServerDialog(
-                            model,
-                            ProxmoxServerDraft(ProxmoxServerEntity(
-                                name = "lab", host = "127.0.0.1", port = server.localPort,
-                                tokenId = "monitor@pve!phone", tokenSecret = "fixture-token-secret",
-                            )),
-                            onDone = {},
-                        )
-                    }
-                }
-            }
+            showProxmoxForm(model, server.localPort)
             val reached = CompletableDeferred<Unit>()
             thread(isDaemon = true) {
                 runCatching { server.accept().close() }
@@ -151,6 +144,47 @@ class ConfirmConsistencyRobolectricTest {
             compose.waitUntil(20_000) { reached.isCompleted }
             compose.waitUntil(20_000) { compose.onAllNodesWithTag("proxmox.test.result").fetchSemanticsNodes().isNotEmpty() }
             assertTrue("the form did not save the server", proxmoxServers(repo).isEmpty())
+        }
+    }
+
+    @Test
+    fun proxmoxFormTestOfACertificateNotTrustedYetSaysWhereToTrustIt() =
+        assertProxmoxCertificateResult(trusted = "", R.string.proxmox_test_untrusted)
+
+    @Test
+    fun proxmoxFormTestOfACertificateThatChangedSaysWhereToCheckIt() =
+        assertProxmoxCertificateResult(trusted = List(32) { "00" }.joinToString(":"), R.string.proxmox_test_changed)
+
+    /** Test against a server whose certificate is not the [trusted] one says [expected], and the form offers no Trust. */
+    private fun assertProxmoxCertificateResult(trusted: String, expected: Int) = withModel { repo, model, _ ->
+        val https = HttpsServer.create(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0)
+        https.httpsConfigurator = HttpsConfigurator(SelfSignedCertificate().serverContext)
+        https.start()
+        try {
+            showProxmoxForm(model, https.address.port, trusted)
+            compose.onNodeWithTag("proxmox.test").performScrollTo().performClick()
+            compose.waitUntil(20_000) { compose.onAllNodesWithTag("proxmox.test.result").fetchSemanticsNodes().isNotEmpty() }
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            compose.onNodeWithTag("proxmox.test.result").assertTextEquals(application.getString(expected))
+            compose.onNodeWithText(application.getString(R.string.proxmox_trust)).assertDoesNotExist()
+            assertTrue("the form did not save the server", proxmoxServers(repo).isEmpty())
+        } finally {
+            https.stop(0)
+        }
+    }
+
+    private fun showProxmoxForm(model: AppViewModel, port: Int, fingerprint: String = "") = compose.setContent {
+        MyApplicationTheme {
+            CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
+                ProxmoxServerDialog(
+                    model,
+                    ProxmoxServerDraft(ProxmoxServerEntity(
+                        name = "lab", host = "127.0.0.1", port = port,
+                        tokenId = "monitor@pve!phone", tokenSecret = "fixture-token-secret", fingerprint = fingerprint,
+                    )),
+                    onDone = {},
+                )
+            }
         }
     }
 
