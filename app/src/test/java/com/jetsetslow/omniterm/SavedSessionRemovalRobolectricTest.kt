@@ -595,7 +595,7 @@ class SavedSessionRemovalRobolectricTest {
         waitWhileOnMain(main, 10_000) { model.isTerminalConnecting }
         val error = withContext(main) { model.terminalConnectError.orEmpty() }
         assertTrue(error, error.contains("The tmux server on Saved fixture is gone, so its sessions were lost."))
-        assertTrue(error, error.contains("2 saved session(s) removed from recovery:"))
+        assertTrue(error, error.contains("2 saved sessions removed from recovery:"))
         assertTrue(error, error.contains(NAME))
         assertTrue(error, error.contains("omniterm-extra-fixture"))
         assertFalse("neighbour host's entry is neither listed nor touched: $error", error.contains(SECOND))
@@ -674,7 +674,7 @@ class SavedSessionRemovalRobolectricTest {
         waitWhileOnMain(main, 10_000) { model.isTerminalConnecting }
         val error = withContext(main) { model.terminalConnectError.orEmpty() }
         assertTrue(error, error.contains("tmux is no longer installed on Saved fixture"))
-        assertTrue(error, error.contains("6 saved session(s) removed from recovery:"))
+        assertTrue(error, error.contains("6 saved sessions removed from recovery:"))
         assertTrue("the listing is capped at five, with the rest counted: $error", error.contains("and 1 more"))
         val hostNames = listOf(NAME, "omniterm-extra-fixture", "omniterm-cap-1", "omniterm-cap-2", "omniterm-cap-3", "omniterm-cap-4")
         assertEquals("exactly five names are listed", 5, hostNames.count { error.contains(it) })
@@ -703,7 +703,7 @@ class SavedSessionRemovalRobolectricTest {
         waitWhileOnMain(main, 10_000) { shell.disconnectError == null }
         val disconnectError = withContext(main) { shell.disconnectError.orEmpty() }
         assertTrue(disconnectError, disconnectError.contains("The tmux server on Saved fixture is gone"))
-        assertTrue(disconnectError, disconnectError.contains("2 saved session(s) removed from recovery:"))
+        assertTrue(disconnectError, disconnectError.contains("2 saved sessions removed from recovery:"))
         onMain { model.selectedServerId = id }
         val connectError = withContext(main) { model.terminalConnectError.orEmpty() }
         assertTrue(connectError, connectError.contains("The tmux server on Saved fixture is gone"))

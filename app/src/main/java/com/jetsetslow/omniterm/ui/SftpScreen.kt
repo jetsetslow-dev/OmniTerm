@@ -1445,7 +1445,7 @@ private fun CrossClipboardBar(
                                 if (!large) { onPaste(); return }
                                 confirm.ask(
                                     confirm.str(R.string.large_paste),
-                                    "You're pasting ${viewModel.crossClipboard.size} item(s), about ${formatBytes(totalBytes)}" +
+                                    confirm.plural(R.plurals.you_are_pasting_items, viewModel.crossClipboard.size, viewModel.crossClipboard.size, formatBytes(totalBytes)) +
                                         (if (hasFolders && viewModel.crossPasteRecurseFolders) " plus folder contents" else "") +
                                         ". This meets your configured large-transfer warning threshold; files stream one at a time through this device.",
                                     confirmLabel = confirm.str(R.string.paste),
@@ -1492,9 +1492,9 @@ private fun CrossClipboardBar(
             viewModel.crossPasteNestedOverwriteCount?.takeIf { it > 0 }?.let { count ->
                 Text(
                     if (viewModel.crossPasteNestedOverwriteTruncated) {
-                        "At least $count file(s) inside the folder(s) will be overwritten"
+                        pluralStringResource(R.plurals.nested_overwrite_at_least, count, count)
                     } else {
-                        "$count file(s) inside the folder(s) will be overwritten"
+                        pluralStringResource(R.plurals.nested_overwrite_files_inside, count, count)
                     },
                     fontSize = 11.sp,
                     color = OmniTheme.status.warn,

@@ -73,7 +73,7 @@ class HostRouteChangeRobolectricTest {
             assertEquals(tunnel, tunnelCreds.tunnelId)
             assertEquals("10.9.0.7", tunnelCreds.tunnelHost)
             val notice = withContext(main) { model.consumeHostEditNotice() }
-            assertTrue("$notice", notice?.contains("1 terminal(s) reconnect through the new route") == true)
+            assertTrue("$notice", notice?.contains("1 terminal reconnects through the new route") == true)
         } finally {
             try {
                 clearViewModelsAndAwaitTerminalJobs(store, main)

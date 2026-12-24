@@ -417,6 +417,7 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
     SafeLaunchedEffect(srv.id) { viewModel.loadCron() }
@@ -432,16 +433,20 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
     ) {
         item {
             OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column {
                         Text(srv.name, fontWeight = FontWeight.Bold)
                         Text(HostDisplay.userAtHost(srv, profiles), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         OutlinedButton(onClick = { viewModel.loadCron() }, enabled = !viewModel.cronLoading) {
                             if (viewModel.cronLoading) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)

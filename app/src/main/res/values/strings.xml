@@ -3198,4 +3198,200 @@
     <string name="terminal_disconnect_persistent_session_body">"This disconnects the local SSH session and terminates its remote tmux session, stopping anything running inside it. Use Leave in the terminal session menu when you want to resume it later."</string>
     <string name="terminal_disconnect_session_body">"Disconnect %1$s and stop anything running in that terminal? Use Background in the terminal session menu to keep it connected."</string>
     <string name="this_terminal_session">"this terminal session"</string>
+    <plurals name="queued_alerts_dropped_queue_full">
+        <item quantity="one">"%1$d queued alert dropped because the forwarding queue was full"</item>
+        <item quantity="other">"%1$d queued alerts dropped because the forwarding queue was full"</item>
+    </plurals>
+    <plurals name="queued_alerts_were_dropped_queue_full">
+        <item quantity="one">"%1$d queued alert was dropped because the forwarding queue was full"</item>
+        <item quantity="other">"%1$d queued alerts were dropped because the forwarding queue was full"</item>
+    </plurals>
+    <plurals name="terminals_were_closed_old_machine">
+        <item quantity="one">"%1$d terminal was closed so input cannot reach the old machine"</item>
+        <item quantity="other">"%1$d terminals were closed so input cannot reach the old machine"</item>
+    </plurals>
+    <plurals name="ssh_tunnels_were_stopped_new_address">
+        <item quantity="one">"%1$d SSH tunnel was stopped; start it again to use the new address."</item>
+        <item quantity="other">"%1$d SSH tunnels were stopped; start them again to use the new address."</item>
+    </plurals>
+    <plurals name="terminals_reconnect_new_route">
+        <item quantity="one">"%1$d terminal reconnects through the new route"</item>
+        <item quantity="other">"%1$d terminals reconnect through the new route"</item>
+    </plurals>
+    <plurals name="ssh_tunnels_stopped_start_again">
+        <item quantity="one">"%1$d SSH tunnel stopped. Start it again to use it."</item>
+        <item quantity="other">"%1$d SSH tunnels stopped. Start them again to use it."</item>
+    </plurals>
+    <plurals name="group_assigned_to_hosts">
+        <item quantity="one">"Group \"%1$s\" assigned to %2$d host."</item>
+        <item quantity="other">"Group \"%1$s\" assigned to %2$d hosts."</item>
+    </plurals>
+    <plurals name="saved_sessions_removed_from_recovery">
+        <item quantity="one">"%1$d saved session removed from recovery: %2$s"</item>
+        <item quantity="other">"%1$d saved sessions removed from recovery: %2$s"</item>
+    </plurals>
+    <plurals name="share_transfers_stopped_new_route">
+        <item quantity="one">"Saved %1$s. Its route changed: %2$d transfer stopped. Start it again to use the new route."</item>
+        <item quantity="other">"Saved %1$s. Its route changed: %2$d transfers stopped. Start them again to use the new route."</item>
+    </plurals>
+    <plurals name="count_hosts">
+        <item quantity="one">"%1$d host"</item>
+        <item quantity="other">"%1$d hosts"</item>
+    </plurals>
+    <plurals name="count_candidate_share_services">
+        <item quantity="one">"%1$d candidate share service"</item>
+        <item quantity="other">"%1$d candidate share services"</item>
+    </plurals>
+    <plurals name="count_files">
+        <item quantity="one">"%1$d file"</item>
+        <item quantity="other">"%1$d files"</item>
+    </plurals>
+    <plurals name="count_items">
+        <item quantity="one">"%1$d item"</item>
+        <item quantity="other">"%1$d items"</item>
+    </plurals>
+    <plurals name="skipped_symbolic_links_to_folders">
+        <item quantity="one">"Skipped symbolic link to folders: %1$s"</item>
+        <item quantity="other">"Skipped symbolic links to folders: %1$s"</item>
+    </plurals>
+    <plurals name="items_of_total_to_destination">
+        <item quantity="one">"%1$d of %2$d item to %3$s"</item>
+        <item quantity="other">"%1$d of %2$d items to %3$s"</item>
+    </plurals>
+    <plurals name="files_total_count">
+        <item quantity="one">"(%1$d file total)"</item>
+        <item quantity="other">"(%1$d files total)"</item>
+    </plurals>
+    <plurals name="folders_skipped_enable_include_folders">
+        <item quantity="one">"%1$d folder skipped (enable \"Include folders\" to copy it)"</item>
+        <item quantity="other">"%1$d folders skipped (enable \"Include folders\" to copy them)"</item>
+    </plurals>
+    <plurals name="symbolic_links_to_folders_skipped_count">
+        <item quantity="one">"%1$d symbolic link to folders skipped"</item>
+        <item quantity="other">"%1$d symbolic links to folders skipped"</item>
+    </plurals>
+    <plurals name="you_are_pasting_items">
+        <item quantity="one">"You're pasting %1$d item, about %2$s"</item>
+        <item quantity="other">"You're pasting %1$d items, about %2$s"</item>
+    </plurals>
+    <plurals name="nested_overwrite_at_least">
+        <item quantity="one">"At least %1$d file inside the folder contents will be overwritten"</item>
+        <item quantity="other">"At least %1$d files inside the folder contents will be overwritten"</item>
+    </plurals>
+    <plurals name="nested_overwrite_files_inside">
+        <item quantity="one">"%1$d file inside the folder contents will be overwritten"</item>
+        <item quantity="other">"%1$d files inside the folder contents will be overwritten"</item>
+    </plurals>
+    <plurals name="count_fleet_runs">
+        <item quantity="one">"%1$d Fleet run"</item>
+        <item quantity="other">"%1$d Fleet runs"</item>
+    </plurals>
+    <plurals name="count_monitoring_points">
+        <item quantity="one">"%1$d monitoring point"</item>
+        <item quantity="other">"%1$d monitoring points"</item>
+    </plurals>
+    <plurals name="count_assistant_calls">
+        <item quantity="one">"%1$d AI assistant call"</item>
+        <item quantity="other">"%1$d AI assistant calls"</item>
+    </plurals>
+    <plurals name="count_servers">
+        <item quantity="one">"%1$d server"</item>
+        <item quantity="other">"%1$d servers"</item>
+    </plurals>
+    <plurals name="count_keys">
+        <item quantity="one">"%1$d key"</item>
+        <item quantity="other">"%1$d keys"</item>
+    </plurals>
+    <plurals name="count_profiles">
+        <item quantity="one">"%1$d profile"</item>
+        <item quantity="other">"%1$d profiles"</item>
+    </plurals>
+    <plurals name="count_pinned_host_keys">
+        <item quantity="one">"%1$d pinned host key"</item>
+        <item quantity="other">"%1$d pinned host keys"</item>
+    </plurals>
+    <plurals name="free_build_limited_to_items">
+        <item quantity="one">"limited to %1$d item. Unlock OmniTerm to restore everything."</item>
+        <item quantity="other">"limited to %1$d items. Unlock OmniTerm to restore everything."</item>
+    </plurals>
+    <plurals name="keys_not_used_by_restored_host_or_share">
+        <item quantity="one">"%1$d key not used by any restored host or share (%2$s)"</item>
+        <item quantity="other">"%1$d keys not used by any restored host or share (%2$s)"</item>
+    </plurals>
+    <plurals name="profiles_not_used_by_restored_host_or_share">
+        <item quantity="one">"%1$d profile not used by any restored host or share (%2$s)"</item>
+        <item quantity="other">"%1$d profiles not used by any restored host or share (%2$s)"</item>
+    </plurals>
+    <plurals name="automation_tokens_already_on_this_phone">
+        <item quantity="one">"%1$d automation token already on this phone was kept as it is (%2$s)"</item>
+        <item quantity="other">"%1$d automation tokens already on this phone were kept as they are (%2$s)"</item>
+    </plurals>
+    <plurals name="automation_tokens_not_restored">
+        <item quantity="one">"Automation token not restored: %1$s"</item>
+        <item quantity="other">"Automation tokens not restored: %1$s"</item>
+    </plurals>
+    <plurals name="assistant_token_refers_to_unrestored_hosts">
+        <item quantity="one">"The AI assistant's token refers to %1$d host that was not restored, so it was left out"</item>
+        <item quantity="other">"The AI assistant's token refers to %1$d hosts that were not restored, so they were left out"</item>
+    </plurals>
+    <plurals name="fleet_schedules_not_restored">
+        <item quantity="one">"Fleet schedule not restored because its script was not restored: %1$s"</item>
+        <item quantity="other">"Fleet schedules not restored because their script was not restored: %1$s"</item>
+    </plurals>
+    <plurals name="count_scripts">
+        <item quantity="one">"%1$d script"</item>
+        <item quantity="other">"%1$d scripts"</item>
+    </plurals>
+    <plurals name="count_rules">
+        <item quantity="one">"%1$d rule"</item>
+        <item quantity="other">"%1$d rules"</item>
+    </plurals>
+    <plurals name="count_active_alerts">
+        <item quantity="one">"%1$d active alert"</item>
+        <item quantity="other">"%1$d active alerts"</item>
+    </plurals>
+    <plurals name="count_telnet_connections">
+        <item quantity="one">"%1$d Telnet connection"</item>
+        <item quantity="other">"%1$d Telnet connections"</item>
+    </plurals>
+    <plurals name="count_kubernetes_clusters">
+        <item quantity="one">"%1$d Kubernetes cluster"</item>
+        <item quantity="other">"%1$d Kubernetes clusters"</item>
+    </plurals>
+    <plurals name="count_snmp_devices">
+        <item quantity="one">"%1$d SNMP device"</item>
+        <item quantity="other">"%1$d SNMP devices"</item>
+    </plurals>
+    <plurals name="count_proxmox_servers">
+        <item quantity="one">"%1$d Proxmox server"</item>
+        <item quantity="other">"%1$d Proxmox servers"</item>
+    </plurals>
+    <plurals name="count_tmux_sessions">
+        <item quantity="one">"%1$d tmux session"</item>
+        <item quantity="other">"%1$d tmux sessions"</item>
+    </plurals>
+    <plurals name="count_compose_stacks">
+        <item quantity="one">"%1$d Compose stack"</item>
+        <item quantity="other">"%1$d Compose stacks"</item>
+    </plurals>
+    <plurals name="count_automation_tokens">
+        <item quantity="one">"%1$d automation token"</item>
+        <item quantity="other">"%1$d automation tokens"</item>
+    </plurals>
+    <plurals name="count_shares">
+        <item quantity="one">"%1$d share"</item>
+        <item quantity="other">"%1$d shares"</item>
+    </plurals>
+    <plurals name="count_tunnels">
+        <item quantity="one">"%1$d tunnel"</item>
+        <item quantity="other">"%1$d tunnels"</item>
+    </plurals>
+    <plurals name="count_settings">
+        <item quantity="one">"%1$d setting"</item>
+        <item quantity="other">"%1$d settings"</item>
+    </plurals>
+    <plurals name="count_crash_logs">
+        <item quantity="one">"%1$d crash log"</item>
+        <item quantity="other">"%1$d crash logs"</item>
+    </plurals>
 </resources>

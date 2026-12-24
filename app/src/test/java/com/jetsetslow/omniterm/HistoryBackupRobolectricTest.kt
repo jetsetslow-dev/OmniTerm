@@ -147,7 +147,7 @@ class HistoryBackupRobolectricTest {
 
         val message = restore(model, main, backup, BackupSelection())
         val webHere = repo.getAllServers().single { it.name == "web" }.id
-        assertTrue(message, "2 Fleet run(s)" !in message && "1 Fleet run(s)" in message)
+        assertTrue(message, "2 Fleet runs" !in message && "1 Fleet runs" !in message && "1 Fleet run" in message)
 
         val runs = repo.fleetRunsForBackup().associate { (run, hosts) -> run.runKey to hosts }
         assertEquals(setOf("run-1", "run-2"), runs.keys)
@@ -550,8 +550,8 @@ class HistoryBackupRobolectricTest {
         assertEquals(listOf("picked"), repo.getAllServers().map { it.name })
         assertEquals(listOf("picked-key"), repo.getAllKeys().map { it.alias })
         assertEquals(listOf("picked-profile"), repo.getAllProfiles().map { it.profileName })
-        assertTrue(message, message.contains("Skipped 1 key(s) not used by any restored host or share (unpicked-key)"))
-        assertTrue(message, message.contains("1 profile(s) not used by any restored host or share (unpicked-profile)"))
+        assertTrue(message, message.contains("Skipped 1 key not used by any restored host or share (unpicked-key)"))
+        assertTrue(message, message.contains("1 profile not used by any restored host or share (unpicked-profile)"))
     }
 
     @Test
@@ -615,7 +615,7 @@ class HistoryBackupRobolectricTest {
 
         val (appliedOk, appliedMessage) = restoreResult(model, main, backup(JSONArray()), selection, passphrase = "")
         assertTrue(appliedMessage, appliedOk)
-        assertTrue(appliedMessage, "1 crash log(s)" in appliedMessage)
+        assertTrue(appliedMessage, "1 crash log." in appliedMessage)
         assertEquals("AAAAafter", SshHostKeyTrust.exportEntries()["web.lan|ssh-ed25519"])
         assertEquals("AAAAbefore", SshHostKeyTrust.exportEntries()["other.lan|ssh-ed25519"])
         assertTrue(CrashLog.all(application).map { it.timeMs }.containsAll(listOf(beforeCrashAt, afterCrashAt)))
@@ -688,12 +688,12 @@ class HistoryBackupRobolectricTest {
         assertEquals("false", repo.getSetting(Automation.SETTING_ENABLED))
         assertEquals("false", repo.getSetting(McpSettings.ENABLED))
         assertTrue(message, "Automation and the AI assistant are off" in message)
-        assertTrue(message, "1 automation token(s)" in message)
-        assertTrue(message, "Alpha" in message && "kept as they are" in message)
+        assertTrue(message, "1 automation token" in message)
+        assertTrue(message, "Alpha" in message && "kept as it is" in message)
         assertTrue(message, "GhostScript" in message && "not restored" in message)
         assertTrue(message, "GhostHost" in message)
         assertTrue(message, "BadHash" in message)
-        assertTrue(message, "AI assistant's token" in message && "were not restored" in message)
+        assertTrue(message, "AI assistant's token" in message && "was not restored" in message)
 
         val grants = repo.getAutomationGrants().associateBy { it.tokenHash }
         assertEquals(setOf(tokenA, tokenB), grants.keys)

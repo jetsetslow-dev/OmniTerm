@@ -55,6 +55,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -217,6 +218,28 @@ class MonitorActionsRobolectricTest {
         runBlocking { waitWhileOnMain(main, 10_000) { !model.cronStatus.contains("socket closed") } }
         composeTestRule.onNodeWithText("socket closed", substring = true).assertExists()
         composeTestRule.onNodeWithText("Add").assertIsNotEnabled()
+    }
+
+    /** At 320 dp and text 2.0 the host name beside Reload/Add wrapped one letter per line. */
+    @Test
+    @Config(qualifiers = "w320dp-h800dp")
+    fun theCronHeaderKeepsTheHostNameWholeAtText2() {
+        RuntimeEnvironment.setFontScale(2f)
+        try {
+            setContent { CronMonitorTab(model, server) }
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodesWithText("Monitor fixture", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            val layouts = composeTestRule.onNodeWithText("Monitor fixture", useUnmergedTree = true).fetchSemanticsNode().textLayouts()
+            assertTrue("the host name was not laid out", layouts.isNotEmpty())
+            val bad = layouts.filter { it.splitsAWord() || it.isCut() }
+            assertTrue(
+                "the host name is cut or split beside Reload/Add: lines=${layouts.map { it.lineCount }} size=${layouts.map { it.size }}",
+                bad.isEmpty(),
+            )
+        } finally {
+            RuntimeEnvironment.setFontScale(1f)
+        }
     }
 
     @Test

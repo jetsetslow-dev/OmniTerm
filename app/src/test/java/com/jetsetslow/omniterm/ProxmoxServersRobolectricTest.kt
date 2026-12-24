@@ -156,7 +156,7 @@ class ProxmoxServersRobolectricTest {
         val (restoreOk, restoreMessage) = withTimeout(10_000) { restored.await() }
         assertTrue(restoreMessage, restoreOk)
         waitWhileOnMain(main) { model.backupRestoreRunning }
-        assertTrue(restoreMessage, "3 Proxmox server(s)" in restoreMessage)
+        assertTrue(restoreMessage, "3 Proxmox servers" in restoreMessage)
         val servers = repo.getAllProxmoxServers().associateBy { it.name }
         val restoredHome = repo.getAllTunnels().single { it.name == "Home" }
         val lab = servers.getValue("lab")

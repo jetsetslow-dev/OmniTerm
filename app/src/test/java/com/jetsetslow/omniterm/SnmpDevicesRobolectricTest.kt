@@ -122,7 +122,7 @@ class SnmpDevicesRobolectricTest {
         val (restoreOk, restoreMessage) = withTimeout(10_000) { restored.await() }
         assertTrue(restoreMessage, restoreOk)
         waitWhileOnMain(main) { model.backupRestoreRunning }
-        assertTrue(restoreMessage, "3 SNMP device(s)" in restoreMessage)
+        assertTrue(restoreMessage, "3 SNMP devices" in restoreMessage)
         val devices = repo.getAllSnmpDevices().associateBy { it.name }
         val restoredHome = repo.getAllTunnels().single { it.name == "Home" }
         assertEquals("back through its own tunnel", restoredHome.id, devices.getValue("core switch").tunnelId)

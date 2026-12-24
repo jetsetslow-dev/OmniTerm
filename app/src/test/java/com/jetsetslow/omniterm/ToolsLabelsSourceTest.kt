@@ -45,6 +45,21 @@ class ToolsLabelsSourceTest {
         assertTrue("a count is spelled with (s): $bad", bad.isEmpty())
     }
 
+    /** The same rule in the ViewModel and SFTP literals, which no string resource stood behind. */
+    @Test
+    fun noCountInTheViewModelOrSftpLiteralsIsSpelledWithAnSInBrackets() {
+        val literal = Regex(""""([^"\\\n]|\\.)*"""")
+        val bad = mutableListOf<String>()
+        for (path in listOf("ui/AppViewModel.kt", "ui/SftpScreen.kt")) {
+            for (line in source(path).lineSequence()) {
+                for (match in literal.findAll(line)) {
+                    if (Regex("""[A-Za-z]\(s\)""").containsMatchIn(match.value)) bad += match.value
+                }
+            }
+        }
+        assertTrue("a count is spelled with (s) in a literal: $bad", bad.isEmpty())
+    }
+
     @Test
     fun theToolsHeaderStringsExist() {
         for (name in listOf(
