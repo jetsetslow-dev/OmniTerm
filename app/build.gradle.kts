@@ -236,6 +236,11 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
   if (lowResourceBuild || linuxArm64Host) {
     maxParallelForks = 1
     maxHeapSize = "768m"
+  } else {
+    // One JVM runs every test class. Robolectric's loaded Android images keep about 370 MB alive in
+    // it, and TerminalSearchTest's 50,000 rows need over 160 MB more: too close to Gradle's
+    // default of 512 MB, at which that test ran out of memory on a hosted runner.
+    maxHeapSize = "1g"
   }
   if (lowResourceBuild || linuxArm64Host) {
     // Robolectric 4.16's Android 15 native runtime has no Linux ARM64 binary and fails before a
