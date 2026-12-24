@@ -20,9 +20,10 @@ class TerminalTypingBoundaryTest {
     @Test fun appCredentialAnswersNeverUseInteractiveInput() {
         val model = root.walkTopDown().first { it.name == "AppViewModel.kt" }.readText()
         for ((start, end) in listOf(
-            "    fun answerInteractiveAuth(" to "    // Approvals beyond",
+            "    fun answerInteractiveAuth(" to "    private val hostKeyApprovalQueue",
             "    private fun withSudoAuth(" to "    /** Reboot the selected host",
         )) {
+            assertTrue("$start and what follows it are found", start in model && end in model.substringAfter(start))
             val body = model.substringAfter(start).substringBefore(end)
             assertFalse("Credential answers must stay per session",
                 Regex("""\b(sendBytes|sendBytesTo|typeText|pasteText|sendKey)\s*\(""").containsMatchIn(body))
