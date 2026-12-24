@@ -105,6 +105,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -127,7 +128,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
@@ -4865,6 +4868,18 @@ private fun ModifierKeyCap(
     }
 }
 
+/**
+ * The space beside a cap: 2.dp each side, 1.dp where eleven columns leave a cap too little room
+ * for a four-letter label (a bar narrower than about 350.dp).
+ */
+private fun Modifier.keyGap(): Modifier = layout { measurable, constraints ->
+    val gap = (if (constraints.maxWidth < 31.dp.roundToPx()) 1.dp else 2.dp).roundToPx()
+    val placeable = measurable.measure(constraints.offset(horizontal = -2 * gap))
+    layout(constraints.constrainWidth(placeable.width + 2 * gap), placeable.height) {
+        placeable.place(gap, 0)
+    }
+}
+
 @Composable
 private fun KeyCap(
     label: String,
@@ -4890,7 +4905,7 @@ private fun KeyCap(
     // 2026-12-14: "a huge gap between the mini keyboard lines"); the rows are OmniSpace.xs apart.
     Box(
         modifier = modifier
-            .padding(horizontal = 2.dp)
+            .keyGap()
             .then(
                 if (repeatable) {
                     // The clickable supplies focus and a Button semantics click (one press)
@@ -4958,8 +4973,9 @@ private fun KeyCap(
     ) {
         // The drawn cap: 34.dp visual height, the whole clickable above. Its label stays at a
         // fixed size (fontScale 1f): the app Text-size and system font scales must not push it
-        // past the cap, and a label that still does not fit shrinks to a 9.sp floor, never an
-        // ellipsis (owner, 2026-12-15: labels truncated after the compact caps).
+        // past the cap. A label that still does not fit shrinks until it does, never an ellipsis
+        // (owner, 2026-12-15 and 2026-12-24): four letters are 10.sp on a 320.dp phone, and only
+        // a narrower split-screen window goes below that.
         CompositionLocalProvider(
             LocalDensity provides Density(LocalDensity.current.density, fontScale = 1f),
         ) {
@@ -4989,10 +5005,10 @@ private fun KeyCap(
                 val fontWeight = if (latched) FontWeight.Bold else FontWeight.Medium
                 val style = TextStyle(fontFamily = OmniFonts.mono, fontWeight = fontWeight, fontSize = baseFs)
                 val measurer = rememberTextMeasurer()
-                val inset = 2.dp
+                val inset = if (maxWidth < 28.dp) 1.dp else 2.dp
                 val availablePx = with(LocalDensity.current) { (maxWidth - inset * 2).toPx() }
                 var fs = baseFs
-                while (fs > 9.sp && measurer.measure(label, style.copy(fontSize = fs)).size.width > availablePx) {
+                while (fs > 6.sp && measurer.measure(label, style.copy(fontSize = fs)).size.width > availablePx) {
                     fs = (fs.value - 1f).sp
                 }
                 Text(

@@ -69,7 +69,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.Executors
 
 /**
- * Every extra-key cap label shows in full at 360 dp across the app Text-size and system
+ * Every extra-key cap label shows in full, at 10 sp or more, at 360 and 320 dp across the app Text-size and system
  * font-scale combinations the owner can pick (2026-12-15: after the compact caps of #215
  * the labels truncated; the owner asked whether they should be "reserved" from the scale).
  * The quick-shortcut icons stay at their drawn size at the largest scale too.
@@ -117,6 +117,7 @@ class ShellKeysFitRobolectricTest {
 
             val appScale = mutableFloatStateOf(1f)
             val systemScale = mutableFloatStateOf(1f)
+            val barWidth = mutableStateOf(360.dp)
             compose.setContent {
                 val density = LocalDensity.current
                 CompositionLocalProvider(
@@ -124,7 +125,7 @@ class ShellKeysFitRobolectricTest {
                     LocalDensity provides Density(density.density, fontScale = systemScale.floatValue),
                 ) {
                     MyApplicationTheme(fontScale = appScale.floatValue) {
-                        Box(Modifier.width(360.dp).height(720.dp)) {
+                        Box(Modifier.width(barWidth.value).height(720.dp)) {
                             ShellScreen(model)
                         }
                     }
@@ -143,7 +144,8 @@ class ShellKeysFitRobolectricTest {
                         failures.append("$where $label: no layout for the label node\n")
                     } else if (
                         layout.lineCount != 1 || layout.isLineEllipsized(0) ||
-                        layout.getLineRight(0) > layout.size.width
+                        layout.getLineRight(0) > layout.size.width ||
+                        layout.layoutInput.style.fontSize.value < 10f
                     ) {
                         failures.append(
                             "$where $label: ellipsized=${layout.lineCount == 1 && layout.isLineEllipsized(0)} " +
@@ -156,14 +158,18 @@ class ShellKeysFitRobolectricTest {
                 }
             }
 
-            for (app in listOf(1f, 1.3f, 2f)) {
-                for (system in listOf(1f, 1.3f, 2f)) {
-                    compose.runOnIdle {
-                        appScale.floatValue = app
-                        systemScale.floatValue = system
+            // 320 dp: a small phone, or a larger Display size (owner, 2026-12-24: "CT…", "SH…").
+            for (width in listOf(360.dp, 320.dp)) {
+                for (app in listOf(1f, 1.3f, 2f)) {
+                    for (system in listOf(1f, 1.3f, 2f)) {
+                        compose.runOnIdle {
+                            barWidth.value = width
+                            appScale.floatValue = app
+                            systemScale.floatValue = system
+                        }
+                        compose.waitForIdle()
+                        checkLabels(DEFAULT_LABELS, "width=$width app=$app system=$system")
                     }
-                    compose.waitForIdle()
-                    checkLabels(DEFAULT_LABELS, "app=$app system=$system")
                 }
             }
 
@@ -175,7 +181,7 @@ class ShellKeysFitRobolectricTest {
             compose.waitForIdle()
             compose.onNodeWithText("FN", useUnmergedTree = true).performClick()
             compose.waitForIdle()
-            checkLabels(listOf("F1", "F10", "F12", "NAV"), "app=2.0 system=2.0 FN layer")
+            checkLabels(listOf("F1", "F10", "F12", "NAV", "HOME", "PGUP", "PGDN"), "width=320.dp app=2.0 system=2.0 FN layer")
 
             val quick = compose.onNodeWithTag("term.disconnect.quick", useUnmergedTree = true)
                 .getUnclippedBoundsInRoot()
