@@ -256,6 +256,19 @@ class LowScreenControlsRobolectricTest {
     @Test
     fun theAddTargetButtonKeepsItsLabel() = network(WOL) {
         assertOneLine(hasText("Add target"))
+        assertWhole(hasText("Add target"))
+        // The button stands beside or below the heading, never under it: at this width the
+        // heading's text ran on under the button, so the button's label was cut at the edge.
+        val title = compose.onNodeWithText("Saved targets", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val label = compose.onNodeWithText("Add target", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val button = compose.onAllNodes(hasClickAction(), useUnmergedTree = true).fetchSemanticsNodes()
+            .firstOrNull { it.boundsInRoot.contains(label.center) }?.boundsInRoot
+        assertTrue("the Add target button was laid out", button != null)
+        assertTrue(
+            "the heading at $title overlaps the button at $button",
+            button != null && (title.right <= button.left || title.bottom <= button.top),
+        )
+        assertOneLine(hasText("Saved targets"))
     }
 
     @Test
@@ -300,6 +313,14 @@ class LowScreenControlsRobolectricTest {
             "the target field is named plainly",
             compose.onAllNodesWithText("Host or IP address", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty(),
         )
+    }
+
+    /** No text under [what] is cut or split across lines, at this size and text scale. */
+    private fun assertWhole(what: SemanticsMatcher) {
+        val layouts = compose.onAllNodes(what, useUnmergedTree = true).fetchSemanticsNodes().flatMap { it.textLayouts() }
+        assertTrue("${what.description}: no text laid out", layouts.isNotEmpty())
+        val bad = layouts.filter { it.splitsAWord() || it.isCut() }.map { it.layoutInput.text.text }
+        assertTrue("${what.description}: cut or split: $bad", bad.isEmpty())
     }
 
     /** Every node matching [what] draws its text on one line: no name broken letter by letter. */
