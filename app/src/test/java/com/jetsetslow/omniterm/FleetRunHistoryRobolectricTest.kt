@@ -243,8 +243,19 @@ class FleetRunHistoryRobolectricTest {
         assertEquals(1, repository.fleetRunHosts(run.id).size)
     }
 
+    /**
+     * The host's own run ends before the call that started it returns: nothing it waits for has to
+     * wait. Its result showed on the card and never reached the history.
+     */
     @Test
-    fun aHostThatFinishesLaterUpdatesItsOwnRun() = withFleet { model, main, transport ->
+    fun aHostThatFinishesAtOnceUpdatesItsOwnRunToo() {
+        InstantDatabase(ApplicationProvider.getApplicationContext()).use { finishLaterAndCheckTheHistory() }
+    }
+
+    @Test
+    fun aHostThatFinishesLaterUpdatesItsOwnRun() = finishLaterAndCheckTheHistory()
+
+    private fun finishLaterAndCheckTheHistory() = withFleet { model, main, transport ->
         transport.execReplies[NAS] = RemoteCommands.BROADCAST_NO_TMUX + "\n"
         withContext(main) {
             model.updateBroadcastInTmux(true)

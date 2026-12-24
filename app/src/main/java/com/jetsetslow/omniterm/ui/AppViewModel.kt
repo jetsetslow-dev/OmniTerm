@@ -26700,6 +26700,9 @@ class AppViewModel @JvmOverloads constructor(
             }
         }
         broadcastHostJobs[serverId] = job
+        // Before it starts: a job that ends inside start() has to be seen ending, or its result
+        // is never saved to the history.
+        isBroadcastExecuting = true
         job.start()
         updateBroadcastExecuting()
     }
