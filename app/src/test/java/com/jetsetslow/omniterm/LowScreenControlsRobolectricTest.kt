@@ -42,6 +42,7 @@ import com.jetsetslow.omniterm.billing.UnlockState
 import com.jetsetslow.omniterm.data.PortForwardEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.ui.AD_SLOT_TAG
 import com.jetsetslow.omniterm.ui.HOST_BAR_DETAIL_TAG
 import com.jetsetslow.omniterm.ui.HOST_BAR_NAME_TAG
 import com.jetsetslow.omniterm.ui.MonitorTab
@@ -158,8 +159,7 @@ class LowScreenControlsRobolectricTest {
     private fun tabContentBottom(): Float {
         val navTop = compose.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
             .fetchSemanticsNodes().filter { it.boundsInRoot.width > 0 }.maxOf { it.boundsInRoot.top }
-        val adTop = compose.onAllNodesWithText("[ads: awaiting consent", substring = true)
-            .fetchSemanticsNodes().minOfOrNull { it.boundsInRoot.top }
+        val adTop = compose.onAllNodesWithTag(AD_SLOT_TAG).fetchSemanticsNodes().minOfOrNull { it.boundsInRoot.top }
         return adTop?.let { minOf(it, navTop) } ?: navTop
     }
 

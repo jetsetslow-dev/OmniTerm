@@ -2414,9 +2414,12 @@ internal fun FreePlanBanner(state: LicenseState, controller: LicenseController) 
     }
 }
 
+/** The strip above the navigation bar that holds the ad, whatever it shows; without height in a build that has none. */
+internal const val AD_SLOT_TAG = "ad.slot"
+
 @Composable
 private fun AdBanner() {
-    Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+    Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).testTag(AD_SLOT_TAG)) {
         // Just the ad — a single anchored adaptive banner (Play Store build only; nothing in the
         // source-available build). The "Remove ads" purchase lives in the top FreePlanBanner alongside
         // "Unlock unlimited", so the bottom is only the ad + nav with no empty upsell strip.
