@@ -36,13 +36,16 @@ import com.jetsetslow.omniterm.ui.ComposeBuilder
 import com.jetsetslow.omniterm.ui.FullScreenEditorHost
 import com.jetsetslow.omniterm.ui.LocalFullScreenEditorHost
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
@@ -70,20 +73,18 @@ class ComposeBuilderOfflineHostRobolectricTest {
     private val offlineNote = "Builder fixture is offline. Your changes stay here until it is back, even if you switch hosts."
 
     @Test
-    fun deployFollowsTheHostGoingOfflineAndComingBack() = withBuilder { _, repo, id, transport ->
+    fun deployFollowsTheHostGoingOfflineAndComingBack() = withBuilder { _, repo, id ->
         val deploy = hasText("Deploy Stack") and hasClickAction()
         // Every launch marks the saved hosts offline until they have been checked again.
         composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodes(deploy and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         composeTestRule.onNodeWithText(offlineNote).assertDoesNotExist()
 
-        transport.reachable = false
         runBlocking { repo.updateReachability(id, "offline", 0) }
         composeTestRule.waitUntil(10_000) {
             composeTestRule.onAllNodesWithText(offlineNote).fetchSemanticsNodes().isNotEmpty()
         }
         composeTestRule.onNode(deploy).assertIsNotEnabled()
 
-        transport.reachable = true
         runBlocking { repo.updateReachability(id, "online", 5) }
         composeTestRule.waitUntil(10_000) {
             composeTestRule.onAllNodesWithText(offlineNote).fetchSemanticsNodes().isEmpty()
@@ -93,7 +94,7 @@ class ComposeBuilderOfflineHostRobolectricTest {
 
     /** Leaving the tab or turning the phone brings back what the view model holds, so typed YAML must reach it. */
     @Test
-    fun typedRawYamlReachesTheDraftThatSurvivesLeavingTheScreen() = withBuilder { model, _, _, _ ->
+    fun typedRawYamlReachesTheDraftThatSurvivesLeavingTheScreen() = withBuilder { model, _, _ ->
         composeTestRule.onNodeWithText("Raw YAML").performScrollTo().performClick()
         composeTestRule.waitUntil(10_000) { model.activeComposeRawMode }
         composeTestRule.onNodeWithTag("code-editor-input").performTextInput("# typed by hand\n")
@@ -105,12 +106,12 @@ class ComposeBuilderOfflineHostRobolectricTest {
         )
     }
 
-    private fun withBuilder(test: (AppViewModel, AppRepository, Int, SwitchableHost) -> Unit) {
+    private fun withBuilder(test: (AppViewModel, AppRepository, Int) -> Unit) {
         assumeFalse("Robolectric native runtime is not available on Linux aarch64 hosts.", isLinuxAarch64())
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
-        val transport = SwitchableHost()
+        val transport = UnansweredCheckHost()
         var repository: AppRepository? = null
         var serverId: Int? = null
         try {
@@ -124,6 +125,9 @@ class ComposeBuilderOfflineHostRobolectricTest {
                 serverId = id
                 val model = withContext(main) { AppViewModel(application, transport) }
                 store.put("test", model)
+                // Its check of the host is under way and stays so: one that finished later would
+                // write its own verdict over the state a test sets.
+                withTimeout(10_000) { transport.checkBegan.await() }
                 // Waits for the model's launch reset, which marks every saved host offline.
                 repo.updateReachability(id, "online", 5)
                 waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id && it.status == "online" } }
@@ -142,7 +146,7 @@ class ComposeBuilderOfflineHostRobolectricTest {
                     }
                 }
             }
-            test(model, repo, id, transport)
+            test(model, repo, id)
         } finally {
             runBlocking {
                 try {
@@ -293,11 +297,15 @@ class ComposeBuilderOfflineHostRobolectricTest {
         ): TerminalSession = IdleShell()
     }
 
-    /** A host the test takes down and brings back; every command answers nothing. */
-    private class SwitchableHost : SshTransport {
-        @Volatile var reachable = true
+    /** A host whose state only the test decides: the app's own check of it begins and is never answered. */
+    private class UnansweredCheckHost : SshTransport {
+        val checkBegan = CompletableDeferred<Unit>()
 
-        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = ""
+        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
+            if (command != RemoteCommands.OS_PROBE) return ""
+            checkBegan.complete(Unit)
+            awaitCancellation()
+        }
 
         override suspend fun execStream(
             creds: SshCredentials,
@@ -306,7 +314,7 @@ class ComposeBuilderOfflineHostRobolectricTest {
             onChunk: suspend (String) -> Unit,
         ): String = ""
 
-        override suspend fun testConnection(creds: SshCredentials): String? = if (reachable) null else "unreachable"
+        override suspend fun testConnection(creds: SshCredentials): String? = null
 
         override suspend fun openShell(
             creds: SshCredentials,

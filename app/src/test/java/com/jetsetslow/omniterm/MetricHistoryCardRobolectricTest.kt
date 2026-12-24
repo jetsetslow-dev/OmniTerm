@@ -312,7 +312,7 @@ class MetricHistoryCardRobolectricTest {
             composeTestRule.onNodeWithText("Keeping $savedDays days", substring = true).performClick()
             composeTestRule.onNodeWithTag("history.pruningPopup").assertExists()
             block(
-                { runBlocking { withContext(main) { model.metricsRetentionDays } } },
+                { readOnMain(main) { model.metricsRetentionDays } },
                 { tag ->
                     val tap = composeTestRule.onNodeWithTag(tag).fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
                     runBlocking { withContext(main) { tap() } }

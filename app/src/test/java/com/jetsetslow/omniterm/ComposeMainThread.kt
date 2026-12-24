@@ -48,13 +48,22 @@ fun createEmptyComposeRule(): ComposeTestRule = DrainingEmptyComposeRule(compose
 
 private class DrainingComposeRule(private val rule: ComposeContentTestRule) :
     ComposeContentTestRule, ComposeTestRule by DrainingEmptyComposeRule(rule) {
-    override fun setContent(composable: @Composable () -> Unit) = withMainHeld { rule.setContent(composable) }
+    override fun setContent(composable: @Composable () -> Unit) {
+        withMainHeld { rule.setContent(composable) }
+        waitForIdle()
+    }
 }
 
 private class DrainingEmptyComposeRule(private val rule: ComposeTestRule) : ComposeTestRule by rule {
     override fun apply(base: Statement, description: Description): Statement = drained(rule.apply(base, description))
 
-    override fun waitForIdle() = withMainHeld { rule.waitForIdle() }
+    /**
+     * Idle on both threads. A screen's first idle can hand work to Main and need its answer:
+     * collectAsStateWithLifecycle looks at the lifecycle there before it collects. On a phone that
+     * runs within the same wait, so once Main has done what the first idle gave it (the second hold
+     * waits its turn behind that), the screen takes the answer up.
+     */
+    override fun waitForIdle() = repeat(2) { withMainHeld { rule.waitForIdle() } }
 
     override fun waitUntil(timeoutMillis: Long, condition: () -> Boolean) =
         waitUntilHolding(timeoutMillis, "Condition still not satisfied after $timeoutMillis ms", condition)
