@@ -7945,7 +7945,7 @@ class AppViewModel @JvmOverloads constructor(
             // queued entry is dropped, counted in the stored queue and surfaced here.
             val (_, droppedNow) = enqueueForwardPending(event, alertForwarding)
             if (droppedNow > 0) {
-                surfaceForwardDrop("$droppedNow queued alert(s) dropped because the forwarding queue was full")
+                surfaceForwardDrop(getApplication<Application>().resources.getQuantityString(R.plurals.queued_alerts_dropped_queue_full, droppedNow, droppedNow))
             }
             deliverForwarding(event, attemptsDone = 0, firstRequest = request)
         }
@@ -8034,7 +8034,7 @@ class AppViewModel @JvmOverloads constructor(
         persistProblem = clearProblem ?: persistProblem
         val notes = listOfNotNull(
             persistProblem,
-            "$droppedSeen queued alert(s) were dropped because the forwarding queue was full".takeIf { droppedSeen > 0 },
+            getApplication<Application>().resources.getQuantityString(R.plurals.queued_alerts_were_dropped_queue_full, droppedSeen, droppedSeen).takeIf { droppedSeen > 0 },
         )
         val finalOutcome = if (notes.isEmpty()) outcome else outcome.copy(
             detail = listOf(outcome.detail, *notes.toTypedArray()).filter { it.isNotBlank() }.joinToString(" "),
@@ -8287,7 +8287,7 @@ class AppViewModel @JvmOverloads constructor(
                 withContext(Dispatchers.Main) { alertForwardStatus = head.atMs to outcome }
             }
             if (queue.dropped > 0) {
-                surfaceForwardDrop("${queue.dropped} queued alert(s) were dropped because the forwarding queue was full")
+                surfaceForwardDrop(getApplication<Application>().resources.getQuantityString(R.plurals.queued_alerts_were_dropped_queue_full, queue.dropped, queue.dropped))
             }
             for (entry in queue.entries) {
                 val waitMs = (entry.nextAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
@@ -9893,11 +9893,11 @@ class AppViewModel @JvmOverloads constructor(
                         append(" Username changed from ${previous.username} to ${server.username}.")
                     }
                     if (live.isNotEmpty()) {
-                        append(" ${live.size} terminal(s) were closed so input cannot reach the old machine; " +
+                        append(" " + getApplication<Application>().resources.getQuantityString(R.plurals.terminals_were_closed_old_machine, live.size, live.size) + "; " +
                             "reconnect to start fresh on the new address.")
                     }
                     if (runningForwards.isNotEmpty()) {
-                        append(" ${runningForwards.size} SSH tunnel(s) were stopped; start them again to use the new address.")
+                        append(" " + getApplication<Application>().resources.getQuantityString(R.plurals.ssh_tunnels_were_stopped_new_address, runningForwards.size, runningForwards.size))
                     }
                     if (hadSaved) {
                         append(" Saved tmux sessions for the old address were forgotten on this device; " +
@@ -9944,8 +9944,9 @@ class AppViewModel @JvmOverloads constructor(
                 // keep using it. Its forwards stop; its terminals reconnect over the new route.
                 val (shells, forwards) = leaveOldRoute(server.id)
                 if (forwards > 0 || shells > 0) {
-                    hostEditNotice = "The host's VPN tunnel changed: $shells terminal(s) reconnect through the new " +
-                        "route, and $forwards SSH tunnel(s) stopped. Start them again to use it."
+                    hostEditNotice = "The host's VPN tunnel changed: " +
+                        getApplication<Application>().resources.getQuantityString(R.plurals.terminals_reconnect_new_route, shells, shells) +
+                        ", and " + getApplication<Application>().resources.getQuantityString(R.plurals.ssh_tunnels_stopped_start_again, forwards, forwards)
                 }
             } else if (creds != previousCreds) {
                 val running = repository.getAllPortForwards().count { it.serverId == server.id && isTunnelActive(it.id) }
@@ -12435,7 +12436,7 @@ class AppViewModel @JvmOverloads constructor(
             BulkHostEdit(groupName = group),
             onFinished = {
                 if (bulkEditSkippedNames.isEmpty()) {
-                    hostEditNotice = "Group \"$group\" assigned to $targetCount host(s)."
+                    hostEditNotice = getApplication<Application>().resources.getQuantityString(R.plurals.group_assigned_to_hosts, targetCount, group, targetCount)
                 }
             },
         )
@@ -14638,7 +14639,7 @@ class AppViewModel @JvmOverloads constructor(
         } else {
             "The tmux server on ${srv.name} is gone, so its sessions were lost."
         }
-        return "$lead ${names.size} saved session(s) removed from recovery: $listed. " +
+        return "$lead " + getApplication<Application>().resources.getQuantityString(R.plurals.saved_sessions_removed_from_recovery, names.size, names.size, listed) + ". " +
             "No empty replacements were created."
     }
 
@@ -20778,7 +20779,7 @@ class AppViewModel @JvmOverloads constructor(
             // must never stay connected directly, nor one whose tunnel was taken away keep it.
             val stopped = leaveShareRoute(previous, ShareRoute.now(repository, previous))
             if (stopped > 0) {
-                showNetworkShareMessage("Saved ${saved.name}. Its route changed: $stopped transfer(s) stopped. Start them again to use the new route.")
+                showNetworkShareMessage(getApplication<Application>().resources.getQuantityString(R.plurals.share_transfers_stopped_new_route, stopped, saved.name, stopped))
             }
             safeScope.launch(Dispatchers.IO) { recheckShares(listOf(saved)) }
         }
@@ -20848,7 +20849,7 @@ class AppViewModel @JvmOverloads constructor(
             val ran = checkSharesCapped(shares, markChecking = true)
             withContext(Dispatchers.Main) {
                 showNetworkShareMessage(
-                    if (ran) "Checked ${shares.size} share(s)." else "A share availability check is already running.",
+                    if (ran) "Checked " + getApplication<Application>().resources.getQuantityString(R.plurals.count_shares, shares.size, shares.size) + "." else "A share availability check is already running.",
                 )
             }
         }
@@ -21212,7 +21213,7 @@ class AppViewModel @JvmOverloads constructor(
                     return@launch
                 }
                 withContext(Dispatchers.Main) {
-                    networkShareScanStatus = "Scanning ${targets.size} host(s) for $protocolLabel."
+                    networkShareScanStatus = "Scanning " + getApplication<Application>().resources.getQuantityString(R.plurals.count_hosts, targets.size, targets.size) + " for $protocolLabel."
                     networkShareScanProgress = 0f
                 }
                 val probes = targets.size * ports.size
@@ -21270,7 +21271,7 @@ class AppViewModel @JvmOverloads constructor(
                     }
                 }
                 withContext(Dispatchers.Main) {
-                    networkShareScanStatus = "Scan complete: ${networkShareScanHits.size} candidate share service(s)."
+                    networkShareScanStatus = "Scan complete: " + getApplication<Application>().resources.getQuantityString(R.plurals.count_candidate_share_services, networkShareScanHits.size, networkShareScanHits.size) + "."
                 }
                 succeeded = true
             } finally {
@@ -21743,7 +21744,7 @@ class AppViewModel @JvmOverloads constructor(
             }
             if (browsingShare?.id == share.id) {
                 shareError = firstErr?.let { "Upload failed: $it" }
-                shareStatus = if (firstErr == null) "Uploaded $ok file(s)" else "Uploaded $ok of ${picked.size} file(s) — see error"
+                shareStatus = if (firstErr == null) "Uploaded " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, ok, ok) else "Uploaded $ok of " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, picked.size, picked.size) + " — see error"
                 loadShareDir(destDir, clearError = false)
             }
         }
@@ -21794,7 +21795,7 @@ class AppViewModel @JvmOverloads constructor(
         stageCrossRefs(refs, move)
         clearLocalSftpClipboard()
         val verb = if (move) "Cut" else "Copied"
-        shareStatus = "$verb ${refs.size} item(s) — paste in a folder here, another share, or the SFTP tab"
+        shareStatus = "$verb " + getApplication<Application>().resources.getQuantityString(R.plurals.count_items, refs.size, refs.size) + " — paste in a folder here, another share, or the SFTP tab"
         shareSelected.clear()
     }
 
@@ -21830,7 +21831,7 @@ class AppViewModel @JvmOverloads constructor(
             if (browsingShare?.id == share.id) {
                 shareSelected.clear()
                 shareError = firstErr?.let { "Delete failed: $it" }
-                shareStatus = if (firstErr == null) "Deleted $ok item(s)" else "Deleted $ok of ${targets.size} — see error"
+                shareStatus = if (firstErr == null) "Deleted " + getApplication<Application>().resources.getQuantityString(R.plurals.count_items, ok, ok) else "Deleted $ok of ${targets.size} — see error"
                 loadShareDir(sharePath, clearError = false)
             }
         }
@@ -21875,7 +21876,7 @@ class AppViewModel @JvmOverloads constructor(
             if (browsingShare?.id == share.id) {
                 shareSelected.clear()
                 shareError = firstErr?.let { "Download failed: $it" }
-                shareStatus = if (firstErr == null) "Downloaded $ok file(s)" else "Downloaded $ok of ${files.size} — see error"
+                shareStatus = if (firstErr == null) "Downloaded " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, ok, ok) else "Downloaded $ok of " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, files.size, files.size) + " — see error"
             }
         }
     }
@@ -22644,13 +22645,13 @@ class AppViewModel @JvmOverloads constructor(
                     )
                 }
                 if (skippedLinkPaths.isNotEmpty() && firstErr == null) {
-                    firstErr = "Skipped symbolic link(s) to folders: ${skippedLinkPaths.joinToString(", ")}"
+                    firstErr = getApplication<Application>().resources.getQuantityString(R.plurals.skipped_symbolic_links_to_folders, skippedLinkPaths.size, skippedLinkPaths.joinToString(", "))
                 }
                 val summary = buildString {
                     append(if (isMove) "Moved" else "Copied")
-                    append(" $ok of ${refs.size} item(s) to $destLabel")
-                    if (recurse && copiedFiles > 0) append(" ($copiedFiles file(s) total)")
-                    if (skippedDirs > 0) append(" — $skippedDirs folder(s) skipped (enable \"Include folders\" to copy them)")
+                    append(" " + getApplication<Application>().resources.getQuantityString(R.plurals.items_of_total_to_destination, refs.size, ok, refs.size, destLabel))
+                    if (recurse && copiedFiles > 0) append(" " + getApplication<Application>().resources.getQuantityString(R.plurals.files_total_count, copiedFiles, copiedFiles))
+                    if (skippedDirs > 0) append(" — " + getApplication<Application>().resources.getQuantityString(R.plurals.folders_skipped_enable_include_folders, skippedDirs, skippedDirs))
                     if (skippedUnsafeNames.isNotEmpty()) {
                         append(
                             " — " + getApplication<Application>().resources.getQuantityString(
@@ -22658,7 +22659,7 @@ class AppViewModel @JvmOverloads constructor(
                             ),
                         )
                     }
-                    if (skippedLinkPaths.isNotEmpty()) append(" — ${skippedLinkPaths.size} symbolic link(s) to folders skipped")
+                    if (skippedLinkPaths.isNotEmpty()) append(" — " + getApplication<Application>().resources.getQuantityString(R.plurals.symbolic_links_to_folders_skipped_count, skippedLinkPaths.size, skippedLinkPaths.size))
                 }
                 if (destShare != null) {
                     shareError = firstErr
@@ -24359,7 +24360,7 @@ class AppViewModel @JvmOverloads constructor(
             invalidateCrossPasteWarning()
         }
         val verb = if (move) "Cut" else "Copied"
-        sftpStatus = "$verb ${sftpClipboard.size} item(s) — paste in a folder here, on another host, or in a share"
+        sftpStatus = "$verb " + getApplication<Application>().resources.getQuantityString(R.plurals.count_items, sftpClipboard.size, sftpClipboard.size) + " — paste in a folder here, on another host, or in a share"
         sftpSelected.clear()
     }
 
@@ -24616,9 +24617,9 @@ class AppViewModel @JvmOverloads constructor(
                     sftpError = err
                 } else {
                     sftpStatus = if (processedCount == 0) {
-                        "Skipped all ${context.sources.size} item(s)"
+                        "Skipped all " + getApplication<Application>().resources.getQuantityString(R.plurals.count_items, context.sources.size, context.sources.size)
                     } else {
-                        "${if (context.isMove) "Moved" else "Copied"} $processedCount item(s) here" +
+                        "${if (context.isMove) "Moved" else "Copied"} " + getApplication<Application>().resources.getQuantityString(R.plurals.count_items, processedCount, processedCount) + " here" +
                             if (context.sudo) " (sudo)" else ""
                     }
                     // A successful paste consumes the clipboard (copy included — re-copying is one tap).
@@ -24657,7 +24658,7 @@ class AppViewModel @JvmOverloads constructor(
                 if (!stillHere()) return@launch
                 sftpSelected.clear()
                 sftpError = err
-                sftpStatus = if (err == null) "Deleted ${targets.size} item(s) (sudo)" else "Delete failed (sudo) — see error"
+                sftpStatus = if (err == null) "Deleted " + getApplication<Application>().resources.getQuantityString(R.plurals.count_items, targets.size, targets.size) + " (sudo)" else "Delete failed (sudo) — see error"
                 loadSftp(dir, clearError = false)
                 return@launch
             }
@@ -24674,7 +24675,7 @@ class AppViewModel @JvmOverloads constructor(
             if (!stillHere()) return@launch
             sftpSelected.clear()
             sftpError = firstErr
-            sftpStatus = if (firstErr == null) "Deleted $ok item(s)" else "Deleted $ok of ${targets.size} — see error"
+            sftpStatus = if (firstErr == null) "Deleted " + getApplication<Application>().resources.getQuantityString(R.plurals.count_items, ok, ok) else "Deleted $ok of ${targets.size} — see error"
             // Refresh to reflect the removals while keeping the error/status banner intact.
             loadSftp(dir, clearError = false)
             } finally { sftpOpRunning = false }
@@ -24803,7 +24804,7 @@ class AppViewModel @JvmOverloads constructor(
             }
             sftpSelected.removeAll(names.toSet())
             sftpError = firstErr
-            sftpStatus = if (firstErr == null) "Downloaded $ok file(s)" else "Downloaded $ok of ${names.size} file(s) — see error"
+            sftpStatus = if (firstErr == null) "Downloaded " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, ok, ok) else "Downloaded $ok of " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, names.size, names.size) + " — see error"
         }
     }
 
@@ -24863,7 +24864,7 @@ class AppViewModel @JvmOverloads constructor(
                 withContext(NonCancellable + Dispatchers.IO) { runCatching { client.close() } }
             }
             if (selectedServerId == srv.id) sftpError = firstErr?.let { "Upload failed: $it" }
-            sftpStatus = if (firstErr == null) "Uploaded $ok file(s)" else "Uploaded $ok of ${picked.size} file(s) — see error"
+            sftpStatus = if (firstErr == null) "Uploaded " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, ok, ok) else "Uploaded $ok of " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, picked.size, picked.size) + " — see error"
             refreshSftpIfStillViewing(srv.id, remoteDir)
         }
     }
@@ -29785,9 +29786,9 @@ class AppViewModel @JvmOverloads constructor(
                 operationSucceeded = ok
                 val counts = written ?: BackupContents()
                 val historyCounts = listOfNotNull(
-                    counts.fleetRuns.takeIf { it > 0 }?.let { "$it Fleet run(s)" },
-                    counts.monitoringPoints.takeIf { it > 0 }?.let { "$it monitoring point(s)" },
-                    counts.assistantCalls.takeIf { it > 0 }?.let { "$it AI assistant call(s)" },
+                    counts.fleetRuns.takeIf { it > 0 }?.let { getApplication<Application>().resources.getQuantityString(R.plurals.count_fleet_runs, it, it) },
+                    counts.monitoringPoints.takeIf { it > 0 }?.let { getApplication<Application>().resources.getQuantityString(R.plurals.count_monitoring_points, it, it) },
+                    counts.assistantCalls.takeIf { it > 0 }?.let { getApplication<Application>().resources.getQuantityString(R.plurals.count_assistant_calls, it, it) },
                 ).joinToString("") { ", $it" }
                 outcome = ok to if (ok) "$mode backup written: ${counts.servers} servers, ${counts.sshKeys} keys, ${counts.credentialProfiles} profiles, ${counts.scripts} scripts, ${counts.alertRules} rules, ${counts.alertHistory} alert history, ${counts.wolTargets} WoL, ${counts.networkShares} shares, ${counts.portForwards} tunnels, ${counts.settings} settings$historyCounts.$timestampWarning" else tooLarge ?: "Export failed."
                 } // backupRestoreMutex
@@ -30145,23 +30146,23 @@ class AppViewModel @JvmOverloads constructor(
         // exceeds the free Play Store limit never silently drops servers, credentials,
         // or pinned host keys without telling the user why.
         val skippedParts = buildList {
-            if (skippedServersByLimit > 0) add("$skippedServersByLimit server(s)")
-            if (skippedKeysByLimit > 0) add("$skippedKeysByLimit key(s)")
-            if (skippedProfilesByLimit > 0) add("$skippedProfilesByLimit profile(s)")
-            if (skippedHostKeysByLimit > 0) add("$skippedHostKeysByLimit pinned host key(s)")
+            if (skippedServersByLimit > 0) add(getApplication<Application>().resources.getQuantityString(R.plurals.count_servers, skippedServersByLimit, skippedServersByLimit))
+            if (skippedKeysByLimit > 0) add(getApplication<Application>().resources.getQuantityString(R.plurals.count_keys, skippedKeysByLimit, skippedKeysByLimit))
+            if (skippedProfilesByLimit > 0) add(getApplication<Application>().resources.getQuantityString(R.plurals.count_profiles, skippedProfilesByLimit, skippedProfilesByLimit))
+            if (skippedHostKeysByLimit > 0) add(getApplication<Application>().resources.getQuantityString(R.plurals.count_pinned_host_keys, skippedHostKeysByLimit, skippedHostKeysByLimit))
         }
         val skippedSuffix = if (skippedParts.isNotEmpty()) {
             " Skipped ${skippedParts.joinToString(", ")} because the free Play Store build is " +
-                "limited to $freePlayStoreLimit item(s). Unlock OmniTerm to restore everything."
+                getApplication<Application>().resources.getQuantityString(R.plurals.free_build_limited_to_items, freePlayStoreLimit, freePlayStoreLimit)
         } else {
             ""
         }
         val skippedUnreferencedSuffix = buildList {
             if (skippedUnreferencedKeyNames.isNotEmpty()) {
-                add("${skippedUnreferencedKeyNames.size} key(s) not used by any restored host or share (${skippedUnreferencedKeyNames.joinToString(", ")})")
+                add(getApplication<Application>().resources.getQuantityString(R.plurals.keys_not_used_by_restored_host_or_share, skippedUnreferencedKeyNames.size, skippedUnreferencedKeyNames.size, skippedUnreferencedKeyNames.joinToString(", ")))
             }
             if (skippedUnreferencedProfileNames.isNotEmpty()) {
-                add("${skippedUnreferencedProfileNames.size} profile(s) not used by any restored host or share (${skippedUnreferencedProfileNames.joinToString(", ")})")
+                add(getApplication<Application>().resources.getQuantityString(R.plurals.profiles_not_used_by_restored_host_or_share, skippedUnreferencedProfileNames.size, skippedUnreferencedProfileNames.size, skippedUnreferencedProfileNames.joinToString(", ")))
             }
         }.joinToString(", ").let { if (it.isEmpty()) "" else " Skipped $it. They were not restored." }
         // Tokens this phone already had (kept, with their scope), tokens the backup
@@ -30170,23 +30171,20 @@ class AppViewModel @JvmOverloads constructor(
         val automationReportSuffix = buildList {
             if (dedupedGrantLabels.isNotEmpty()) {
                 add(
-                    "${dedupedGrantLabels.size} automation token(s) already on this phone " +
-                        "were kept as they are (${dedupedGrantLabels.joinToString(", ")})",
+                    getApplication<Application>().resources.getQuantityString(R.plurals.automation_tokens_already_on_this_phone, dedupedGrantLabels.size, dedupedGrantLabels.size, dedupedGrantLabels.joinToString(", ")),
                 )
             }
             if (droppedGrantDescriptions.isNotEmpty()) {
-                add("Automation token(s) not restored: ${droppedGrantDescriptions.joinToString(", ")}")
+                add(getApplication<Application>().resources.getQuantityString(R.plurals.automation_tokens_not_restored, droppedGrantDescriptions.size, droppedGrantDescriptions.joinToString(", ")))
             }
             if (assistantUnmappedHosts > 0) {
                 add(
-                    "The AI assistant's token refers to $assistantUnmappedHosts host(s) " +
-                        "that were not restored, so they were left out",
+                    getApplication<Application>().resources.getQuantityString(R.plurals.assistant_token_refers_to_unrestored_hosts, assistantUnmappedHosts, assistantUnmappedHosts),
                 )
             }
             if (omittedUnboundScheduleNames.isNotEmpty()) {
                 add(
-                    "Fleet schedule(s) not restored because their script was not restored: " +
-                        omittedUnboundScheduleNames.joinToString(", "),
+                    getApplication<Application>().resources.getQuantityString(R.plurals.fleet_schedules_not_restored, omittedUnboundScheduleNames.size, omittedUnboundScheduleNames.joinToString(", ")),
                 )
             }
         }.joinToString(". ").let { if (it.isEmpty()) "" else " $it." }
@@ -30196,20 +30194,28 @@ class AppViewModel @JvmOverloads constructor(
             restoredDevices.divergentLines
         return Pair(
             true,
-            "Restored $imported server(s), $importedKeys key(s), $importedProfiles profile(s), " +
-                "$importedScripts script(s), $importedRules rule(s), $importedActiveAlerts active alert(s), $importedHistory alert history, $importedWol WoL, " +
-                (if (importedTelnet > 0) "$importedTelnet Telnet connection(s), " else "") +
-                (if (importedKube > 0) "$importedKube Kubernetes cluster(s), " else "") +
-                (if (restoredDevices.snmp > 0) "${restoredDevices.snmp} SNMP device(s), " else "") +
-                (if (restoredDevices.proxmox > 0) "${restoredDevices.proxmox} Proxmox server(s), " else "") +
-                (if (importedSessions > 0) "$importedSessions tmux session(s), " else "") +
-                (if (importedStacks > 0) "$importedStacks Compose stack(s), " else "") +
-                (if (importedFleetRuns > 0) "$importedFleetRuns Fleet run(s), " else "") +
-                (if (importedMonitoring > 0) "$importedMonitoring monitoring point(s), " else "") +
-                (if (importedAssistantCalls > 0) "$importedAssistantCalls AI assistant call(s), " else "") +
-                (if (importedGrants > 0) "$importedGrants automation token(s), " else "") +
+            "Restored " + getApplication<Application>().resources.getQuantityString(R.plurals.count_servers, imported, imported) + ", " +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_keys, importedKeys, importedKeys) + ", " +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_profiles, importedProfiles, importedProfiles) + ", " +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_scripts, importedScripts, importedScripts) + ", " +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_rules, importedRules, importedRules) + ", " +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_active_alerts, importedActiveAlerts, importedActiveAlerts) + ", " +
+                "$importedHistory alert history, $importedWol WoL, " +
+                (if (importedTelnet > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_telnet_connections, importedTelnet, importedTelnet) + ", " else "") +
+                (if (importedKube > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_kubernetes_clusters, importedKube, importedKube) + ", " else "") +
+                (if (restoredDevices.snmp > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_snmp_devices, restoredDevices.snmp, restoredDevices.snmp) + ", " else "") +
+                (if (restoredDevices.proxmox > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_proxmox_servers, restoredDevices.proxmox, restoredDevices.proxmox) + ", " else "") +
+                (if (importedSessions > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_tmux_sessions, importedSessions, importedSessions) + ", " else "") +
+                (if (importedStacks > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_compose_stacks, importedStacks, importedStacks) + ", " else "") +
+                (if (importedFleetRuns > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_fleet_runs, importedFleetRuns, importedFleetRuns) + ", " else "") +
+                (if (importedMonitoring > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_monitoring_points, importedMonitoring, importedMonitoring) + ", " else "") +
+                (if (importedAssistantCalls > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_assistant_calls, importedAssistantCalls, importedAssistantCalls) + ", " else "") +
+                (if (importedGrants > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_automation_tokens, importedGrants, importedGrants) + ", " else "") +
                 (if (assistantRestored) "the AI assistant's settings, " else "") +
-                "$importedNetworkShares share(s), $importedPortForwards tunnel(s), $importedSettings setting(s), $importedCrashLogs crash log(s)." +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_shares, importedNetworkShares, importedNetworkShares) + ", " +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_tunnels, importedPortForwards, importedPortForwards) + ", " +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_settings, importedSettings, importedSettings) + ", " +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_crash_logs, importedCrashLogs, importedCrashLogs) + "." +
                 when {
                     automationForcedOff && assistantRestored -> " Automation and the AI assistant are off until you turn them on in Tools."
                     automationForcedOff -> " Automation is off until you turn it on in Tools."
