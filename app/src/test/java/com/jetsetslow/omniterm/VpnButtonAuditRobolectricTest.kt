@@ -103,7 +103,8 @@ class VpnButtonAuditRobolectricTest {
     fun aStoppedTunnelDeletesFromItsMenuAndStillAsksFirst() = withTool { model, repository ->
         val id = runBlocking { repository.insertTunnel(TunnelEntity(name = "Lab tunnel", config = "[Interface]\n# fixture\n")) }
         show { VpnTunnelsToolView(model, inPopup = true) }
-        awaitTag("vpn.item.$id")
+        // The card's last line to load: arriving after the scroll below, it would push the button off the screen.
+        awaitTag("vpn.users.$id")
         compose.onNodeWithTag("vpn.delete.$id").assertDoesNotExist()
 
         compose.onNodeWithTag("vpn.more.$id").performScrollTo().performClick()
