@@ -1471,9 +1471,15 @@ class ContainerHostScopeRobolectricTest {
 
         // Relaunch: a fresh ViewModel whose init re-runs the consume against the same gate.
         val store2 = ViewModelStore()
-        val relaunched = withContext(main) { AppViewModel(application, transport) }
+        val relaunchTransport = HostTransport().apply {
+            psOutput = transport.psOutput
+            psGate = transport.psGate
+        }
+        val relaunched = withContext(main) { AppViewModel(application, relaunchTransport) }
         store2.put("relaunched", relaunched)
         try {
+            // It has read the intent too: the first launch clears it once the gate opens.
+            withTimeout(5_000) { relaunchTransport.psStarted.await() }
             transport.psGate?.complete(Unit)
             first.await()
             waitWhileOnMain(main, 10_000) { relaunched.unconfirmedDeployNote == null }
