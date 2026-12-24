@@ -2410,8 +2410,8 @@ object RemoteParsers {
     // dropped when zero: "01:00", "01:02:03", "10-00:00", "1-12:58:48".
     private val PROCESS_ETIME_RE = Regex("""(\d+-)?\d+:\d{2}(:\d{2})?""")
     // First letter of a STAT value: running, sleeping, disk wait, zombie, stopped, traced,
-    // swapping, dead, kernel idle, parked.
-    private const val PROCESS_STAT_FIRST = "RSDZTtWXKIP"
+    // swapping, dead, kernel idle, parked; macOS adds U (uninterruptible), FreeBSD L (lock wait).
+    private const val PROCESS_STAT_FIRST = "RSDZTtWXKIPUL"
 
     /**
      * The processes in [output] with CPU as a share of the whole machine. `ps` and Windows' counters

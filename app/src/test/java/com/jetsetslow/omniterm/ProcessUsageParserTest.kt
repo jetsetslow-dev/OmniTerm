@@ -287,6 +287,20 @@ class ProcessUsageParserTest {
     }
 
     @Test
+    fun `macos and freebsd states keep their eight columns`() {
+        // ps(1) on macOS has U (uninterruptible wait), on FreeBSD L (waiting for a lock); Linux has neither.
+        val bsd = """
+              PID USER      %CPU %MEM      VSZ     ELAPSED STAT COMM
+              310 root       2.0  0.5  4096000    02:10:05 U    mds_stores
+              311 root       1.0  0.2     2048       01:00 L+   nfsd
+        """.trimIndent()
+        val procs = RemoteParsers.parseProcesses(bsd)
+        assertEquals(listOf("mds_stores", "nfsd"), procs.map { it.name })
+        assertEquals(listOf("U", "L"), procs.map { it.state })
+        assertEquals(listOf("02:10:05", "01:00"), procs.map { it.uptime })
+    }
+
+    @Test
     fun `numbers in the cpu and mem columns alone do not make eight columns`() {
         // BusyBox without a TIME column prints PID USER COMMAND (verbatim header from a
         // BusyBox ps w). A command beginning with numbers fills the %CPU and %MEM slots with
