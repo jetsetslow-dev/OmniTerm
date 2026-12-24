@@ -29,6 +29,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
+import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -68,7 +69,7 @@ class BackupExportOutcomeRobolectricTest {
                         "BEGIN SELECT RAISE(ABORT, 'fixture metadata unavailable'); END",
                 )
             }
-            val longer = if (overLongerFile) File.createTempFile("backup", ".json").apply { deleteOnExit(); writeText("x".repeat(200_000)) } else null
+            val longer = if (overLongerFile) Files.createTempFile("backup", ".json").toFile().apply { deleteOnExit(); writeText("x".repeat(200_000)) } else null
             val uri = longer?.let(Uri::fromFile) ?: Uri.parse("content://backup-fixture/export.json")
             val bytes = ByteArrayOutputStream()
             val output: OutputStream = if (rejectFile) object : OutputStream() {

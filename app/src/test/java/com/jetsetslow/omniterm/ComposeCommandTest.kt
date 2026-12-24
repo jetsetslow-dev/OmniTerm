@@ -479,7 +479,7 @@ class ComposeCommandTest {
     @Test
     fun docker_inspect_rows_reach_the_parsers_with_real_tabs() {
         org.junit.Assume.assumeTrue(File("/bin/sh").canExecute())
-        val dir = File.createTempFile("inspect", "").apply { delete(); mkdirs() }
+        val dir = java.nio.file.Files.createTempDirectory("inspect").toFile()
         try {
             File(dir, "docker").apply {
                 writeText(
