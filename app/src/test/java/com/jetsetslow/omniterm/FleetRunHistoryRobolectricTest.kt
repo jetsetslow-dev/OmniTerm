@@ -20,7 +20,6 @@ import com.jetsetslow.omniterm.ui.BroadcastStatus
 import com.jetsetslow.omniterm.ui.FleetTargetMode
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -37,7 +36,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
 
 /**
  * Fleet's run history: each Broadcast run is kept once it ends, with each host's result, so a run
@@ -391,7 +389,7 @@ class FleetRunHistoryRobolectricTest {
         block: suspend (AppViewModel, CoroutineDispatcher, HostTransport) -> Unit,
     ) = runBlocking {
         // Real time: AppViewModel deliberately does database work on Dispatchers.IO.
-        val executor = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val executor = PhoneMainDispatcher()
         Dispatchers.setMain(executor)
         val store = ViewModelStore()
         val transport = HostTransport()

@@ -16,7 +16,6 @@ import com.jetsetslow.omniterm.ui.broadcastFailuresExceed
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -31,7 +30,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -216,7 +214,7 @@ class FleetRollingRunRobolectricTest {
         block: suspend (AppViewModel, CoroutineDispatcher, RollingHosts, List<Int>) -> Unit,
     ) = runBlocking {
         // Real time: AppViewModel deliberately does database work on Dispatchers.IO.
-        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val main = PhoneMainDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
         val hosts = RollingHosts()

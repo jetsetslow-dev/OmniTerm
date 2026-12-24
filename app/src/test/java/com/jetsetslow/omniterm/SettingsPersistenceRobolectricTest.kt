@@ -16,7 +16,6 @@ import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -34,7 +33,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -54,7 +52,7 @@ class SettingsPersistenceRobolectricTest {
 
     @Test
     fun settingsSettersApplyAtOncePersistAndSurviveStaleEmissions() = runBlocking {
-        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val main = PhoneMainDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
         try {
@@ -162,7 +160,7 @@ class SettingsPersistenceRobolectricTest {
      */
     @Test
     fun clipboardSyncFromHostDefaultsOnAndPersistsTheOptOut() = runBlocking {
-        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val main = PhoneMainDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
         try {
@@ -202,7 +200,7 @@ class SettingsPersistenceRobolectricTest {
      */
     @Test
     fun mcpServerStartsOnlyAfterTheEnabledRowIsStored() = runBlocking {
-        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val main = PhoneMainDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
         try {
@@ -256,7 +254,7 @@ class SettingsPersistenceRobolectricTest {
      */
     @Test
     fun mcpServerStopsBeforeTheEnabledRowIsStored() = runBlocking {
-        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val main = PhoneMainDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
         try {
@@ -309,7 +307,7 @@ class SettingsPersistenceRobolectricTest {
      */
     @Test
     fun restartedVmAppliesStoredClipboardOptOutToLiveSessionsByStartupLoad() = runBlocking {
-        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val main = PhoneMainDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
         try {
@@ -353,7 +351,7 @@ class SettingsPersistenceRobolectricTest {
      */
     @Test
     fun automationToggleDuringARestoreLeavesAutomationOff() = runBlocking {
-        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val main = PhoneMainDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
         try {
