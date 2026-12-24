@@ -88,7 +88,7 @@ class FleetRetryRobolectricTest {
         compose.onNodeWithTag("fleet.broadcast.retry").performClick()
         compose.onNodeWithTag("confirm.ok").performClick()
         compose.waitUntil(10_000) {
-            runBlocking { withContext(main) { !model.isBroadcastExecuting } } && status(model, main, piId) == BroadcastStatus.Success
+            readOnMain(main) { !model.isBroadcastExecuting } && status(model, main, piId) == BroadcastStatus.Success
         }
         compose.waitForIdle()
         check(compose.onAllNodesWithTag("fleet.broadcast.retry").fetchSemanticsNodes().isEmpty()) { "nothing is left to retry" }
@@ -104,7 +104,7 @@ class FleetRetryRobolectricTest {
     private val replies = ConcurrentHashMap<String, String>()
 
     private fun status(model: AppViewModel, main: CoroutineDispatcher, id: Int): BroadcastStatus? =
-        runBlocking { withContext(main) { model.broadcastResults.firstOrNull { it.serverId == id }?.status } }
+        readOnMain(main) { model.broadcastResults.firstOrNull { it.serverId == id }?.status }
 
     private fun withFleetScreen(block: (AppViewModel, CoroutineDispatcher) -> Unit) {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()

@@ -117,7 +117,7 @@ class FleetActionMenusRobolectricTest {
         compose.onNodeWithTag("fleet.targets.clear").performClick()
         compose.waitForIdle()
         assertNotShown("fleet.targets.clear")
-        assertTrue(runOnMain(main) { model.broadcastTargets.isEmpty })
+        assertTrue(readOnMain(main) { model.broadcastTargets.isEmpty })
 
         runBlocking { withContext(main) { model.runFleetBroadcast("uptime", listOf(host.id)) } }
         runBlocking { waitWhileOnMain(main, 10_000) { model.isBroadcastExecuting } }
@@ -126,7 +126,7 @@ class FleetActionMenusRobolectricTest {
         compose.onNodeWithText(activityString(R.string.clear_broadcast_output)).assertExists()
         compose.onNodeWithText(activityString(R.string.cancel)).performClick()
         compose.waitForIdle()
-        assertTrue(runOnMain(main) { model.broadcastResults.isNotEmpty() })
+        assertTrue(readOnMain(main) { model.broadcastResults.isNotEmpty() })
     }
 
     // ---- BT-26: saved target sets ----
@@ -208,7 +208,7 @@ class FleetActionMenusRobolectricTest {
             compose.onNodeWithTag("fleet.host.${host.id}.ps").assertIsNotEnabled()
 
             hosts.release.complete(Unit)
-            compose.waitUntil(10_000) { runBlocking { withContext(main) { !model.actionStreamRunning } } }
+            compose.waitUntil(10_000) { readOnMain(main) { !model.actionStreamRunning } }
             compose.waitForIdle()
             compose.onNodeWithTag("fleet.host.${host.id}.uptime").assertIsEnabled()
         }
@@ -405,12 +405,9 @@ class FleetActionMenusRobolectricTest {
         repository.fleetRunsFlow.first().single().run
     }
 
-
     private fun onMain(main: CoroutineDispatcher, block: suspend () -> Unit) {
         runBlocking { withContext(main) { block() } }
     }
-
-    private fun <T> runOnMain(main: CoroutineDispatcher, block: () -> T): T = runBlocking { withContext(main) { block() } }
 
     private fun activityString(id: Int): String =
         ApplicationProvider.getApplicationContext<Application>().getString(id)

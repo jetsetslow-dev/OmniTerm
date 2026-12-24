@@ -102,7 +102,7 @@ class ScannedHostActionsMenuRobolectricTest {
             }
             composeRule.onNodeWithTag("hostScan.scan").performClick()
             composeRule.waitUntil(20_000) {
-                runBlocking { withContext(main) { !model.isLanScanInProgress && model.hostScanResults.any { it.ip == HOST } } }
+                readOnMain(main) { !model.isLanScanInProgress && model.hostScanResults.any { it.ip == HOST } }
             }
             composeRule.onNodeWithTag("hostScan.host.$HOST").performClick()
 
