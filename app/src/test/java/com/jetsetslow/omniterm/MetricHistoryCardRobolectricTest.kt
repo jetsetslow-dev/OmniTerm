@@ -168,7 +168,9 @@ class MetricHistoryCardRobolectricTest {
         composeTestRule.onNodeWithText("Keep only 4 days of history?").assertExists()
         composeTestRule.onNodeWithTag("confirm.ok").performClick()
 
-        assertEquals(4, saved())
+        // Waited for: the tap runs beside the test's Main, so a settings list read before the save
+        // can still land after it and show the old value until the save is written.
+        composeTestRule.waitUntil(5_000) { saved() == 4 }
         val repo = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext()))
         runBlocking { withTimeout(5_000) { while (repo.getSetting("metrics_retention") != "4") delay(20) } }
         composeTestRule.onNodeWithTag("history.pruningSave").assertIsNotEnabled()
