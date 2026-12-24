@@ -444,8 +444,9 @@ class MonitorLoadingFlagRobolectricTest {
                 return withContext(Dispatchers.IO) { if (creds.host == "windows.invalid") "Windows\r\n" else "Linux\r\n" }
             }
             if (command.contains("find")) {
-                entered.incrementAndGet()
+                // Counted inside the block: a search cancelled before it starts there never returns.
                 withContext(Dispatchers.IO) {
+                    entered.incrementAndGet()
                     gate.await(15, TimeUnit.SECONDS)
                     returned.incrementAndGet()
                 }
