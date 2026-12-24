@@ -5037,8 +5037,9 @@ class AppViewModel @JvmOverloads constructor(
     private fun interactiveAuthFor(hostName: String) = object : InteractiveAuth {
         override suspend fun answer(request: InteractiveAuthRequest): List<String>? = interactiveAuthTurn.withLock {
             val pending = PendingInteractiveAuth(hostName, request)
-            withContext(Dispatchers.Main) { pendingInteractiveAuth = pending }
             try {
+                // Inside the try: cancelled just as it is shown, it must still leave the screen.
+                withContext(Dispatchers.Main) { pendingInteractiveAuth = pending }
                 pending.reply.await()
             } finally {
                 withContext(NonCancellable + Dispatchers.Main) {
@@ -5067,8 +5068,9 @@ class AppViewModel @JvmOverloads constructor(
         work: (Ctap2Session, CharArray?, CommandState) -> T,
     ): T? = interactiveAuthTurn.withLock {
         val pending = PendingSecurityKey(job, pinUpFront, work)
-        withContext(Dispatchers.Main) { pendingSecurityKey = pending }
         try {
+            // Inside the try: cancelled just as it is shown, it must still leave the screen.
+            withContext(Dispatchers.Main) { pendingSecurityKey = pending }
             @Suppress("UNCHECKED_CAST")
             pending.reply.await() as T?
         } finally {

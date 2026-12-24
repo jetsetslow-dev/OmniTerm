@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jcraft.jsch.HostKeyRepository
@@ -17,6 +18,7 @@ import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.data.ssh.askingHostKeysAsCaller
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -182,6 +184,31 @@ class HostKeyRejectionRobolectricTest {
                 withContext(main) { model.dismissBulkTestResults() }
                 waitWhileOnMain(main, 10_000) { shown(model) != null }
                 withContext(main) { assertTrue(model.bulkTestResults.isEmpty()) }
+            }
+        }
+    }
+
+    /** Dismissed in the very moment the question is put on screen, before its connection's thread goes on. */
+    @Test
+    fun aSignInQuestionDismissedAsItAppearsLeavesTheScreen() {
+        withModel(HandClockMainDispatcher()) { model, transport, main ->
+            transport.testAsks = ::askForACode
+            val dismissed = CompletableDeferred<Unit>()
+            val observer = Snapshot.registerGlobalWriteObserver {
+                if (!dismissed.isCompleted && model.pendingInteractiveAuth != null) {
+                    dismissed.complete(Unit)
+                    model.dismissBulkTestResults()
+                }
+            }
+            try {
+                withContext(main) {
+                    model.selectedServerIdsForBulk.add(checkNotNull(model.selectedServerId))
+                    model.testSelectedHosts()
+                }
+                withTimeout(10_000) { dismissed.await() }
+                waitWhileOnMain(main, 10_000) { model.pendingInteractiveAuth != null }
+            } finally {
+                observer.dispose()
             }
         }
     }
