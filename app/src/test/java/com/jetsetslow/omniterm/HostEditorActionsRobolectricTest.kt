@@ -467,6 +467,7 @@ class HostEditorActionsRobolectricTest {
             check(composeTestRule.onAllNodes(hasTestTag("serverForm.unverified.dialog")).fetchSemanticsNodes().isEmpty()) {
                 "Save went on to the save-without-testing question with a deleted key"
             }
+            composeTestRule.waitUntil(10_000) { model.servers.value.any { it.id == dangling.id } }
             val saved = model.servers.value.first { it.id == dangling.id }
             check(saved.authKeyAlias == "gonekey") { "the refused save changed the stored key to ${saved.authKeyAlias}" }
         }
@@ -529,6 +530,7 @@ class HostEditorActionsRobolectricTest {
             check(composeTestRule.onAllNodes(hasTestTag("serverForm.unverified.dialog")).fetchSemanticsNodes().isEmpty()) {
                 "Save went on to the save-without-testing question with a deleted profile"
             }
+            composeTestRule.waitUntil(10_000) { model.servers.value.any { it.id == dangling.id } }
             val saved = model.servers.value.first { it.id == dangling.id }
             check(saved.authProfileId == dangling.authProfileId) { "the refused save changed the stored profile" }
         }

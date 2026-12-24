@@ -143,7 +143,7 @@ class FleetActionMenusRobolectricTest {
         show { FleetBroadcastView(model, listOf(host), allHosts = listOf(host)) }
         compose.onNodeWithTag("fleet.broadcast.more").performClick()
         compose.onNodeWithTag("broadcast.targets.saved").performClick()
-        compose.onNodeWithTag("saved_targets.${set.id}").assertExists()
+        awaitTag("saved_targets.${set.id}")
         assertNotShown("saved_targets.${set.id}.delete")
 
         compose.onNodeWithTag("saved_targets.${set.id}.more").performClick()

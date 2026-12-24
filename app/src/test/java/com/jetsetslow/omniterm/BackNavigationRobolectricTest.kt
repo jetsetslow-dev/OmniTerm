@@ -183,7 +183,8 @@ class BackNavigationRobolectricTest {
             seed = { betaId = it.insertServer(alpha.copy(name = "beta-host", host = "beta.invalid")).toInt() },
         ) {
             waitWhileOnMain(main, 10_000) { model.servers.value.let { all -> all.size != 2 || all.any { it.status != "online" } } }
-            compose.waitUntil(10_000) { compose.onAllNodesWithText("beta-host").fetchSemanticsNodes().isNotEmpty() }
+            // The count, not beta's card: alpha's readings make its card taller and push beta's below this small screen.
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("2 / 2 Online").fetchSemanticsNodes().isNotEmpty() }
             body(betaId, AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>())))
         }
     }

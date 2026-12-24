@@ -65,6 +65,7 @@ class InUseEditorRotationRobolectricTest {
     fun aHostEditorOpenedFromAnInUseDialogKeepsItsEditsAcrossRotation() = withAuthScreen { model, repository, restoration ->
         val key = runBlocking { repository.getAllKeys().single() }
         val hostId = runBlocking { repository.getAllServers().single().id }
+        awaitTag("authKeys.delete.${key.id}")
         composeTestRule.onNodeWithTag("authKeys.delete.${key.id}").performClick()
         assertAHostEditSurvivesRotation(hostId, restoration)
     }

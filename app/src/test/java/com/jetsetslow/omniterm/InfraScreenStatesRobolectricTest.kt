@@ -190,7 +190,7 @@ class InfraScreenStatesRobolectricTest {
         compose.onAllNodesWithText(error).assertCountEquals(0)
 
         withContext(main) { model.selectedServerId = a }
-        compose.waitForIdle()
+        awaitStackCard()
         editInBuilder()
         compose.waitUntil(10_000) { compose.onAllNodesWithText(error).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("Dismiss").performClick()
