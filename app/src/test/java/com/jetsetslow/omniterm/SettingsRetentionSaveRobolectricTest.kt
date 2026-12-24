@@ -160,10 +160,10 @@ class SettingsRetentionSaveRobolectricTest {
             composeTestRule.onNodeWithTag("confirm.ok").performClick()
 
             runBlocking {
-                withContext(main) {
-                    assertEquals(3, model.metricsRetentionDays)
-                    assertEquals(50, model.alertHistoryLimit)
-                }
+                // Waited for: this tap runs beside the test's Main, not on it as on a phone, so the
+                // settings list the first save sends can land before the second save is registered
+                // and show the old alert limit until that save is written.
+                waitWhileOnMain(main) { model.metricsRetentionDays != 3 || model.alertHistoryLimit != 50 }
                 withTimeout(5_000) {
                     while (repo.getSetting("metrics_retention") != "3" || repo.getSetting("alert_history_limit") != "50") delay(20)
                 }
