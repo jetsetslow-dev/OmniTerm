@@ -120,15 +120,16 @@ class ComposeBuilderOfflineHostRobolectricTest {
             repository = repo
             val model = runBlocking {
                 val id = repo.insertServer(
-                    ServerEntity(name = "Builder fixture", host = "fixture.invalid", username = "fixture", status = "online"),
+                    ServerEntity(name = "Builder fixture", host = "fixture.invalid", username = "fixture", status = "offline"),
                 ).toInt()
                 serverId = id
                 val model = withContext(main) { AppViewModel(application, transport) }
                 store.put("test", model)
                 // Its check of the host is under way and stays so: one that finished later would
-                // write its own verdict over the state a test sets.
+                // write its own verdict over the state a test sets. The launch reset, which marks
+                // every saved host offline, is over too: the check of an offline host first writes
+                // "connecting", and that write waits for the reset.
                 withTimeout(10_000) { transport.checkBegan.await() }
-                // Waits for the model's launch reset, which marks every saved host offline.
                 repo.updateReachability(id, "online", 5)
                 waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id && it.status == "online" } }
                 withContext(main) { model.selectedServerId = id }
