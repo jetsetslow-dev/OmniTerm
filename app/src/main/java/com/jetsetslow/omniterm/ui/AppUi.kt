@@ -3753,7 +3753,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                             // report dialog follows), or from Cancel below.
                         },
                         modifier = Modifier.testTag("bulk.apply"),
-                    ) { Text(stringResource(R.string.bulk_edit_apply, viewModel.selectedServerIdsForBulk.size)) }
+                    ) { Text(viewModel.selectedServerIdsForBulk.size.let { pluralStringResource(R.plurals.bulk_edit_apply, it, it) }) }
                 },
                 dismissButton = {
                     TextButton(onClick = { attemptDismiss() }) { Text(stringResource(R.string.cancel)) }

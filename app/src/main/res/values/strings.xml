@@ -356,7 +356,10 @@
     <string name="select_all">"Select All"</string>
     <string name="bulk_edit_hosts">"Edit"</string>
     <string name="bulk_edit_title">"Edit selected hosts"</string>
-    <string name="bulk_edit_apply">"Apply to %1$d hosts"</string>
+    <plurals name="bulk_edit_apply">
+        <item quantity="one">"Apply to %1$d host"</item>
+        <item quantity="other">"Apply to %1$d hosts"</item>
+    </plurals>
     <string name="bulk_edit_dont_change">"Don\'t change"</string>
     <string name="bulk_edit_change">"Change…"</string>
     <string name="bulk_add_tags">"Add tags"</string>
@@ -2820,7 +2823,10 @@
     <string name="nav_containers">"Infra"</string>
     <string name="nav_containers_full">"Containers"</string>
     <string name="nav_tools">"Tools"</string>
-    <string name="fleet_run_on_hosts_count">"Run on %1$d hosts"</string>
+    <plurals name="fleet_run_on_hosts_count">
+        <item quantity="one">"Run on %1$d host"</item>
+        <item quantity="other">"Run on %1$d hosts"</item>
+    </plurals>
     <string name="fleet_stop_broadcast">"Stop broadcast"</string>
     <string name="remove_target">"Remove %1$s"</string>
     <string name="fleet_run_count">"RUN %1$d"</string>

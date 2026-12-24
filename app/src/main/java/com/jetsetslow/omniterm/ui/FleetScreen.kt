@@ -760,7 +760,7 @@ fun FleetBroadcastView(
         if (controlsExpanded) {
             OmniActionButton(
                 label = if (viewModel.isBroadcastExecuting) stringResource(R.string.fleet_stop_broadcast)
-                else stringResource(R.string.fleet_run_on_hosts_count, selectedTargetCount),
+                else pluralStringResource(R.plurals.fleet_run_on_hosts_count, selectedTargetCount, selectedTargetCount),
                 onClick = { if (viewModel.isBroadcastExecuting) viewModel.stopFleetBroadcast() else confirmAndRunBroadcast(runSource) },
                 modifier = Modifier.fillMaxWidth().testTag("fleet.broadcast.run"),
                 containerColor = if (viewModel.isBroadcastExecuting) OmniTheme.status.error else OmniTheme.status.info,
