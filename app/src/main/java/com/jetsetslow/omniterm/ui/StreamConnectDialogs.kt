@@ -320,7 +320,7 @@ fun SerialConnectDialog(viewModel: AppViewModel) {
             onDismissRequest = { lineSettingsOpen = false },
             title = { Text(stringResource(R.string.line_settings)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.data_bits), fontSize = 12.sp)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         (5..8).forEach { bits ->

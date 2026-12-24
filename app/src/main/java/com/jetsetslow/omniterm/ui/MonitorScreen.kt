@@ -898,7 +898,8 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
         item {
             OmniCard(modifier = Modifier.fillMaxWidth()) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column {
+                    // Weighted, so the figure beside it is measured first and never breaks.
+                    Column(Modifier.weight(1f)) {
                         Text(stringResource(R.string.cpu_utilisation), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                         Text(if (metricsAvailable) stringResource(R.string.load, m.load1, m.load5, m.load15) else stringResource(R.string.current_load_unavailable), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         m.cpuTempC?.let {
@@ -1205,8 +1206,10 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(proc.name, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    OmniBadge(proc.state, color = if (proc.state == "R") OmniTheme.status.ok else OmniTheme.status.info)
+                                    if (proc.state.isNotBlank()) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        OmniBadge(proc.state, color = if (proc.state == "R") OmniTheme.status.ok else OmniTheme.status.info)
+                                    }
                                 }
                                 Text(
                                     stringResource(R.string.pid, proc.pid, proc.owner) + (if (proc.uptime.isNotBlank()) " · up ${proc.uptime}" else ""),
@@ -1496,7 +1499,7 @@ fun LogsTab(viewModel: AppViewModel) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
                 val filters = listOf(
                     "ALL" to R.string.all,
                     "INFO" to R.string.log_level_info,

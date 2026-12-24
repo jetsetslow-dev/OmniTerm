@@ -73,6 +73,7 @@ import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
 
@@ -707,8 +708,9 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
             title = { Text(stringResource(R.string.large_download_selection)) },
             text = {
                 Text(
-                    stringResource(R.string.you_selected_file_s_about_this, selectedShareFileNames.size, formatBytes(selectedShareBytes)),
+                    pluralStringResource(R.plurals.you_selected_file_s_about_this, selectedShareFileNames.size, selectedShareFileNames.size, formatBytes(selectedShareBytes)),
                     fontSize = 14.sp,
+                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 )
             },
             confirmButton = {
@@ -729,8 +731,9 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
             title = { Text(stringResource(R.string.large_upload_batch)) },
             text = {
                 Text(
-                    stringResource(R.string.you_selected_file_s_they_will, pendingLargeUploadUris.size),
+                    pluralStringResource(R.plurals.you_selected_file_s_they_will, pendingLargeUploadUris.size, pendingLargeUploadUris.size),
                     fontSize = 14.sp,
+                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 )
             },
             confirmButton = {
@@ -805,7 +808,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                 ) {
                                     val count = viewModel.shareSelected.size
                                     confirm.ask(
-                                        confirm.str(R.string.delete_item_s, count),
+                                        confirm.plural(R.plurals.delete_item_s, count, count),
                                         confirm.str(R.string.delete_the_selected_items_from_the),
                                         confirmLabel = confirm.str(R.string.delete),
                                     ) { viewModel.shareDeleteSelected() }
@@ -1337,15 +1340,17 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
             onDismissRequest = { renameTargetName = null },
             title = { Text(stringResource(R.string.rename_2, target.name)) },
             text = {
-                OutlinedTextField(
-                    value = renameInput,
-                    onValueChange = { renameInput = it },
-                    label = { Text(stringResource(R.string.new_name)) },
-                    singleLine = true,
-                    colors = omniTextFieldColors(),
-                    isError = nameError != null,
-                    supportingText = nameError?.let { message -> { Text(message) } },
-                )
+                OverflowDialogBody {
+                    OutlinedTextField(
+                        value = renameInput,
+                        onValueChange = { renameInput = it },
+                        label = { Text(stringResource(R.string.new_name)) },
+                        singleLine = true,
+                        colors = omniTextFieldColors(),
+                        isError = nameError != null,
+                        supportingText = nameError?.let { message -> { Text(message) } },
+                    )
+                }
             },
             confirmButton = {
                 Button(
@@ -1411,7 +1416,7 @@ private fun CrossClipboardBar(
                     Spacer(modifier = Modifier.width(8.dp))
                     Column {
                         Text(
-                            stringResource(R.string.item_s_ready_to, viewModel.crossClipboard.size, if (viewModel.crossClipboardIsMove) "move" else "copy"),
+                            pluralStringResource(R.plurals.item_s_ready_to, viewModel.crossClipboard.size, viewModel.crossClipboard.size, if (viewModel.crossClipboardIsMove) "move" else "copy"),
                             fontSize = 12.sp,
                             fontFamily = OmniFonts.mono,
                         )
@@ -1453,7 +1458,7 @@ private fun CrossClipboardBar(
                                 .distinct()
                             if (conflicts.isEmpty()) pasteWithSizeGate()
                             else confirm.ask(
-                                confirm.str(R.string.overwrite_existing_item_s),
+                                confirm.plural(R.plurals.overwrite_existing_item_s, conflicts.size),
                                 "Already in this folder and will be replaced: " +
                                     conflicts.take(5).joinToString(", ") +
                                     (if (conflicts.size > 5) " and ${conflicts.size - 5} more" else "") +
@@ -2114,7 +2119,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                         ) {
                                             val count = viewModel.sftpSelected.size
                                             confirm.ask(
-                                                confirm.str(R.string.delete_item_s_2, count),
+                                                confirm.plural(R.plurals.delete_item_s_2, count, count),
                                                 confirm.str(R.string.permanently_delete_the_selected_items_from),
                                                 confirmLabel = confirm.str(R.string.delete),
                                             ) { viewModel.sftpDeleteSelected() }
@@ -2401,8 +2406,9 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                 title = { Text(stringResource(R.string.large_download_selection)) },
                 text = {
                     Text(
-                        stringResource(R.string.you_selected_file_s_about_this_2, selectedRemoteFileNames.size, formatBytes(selectedRemoteBytes)),
+                        pluralStringResource(R.plurals.you_selected_file_s_about_this_2, selectedRemoteFileNames.size, selectedRemoteFileNames.size, formatBytes(selectedRemoteBytes)),
                         fontSize = 14.sp,
+                        modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                     )
                 },
                 confirmButton = {
@@ -2423,8 +2429,9 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                 title = { Text(stringResource(R.string.large_upload_batch)) },
                 text = {
                     Text(
-                        stringResource(R.string.you_selected_file_s_they_will_2, pendingLargeUploadUris.size),
+                        pluralStringResource(R.plurals.you_selected_file_s_they_will_2, pendingLargeUploadUris.size, pendingLargeUploadUris.size),
                         fontSize = 14.sp,
+                        modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                     )
                 },
                 confirmButton = {
@@ -2473,7 +2480,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            stringResource(R.string.item_s_ready_to_2, viewModel.sftpClipboard.size, if (viewModel.sftpClipboardIsMove) "move" else "copy"),
+                            pluralStringResource(R.plurals.item_s_ready_to_2, viewModel.sftpClipboard.size, viewModel.sftpClipboard.size, if (viewModel.sftpClipboardIsMove) "move" else "copy"),
                             fontSize = 12.sp,
                             fontFamily = OmniFonts.mono,
                         )
@@ -2957,7 +2964,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                 onDismissRequest = { showSudoConfirmDialog = false },
                 title = { Text(stringResource(R.string.enable_sudo_mode)) },
                 text = {
-                    Column {
+                    OverflowDialogBody {
                         Text(stringResource(R.string.all_file_operations_will_run_as))
                         Spacer(Modifier.height(12.dp))
                         CheckboxRow(dontShowAgain, { dontShowAgain = it }, stringResource(R.string.don_t_show_again), fontSize = 13.sp)
@@ -2997,14 +3004,16 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                 onDismissRequest = { renameTargetName = null },
                 title = { Text(stringResource(R.string.rename_file)) },
                 text = {
-                    OutlinedTextField(
-                        value = renameInput,
-                        onValueChange = { renameInput = it },
-                        label = { Text(stringResource(R.string.new_name_2)) },
-                        modifier = Modifier.fillMaxWidth(),
-                        isError = renameNameError != null,
-                        supportingText = renameNameError?.let { message -> { Text(message) } },
-                    )
+                    OverflowDialogBody {
+                        OutlinedTextField(
+                            value = renameInput,
+                            onValueChange = { renameInput = it },
+                            label = { Text(stringResource(R.string.new_name_2)) },
+                            modifier = Modifier.fillMaxWidth(),
+                            isError = renameNameError != null,
+                            supportingText = renameNameError?.let { message -> { Text(message) } },
+                        )
+                    }
                 },
                 confirmButton = {
                     Button(
@@ -3377,7 +3386,7 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
         AlertDialog(
             onDismissRequest = { confirmClearTransfers = false },
             title = { Text(stringResource(R.string.clear_transfer_history)) },
-            text = { Text(stringResource(R.string.this_clears_completed_transfer_rows_running)) },
+            text = { Text(stringResource(R.string.this_clears_completed_transfer_rows_running), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -3396,7 +3405,7 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
         AlertDialog(
             onDismissRequest = { confirmCancelAllTransfers = false },
             title = { Text(stringResource(R.string.cancel_all_transfers_title)) },
-            text = { Text(stringResource(R.string.cancel_all_transfers_body)) },
+            text = { Text(stringResource(R.string.cancel_all_transfers_body), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -3767,7 +3776,7 @@ private fun BookmarkEditDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(onClick = { menuExpanded = true }, modifier = Modifier.fillMaxWidth()) {
                         Icon(
@@ -3842,7 +3851,7 @@ internal fun confirmUploadOverwrites(
     val conflicts = uris.mapNotNull { deviceUploadName(context, it) }.filter { it in existing }.distinct()
     if (conflicts.isEmpty()) proceed()
     else confirm.ask(
-        confirm.str(R.string.overwrite_existing_file_s),
+        confirm.plural(R.plurals.overwrite_existing_file_s, conflicts.size),
         "Already in this folder and will be replaced: " +
             conflicts.take(5).joinToString(", ") +
             (if (conflicts.size > 5) " and ${conflicts.size - 5} more" else "") +
@@ -3874,7 +3883,7 @@ fun PasteConflictDialog(viewModel: AppViewModel) {
 
     AlertDialog(
         onDismissRequest = { viewModel.cancelPasteConflicts() },
-        title = { Text(stringResource(R.string.item_s_already_exist, conflicts.size)) },
+        title = { Text(pluralStringResource(R.plurals.item_s_already_exist, conflicts.size, conflicts.size)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (viewModel.pasteConflictUnverified) {
@@ -3960,7 +3969,7 @@ private fun conflictDetail(c: TransferConflict, nestedOverwrites: Int = 0): Stri
     ConflictVerdict.DIRECTORY ->
         stringResource(R.string.conflict_folder_merge) +
             if (nestedOverwrites > 0) {
-                "; " + stringResource(R.string.conflict_folder_nested_overwrites, nestedOverwrites)
+                "; " + pluralStringResource(R.plurals.conflict_folder_nested_overwrites, nestedOverwrites, nestedOverwrites)
             } else {
                 ""
             }
@@ -4008,18 +4017,20 @@ private fun NewNameDialog(@StringRes title: Int, @StringRes label: Int, onDismis
         onDismissRequest = onDismiss,
         title = { Text(stringResource(title)) },
         text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text(stringResource(label)) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { if (valid) onCreate(name.trim()) }),
-                colors = omniTextFieldColors(),
-                isError = nameError != null,
-                supportingText = nameError?.let { message -> { Text(message) } },
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
-            )
+            OverflowDialogBody {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(stringResource(label)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { if (valid) onCreate(name.trim()) }),
+                    colors = omniTextFieldColors(),
+                    isError = nameError != null,
+                    supportingText = nameError?.let { message -> { Text(message) } },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                )
+            }
         },
         confirmButton = { Button(enabled = valid, onClick = { onCreate(name.trim()) }) { Text(stringResource(R.string.create)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },

@@ -154,7 +154,7 @@ fun AutomationToolView(viewModel: AppViewModel) {
         AlertDialog(
             onDismissRequest = { revoking = null },
             title = { Text(stringResource(R.string.automation_revoke_title)) },
-            text = { Text(stringResource(R.string.automation_revoke_text, name)) },
+            text = { Text(stringResource(R.string.automation_revoke_text, name), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(
                     onClick = { viewModel.revokeAutomationGrant(grant.id); revoking = null },
@@ -507,7 +507,7 @@ internal fun TokenShownOnceDialog(token: String, onDone: () -> Unit, onceText: S
         onDismissRequest = {},
         title = { Text(stringResource(R.string.automation_token_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(onceText, fontSize = 13.sp)
                 SelectionContainer {
                     Text(token, fontFamily = OmniFonts.mono, fontSize = 14.sp, modifier = Modifier.testTag(tag))

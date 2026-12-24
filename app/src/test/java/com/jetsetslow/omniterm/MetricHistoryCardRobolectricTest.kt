@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onNodeWithTag
@@ -104,6 +105,73 @@ class MetricHistoryCardRobolectricTest {
                 try {
                     clearViewModelsAndAwaitTerminalJobs(store, main)
                     server?.let { repo.deleteServerAndDependents(it.id) }
+                } finally {
+                    Dispatchers.resetMain()
+                    main.close()
+                }
+            }
+        }
+    }
+
+    /**
+     * The "Keeping N days" button sits below the loading text, the empty text and then below
+     * some 220px of charts, so loading the history shoved it down under a tap aimed at it. Its
+     * position is the same before the charts arrive and after.
+     */
+    @Test
+    fun theRetentionButtonStaysPutWhenTheChartsLoad() {
+        assumeFalse(
+            "Robolectric native runtime is not available on Linux aarch64 hosts.",
+            System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
+                System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
+        )
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val repo = AppRepository(AppDatabase.getDatabase(application))
+        var server: ServerEntity? = null
+        try {
+            val now = System.currentTimeMillis()
+            val model = runBlocking {
+                val id = repo.insertServer(
+                    ServerEntity(name = "History button fixture", host = "history-button.invalid", username = "fixture", status = "offline"),
+                ).toInt()
+                server = repo.getServerById(id)
+                val model = withContext(main) { AppViewModel(application) }
+                store.put("test", model)
+                model
+            }
+            val host = checkNotNull(server)
+
+            composeTestRule.setContent {
+                MyApplicationTheme {
+                    CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
+                        MetricHistoryCard(model, host, Color.Blue, refreshThrottleMs = 0)
+                    }
+                }
+            }
+            // Loaded and empty: the button's place before any chart exists.
+            composeTestRule.onNodeWithTag("history.none").assertExists()
+            composeTestRule.waitForIdle()
+            val before = composeTestRule.onNodeWithTag("history.retention").getUnclippedBoundsInRoot()
+
+            runBlocking {
+                repo.insertMetric(sample(host.id, now - 130 * MINUTE, 20f))
+                repo.insertMetric(sample(host.id, now - 70 * MINUTE, 30f))
+                repo.insertMetric(sample(host.id, now - 10 * MINUTE, 40f))
+                withContext(main) { model.noteMetricHistoryChanged(host.id) }
+            }
+            awaitText("3 samples")
+            composeTestRule.waitForIdle()
+            val after = composeTestRule.onNodeWithTag("history.retention").getUnclippedBoundsInRoot()
+
+            assertEquals("the Keeping button moved when the charts loaded", before.top, after.top)
+        } finally {
+            runBlocking {
+                try {
+                    clearViewModelsAndAwaitTerminalJobs(store, main)
+                    server?.let { repo.deleteServer(it) }
                 } finally {
                     Dispatchers.resetMain()
                     main.close()

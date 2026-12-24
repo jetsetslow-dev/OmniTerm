@@ -224,6 +224,23 @@ internal fun ColumnAboveList(
 fun Modifier.horizontalScrollWithIndicators(state: ScrollState, arrowStrip: Boolean = false): Modifier =
     scrollOverflowIndicators(state, horizontal = true, arrowStrip = arrowStrip).horizontalScroll(state)
 
+/**
+ * A dialog's body: it scrolls with the edge hints when it does not fit, so large text or a low
+ * screen cuts nothing off. The dialog's buttons stay outside, in its action slots.
+ */
+@Composable
+fun OverflowDialogBody(
+    modifier: Modifier = Modifier,
+    verticalArrangement: Arrangement.Vertical = Arrangement.Top,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier.verticalScrollWithIndicators(rememberScrollState()),
+        verticalArrangement = verticalArrangement,
+        content = content,
+    )
+}
+
 /** [scrollOverflowIndicators] for a [ScrollState], whose end is unknown (not "more below") until its first layout. */
 internal fun Modifier.scrollOverflowIndicators(
     state: ScrollState,
@@ -297,10 +314,11 @@ private fun Modifier.scrollOverflowIndicators(
         snapshotFlow { roomNow(given.intValue) }.collect { if (it != keptBefore[0]) measureAgain.intValue++ }
     }
     this.semantics {
-        stateDescription = listOfNotNull(
+        val description = listOfNotNull(
             beforeLabel.drop(2).takeIf { beforeVisible() },
             afterLabel.drop(2).takeIf { afterVisible() },
         ).joinToString(", ")
+        if (description.isNotEmpty()) stateDescription = description
         fun jump(name: String, toEnd: Boolean) = CustomAccessibilityAction(name) { mover.jump(toEnd); true }
         val jumps = listOfNotNull(
             jump(jumpBefore, toEnd = endIsBefore).takeIf { beforeVisible() },
@@ -330,13 +348,19 @@ private fun Modifier.scrollOverflowIndicators(
             if (moreLeft) hint(beforeArrow, start, bottom(beforeArrow) / 2, ownStrip = true)
             if (moreRight) hint(afterArrow, start + beforeArrow.size.width + pad * 2, bottom(afterArrow) / 2, ownStrip = true)
         } else if (inStrip) {
-            // Both labels share the strip; only the arrows do where both words do not fit.
-            val words = !(above && below) || before.size.width + after.size.width + pad * 4 <= size.width
+            // Both labels share the strip; only the arrows do where the words do not fit.
+            val words = when {
+                above && below -> before.size.width + after.size.width + pad * 4 <= size.width
+                above -> before.size.width + pad * 2 <= size.width
+                below -> after.size.width + pad * 2 <= size.width
+                else -> true
+            }
             if (above) (if (words) before else beforeArrow).let { hint(it, 0f, bottom(it), ownStrip = true) }
             if (below) (if (words) after else afterArrow).let { hint(it, right(it), bottom(it), ownStrip = true) }
         } else if (horizontal) {
-            if (beforeVisible()) hint(before, 0f, bottom(before))
-            if (afterVisible()) hint(after, right(after), bottom(after))
+            // Sideways there is no strip: the words would cover the row's content, so only the arrows.
+            if (beforeVisible()) hint(beforeArrow, 0f, bottom(beforeArrow))
+            if (afterVisible()) hint(afterArrow, right(afterArrow), bottom(afterArrow))
         } else {
             // The words would lie over half of what little there is, and take the taps meant for its buttons.
             if (above) hint(beforeArrow, right(beforeArrow), 0f)

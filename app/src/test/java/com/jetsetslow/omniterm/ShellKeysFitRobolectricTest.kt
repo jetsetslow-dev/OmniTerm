@@ -1,8 +1,10 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import android.view.View
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
@@ -11,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -26,6 +29,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
@@ -33,6 +39,7 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.HOST_BAR_NAME_TAG
 import com.jetsetslow.omniterm.ui.ShellScreen
 import com.jetsetslow.omniterm.ui.StickyModifierState
 import com.jetsetslow.omniterm.ui.TerminalKeyBar
@@ -62,7 +69,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.Executors
 
 /**
- * Every extra-key cap label shows in full at 360 dp across the app Text-size and system
+ * Every extra-key cap label shows in full, at 10 sp or more, at 360 and 320 dp across the app Text-size and system
  * font-scale combinations the owner can pick (2026-12-15: after the compact caps of #215
  * the labels truncated; the owner asked whether they should be "reserved" from the scale).
  * The quick-shortcut icons stay at their drawn size at the largest scale too.
@@ -110,6 +117,7 @@ class ShellKeysFitRobolectricTest {
 
             val appScale = mutableFloatStateOf(1f)
             val systemScale = mutableFloatStateOf(1f)
+            val barWidth = mutableStateOf(360.dp)
             compose.setContent {
                 val density = LocalDensity.current
                 CompositionLocalProvider(
@@ -117,7 +125,7 @@ class ShellKeysFitRobolectricTest {
                     LocalDensity provides Density(density.density, fontScale = systemScale.floatValue),
                 ) {
                     MyApplicationTheme(fontScale = appScale.floatValue) {
-                        Box(Modifier.width(360.dp).height(720.dp)) {
+                        Box(Modifier.width(barWidth.value).height(720.dp)) {
                             ShellScreen(model)
                         }
                     }
@@ -136,7 +144,8 @@ class ShellKeysFitRobolectricTest {
                         failures.append("$where $label: no layout for the label node\n")
                     } else if (
                         layout.lineCount != 1 || layout.isLineEllipsized(0) ||
-                        layout.getLineRight(0) > layout.size.width
+                        layout.getLineRight(0) > layout.size.width ||
+                        layout.layoutInput.style.fontSize.value < 10f
                     ) {
                         failures.append(
                             "$where $label: ellipsized=${layout.lineCount == 1 && layout.isLineEllipsized(0)} " +
@@ -149,14 +158,18 @@ class ShellKeysFitRobolectricTest {
                 }
             }
 
-            for (app in listOf(1f, 1.3f, 2f)) {
-                for (system in listOf(1f, 1.3f, 2f)) {
-                    compose.runOnIdle {
-                        appScale.floatValue = app
-                        systemScale.floatValue = system
+            // 320 dp: a small phone, or a larger Display size (owner, 2026-12-24: "CT…", "SH…").
+            for (width in listOf(360.dp, 320.dp)) {
+                for (app in listOf(1f, 1.3f, 2f)) {
+                    for (system in listOf(1f, 1.3f, 2f)) {
+                        compose.runOnIdle {
+                            barWidth.value = width
+                            appScale.floatValue = app
+                            systemScale.floatValue = system
+                        }
+                        compose.waitForIdle()
+                        checkLabels(DEFAULT_LABELS, "width=$width app=$app system=$system")
                     }
-                    compose.waitForIdle()
-                    checkLabels(DEFAULT_LABELS, "app=$app system=$system")
                 }
             }
 
@@ -168,7 +181,7 @@ class ShellKeysFitRobolectricTest {
             compose.waitForIdle()
             compose.onNodeWithText("FN", useUnmergedTree = true).performClick()
             compose.waitForIdle()
-            checkLabels(listOf("F1", "F10", "F12", "NAV"), "app=2.0 system=2.0 FN layer")
+            checkLabels(listOf("F1", "F10", "F12", "NAV", "HOME", "PGUP", "PGDN"), "width=320.dp app=2.0 system=2.0 FN layer")
 
             val quick = compose.onNodeWithTag("term.disconnect.quick", useUnmergedTree = true)
                 .getUnclippedBoundsInRoot()
@@ -308,6 +321,90 @@ class ShellKeysFitRobolectricTest {
         width.value = 590.dp
         compose.waitForIdle()
         assertEquals("two rows in a narrow window", 2, caps().values.map { it.top }.distinct().size)
+    }
+
+    /**
+     * A 320 dp phone at text 2.0 with the keyboard open leaves the terminal no room for a line:
+     * the host bar steps aside as it already does in landscape while typing, so two lines stay.
+     */
+    @Test
+    @Config(qualifiers = "w320dp-h480dp")
+    fun aTerminalWithTheKeyboardOpenKeepsTwoOutputLinesAtLargeText() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val transport = RecordingShellTransport()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        try {
+            TerminalSessionManager.clearAll()
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val id = AppRepository(db).insertServer(
+                ServerEntity(name = "low-terminal", host = "low.invalid", username = "fixture"),
+            ).toInt()
+            val model = withContext(main) { AppViewModel(application, transport) }
+            store.put("low-terminal", model)
+            waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id && it.status == "online" } }
+            withContext(main) {
+                model.selectedServerId = id
+                model.connectTerminal()
+            }
+            withTimeout(10_000) { transport.shells.receive() }
+            waitWhileOnMain(main, 10_000) { model.currentSession?.isConnected != true }
+            val sessionId = checkNotNull(model.currentSession).id
+
+            var view: View? = null
+            compose.setContent {
+                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
+                    MyApplicationTheme(fontScale = 2f) {
+                        view = LocalView.current
+                        Box(Modifier.fillMaxSize()) { ShellScreen(model) }
+                    }
+                }
+            }
+            compose.waitUntil(10_000) {
+                runCatching { compose.onNodeWithTag("terminal.canvas.$sessionId").fetchSemanticsNode() }.isSuccess
+            }
+            compose.waitForIdle()
+
+            fun lineHeightPx(): Float {
+                val density = compose.density
+                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    typeface = android.graphics.Typeface.MONOSPACE
+                    textSize = with(density) { model.terminalFontSize.sp.toPx() }
+                }
+                return paint.fontMetrics.let { it.descent - it.ascent }
+            }
+            fun outputLines(): Float =
+                compose.onNodeWithTag("terminal.canvas.$sessionId").fetchSemanticsNode().boundsInRoot.height / lineHeightPx()
+
+            val before = outputLines()
+            // The keyboard as the window gets it on a small phone: 300 dp at the bottom.
+            compose.runOnUiThread {
+                val insets = WindowInsetsCompat.Builder()
+                    .setInsets(
+                        WindowInsetsCompat.Type.ime(),
+                        androidx.core.graphics.Insets.of(0, 0, 0, with(compose.density) { 300.dp.roundToPx() }),
+                    )
+                    .setVisible(WindowInsetsCompat.Type.ime(), true)
+                    .build()
+                ViewCompat.dispatchApplyWindowInsets(checkNotNull(view), insets)
+            }
+            compose.waitForIdle()
+
+            val lines = outputLines()
+            assertTrue("only $lines output lines with the keyboard open at text 2.0 (without it $before)", lines >= 2f)
+            compose.onNodeWithTag(HOST_BAR_NAME_TAG, useUnmergedTree = true).assertDoesNotExist()
+            compose.waitForIdle()
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+                withContext(Dispatchers.IO) { db.clearAllTables() }
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
     }
 
     private companion object {

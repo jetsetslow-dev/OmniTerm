@@ -431,7 +431,7 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
             onDismissRequest = { viewModel.cancelAnsibleRunConfirm() },
             title = { Text(playbook.name) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (pending.checkMode) {
                         Text(
                             stringResource(R.string.automation_check_mode_no_changes),
@@ -440,8 +440,9 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                         )
                     }
                     Text(
-                        stringResource(
-                            R.string.automation_creds_warning,
+                        pluralStringResource(
+                            R.plurals.automation_creds_warning,
+                            targetCount,
                             targetCount,
                             control?.name ?: "?",
                         ),
@@ -475,7 +476,7 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                         message,
                         fontSize = 13.sp,
                         color = OmniTheme.status.error,
-                        modifier = Modifier.testTag("automation.playbook.delete.error"),
+                        modifier = Modifier.testTag("automation.playbook.delete.error").verticalScrollWithIndicators(rememberScrollState()),
                     )
                 }
             },
@@ -1330,6 +1331,7 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                 Text(
                     stringResource(R.string.automation_apply_warning, control?.name ?: "?"),
                     fontSize = 13.sp,
+                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 )
             },
             confirmButton = {
@@ -1355,7 +1357,7 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                         message,
                         fontSize = 13.sp,
                         color = OmniTheme.status.error,
-                        modifier = Modifier.testTag("automation.terraform.delete.error"),
+                        modifier = Modifier.testTag("automation.terraform.delete.error").verticalScrollWithIndicators(rememberScrollState()),
                     )
                 } else {
                     Text(
@@ -1363,7 +1365,7 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                             if (destroying) R.string.automation_tf_destroying else R.string.automation_tf_delete_warning,
                         ),
                         fontSize = 13.sp,
-                        modifier = Modifier.testTag("automation.terraform.delete.warning"),
+                        modifier = Modifier.testTag("automation.terraform.delete.warning").verticalScrollWithIndicators(rememberScrollState()),
                     )
                 }
             },
@@ -1582,8 +1584,9 @@ private fun TerraformConfigEditorDialog(
                         }
                         if (undefinedVarNames.isNotEmpty()) {
                             Text(
-                                stringResource(
-                                    R.string.automation_tf_undefined_vars,
+                                pluralStringResource(
+                                    R.plurals.automation_tf_undefined_vars,
+                                    undefinedVarNames.size,
                                     undefinedVarNames.joinToString(", ") { "var.$it" },
                                 ),
                                 fontSize = 12.sp,

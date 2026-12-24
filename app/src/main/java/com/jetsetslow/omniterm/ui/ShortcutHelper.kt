@@ -26,7 +26,7 @@ object ShortcutHelper {
         }
 
     private fun buildServerShortcut(context: Context, server: ServerEntity): ShortcutInfoCompat {
-        val name = server.name.takeIf { it.isNotBlank() } ?: server.host
+        val name = HostDisplay.name(server)
         return ShortcutInfoCompat.Builder(context, serverShortcutId(server.id))
             .setShortLabel(name)
             .setLongLabel("Connect to $name")
@@ -56,8 +56,8 @@ object ShortcutHelper {
             flags = shortcutFlags
         }
 
-        val name1 = server1.name.takeIf { it.isNotBlank() } ?: server1.host
-        val name2 = server2.name.takeIf { it.isNotBlank() } ?: server2.host
+        val name1 = HostDisplay.name(server1)
+        val name2 = HostDisplay.name(server2)
         val shortcut = ShortcutInfoCompat.Builder(context, "split_${server1.id}_${server2.id}")
             .setShortLabel("Split: $name1 / $name2")
             .setLongLabel("Split Terminal: $name1 and $name2")
@@ -75,7 +75,7 @@ object ShortcutHelper {
             flags = shortcutFlags
         }
 
-        val name = share.name.takeIf { it.isNotBlank() } ?: share.address
+        val name = HostDisplay.shareName(share)
         val shortcut = ShortcutInfoCompat.Builder(context, shareShortcutId(share.id))
             .setShortLabel("Share: $name")
             .setLongLabel("Open Network Share $name")

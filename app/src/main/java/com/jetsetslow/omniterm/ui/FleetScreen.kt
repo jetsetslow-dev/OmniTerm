@@ -97,7 +97,7 @@ fun FleetScreen(viewModel: AppViewModel) {
     Column(modifier = Modifier.fillMaxSize()) {
         if (!typingInLandscape()) {
             FleetSummaryBar(viewModel, srvList)
-            SubtabRow(pages) {
+            SubtabRow(pages, scrollableWhenOverflow = true, edgePadding = 0.dp) {
                 FleetTab.entries.forEach { tab ->
                     Tab(
                         selected = viewModel.fleetTabIndex == tab.ordinal,
@@ -612,7 +612,7 @@ fun FleetBroadcastView(
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.broadcast_controls), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
-                    stringResource(R.string.target_s, selectedTargetCount, if (viewModel.broadcastCommandText.isBlank()) stringResource(R.string.fleet_broadcast_no_command) else viewModel.broadcastCommandText),
+                    pluralStringResource(R.plurals.target_s, selectedTargetCount, selectedTargetCount, if (viewModel.broadcastCommandText.isBlank()) stringResource(R.string.fleet_broadcast_no_command) else viewModel.broadcastCommandText),
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -992,7 +992,7 @@ fun FleetBroadcastView(
         AlertDialog(
             onDismissRequest = { viewModel.cancelClearBroadcastOutputs() },
             title = { Text(stringResource(R.string.clear_broadcast_output)) },
-            text = { Text(stringResource(R.string.this_clears_the_visible_fleet_broadcast)) },
+            text = { Text(stringResource(R.string.this_clears_the_visible_fleet_broadcast), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(
                     onClick = { viewModel.confirmClearBroadcastOutputs() },
@@ -2205,7 +2205,7 @@ internal fun FleetRunHistoryDialog(
         AlertDialog(
             onDismissRequest = { viewModel.cancelFleetHistoryClear() },
             title = { Text(stringResource(R.string.fleet_history_clear_title)) },
-            text = { Text(stringResource(R.string.fleet_history_clear_message)) },
+            text = { Text(stringResource(R.string.fleet_history_clear_message), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(
                     onClick = { viewModel.confirmFleetHistoryClear() },
@@ -2422,7 +2422,7 @@ private fun FleetRunDetailsDialog(
         AlertDialog(
             onDismissRequest = { viewModel.cancelFleetRunDelete() },
             title = { Text(stringResource(R.string.fleet_history_delete_title)) },
-            text = { Text(stringResource(R.string.fleet_history_delete_message)) },
+            text = { Text(stringResource(R.string.fleet_history_delete_message), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(
                     // Deletes and returns to the list (confirmFleetRunDelete clears the open run).

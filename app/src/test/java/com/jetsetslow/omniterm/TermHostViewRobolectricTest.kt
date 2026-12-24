@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsSelected
@@ -24,8 +25,12 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.MonitorScreen
+import com.jetsetslow.omniterm.ui.OfflineConnectDialog
 import com.jetsetslow.omniterm.ui.ShellScreen
+import com.jetsetslow.omniterm.ui.ShellSession
 import com.jetsetslow.omniterm.ui.TermSessionScope
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
@@ -254,6 +259,143 @@ class TermHostViewRobolectricTest {
         assertEquals("no control-mode row in the split pane picker", 0, nodes(CHOICE).size)
     }
 
+    /**
+     * A host the user picked stays on Term while it is offline: its own card, marked offline,
+     * whose Connect offers the existing "Connect anyway" for that same host.
+     */
+    @Test
+    fun aPickedOfflineHostStaysAndConnectOffersToConnectAnyway() = withTerm(savedOnA = false, savedOnB = false, offlineB = true, scope = TermSessionScope.ThisHost) { model, main, _, b ->
+        withContext(main) { model.selectedServerId = b }
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
+                    ShellScreen(model)
+                    OfflineConnectDialog(model)
+                }
+            }
+        }
+        composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodesWithTag("terminal.connectCard.connect").fetchSemanticsNodes().isNotEmpty() }
+        composeTestRule.onAllNodesWithText(HOST_B)[0].assertExists()
+        composeTestRule.onNodeWithText("Offline").assertExists()
+        composeTestRule.onNodeWithTag("terminal.connectCard.connect").performClick()
+        composeTestRule.waitUntil(10_000) { nodes("Connect anyway").isNotEmpty() }
+        assertEquals("the prompt is for the host on the card", b, withContext(main) { model.offlineConnectPromptServer?.id })
+    }
+
+    /** A selection the app made itself - not the user's - still moves to the first online host. */
+    @Test
+    fun anAppMadeSelectionStillGoesToTheFirstOnlineHost() = withTerm(savedOnB = false, offlineB = true) { model, main, a, b ->
+        withContext(main) { model.selectServerAutomatically(b) }
+        composeTerm(model)
+        composeTestRule.waitUntil(10_000) { nodes(HOST_A).isNotEmpty() }
+        assertTrue("B's name is not shown", nodes(HOST_B).isEmpty())
+        waitWhileOnMain(main, 10_000) { model.selectedServerId != a }
+    }
+
+    /** Opening Monitor and coming back keeps the pick: Monitor's fallback to an online host is the app's, not the user's. */
+    @Test
+    fun openingMonitorAndComingBackKeepsThePick() = withTerm(savedOnB = false, offlineB = true) { model, main, _, b ->
+        val monitor = mutableStateOf(false)
+        withContext(main) { model.selectedServerId = b }
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
+                    if (monitor.value) MonitorScreen(model) else ShellScreen(model)
+                }
+            }
+        }
+        composeTestRule.waitUntil(10_000) { nodes(HOST_B).isNotEmpty() }
+        composeTestRule.runOnUiThread { monitor.value = true }
+        composeTestRule.waitUntil(10_000) { nodes(HOST_A).isNotEmpty() }
+        composeTestRule.waitForIdle()
+        composeTestRule.runOnUiThread { monitor.value = false }
+        composeTestRule.waitUntil(10_000) { nodes(HOST_B).isNotEmpty() }
+    }
+
+    /** The host shown stays when a check finds it offline. */
+    @Test
+    fun aShownHostThatGoesOfflineStays() = withTerm(savedOnB = false) { model, main, _, b ->
+        show(model, main, b)
+        withContext(main) { model.setTelemetryProbingStopped(true) }
+        val repo = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext()))
+        withContext(Dispatchers.IO) { repo.updateReachability(b, "offline", 0) }
+        composeTestRule.waitUntil(10_000) { model.servers.value.first { it.id == b }.status == "offline" }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText(HOST_B).assertExists()
+    }
+
+    /** A pick whose host is deleted is forgotten, and Term falls back to an online host. */
+    @Test
+    fun aDeletedPickIsForgotten() = withTerm(savedOnB = false) { model, main, _, b ->
+        show(model, main, b)
+        val host = withContext(main) { model.servers.value.first { it.id == b } }
+        withContext(main) { model.deleteServer(host) }
+        waitWhileOnMain(main, 10_000) { model.servers.value.any { it.id == b } }
+        composeTestRule.waitUntil(10_000) { nodes(HOST_A).isNotEmpty() }
+        assertNull(withContext(main) { model.userPickedServerId })
+    }
+
+    /**
+     * A launcher shortcut to B while A is the user's pick: B's failed connect shows on B's own
+     * card, not on A's view in its place.
+     */
+    @Test
+    fun aShortcutConnectThatFailsShowsThatHostWithItsError() = withTerm(savedOnA = false, savedOnB = false, offlineB = true, scope = TermSessionScope.ThisHost) { model, main, a, b ->
+        withContext(main) { model.selectedServerId = a }
+        withContext(main) { model.connectTerminalByServerId(b) }
+        waitWhileOnMain(main, 10_000) { !model.hasOwnConnectError(b) }
+        assertEquals("the shortcut's host becomes the pick", b, withContext(main) { model.userPickedServerId })
+        composeTerm(model)
+        composeTestRule.waitUntil(10_000) { nodes(HOST_B).isNotEmpty() }
+        assertTrue("the previous pick is not shown in its place", nodes(HOST_A).isEmpty())
+        val error = withContext(main) { model.terminalConnectError }
+        assertTrue("its error is on the card: $error", error != null && nodes(error).isNotEmpty())
+    }
+
+    /** A launcher shortcut's session, once ended, leaves its own host on Term, not the previous pick. */
+    @Test
+    fun aShortcutSessionThatEndsLeavesItsHostOnTerm() = withTerm(savedOnA = false, savedOnB = false, scope = TermSessionScope.ThisHost) { model, main, a, b ->
+        withContext(main) { model.selectedServerId = a }
+        withContext(main) { model.connectTerminalByServerId(b) }
+        waitWhileOnMain(main, 10_000) { model.currentSession?.serverId != b }
+        assertEquals("the shortcut's host becomes the pick", b, withContext(main) { model.userPickedServerId })
+        val sessionId = withContext(main) { checkNotNull(model.currentSession).id }
+        withContext(main) { model.disconnectSession(sessionId) }
+        waitWhileOnMain(main, 10_000) { model.currentSession != null }
+        composeTerm(model)
+        composeTestRule.waitUntil(10_000) { nodes(HOST_B).isNotEmpty() }
+        assertTrue("the previous pick is not shown in its place", nodes(HOST_A).isEmpty())
+    }
+
+    /**
+     * Split view focused on pane B, then left: the tab shows pane B's host, as the session in
+     * front, and still shows it once that session has ended.
+     */
+    @Test
+    fun leavingSplitViewShowsTheFocusedPanesHost() = withTerm(savedOnA = false, savedOnB = false, scope = TermSessionScope.ThisHost) { model, main, a, b ->
+        withContext(main) { model.selectedServerId = a }
+        val sessionA = ShellSession(a, HOST_A, IdleShell(), TerminalEmulator())
+        val sessionB = ShellSession(b, HOST_B, IdleShell(), TerminalEmulator())
+        withContext(main) {
+            TerminalSessionManager.addSession(sessionA)
+            TerminalSessionManager.addSession(sessionB)
+            model.currentSessionId = sessionA.id
+            model.enterMultiSsh()
+            model.assignMultiSshPane(2, sessionB.id)
+            model.setMultiSshFocus(2)
+            model.exitMultiSsh()
+        }
+        composeTerm(model)
+        composeTestRule.waitUntil(10_000) { nodes(HOST_B).isNotEmpty() }
+        assertEquals("leaving split makes the front session's host the pick", b, withContext(main) { model.userPickedServerId })
+
+        withContext(main) { model.disconnectSession(sessionB.id) }
+        waitWhileOnMain(main, 10_000) { model.currentSession != null }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText(HOST_B).assertExists()
+        assertTrue("the host before split is not shown in its place", nodes(HOST_A).isEmpty())
+    }
+
     private fun nodes(text: String) = composeTestRule.onAllNodesWithText(text).fetchSemanticsNodes()
 
     /** Host [host]'s connect failed with [FAILURE]. */
@@ -268,15 +410,20 @@ class TermHostViewRobolectricTest {
         composeTestRule.waitForIdle()
     }
 
-    /** Selects [host] and renders the Term screen until it names that host. */
-    private suspend fun show(model: AppViewModel, main: CoroutineDispatcher, host: Int) {
-        withContext(main) { model.selectedServerId = host }
-        val name = withContext(main) { checkNotNull(model.selectedServer).name }
+    /** Renders Term as it is, without selecting a host first. */
+    private fun composeTerm(model: AppViewModel) {
         composeTestRule.setContent {
             MyApplicationTheme {
                 CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) { ShellScreen(model) }
             }
         }
+    }
+
+    /** Selects [host] and renders the Term screen until it names that host. */
+    private suspend fun show(model: AppViewModel, main: CoroutineDispatcher, host: Int) {
+        withContext(main) { model.selectedServerId = host }
+        val name = withContext(main) { checkNotNull(model.selectedServer).name }
+        composeTerm(model)
         composeTestRule.waitUntil(10_000) { nodes(name).isNotEmpty() }
         composeTestRule.waitForIdle()
     }

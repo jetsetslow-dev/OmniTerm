@@ -7,11 +7,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -21,10 +28,13 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
+import com.jetsetslow.omniterm.billing.UnlockState
 import com.jetsetslow.omniterm.data.PortForwardEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.HOST_BAR_DETAIL_TAG
@@ -33,6 +43,7 @@ import com.jetsetslow.omniterm.ui.SavedJumpHostPicker
 import com.jetsetslow.omniterm.ui.Screen
 import com.jetsetslow.omniterm.ui.TerminalAlertsButton
 import kotlinx.coroutines.withContext
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
@@ -88,6 +99,61 @@ class LowScreenControlsRobolectricTest {
     @Test fun whoisStarts() = network(WHOIS) { reachable(hasTestTag("whois.start")) }
 
     @Test fun speedTestStarts() = network(SPEED) { reachable(hasText("Start Speed Test") and hasClickAction()) }
+
+    /** The result is the rest of the tab, not a 320 dp card: 100 lines fill to the bottom and scroll inside it. */
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun theNetworkResultReachesTheBottomOfTheTab() {
+        RuntimeEnvironment.setFontScale(1f)
+        network(WHOIS) {
+            withContext(main) { model.whoisResult = (1..100).joinToString("\n") { "whois line $it" } }
+            compose.waitForIdle()
+            assertReachesTheTabBottom(lowestScroller().boundsInRoot)
+        }
+    }
+
+    /** At 320 dp and text 2.0 the result still fits under the form, and the form's start button is reachable. */
+    @Test
+    @Config(qualifiers = "w320dp-h640dp")
+    fun theNetworkStartAndResultBothFitOnALowScreen() = network(PORT_SCAN) {
+        scanSomePorts(3)
+        val result = lowestScroller().boundsInRoot
+        assertReachesTheTabBottom(result)
+        assertTrue("the result is ${result.height / compose.density.density} dp high", result.height >= 40 * compose.density.density)
+        reachable(hasTestTag("portScan.start"))
+    }
+
+    /** The result ends at the tab's bottom (within the padding it draws), never short of it and never past it. */
+    private fun assertReachesTheTabBottom(result: androidx.compose.ui.geometry.Rect) {
+        val contentBottom = tabContentBottom()
+        val dp = compose.density.density
+        assertTrue("the result ends at ${result.bottom / dp} dp, the tab at ${contentBottom / dp} dp", result.bottom <= contentBottom + 1)
+        assertTrue("the result ends at ${result.bottom / dp} dp, ${(contentBottom - result.bottom) / dp} dp above the tab", result.bottom >= contentBottom - 40 * dp)
+    }
+
+    private suspend fun HostsScreen.scanSomePorts(count: Int) {
+        withContext(main) {
+            model.portScanProbe = { _, _ -> "Open" }
+            model.portScannerTarget = "192.0.2.10"
+            model.portScannerRange = (1..count).joinToString(",")
+            model.runPortScanner()
+        }
+        waitWhileOnMain(main, 10_000) { model.isPortScannerScanning || model.portScannerResults.size < count }
+        compose.waitForIdle()
+    }
+
+    /** The output's own scroller: the lowest one on the tab, under the form above it. */
+    private fun lowestScroller(): SemanticsNode = compose.onAllNodes(hasScrollAction())
+        .fetchSemanticsNodes().filter { it.boundsInRoot.width > 0 }.maxBy { it.boundsInRoot.top }
+
+    /** Where the tab's content ends: the ad slot's top when the build has one, else the navigation bar's. */
+    private fun tabContentBottom(): Float {
+        val navTop = compose.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+            .fetchSemanticsNodes().filter { it.boundsInRoot.width > 0 }.maxOf { it.boundsInRoot.top }
+        val adTop = compose.onAllNodesWithText("[ads: awaiting consent", substring = true)
+            .fetchSemanticsNodes().minOfOrNull { it.boundsInRoot.top }
+        return adTop?.let { minOf(it, navTop) } ?: navTop
+    }
 
     @Test
     fun portScanStartsAndItsResultsHaveRoom() = network(PORT_SCAN) {
@@ -163,6 +229,111 @@ class LowScreenControlsRobolectricTest {
         button.assertIsNotDisplayed()
     }
 
+    @Test
+    fun theQuickConnectChoicesKeepTheirNames() = lowScreen(Screen.Shell) {
+        withContext(main) {
+            model.updateLicenseEntitlement(enabled = true, unlock = UnlockState.PURCHASED)
+            model.quickConnectSheetOpen = true
+        }
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("SSH key").fetchSemanticsNodes().isNotEmpty() }
+        listOf("Password", "SSH key", "Profile").forEach { assertOneLine(hasText(it)) }
+        listOf("Password", "SSH key", "Profile").forEach { assertWhole(hasText(it)) }
+    }
+
+    @Test
+    fun theFleetTabNamesStayWhole() = lowScreen(Screen.Fleet) {
+        listOf(
+            "fleet.tab.dashboard" to "Dashboard",
+            "fleet.tab.broadcast" to "Broadcast",
+            "fleet.tab.schedules" to "Schedules",
+        ).forEach { (tag, label) -> assertOneLine(hasText(label) and hasAnyAncestor(hasTestTag(tag))) }
+    }
+
+    @Test
+    fun theSettingsSaveLabelStaysOnOneLine() = lowScreen(Screen.Settings) {
+        assertOneLine(hasText("Save changes"))
+    }
+
+    @Test
+    fun theAddTargetButtonKeepsItsLabel() = network(WOL) {
+        assertOneLine(hasText("Add target"))
+        assertWhole(hasText("Add target"))
+        // The button stands beside or below the heading, never under it: at this width the
+        // heading's text ran on under the button, so the button's label was cut at the edge.
+        val title = compose.onNodeWithText("Saved targets", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val label = compose.onNodeWithText("Add target", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val button = compose.onAllNodes(hasClickAction(), useUnmergedTree = true).fetchSemanticsNodes()
+            .firstOrNull { it.boundsInRoot.contains(label.center) }?.boundsInRoot
+        assertTrue("the Add target button was laid out", button != null)
+        assertTrue(
+            "the heading at $title overlaps the button at $button",
+            button != null && (title.right <= button.left || title.bottom <= button.top),
+        )
+        assertOneLine(hasText("Saved targets"))
+    }
+
+    @Test
+    fun theMonitorErrorFilterIsNotCut() = lowScreen(Screen.Monitor, { model.activeMonitorTab = MONITOR_LOGS }) {
+        assertOneLine(hasText("Error") and hasAnyAncestor(hasTestTag("monitor.logs.filter.ERROR")))
+    }
+
+    @Test
+    fun theBroadcastTargetCountIsReadable() = lowScreen(Screen.Fleet, { model.fleetTabIndex = 1 }) {
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Broadcast controls").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("0 targets", substring = true).assertExists()
+    }
+
+    @Test
+    fun theHealthScoringLabelsStayOnOneLine() = lowScreen(Screen.HealthScoring) {
+        assertOneLine(hasText("warn ≥"))
+    }
+
+    /**
+     * The labels were auto-sized down to 6 sp to keep three fields in a row. At 10 sp they do not
+     * fit three per row, so the fields wrap instead.
+     */
+    @Test
+    fun theHealthScoringFieldsWrapInsteadOfShrinkingTheirLabels() = lowScreen(Screen.HealthScoring) {
+        fun shown(what: SemanticsMatcher): SemanticsNodeInteraction =
+            compose.onAllNodes(what, useUnmergedTree = true).onFirst()
+        val warn = shown(hasText("warn ≥"))
+        val layouts = mutableListOf<TextLayoutResult>()
+        warn.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        val label = layouts.single()
+        assertFalse("the label is cut", label.hasVisualOverflow)
+        val field = shown(hasSetTextAction()).getUnclippedBoundsInRoot()
+        val fieldWidth = field.right - field.left
+        assertTrue("the field is still $fieldWidth wide", fieldWidth > 82.dp)
+        val crit = shown(hasText("crit ≥")).getUnclippedBoundsInRoot()
+        assertTrue("the third field is still on the first row: $crit beside ${warn.getUnclippedBoundsInRoot()}", crit.top > warn.getUnclippedBoundsInRoot().top)
+    }
+
+    @Test
+    fun thePortScanTargetIsNamedPlainly() = network(PORT_SCAN) {
+        assertTrue(
+            "the target field is named plainly",
+            compose.onAllNodesWithText("Host or IP address", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty(),
+        )
+    }
+
+    /** No text under [what] is cut or split across lines, at this size and text scale. */
+    private fun assertWhole(what: SemanticsMatcher) {
+        val layouts = compose.onAllNodes(what, useUnmergedTree = true).fetchSemanticsNodes().flatMap { it.textLayouts() }
+        assertTrue("${what.description}: no text laid out", layouts.isNotEmpty())
+        val bad = layouts.filter { it.splitsAWord() || it.isCut() }.map { it.layoutInput.text.text }
+        assertTrue("${what.description}: cut or split: $bad", bad.isEmpty())
+    }
+
+    /** Every node matching [what] draws its text on one line: no name broken letter by letter. */
+    private fun assertOneLine(what: SemanticsMatcher) {
+        val counts = compose.onAllNodes(what, useUnmergedTree = true).fetchSemanticsNodes().mapNotNull { node ->
+            val layouts = mutableListOf<TextLayoutResult>()
+            runCatching { node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts) }
+            layouts.singleOrNull()?.lineCount
+        }
+        assertTrue("${what.description}: lines $counts", counts.isNotEmpty() && counts.all { it == 1 })
+    }
+
     private fun network(tab: Int, body: suspend HostsScreen.() -> Unit) = lowScreen(Screen.Network, { model.activeNetworkTab = tab }, body = body)
 
     private fun lowScreen(
@@ -194,6 +365,7 @@ class LowScreenControlsRobolectricTest {
     }
 
     private companion object {
+        const val WOL = 1
         const val PING = 2
         const val TRACEROUTE = 3
         const val PORT_SCAN = 4
@@ -201,5 +373,6 @@ class LowScreenControlsRobolectricTest {
         const val WHOIS = 6
         const val SPEED = 7
         const val TUNNELS = 8
+        const val MONITOR_LOGS = 4
     }
 }

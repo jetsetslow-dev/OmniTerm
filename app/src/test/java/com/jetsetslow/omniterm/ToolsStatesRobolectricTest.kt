@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm
 
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -7,14 +8,23 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jetsetslow.omniterm.data.AlertSubjects
 import com.jetsetslow.omniterm.data.DeviceChecks
 import com.jetsetslow.omniterm.data.ProxmoxServerEntity
+import com.jetsetslow.omniterm.ui.AboutToolView
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.DeviceRuleFields
 import com.jetsetslow.omniterm.ui.DnsRecord
@@ -24,14 +34,17 @@ import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import kotlin.math.abs
 
 /**
  * The Tools screens' states (audit rows ST-TO-7, ST-TO-8, ST-TO-10, ST-TO-11, ST-TO-12): a
@@ -92,6 +105,34 @@ class ToolsStatesRobolectricTest {
         every { hostScanResults } returns emptyList()
         every { isLanScanInProgress } returns false
         every { lanScanOutcome } answers { state.lanOutcome }
+    }
+
+    /** The About screen's build line was dimmed to 60% opacity, unreadable beside the version line. */
+    @Test
+    fun theAboutBuildLineIsAsReadableAsItsVersionLine() {
+        var textColor = Color.Unspecified
+        val model = model()
+        show {
+            textColor = MaterialTheme.colorScheme.onSurfaceVariant
+            AboutToolView(model)
+        }
+        /** How far the closest pixel of [text] is from the full text colour: 0 when it is drawn opaque. */
+        fun closestPixel(text: String): Float {
+            val pixels = compose.onNodeWithText(text).captureToImage().toPixelMap()
+            var closest = 1f
+            for (x in 0 until pixels.width) {
+                for (y in 0 until pixels.height) {
+                    val p = pixels[x, y]
+                    if (p.alpha < 0.98f) continue
+                    val away = maxOf(abs(p.red - textColor.red), abs(p.green - textColor.green), abs(p.blue - textColor.blue))
+                    closest = minOf(closest, away)
+                }
+            }
+            return closest
+        }
+        val version = closestPixel("Version ${BuildConfig.VERSION_NAME}")
+        val build = closestPixel("Build ${BuildConfig.VERSION_CODE}")
+        assertTrue("the build line is $build away from the text colour, the version line $version", build <= version + 0.02f)
     }
 
     /** ST-TO-7: a failed device read keeps saying "Reading the device…", with no retry. */
@@ -179,5 +220,52 @@ class ToolsStatesRobolectricTest {
         compose.onNodeWithText("Enter a host name and run a query", substring = true).assertExists()
         compose.runOnIdle { state.dnsError = "No records found." }
         compose.onNodeWithText("Enter a host name and run a query", substring = true).assertDoesNotExist()
+    }
+
+    /** The network tool forms scroll at large text on a small phone, so their action stays reachable. */
+    @Test
+    @Config(qualifiers = "w320dp-h470dp")
+    fun theNetworkToolFormScrollsAtLargeText() {
+        RuntimeEnvironment.setFontScale(1.8f)
+        val state = NetworkState(tab = 2)
+        show { NetworkToolView(networkModel(state)) }
+        compose.onAllNodes(hasStateDescription("More below"))[0].assertExists()
+        compose.onNodeWithTag("ping.start").performScrollTo().assertIsDisplayed()
+    }
+
+    /** A short traceroute result still fills the tab: the result is the rest of the screen, not a fixed cap. */
+    @Test
+    fun aShortTracerouteOutputStillFillsTheTab() {
+        val model = networkModel(NetworkState(tab = 3)).apply {
+            every { tracerouteRunning } returns false
+            every { tracerouteLines } returns listOf("1  one hop")
+        }
+        show { NetworkToolView(model) }
+        assertFillsTheTab("1  one hop")
+    }
+
+    /** A short whois result still fills the tab: the result is the rest of the screen, not a fixed cap. */
+    @Test
+    fun aShortWhoisOutputStillFillsTheTab() {
+        val model = networkModel(NetworkState(tab = 6)).apply {
+            every { whoisTarget } returns ""
+            every { isWhoisRunning } returns false
+            every { whoisError } returns null
+            every { whoisResult } returns "one line"
+        }
+        show { NetworkToolView(model) }
+        assertFillsTheTab("one line")
+    }
+
+    /** The output area around [text] is over 200 dp: the tab's share, not a one-line result's height. */
+    private fun assertFillsTheTab(text: String) {
+        var node = compose.onNodeWithText(text).fetchSemanticsNode().parent
+        while (node != null && !node.config.contains(SemanticsActions.ScrollBy)) node = node.parent
+        val scroller = checkNotNull(node) { "no scroller above \"$text\"" }
+        val floor = with(compose.density) { 200.dp.roundToPx() }
+        assertTrue(
+            "the output around \"$text\" is ${scroller.boundsInRoot.height} px tall, not the tab's",
+            scroller.boundsInRoot.height >= floor,
+        )
     }
 }

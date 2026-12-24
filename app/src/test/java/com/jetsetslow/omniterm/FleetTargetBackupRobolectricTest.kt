@@ -109,6 +109,58 @@ class FleetTargetBackupRobolectricTest {
         }
     }
 
+    /**
+     * A restore merges: a host already here keeps its row and id, so the user's pick of an
+     * offline host stays the pick after a restore that contains that host.
+     */
+    @Test
+    fun aPickedOfflineHostStaysThePickAfterARestoreThatContainsIt() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        val repo = AppRepository(db)
+        try {
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val model = withContext(main) { AppViewModel(application) }
+            store.put("backup", model)
+            val nas = repo.insertServer(host("nas", "")).toInt()
+            repo.insertServer(host("web", ""))
+
+            val uri = Uri.parse("content://backup-fixture/picked-host.json")
+            val bytes = ByteArrayOutputStream()
+            shadowOf(application.contentResolver).registerOutputStream(uri, bytes)
+            val exported = CompletableDeferred<Pair<Boolean, String>>()
+            withContext(main) { model.exportBackup(uri, PASSPHRASE, application, SELECTION) { ok, message -> exported.complete(ok to message) } }
+            val (exportOk, exportMessage) = withTimeout(10_000) { exported.await() }
+            assertTrue(exportMessage, exportOk)
+            waitWhileOnMain(main) { model.backupExportRunning }
+            val backup = bytes.toString(Charsets.UTF_8)
+
+            withContext(main) { model.selectedServerId = nas }
+            assertEquals(nas, withContext(main) { model.userPickedServerId })
+
+            val restored = CompletableDeferred<Pair<Boolean, String>>()
+            withContext(main) { model.restoreEncryptedBackup(backup, PASSPHRASE, SELECTION) { ok, message -> restored.complete(ok to message) } }
+            val (restoreOk, restoreMessage) = withTimeout(10_000) { restored.await() }
+            assertTrue(restoreMessage, restoreOk)
+            waitWhileOnMain(main) { model.backupRestoreRunning }
+
+            assertEquals("a restore adds no second copy of a host already here", 2, repo.getAllServers().size)
+            assertEquals("the picked host keeps its row", nas, repo.getAllServers().single { it.name == "nas" }.id)
+            assertEquals("a picked host stays the pick after a restore that contains it", nas, withContext(main) { model.userPickedServerId })
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+                withContext(Dispatchers.IO) { db.clearAllTables() }
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
     @Test
     fun aSetOfHostsLeftOutOfTheBackupIsDropped() {
         val sets = listOf(

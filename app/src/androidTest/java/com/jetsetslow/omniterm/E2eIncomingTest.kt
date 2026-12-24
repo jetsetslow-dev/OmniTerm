@@ -122,7 +122,7 @@ class E2eIncomingTest {
             composeRule.onNodeWithTag("sftp.shared.upload").performClick()
             val overwrite = hasText(context.getString(R.string.overwrite)) and hasAnyAncestor(isDialog())
             composeRule.waitUntil(15_000) { composeRule.showsNode(overwrite) }
-            composeRule.onNodeWithText(context.getString(R.string.overwrite_existing_file_s)).assertExists()
+            composeRule.onNodeWithText(context.resources.getQuantityString(R.plurals.overwrite_existing_file_s, 1)).assertExists()
             assertEquals("nothing uploads before the user answers", 1, uploads().size)
             composeRule.onNode(overwrite).performClick()
             composeRule.waitUntil(60_000) { uploads().size == 2 && uploads().first().status != SftpTransferStatus.InProgress }

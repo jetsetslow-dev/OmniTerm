@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import java.util.UUID
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
 
@@ -2010,7 +2011,12 @@ fun ComposeBuilder(viewModel: AppViewModel) {
             modifier = Modifier.fillMaxWidth().weight(1f).verticalScrollWithIndicators(rememberScrollState()).padding(12.dp).imePadding(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+            androidx.compose.foundation.layout.FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Column {
                     Text(stringResource(R.string.compose_builder), fontWeight = FontWeight.Bold, fontSize = 20.sp, color = OmniTheme.status.info)
                     Text(if (isExisting) stringResource(R.string.editing_existing_stack) else stringResource(R.string.new_stack), fontSize = 11.sp, color = OmniTheme.status.muted)
@@ -2143,7 +2149,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text(stringResource(R.string.issue_s_before_deploy, validationIssues.size), fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
+                            Text(pluralStringResource(R.plurals.issue_s_before_deploy, validationIssues.size, validationIssues.size), fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
                             validationIssues.take(5).forEach {
                                 Text("• $it", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
                             }
@@ -2198,9 +2204,10 @@ fun ComposeBuilder(viewModel: AppViewModel) {
             // a duplicate beside it — so the runtime is shown but not editable.
             val bothRuntimes = viewModel.availableContainerRuntimes.containsAll(setOf("docker", "podman"))
             if (!isExisting && bothRuntimes) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                androidx.compose.foundation.layout.FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(stringResource(R.string.runtime), fontSize = 12.sp, color = OmniTheme.status.muted)
                     // Blank runtime deploys via the auto-resolver, which prefers Docker — so
@@ -2448,7 +2455,7 @@ fun PodmanModifiersEditor(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(stringResource(R.string.rootless_keep_id_mapping), fontSize = 12.sp)
+                Text(stringResource(R.string.rootless_keep_id_mapping), fontSize = 12.sp, modifier = Modifier.weight(1f))
                 val keepIdCd = stringResource(R.string.rootless_keep_id_mapping)
                 Switch(
                     checked = keepIdEnabled,
@@ -2531,7 +2538,7 @@ private fun ComposeServiceEditorCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         if (svc.isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                         contentDescription = null, tint = OmniTheme.status.info,
@@ -2551,8 +2558,8 @@ private fun ComposeServiceEditorCard(
 
             if (svc.isExpanded) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.comment_out), fontSize = 12.sp, color = OmniTheme.status.muted)
+                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.comment_out), fontSize = 12.sp, color = OmniTheme.status.muted, modifier = Modifier.weight(1f))
                         Switch(checked = svc.isCommentedOut, onCheckedChange = { v -> onUpdate { it.copy(isCommentedOut = v) } })
                     }
                     ActionMenuButton(
@@ -2675,7 +2682,7 @@ private fun TopLevelSectionCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                         contentDescription = null, tint = accent,
@@ -2713,24 +2720,32 @@ private fun TopLevelEntryRow(
     removeDescription: String,
     onRemove: () -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        OutlinedTextField(
-            value = name,
-            onValueChange = onName,
-            label = { Text(nameLabel) },
-            placeholder = { Text(namePlaceholder) },
-            singleLine = true,
-            colors = omniTextFieldColors(),
-            modifier = Modifier.weight(1f).then(if (commentedOut) Modifier.alpha(0.45f) else Modifier),
-        )
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(stringResource(R.string.ext), fontSize = 10.sp, color = OmniTheme.status.muted)
-            Switch(checked = external, onCheckedChange = onExternal)
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = onName,
+                label = { Text(nameLabel) },
+                placeholder = { Text(namePlaceholder) },
+                singleLine = true,
+                colors = omniTextFieldColors(),
+                modifier = Modifier.weight(1f).then(if (commentedOut) Modifier.alpha(0.45f) else Modifier),
+            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(stringResource(R.string.ext), fontSize = 10.sp, color = OmniTheme.status.muted)
+                Switch(checked = external, onCheckedChange = onExternal)
+            }
+            IconButton(onClick = onRemove) { Icon(Icons.Filled.Delete, removeDescription, tint = OmniTheme.status.error, modifier = Modifier.size(20.dp)) }
         }
         if (commentedOut) {
-            Text(stringResource(R.string.commented), fontSize = 9.sp, color = OmniTheme.status.muted, fontFamily = OmniFonts.mono)
+            Text(
+                stringResource(R.string.commented),
+                fontSize = 9.sp,
+                color = OmniTheme.status.muted,
+                fontFamily = OmniFonts.mono,
+                modifier = Modifier.padding(top = 4.dp),
+            )
         }
-        IconButton(onClick = onRemove) { Icon(Icons.Filled.Delete, removeDescription, tint = OmniTheme.status.error, modifier = Modifier.size(20.dp)) }
     }
 }
 

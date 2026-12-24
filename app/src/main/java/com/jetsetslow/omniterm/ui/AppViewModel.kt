@@ -157,6 +157,8 @@ import kotlinx.coroutines.sync.withPermit
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
 
 /** Notification channel for fired monitoring alerts (distinct from the session-service channel). */
@@ -2314,6 +2316,19 @@ class AppViewModel @JvmOverloads constructor(
      */
     private val safeScope = viewModelScope + CrashGuard.handler("AppViewModel", tellUser = true)
 
+    // Stores the job before starting it: safeScope is Main.immediate, so a load that ends before
+    // its first suspension reaches its finally inline, before a plain assignment would store it.
+    private fun launch(
+        store: (Job) -> Unit,
+        context: CoroutineContext = EmptyCoroutineContext,
+        block: suspend CoroutineScope.() -> Unit,
+    ): Job {
+        val job = safeScope.launch(context, start = CoroutineStart.LAZY, block = block)
+        store(job)
+        job.start()
+        return job
+    }
+
     // Before anything below can start work: see LiveAppViewModels.
     init {
         LiveAppViewModels.add(this)
@@ -2952,7 +2967,7 @@ class AppViewModel @JvmOverloads constructor(
                     setConnectError(null, "Hosts removed locally, but " + failures.distinct().joinToString("; ") + ".")
                 }
                 if (deleted == 0 && removal.hosts.isNotEmpty()) return@launch
-                selectedServerId = removal.keepId
+                selectServerAutomatically(removal.keepId)
                 currentScreen = Screen.Servers
                 backHistory.reset(emptyList())
                 closeHostLimitPrompt()
@@ -2965,16 +2980,35 @@ class AppViewModel @JvmOverloads constructor(
 
     // CURRENT SELECTS / CONTEXTS
     private var _selectedServerId by mutableStateOf<Int?>(null)
+
+    /**
+     * The host the user last picked themselves (host bar, Hosts tab, launcher shortcut, widget).
+     * The app's own selections - the first host at start, a deleted host's fallback, another
+     * screen's - leave it alone, so the Terminal tab can keep the user's pick while it is offline.
+     */
+    var userPickedServerId by mutableStateOf<Int?>(null)
+        private set
+
     var selectedServerId: Int?
         get() = _selectedServerId
         set(value) {
-            if (value != _selectedServerId) {
-                // Each host keeps its own Compose draft (see [activeComposeDraft]).
-                clearMonitorHostData()
-                clearContainerHostData()
-            }
-            _selectedServerId = value
+            selectServer(value)
+            userPickedServerId = value
         }
+
+    /** Selects a host on the app's own behalf, not as the user's pick (see [userPickedServerId]). */
+    internal fun selectServerAutomatically(value: Int?) {
+        selectServer(value)
+    }
+
+    private fun selectServer(value: Int?) {
+        if (value != _selectedServerId) {
+            // Each host keeps its own Compose draft (see [activeComposeDraft]).
+            clearMonitorHostData()
+            clearContainerHostData()
+        }
+        _selectedServerId = value
+    }
     val selectedServer: ServerEntity?
         get() {
             val id = selectedServerId
@@ -4823,6 +4857,9 @@ class AppViewModel @JvmOverloads constructor(
             ?: multiSshSessionId1 ?: multiSshSessionId2
         activeSshTab = 0
         if (keep != null) currentSessionId = keep
+        // The session left in front is the user's context now: its host is the pick, so the
+        // tab still shows it once that session has ended.
+        activeSessions.find { it.id == keep }?.takeIf { it.serverId > 0 }?.let { selectedServerId = it.serverId }
         multiSshFocusedPane = 1
     }
 
@@ -4831,7 +4868,7 @@ class AppViewModel @JvmOverloads constructor(
         multiSshFocusedPane = pane
         // Keep selectedServer in step with the focused pane so the header/connect prompt and any
         // "NEW SESSION → <server>" affordance target the pane the user is actually looking at.
-        multiSshPaneSession(pane)?.let { selectedServerId = it.serverId }
+        multiSshPaneSession(pane)?.let { selectServerAutomatically(it.serverId) }
     }
 
     fun swapMultiSshPanes() {
@@ -4911,7 +4948,7 @@ class AppViewModel @JvmOverloads constructor(
             if (multiSshPaneSession(pane) != null) continue
             val server = servers.value.find { it.id == serverId } ?: continue
             multiSshFocusedPane = pane
-            selectedServerId = serverId
+            selectServerAutomatically(serverId)
             // A failed pane keeps its empty state and its own connect error; it does not discard
             // the hosts still queued behind it. The queue clears only by draining.
             connectTerminal(server, forceDisablePersistence = false) {
@@ -5697,7 +5734,7 @@ class AppViewModel @JvmOverloads constructor(
         safeScope.launch(Dispatchers.Main) {
             val list = servers.first { it.isNotEmpty() }
             if (selectedServerId == null) {
-                selectedServerId = list.first().id
+                selectServerAutomatically(list.first().id)
             }
         }
         // Last: the work that runs off the main thread starts once construction is over.
@@ -8742,7 +8779,7 @@ class AppViewModel @JvmOverloads constructor(
         snapshot.subtabs.getOrNull(6)?.let { activeScriptsTab = it }
         snapshot.subtabs.getOrNull(7)?.let { infraSection = it }
         // The host too: Monitor of one host must not come back as Monitor of the first one.
-        snapshot.hostId?.let { selectedServerId = it }
+        snapshot.hostId?.let { selectServerAutomatically(it) }
         backHistory.reset(places)
         showLocation(backHistory.current)
     }
@@ -10067,8 +10104,9 @@ class AppViewModel @JvmOverloads constructor(
             SshHostKeyTrust.removeHost(server.host, server.port)
         }
         if (selectedServerId == server.id) {
-            selectedServerId = null
+            selectServerAutomatically(null)
         }
+        if (userPickedServerId == server.id) userPickedServerId = null
         return listOfNotNull(
             "at least one remote tmux session could not be confirmed stopped".takeIf { remoteTmuxKillFailed },
         )
@@ -11942,7 +11980,7 @@ class AppViewModel @JvmOverloads constructor(
         for (host in hosts) {
             wakeRechecks.remove(host.id)?.cancel()
             wakingHosts[host.id] = true
-            wakeRechecks[host.id] = safeScope.launch {
+            launch({ wakeRechecks[host.id] = it }) {
                 try {
                     for (waitMs in WAKE_RECHECK_DELAYS_MS) {
                         delay(waitMs)
@@ -12121,7 +12159,7 @@ class AppViewModel @JvmOverloads constructor(
         bulkTestResults = emptyList()
         bulkTestTotal = targets.size
         bulkTestRunning = true
-        bulkTestJob = safeScope.launch {
+        launch({ bulkTestJob = it }) {
             try {
                 for (srv in targets) {
                     currentCoroutineContext().ensureActive()
@@ -12207,7 +12245,7 @@ class AppViewModel @JvmOverloads constructor(
         bulkEditDone = 0
         bulkEditTotal = targets.size
         bulkEditRunning = true
-        bulkEditJob = safeScope.launch {
+        launch({ bulkEditJob = it }) {
             val skipped = mutableListOf<String>()
             // Hosts timed out and reported skipped whose saves were still in flight (a
             // cancellation-ignoring save can land after the bounded join gives up on it):
@@ -12684,9 +12722,9 @@ class AppViewModel @JvmOverloads constructor(
      * persistence off: an exec shell is ephemeral and shouldn't be wrapped in tmux.
      */
     fun openTerminalWithCommand(srv: ServerEntity, initialCommand: String) {
-        selectedServerId = srv.id
         // Exec should always land in single-session view so the shell is front-and-centre.
         if (activeSshTab == 1) exitMultiSsh()
+        selectedServerId = srv.id
         navigateTo(Screen.Shell)
         connectTerminal(srv, forceDisablePersistence = true, initialCommand = initialCommand)
     }
@@ -12702,9 +12740,9 @@ class AppViewModel @JvmOverloads constructor(
             shortcutTargetMissingToast(R.string.shortcut_host_missing)
             return
         }
-        // The gate now fires from the Hosts tab (the terminal hides offline hosts entirely), so a
-        // confirmed force-connect has to bring the user to the terminal it just opened — but only
-        // when this call actually started it (connectTerminal reports an in-flight connect).
+        // The gate can fire from the Hosts tab too, so a confirmed force-connect has to bring the
+        // user to the terminal it just opened — but only when this call actually started it
+        // (connectTerminal reports an in-flight connect).
         val customName = pendingCustomTmuxName
         pendingCustomTmuxName = null
         val controlModeOverride = pendingControlModeOverride
@@ -12732,6 +12770,8 @@ class AppViewModel @JvmOverloads constructor(
             }
             // Let the servers flow catch up so downstream UI (selector bars etc.) sees the host.
             withTimeoutOrNull(5_000) { servers.first { list -> list.any { it.id == id } } }
+            // The tapped host becomes the pick, so a failed or ended session stays on it.
+            selectedServerId = id
             connectTerminal(server, forceDisablePersistence = false)
             navigateTo(Screen.Shell)
         }
@@ -15790,7 +15830,7 @@ class AppViewModel @JvmOverloads constructor(
         if (session.remoteClipboardBusy) return
         session.remoteClipboardBusy = true
         session.remoteClipboardError = null
-        session.remoteClipboardJob = safeScope.launch {
+        launch({ session.remoteClipboardJob = it }) {
             try {
                 work()
             } catch (e: CancellationException) {
@@ -17443,7 +17483,7 @@ class AppViewModel @JvmOverloads constructor(
         // steal the dialog the running run owns, and say nothing about itself.
         // Tracked so deleting the run's control host can cancel it (see removeServer); a
         // refused second attempt's job ends at once and never replaces the winner's.
-        val job = safeScope.launch {
+        val job = launch({ if (automationRunJob?.isActive != true) automationRunJob = it }) {
             try {
                 run()
             } catch (e: CancellationException) {
@@ -17462,9 +17502,6 @@ class AppViewModel @JvmOverloads constructor(
                 if (automationRunJob == coroutineContext[Job]) automationRunJob = null
             }
         }
-        // Only the first live job is tracked: a refusing second attempt must not replace (and
-        // then clear) the winner's tracked job.
-        if (automationRunJob?.isActive != true) automationRunJob = job
         job.invokeOnCompletion { if (automationRunJob === job) automationRunJob = null }
     }
 
@@ -17790,7 +17827,7 @@ class AppViewModel @JvmOverloads constructor(
         // SSH-error results were never cached). The next verb asks the host again.
         invalidateAllStackProfiles(srv.id)
         dockerJob?.cancel()
-        dockerJob = safeScope.launch {
+        launch({ dockerJob = it }) {
             dockerLoading = true
             dockerError = null
             dockerListErrors = emptyMap()
@@ -18230,7 +18267,7 @@ class AppViewModel @JvmOverloads constructor(
         val cluster = kubeCluster(srv.id)
         val key = kubeKey(srv.id)
         kubeJobs[key]?.cancel()
-        kubeJobs[key] = safeScope.launch {
+        launch({ kubeJobs[key] = it }) {
             kubeLoading[key] = true
             try {
                 val snapshot = if (cluster != null) {
@@ -19525,7 +19562,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadServices() {
         val srv = selectedServer ?: return
         servicesJob?.cancel()
-        servicesJob = safeScope.launch {
+        launch({ servicesJob = it }) {
             servicesLoading = true
             try {
                 val output = executeSshCommand(srv, RemoteCommands.servicesFor(hostOs(srv)))
@@ -19592,7 +19629,7 @@ class AppViewModel @JvmOverloads constructor(
         if (logsJob?.isActive == true && logsJobView == view) return
         logsJob?.cancel()
         logsJobView = view
-        logsJob = safeScope.launch {
+        launch({ logsJob = it }) {
             logsLoading = true
             try {
                 // journalctl only exists on systemd hosts; pass the probed OS so BSD/macOS/Windows
@@ -19654,7 +19691,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadHostMetrics(manual: Boolean = false) {
         val srv = selectedServer ?: return
         hostMetricsJob?.cancel()
-        hostMetricsJob = safeScope.launch {
+        launch({ hostMetricsJob = it }) {
             metricsLoading = true
             try {
                 telemetryProbeMutexes.computeIfAbsent(srv.id) { Mutex() }.withLock {
@@ -19695,7 +19732,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadProcesses() {
         val srv = selectedServer ?: return
         processesJob?.cancel()
-        processesJob = safeScope.launch {
+        launch({ processesJob = it }) {
             processesLoading = true
             try {
                 val output = executeSshCommand(srv, RemoteCommands.processesFor(hostOs(srv)))
@@ -19883,7 +19920,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadCron() {
         val srv = selectedServer ?: return
         cronJob?.cancel()
-        cronJob = safeScope.launch {
+        launch({ cronJob = it }) {
             cronLoading = true
             try {
                 cronStatus = ""
@@ -19926,7 +19963,7 @@ class AppViewModel @JvmOverloads constructor(
         // Writing a file we were never allowed to read would replace contents nobody has seen.
         if (!cronReadable) return onResult(false, "This host's crontab could not be read, so it will not be written.")
         cronJob?.cancel()
-        cronJob = safeScope.launch {
+        launch({ cronJob = it }) {
             cronLoading = true
             try {
                 val normalized = text.trimEnd() + "\n"
@@ -21137,7 +21174,7 @@ class AppViewModel @JvmOverloads constructor(
         } else {
             "Scanning share services for $protocolLabel."
         }
-        networkShareScanJob = safeScope.launch(Dispatchers.IO) {
+        launch({ networkShareScanJob = it }, Dispatchers.IO) {
             val operationId = "share-scan-${UUID.randomUUID()}"
             LongOperationNotifications.start(
                 getApplication(),
@@ -21440,7 +21477,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadShareDir(path: String? = null, clearError: Boolean = true) {
         val share = browsingShare ?: return
         shareJob?.cancel()
-        shareJob = safeScope.launch {
+        launch({ shareJob = it }) {
             shareLoading = true
             if (clearError) shareError = null
             try {
@@ -21880,7 +21917,7 @@ class AppViewModel @JvmOverloads constructor(
         val matcher: (String) -> Boolean =
             if (shareSearchWildcard) { val rx = globToRegexVm(query); { n -> rx.matches(n) } }
             else { { n -> n.contains(query, ignoreCase = true) } }
-        shareSearchJob = safeScope.launch {
+        launch({ shareSearchJob = it }) {
             shareSearchRunning = true
             shareSearchResults = null
             try {
@@ -22591,8 +22628,8 @@ class AppViewModel @JvmOverloads constructor(
                     }
                 }
                 if (skippedUnsafeNames.isNotEmpty() && firstErr == null) {
-                    firstErr = getApplication<Application>().getString(
-                        R.string.cross_paste_skipped_unsafe_names,
+                    firstErr = getApplication<Application>().resources.getQuantityString(
+                        R.plurals.cross_paste_skipped_unsafe_names, skippedUnsafeNames.size,
                         skippedUnsafeNames.joinToString(", "),
                     )
                 }
@@ -22606,8 +22643,8 @@ class AppViewModel @JvmOverloads constructor(
                     if (skippedDirs > 0) append(" — $skippedDirs folder(s) skipped (enable \"Include folders\" to copy them)")
                     if (skippedUnsafeNames.isNotEmpty()) {
                         append(
-                            " — " + getApplication<Application>().getString(
-                                R.string.cross_paste_unsafe_names_skipped, skippedUnsafeNames.size,
+                            " — " + getApplication<Application>().resources.getQuantityString(
+                                R.plurals.cross_paste_unsafe_names_skipped, skippedUnsafeNames.size, skippedUnsafeNames.size,
                             ),
                         )
                     }
@@ -23310,7 +23347,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadPaneB(path: String?) {
         val srv = servers.value.firstOrNull { it.id == paneBServerId } ?: return
         paneBJob?.cancel()
-        paneBJob = safeScope.launch {
+        launch({ paneBJob = it }) {
             paneBLoading = true
             paneBError = null
             try {
@@ -23425,15 +23462,15 @@ class AppViewModel @JvmOverloads constructor(
 
     fun loadSftp(path: String? = null, clearError: Boolean = true, goHome: Boolean = false): Job {
         sftpJob?.cancel()
-        sftpJob = safeScope.launch {
+        return launch({ sftpJob = it }) {
             val targetServerId = selectedServerId
-            val srv = selectedServer ?: return@launch
-            val client = sftpClientFor(srv)
-            sftpLoading = true
-            // Mutating ops (paste/delete/save) manage their own error+status banner and then ask for
-            // a refresh — they pass clearError=false so this reload doesn't wipe the message.
-            if (clearError) sftpError = null
             try {
+                val srv = selectedServer ?: return@launch
+                val client = sftpClientFor(srv)
+                sftpLoading = true
+                // Mutating ops (paste/delete/save) manage their own error+status banner and then ask for
+                // a refresh — they pass clearError=false so this reload doesn't wipe the message.
+                if (clearError) sftpError = null
                 val target = path ?: if (goHome) client.home() else sftpPath.ifBlank { client.home() }
                 val listing = client.list(target)
                 if (selectedServerId != targetServerId) return@launch  // host changed; discard.
@@ -23483,7 +23520,6 @@ class AppViewModel @JvmOverloads constructor(
                 if (sftpJob == coroutineContext[Job]) sftpLoading = false
             }
         }
-        return requireNotNull(sftpJob)
     }
 
     private suspend fun enrichSftpFolderSizes(
@@ -23614,21 +23650,23 @@ class AppViewModel @JvmOverloads constructor(
         val q = sftpSearchQuery.trim()
         if (q.isEmpty()) return
         sftpSearchJob?.cancel()
-        sftpSearchJob = safeScope.launch {
-            if (!requireUnixShell(srv, "Searching files") { sftpError = it }) return@launch
+        launch({ sftpSearchJob = it }) {
             val operationId = "file-search-${UUID.randomUUID()}"
-            LongOperationNotifications.start(
-                getApplication(),
-                operationId,
-                "Searching files for “$q”",
-                destination = "transfers",
-            )
             var succeeded = false
-            sftpSearchRunning = true
-            sftpSearchResults = null
-            sftpSearchTruncated = false
-            sftpError = null
+            var notified = false
             try {
+                if (!requireUnixShell(srv, "Searching files") { sftpError = it }) return@launch
+                LongOperationNotifications.start(
+                    getApplication(),
+                    operationId,
+                    "Searching files for “$q”",
+                    destination = "transfers",
+                )
+                notified = true
+                sftpSearchRunning = true
+                sftpSearchResults = null
+                sftpSearchTruncated = false
+                sftpError = null
                 val base = sftpPath.ifBlank { "/" }
                 val pattern = if (sftpSearchWildcard) q else "*$q*"
                 // NUL-delimited end to end (`find -print0` through sftpFindSearchScript's
@@ -23658,7 +23696,7 @@ class AppViewModel @JvmOverloads constructor(
                 sftpError = e.message ?: "Search failed"
             } finally {
                 if (sftpSearchJob == coroutineContext[Job]) sftpSearchRunning = false
-                LongOperationNotifications.finish(getApplication(), operationId, succeeded)
+                if (notified) LongOperationNotifications.finish(getApplication(), operationId, succeeded)
             }
         }
     }

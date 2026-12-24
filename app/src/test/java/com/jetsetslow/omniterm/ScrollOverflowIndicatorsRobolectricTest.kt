@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
@@ -167,6 +168,26 @@ class ScrollOverflowIndicatorsRobolectricTest {
         compose.waitForIdle()
         assertEquals("the strip stayed although the content fits again", 0, scroll.maxValue)
         assertEquals(fits, heights.last())
+    }
+
+    /** Content that fits has nothing to scroll: it announces no scroll state, not an empty one. */
+    @Test
+    fun contentThatFitsAnnouncesNoScrollState() {
+        compose.setContent {
+            MyApplicationTheme {
+                Box(Modifier.height(200.dp)) {
+                    Column(Modifier.verticalScrollWithIndicators(rememberScrollState()).testTag("column")) {
+                        Text("one line")
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        val node = compose.onNodeWithTag("column").fetchSemanticsNode()
+        assertFalse(
+            "a fitting column announces a scroll state",
+            node.config.contains(SemanticsProperties.StateDescription),
+        )
     }
 
     /** A box too small to give up a strip keeps its size; the labels go over its edges. */

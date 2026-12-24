@@ -2,6 +2,8 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -273,7 +275,29 @@ class TerminalButtonAuditRobolectricTest {
         assertTrue(faults.joinToString("\n"), faults.isEmpty())
     }
 
+    @Test
+    fun theCopyWindowsCloseTheKeyboardTheyCover() = withTerminal { _, shell, main ->
+        withContext(main) { shell.copyOptionsOpen = true }
+        composeRule.waitForIdle()
+        assertTrue("the copy options window left the keyboard up", keyboard.hides > 0)
+        withContext(main) {
+            shell.copyOptionsOpen = false
+            shell.copyDialogKind = CopyDialogKind.Visible
+        }
+        composeRule.waitForIdle()
+        assertTrue("the copy text window left the keyboard up", keyboard.hides > 1)
+    }
+
     private fun texts(text: String) = composeRule.onAllNodesWithText(text).fetchSemanticsNodes()
+
+    /** Counts what the terminal asks of the keyboard, which the copy windows must close. */
+    private class CountingKeyboard : SoftwareKeyboardController {
+        var hides = 0
+        override fun show() {}
+        override fun hide() { hides++ }
+    }
+
+    private val keyboard = CountingKeyboard()
 
     private fun withTerminal(
         body: suspend (AppViewModel, ShellSession, CoroutineDispatcher) -> Unit,
@@ -298,7 +322,10 @@ class TerminalButtonAuditRobolectricTest {
             }
             composeRule.setContent {
                 MyApplicationTheme {
-                    CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) { ShellScreen(model) }
+                    CompositionLocalProvider(
+                        LocalLifecycleOwner provides AnyThreadLifecycle,
+                        LocalSoftwareKeyboardController provides keyboard,
+                    ) { ShellScreen(model) }
                 }
             }
             composeRule.waitForIdle()

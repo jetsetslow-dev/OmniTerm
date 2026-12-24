@@ -35,11 +35,14 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -1052,7 +1055,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                                 if (acknowledgedAlerts.isNotEmpty()) {
                                     item {
                                         Text(
-                                            stringResource(R.string.acknowledged_incident_s_hidden_until_recovery, acknowledgedAlerts.size),
+                                            pluralStringResource(R.plurals.acknowledged_incident_s_hidden_until_recovery, acknowledgedAlerts.size, acknowledgedAlerts.size),
                                             fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
@@ -2124,7 +2127,7 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                 onDismissRequest = { viewModel.cancelPresetOffConfirm() },
                                 title = { Text(stringResource(titleRes)) },
                                 text = {
-                                    Text(presetOffMessage(confirm, confirm.str(baseRes), pending.tokens, pending.schedules))
+                                    Text(presetOffMessage(confirm, confirm.str(baseRes), pending.tokens, pending.schedules), Modifier.verticalScrollWithIndicators(rememberScrollState()))
                                 },
                                 confirmButton = {
                                     TextButton(onClick = { viewModel.confirmPresetOff() }) {
@@ -3128,16 +3131,18 @@ private fun WolTab(viewModel: AppViewModel) {
                 onPick = { device -> viewModel.beginWolDialog(null, device) },
             )
         }
-        Row(
+        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+        androidx.compose.foundation.layout.FlowRow(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(stringResource(R.string.saved_targets), fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Button(onClick = { viewModel.beginWolDialog(null, null) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(48.dp)) {
+            Button(onClick = { viewModel.beginWolDialog(null, null) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.wrapContentWidth(unbounded = true).height(48.dp)) {
                 Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.add_target), fontSize = 12.sp)
+                Text(stringResource(R.string.add_target), fontSize = 12.sp, softWrap = false)
             }
         }
         OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
@@ -3605,7 +3610,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
             onDismissRequest = { showAuthOption = false },
             title = { Text(stringResource(R.string.add_authentication_source)) },
             text = {
-                Column {
+                OverflowDialogBody {
                     ListItem(modifier = Modifier.clickable { showAuthOption = false; showCreateProfile = true }) {
                         Text(stringResource(R.string.profile_user_pass))
                     }
@@ -4567,10 +4572,12 @@ internal fun BackupReadProgressDialog(decrypting: Boolean) {
         properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
         title = { Text(if (decrypting) stringResource(R.string.decrypting_backup) else stringResource(R.string.reading_backup)) },
         text = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                CircularProgressIndicator()
-                Spacer(Modifier.height(16.dp))
-                Text(stringResource(R.string.this_may_take_a_little_while))
+            OverflowDialogBody(modifier = Modifier.fillMaxWidth()) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(16.dp))
+                    Text(stringResource(R.string.this_may_take_a_little_while))
+                }
             }
         },
         confirmButton = {},
@@ -5713,7 +5720,15 @@ fun SettingsToolView(viewModel: AppViewModel) {
                     },
                     enabled = dirty && appLockTimeoutValid,
                     modifier = Modifier.weight(1f),
-                ) { Text(stringResource(R.string.save_changes_2)) }
+                ) {
+                    FitNavLabel(
+                        stringResource(R.string.save_changes_2),
+                        color = LocalContentColor.current,
+                        fontFamily = OmniFonts.ui,
+                        fontWeight = FontWeight.Medium,
+                        maxSize = 14.sp,
+                    )
+                }
             }
         }
     }
@@ -5735,7 +5750,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
             onDismissRequest = { closePinDialog() },
             title = { Text(stringResource(R.string.configure_security_pin)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (viewModel.pinStorageUnreadable) {
                         Text(
                             stringResource(R.string.pin_storage_unreadable),
@@ -5835,7 +5850,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
             onDismissRequest = { showPinResetGate = false },
             title = { Text(stringResource(R.string.reset_pin_with_screen_lock)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.pin_storage_unreadable), fontSize = 14.sp)
                     if (!pinResetDeviceAvailable) {
                         Text(stringResource(R.string.pin_reset_no_screen_lock), fontSize = 12.sp)
@@ -5867,7 +5882,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
             onDismissRequest = { showPinResetForm = false },
             title = { Text(stringResource(R.string.reset_pin_with_screen_lock)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PinEntryField(
                         value = newPin,
                         onValueChange = { newPin = it },
@@ -5913,7 +5928,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         AlertDialog(
             onDismissRequest = { viewModel.cancelSettingsDiscard() },
             title = { Text(stringResource(R.string.discard_changes)) },
-            text = { Text(stringResource(R.string.you_have_unsaved_settings_changes_leave)) },
+            text = { Text(stringResource(R.string.you_have_unsaved_settings_changes_leave), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(onClick = { resetDrafts(); viewModel.discardSettingsAndLeave() }) {
                     Text(stringResource(R.string.discard), color = OmniTheme.status.error)
@@ -6001,7 +6016,7 @@ fun AboutToolView(viewModel: AppViewModel) {
                 stringResource(R.string.build, com.jetsetslow.omniterm.BuildConfig.VERSION_CODE),
                 fontSize = 11.sp,
                 fontFamily = OmniFonts.mono,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
                 stringResource(R.string.build_source_available_for_noncommercial_use, com.jetsetslow.omniterm.BuildConfig.DISTRIBUTION_NAME) +
@@ -6408,13 +6423,26 @@ private fun ScoreField(
     error: String? = null,
     onValue: (String) -> Unit,
 ) {
+    val labelStyle = TextStyle(fontSize = OmniTextSize.Tag)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val labelWidth = with(density) { measurer.measure(label, labelStyle).size.width.toDp() }
     OutlinedTextField(
         value = value,
         onValueChange = { onValue(it.filter { ch -> ch.isDigit() || ch == '.' }) },
-        label = { Text(label, fontSize = 10.sp) },
+        label = {
+            androidx.compose.foundation.text.BasicText(
+                label,
+                maxLines = 1,
+                softWrap = false,
+                style = labelStyle,
+            )
+        },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        modifier = modifier.width(82.dp),
+        // The field's 16 dp insets on each side, so a 10 sp label is never cut: the fields that no
+        // longer fit side by side wrap instead.
+        modifier = modifier.width(maxOf(82.dp, labelWidth + 32.dp)),
         isError = error != null,
     )
 }
@@ -6489,15 +6517,16 @@ private fun HealthScoringCard(viewModel: AppViewModel) {
             val scoringOrderError = cpuErrors.order ?: memErrors.order
                 ?: diskErrors.order ?: latErrors.order
 
+            @OptIn(ExperimentalLayoutApi::class)
             @Composable
             fun block(name: String, unit: String, f: TierFields, e: TierErrors) {
                 Text(stringResource(R.string.threshold_then_penalty, name, unit), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), maxItemsInEachRow = 3) {
                     ScoreField("warn ≥", f.warn, error = e.warn?.resolve() ?: e.order) { f.warn = it }
                     ScoreField("high ≥", f.high, error = e.high?.resolve() ?: e.order) { f.high = it }
                     ScoreField("crit ≥", f.crit, error = e.crit?.resolve() ?: e.order) { f.crit = it }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), maxItemsInEachRow = 3) {
                     ScoreField("-pts", f.warnPen, error = e.warnPen?.resolve()) { f.warnPen = it }
                     ScoreField("-pts", f.highPen, error = e.highPen?.resolve()) { f.highPen = it }
                     ScoreField("-pts", f.critPen, error = e.critPen?.resolve()) { f.critPen = it }

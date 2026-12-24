@@ -38,7 +38,7 @@ class FontSizeFloorGuardTest {
         "ui/SftpScreen.kt" to 9,
         "ui/ShellScreen.kt" to 17,
         "ui/SnmpScreen.kt" to 1,
-        "ui/ToolsScreen.kt" to 15,
+        "ui/ToolsScreen.kt" to 14,
     )
 
     private val sizeParam = Regex("""\b(?:fontSize|lineHeight)\s*=\s*(\d+(?:\.\d+)?)\.sp\b""")
