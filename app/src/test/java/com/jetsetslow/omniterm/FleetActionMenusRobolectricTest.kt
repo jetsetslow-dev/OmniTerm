@@ -363,10 +363,10 @@ class FleetActionMenusRobolectricTest {
     }
 
     private fun addHost(name: String = "nas", host: String = "nas.invalid"): ServerEntity = runBlocking {
-        val id = repository.insertServer(
-            ServerEntity(name = name, host = host, username = "fixture", status = "online"),
-        ).toInt()
-        repository.getServerById(id)!!
+        // Not read back: the model's launch reset marks every saved host offline, and it can run
+        // between the insert and the read.
+        val server = ServerEntity(name = name, host = host, username = "fixture", status = "online")
+        server.copy(id = repository.insertServer(server).toInt())
     }
 
     private fun addScript(command: String = "uptime"): QuickScriptEntity = runBlocking {
