@@ -5084,9 +5084,7 @@ class AppViewModel @JvmOverloads constructor(
         pendingInteractiveAuth?.reply?.complete(answers)
         pendingInteractiveAuth = null
     }
-    // Approvals beyond the one on screen wait here (first fleet probe can surface several at
-    // once); approveHostKey() pops the next so every blocked JSch thread eventually gets an answer.
-    private val hostKeyApprovalQueue = ArrayDeque<com.jetsetslow.omniterm.data.ssh.HostKeyApprovalRequest>()
+    private val hostKeyApprovalQueue = HostKeyApprovalQueue { pendingHostKeyApproval = it }
     private val hostKeyApprovalOwner = Any()
     @Volatile private var acceptsHostKeyApprovals = true
     /** Set in [onCleared]: a process-scope kill finishing afterwards reports via the manager's pending notice instead (round-2 N3). */
@@ -5671,20 +5669,18 @@ class AppViewModel @JvmOverloads constructor(
                 req.deferred.complete(false)
                 return@registerApprovalHandler
             }
-            // A timed-out request must disappear from the dialog/queue even if nobody taps it.
+            // A request that timed out or whose connection was cancelled must disappear from the
+            // dialog/queue even if nobody taps it.
             req.deferred.invokeOnCompletion {
                 safeScope.launch(kotlinx.coroutines.Dispatchers.Main) {
-                    removeCompletedHostKeyApproval(req)
+                    hostKeyApprovalQueue.withdraw(req)
                 }
             }
             safeScope.launch(kotlinx.coroutines.Dispatchers.Main) {
-                if (!acceptsHostKeyApprovals || req.deferred.isCompleted) {
-                    req.deferred.complete(false)
-                } else if (pendingHostKeyApproval == null) {
-                    pendingHostKeyApproval = req
-                } else {
-                    hostKeyApprovalQueue.addLast(req)
-                }
+                hostKeyApprovalQueue.ask(req)
+            }.invokeOnCompletion { notAsked ->
+                // This ViewModel ended, or asking failed: nobody will ever answer it.
+                if (notAsked != null) req.deferred.complete(false)
             }
         }
         // Reset all servers to offline on startup to avoid stale 'online' status.
@@ -5788,13 +5784,9 @@ class AppViewModel @JvmOverloads constructor(
             TerminalSessionManager.notificationDisconnectAllHandler = null
         }
         SshHostKeyTrust.clearApprovalHandler(hostKeyApprovalOwner)
-        pendingHostKeyApproval?.deferred?.complete(false)
-        pendingHostKeyApproval = null
+        hostKeyApprovalQueue.close()
         pendingInteractiveAuth?.reply?.complete(null)
         pendingSecurityKey?.reply?.complete(null)
-        while (hostKeyApprovalQueue.isNotEmpty()) {
-            hostKeyApprovalQueue.removeFirst().deferred.complete(false)
-        }
         super.onCleared()
         runCatching { getApplication<Application>().unregisterActivityLifecycleCallbacks(telemetryLifecycleCallbacks) }
         runCatching { getApplication<Application>().unregisterReceiver(batteryReceiver) }
@@ -10101,6 +10093,7 @@ class AppViewModel @JvmOverloads constructor(
         composeDrafts.remove(server.id)
         forgetFilesStateFor(server.id)
         if (!keepTrustedHostKeys(server.host, remaining)) {
+            hostKeyApprovalQueue.withdrawAll { SshHostKeyTrust.asksAbout(it, server.host, server.port) }
             SshHostKeyTrust.removeHost(server.host, server.port)
         }
         if (selectedServerId == server.id) {
@@ -10170,28 +10163,18 @@ class AppViewModel @JvmOverloads constructor(
         if (host.isNotBlank()) SshHostKeyTrust.allowPromptAgain(host, linked?.port ?: srv.proxyPort)
     }
 
-    fun approveHostKey(approved: Boolean) {
-        val req = pendingHostKeyApproval ?: return
-        pendingHostKeyApproval = nextPendingHostKeyApproval()
-        req.deferred.complete(approved)
+    /**
+     * The user's answer to [request]. The dialog passes the question it shows, so a tap that lands
+     * after that one was withdrawn does nothing instead of answering the next.
+     */
+    fun approveHostKey(
+        approved: Boolean,
+        request: com.jetsetslow.omniterm.data.ssh.HostKeyApprovalRequest? = pendingHostKeyApproval,
+    ) {
+        if (request == null || !hostKeyApprovalQueue.answer(request, approved)) return
         // A terminal connect waiting on this key reports the rejection through its own failure
         // path; a background check's rejection is no reason to mark the terminal failed.
-        if (!approved) SshHostKeyTrust.rememberRejection(req)
-    }
-
-    private fun removeCompletedHostKeyApproval(req: com.jetsetslow.omniterm.data.ssh.HostKeyApprovalRequest) {
-        if (pendingHostKeyApproval === req) {
-            pendingHostKeyApproval = nextPendingHostKeyApproval()
-        } else {
-            hostKeyApprovalQueue.remove(req)
-        }
-    }
-
-    private fun nextPendingHostKeyApproval(): com.jetsetslow.omniterm.data.ssh.HostKeyApprovalRequest? {
-        while (true) {
-            val next = hostKeyApprovalQueue.removeFirstOrNull() ?: return null
-            if (!next.deferred.isCompleted) return next
-        }
+        if (!approved) SshHostKeyTrust.rememberRejection(request)
     }
 
     /**

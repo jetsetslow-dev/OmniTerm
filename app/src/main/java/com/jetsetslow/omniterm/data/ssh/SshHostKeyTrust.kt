@@ -5,19 +5,52 @@ import android.content.SharedPreferences
 import android.util.Base64
 import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
+import com.jcraft.jsch.Session
 import com.jcraft.jsch.UserInfo
 import com.jetsetslow.omniterm.data.KnownHost
 import com.jetsetslow.omniterm.data.SecretStore
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.EmptyCoroutineContext
 
 data class HostKeyApprovalRequest(
     val host: String,
     val keyType: String,
     val fingerprint: String,
     val deferred: CompletableDeferred<Boolean>,
-)
+) {
+    /** Where the question is; its time limit starts again with each phase but [HostKeyQuestionPhase.WAITING]. */
+    internal val phase = MutableStateFlow(HostKeyQuestionPhase.ASKED)
+}
+
+internal enum class HostKeyQuestionPhase {
+    /** Handed to the UI, which has not taken it yet. The limit runs, in case it never does. */
+    ASKED,
+
+    /** Behind another question, where nobody can see it. The limit is on hold. */
+    WAITING,
+
+    /** On screen. The limit runs. */
+    SHOWN,
+}
+
+/**
+ * Runs [connect], a blocking SSH connect, for the calling coroutine: cancelling that coroutine
+ * refuses and withdraws a host-key question [connect] is waiting on, instead of leaving it on
+ * screen for a connection nobody wants any more.
+ */
+internal suspend fun <T> askingHostKeysAsCaller(connect: () -> T): T =
+    SshHostKeyTrust.askingFor(currentCoroutineContext()[Job], connect)
+
+/** [Session.connect] through [askingHostKeysAsCaller]. */
+internal suspend fun Session.connectAsCaller(timeoutMs: Int) = askingHostKeysAsCaller { connect(timeoutMs) }
 
 internal object SshHostKeyTrust {
     private const val PREFS = "ssh_host_key_trust"
@@ -36,6 +69,19 @@ internal object SshHostKeyTrust {
 
     @Volatile private var approvalRegistration: ApprovalRegistration? = null
     private val firstPinCommitLock = Any()
+
+    /** The coroutine a connect on this thread runs for. JSch asks about host keys on that thread. */
+    private val connectingFor = ThreadLocal<Job?>()
+
+    internal fun <T> askingFor(caller: Job?, connect: () -> T): T {
+        val outer = connectingFor.get()
+        connectingFor.set(caller)
+        try {
+            return connect()
+        } finally {
+            connectingFor.set(outer)
+        }
+    }
 
     /**
      * Keys the user rejected during this run, as "host|type|fingerprint". Every background check
@@ -180,6 +226,10 @@ internal object SshHostKeyTrust {
         return trustedPrefs.all.keys.any { key -> aliases.any { alias -> key.startsWith("$alias|") } }
     }
 
+    /** Whether [request] asks about the host at this address. */
+    fun asksAbout(request: HostKeyApprovalRequest, host: String, port: Int): Boolean =
+        request.host in storageAliases(host, port)
+
     fun removeHost(host: String, port: Int) {
         val trustedPrefs = prefs ?: return
         val edit = trustedPrefs.edit()
@@ -295,8 +345,10 @@ internal object SshHostKeyTrust {
     }
 
     /**
-     * JSch calls HostKeyRepository synchronously, so bridge the UI decision with a strict deadline.
+     * JSch calls HostKeyRepository synchronously, so bridge the UI decision with a strict deadline,
+     * which does not count time spent behind another question ([HostKeyQuestionPhase.WAITING]).
      * Completing an unanswered request as rejected also makes any late UI action a harmless no-op.
+     * Cancelling the coroutine this connect runs for ([askingHostKeysAsCaller]) rejects it at once.
      */
     internal fun awaitApproval(
         handler: (HostKeyApprovalRequest) -> Unit,
@@ -307,10 +359,24 @@ internal object SshHostKeyTrust {
             request.deferred.complete(false)
             return false
         }
+        val caller = connectingFor.get()
         return try {
+            caller?.ensureActive()
             handler(request)
-            runBlocking {
-                withTimeoutOrNull(timeoutMs) { request.deferred.await() } ?: false
+            runBlocking(caller ?: EmptyCoroutineContext) {
+                val limit = launch {
+                    request.phase.collectLatest { phase ->
+                        if (phase != HostKeyQuestionPhase.WAITING) {
+                            delay(timeoutMs)
+                            request.deferred.complete(false)
+                        }
+                    }
+                }
+                try {
+                    request.deferred.await()
+                } finally {
+                    limit.cancel()
+                }
             }
         } catch (e: Exception) {
             if (e is InterruptedException) Thread.currentThread().interrupt()

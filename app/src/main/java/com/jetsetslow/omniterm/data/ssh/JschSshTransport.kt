@@ -141,12 +141,12 @@ class JschSshTransport : SshTransport {
 
     /** Un-pooled exec over an SSH jump host: one jump+target session per call, torn down after. */
     private suspend fun execOnceJumped(creds: SshCredentials, command: String, stdin: String? = null): String {
-        val jumped = buildJumpedJschSession(creds, CONNECT_TIMEOUT_MS)
+        val jumped = askingHostKeysAsCaller { buildJumpedJschSession(creds, CONNECT_TIMEOUT_MS) }
         val session = jumped.target
         var channel: ChannelExec? = null
         return try {
             currentCoroutineContext().ensureActive()
-            session.connect(CONNECT_TIMEOUT_MS)
+            session.connectAsCaller(CONNECT_TIMEOUT_MS)
             currentCoroutineContext().ensureActive()
             channel = (session.openChannel("exec") as ChannelExec).apply {
                 setCommand(remoteCommand(creds, command))
@@ -200,7 +200,7 @@ class JschSshTransport : SshTransport {
         val stderrDecoder = Utf8StreamDecoder()
         // Jump hosts can't be pooled, so they run on a dedicated un-pooled session that is torn
         // down (target + jump) in the finally block; pooled sessions are only channel-closed.
-        val jumped = if (isJump(creds)) buildJumpedJschSession(creds, CONNECT_TIMEOUT_MS) else null
+        val jumped = if (isJump(creds)) askingHostKeysAsCaller { buildJumpedJschSession(creds, CONNECT_TIMEOUT_MS) } else null
         val lease = if (jumped == null) pool.acquire(creds) else null
         val session = jumped?.target ?: checkNotNull(lease).session
         var channel: ChannelExec? = null
@@ -208,7 +208,7 @@ class JschSshTransport : SshTransport {
             // Own both jump sessions before authenticating the target: even a failed target
             // handshake must reach the finally block and release its bastion forwarding socket.
             currentCoroutineContext().ensureActive()
-            if (jumped != null) session.connect(CONNECT_TIMEOUT_MS)
+            if (jumped != null) session.connectAsCaller(CONNECT_TIMEOUT_MS)
             currentCoroutineContext().ensureActive()
             channel = (session.openChannel("exec") as ChannelExec).apply {
                 setCommand(remoteCommand(creds, command))
@@ -371,12 +371,12 @@ class JschSshTransport : SshTransport {
             try {
                 val jumpedSession = isJump(creds)
                 session = if (jumpedSession) {
-                    jumped = buildJumpedJschSession(creds, CONNECT_TIMEOUT_MS, interactiveAuth)
+                    jumped = askingHostKeysAsCaller { buildJumpedJschSession(creds, CONNECT_TIMEOUT_MS, interactiveAuth) }
                     jumped.target
                 } else {
                     newSession(creds, interactiveAuth)
                 }
-                if (!session.isConnected) session.connect(CONNECT_TIMEOUT_MS)
+                if (!session.isConnected) session.connectAsCaller(CONNECT_TIMEOUT_MS)
                 // Prove we can actually run something, not just complete the handshake.
                 val channel = session.openChannel("exec") as ChannelExec
                 try {
@@ -432,7 +432,7 @@ class JschSshTransport : SshTransport {
             onPhaseChange?.invoke("Resolving target…")
             session = shared?.session ?: if (isJump(creds)) {
                 onPhaseChange?.invoke("Authenticating bastion…")
-                jumped = buildJumpedJschSession(creds, CONNECT_TIMEOUT_MS, interactiveAuth)
+                jumped = askingHostKeysAsCaller { buildJumpedJschSession(creds, CONNECT_TIMEOUT_MS, interactiveAuth) }
                 jumped.target
             } else {
                 newSession(creds, interactiveAuth)
@@ -440,7 +440,7 @@ class JschSshTransport : SshTransport {
             onPhaseChange?.invoke("Authenticating target…")
             // Only a sign-in made here has a banner to show: a pooled one showed it when it signed in.
             val signedInHere = shared == null
-            if (!session.isConnected) session.connect(CONNECT_TIMEOUT_MS)
+            if (!session.isConnected) session.connectAsCaller(CONNECT_TIMEOUT_MS)
             channel = (session.openChannel("shell") as ChannelShell).apply {
                 setPtyType("xterm-256color")
                 setPtySize(cols.coerceAtLeast(1), rows.coerceAtLeast(1), cols * 8, rows * 16)

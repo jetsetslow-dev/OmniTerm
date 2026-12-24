@@ -932,7 +932,7 @@ fun ShellScreen(viewModel: AppViewModel) {
 fun HostKeyApprovalDialog(viewModel: AppViewModel) {
     val req = viewModel.pendingHostKeyApproval ?: return
     AlertDialog(
-        onDismissRequest = { viewModel.approveHostKey(false) },
+        onDismissRequest = { viewModel.approveHostKey(false, req) },
         title = { Text(stringResource(R.string.trust_this_server)) },
         text = {
             OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -978,12 +978,12 @@ fun HostKeyApprovalDialog(viewModel: AppViewModel) {
             }
         },
         confirmButton = {
-            TextButton(onClick = { viewModel.approveHostKey(true) }) {
+            TextButton(onClick = { viewModel.approveHostKey(true, req) }) {
                 Text(stringResource(R.string.trust_connect))
             }
         },
         dismissButton = {
-            TextButton(onClick = { viewModel.approveHostKey(false) }) {
+            TextButton(onClick = { viewModel.approveHostKey(false, req) }) {
                 Text(stringResource(R.string.reject))
             }
         },

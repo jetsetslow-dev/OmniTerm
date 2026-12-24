@@ -11,6 +11,7 @@ import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
+import com.jetsetslow.omniterm.data.ssh.askingHostKeysAsCaller
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import kotlinx.coroutines.CoroutineDispatcher
@@ -18,12 +19,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -85,12 +90,54 @@ class HostKeyRejectionRobolectricTest {
         assertNull(withContext(main) { model.pendingHostKeyApproval })
     }
 
+    @Test
+    fun aCancelledConnectionsQuestionGivesWayToTheNextWhichALateTapDoesNotAnswer() = withModel { model, _, main ->
+        val cancelled = async(Dispatchers.IO) { askingHostKeysAsCaller { checkFixtureKey() } }
+        waitWhileOnMain(main, 10_000) { model.pendingHostKeyApproval == null }
+        val withdrawn = withContext(main) { model.pendingHostKeyApproval }
+        val next = async(Dispatchers.IO) { checkFixtureKey(OTHER_HOST) }
+
+        cancelled.cancelAndJoin()
+        waitWhileOnMain(main, 10_000) { model.pendingHostKeyApproval?.host != OTHER_HOST }
+        // The dialog still had the first question when it was tapped.
+        withContext(main) { model.approveHostKey(true, withdrawn) }
+        assertEquals(OTHER_HOST, withContext(main) { model.pendingHostKeyApproval?.host })
+        assertFalse("no key was trusted", SshHostKeyTrust.hasPinnedKey(HOST, 22) || SshHostKeyTrust.hasPinnedKey(OTHER_HOST, 22))
+
+        withContext(main) { model.approveHostKey(false) }
+        assertEquals(HostKeyRepository.NOT_INCLUDED, next.await())
+    }
+
+    @Test
+    fun deletingAHostRefusesItsOpenQuestion() = withModel { model, _, main ->
+        val check = async(Dispatchers.IO) { checkFixtureKey() }
+        waitWhileOnMain(main, 10_000) { model.pendingHostKeyApproval == null }
+        withContext(main) { model.deleteServer(model.servers.value.single { it.host == HOST }) }
+        waitWhileOnMain(main, 10_000) { model.pendingHostKeyApproval != null }
+        assertEquals(HostKeyRepository.NOT_INCLUDED, check.await())
+        assertFalse(SshHostKeyTrust.hasPinnedKey(HOST, 22))
+    }
+
+    @Test
+    fun closingTheAppRefusesShownAndWaitingQuestions() = withModel { model, _, main ->
+        val checks = listOf(HOST, OTHER_HOST).map { host -> async(Dispatchers.IO) { checkFixtureKey(host) } }
+        waitWhileOnMain(main, 10_000) { model.pendingHostKeyApproval == null }
+        withContext(main) { closeModel() }
+        assertEquals(List(2) { HostKeyRepository.NOT_INCLUDED }, withTimeout(10_000) { checks.awaitAll() })
+        assertNull(withContext(main) { model.pendingHostKeyApproval })
+        assertEquals("nobody is left to ask", HostKeyRepository.NOT_INCLUDED, checkFixtureKey())
+    }
+
+    /** Ends the ViewModel as closing the app does. */
+    private var closeModel: () -> Unit = {}
+
     private fun withModel(
         body: suspend kotlinx.coroutines.CoroutineScope.(AppViewModel, KeyCheckingTransport, CoroutineDispatcher) -> Unit,
     ) = runBlocking<Unit> {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
+        closeModel = store::clear
         val transport = KeyCheckingTransport()
         var repository: AppRepository? = null
         var serverId: Int? = null
@@ -112,6 +159,7 @@ class HostKeyRejectionRobolectricTest {
                 repository?.let { repo -> serverId?.let { repo.getServerById(it)?.let { row -> repo.deleteServer(row) } } }
             } finally {
                 SshHostKeyTrust.allowPromptAgain(HOST, 22)
+                SshHostKeyTrust.allowPromptAgain(OTHER_HOST, 22)
                 Dispatchers.resetMain()
                 main.close()
             }
@@ -153,9 +201,10 @@ class HostKeyRejectionRobolectricTest {
 
     private companion object {
         const val HOST = "key-fixture.invalid"
+        const val OTHER_HOST = "other-key-fixture.invalid"
 
         val ED25519_KEY: ByteArray = HostKeyFixture.ed25519()
 
-        fun checkFixtureKey(): Int = SshHostKeyTrust.repository().check(HOST, ED25519_KEY)
+        fun checkFixtureKey(host: String = HOST): Int = SshHostKeyTrust.repository().check(host, ED25519_KEY)
     }
 }

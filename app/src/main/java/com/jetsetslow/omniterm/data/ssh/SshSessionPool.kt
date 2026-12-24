@@ -118,7 +118,7 @@ internal class SshSessionPool(
                 }
                 val s = buildJschSession(creds, interactiveAuth)
                 try {
-                    s.connect(connectTimeoutMs)
+                    s.connectAsCaller(connectTimeoutMs)
                     val signIn = s.userInfo as? KeyboardInteractiveUserInfo
                     val fresh = Entry(s, expectedGeneration, signedInByUser = signIn?.answeredByUser == true)
                     sessions[k] = fresh
