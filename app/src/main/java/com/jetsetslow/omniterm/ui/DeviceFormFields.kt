@@ -15,7 +15,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -90,7 +89,7 @@ internal fun DeviceFormTest(tagPrefix: String, entered: Any, onTest: suspend () 
     var running by remember { mutableStateOf(false) }
     var result by remember(entered) { mutableStateOf<Pair<Boolean, String>?>(null) }
     val connected = stringResource(R.string.connected)
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("DeviceFormFields")
     OutlinedButton(
         onClick = {
             running = true
