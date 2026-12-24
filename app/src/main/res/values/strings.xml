@@ -445,6 +445,7 @@
     <string name="tap_to_reattach_tmux_session">"Tap to reattach tmux session"</string>
     <string name="host_key_changed">"Host Key Changed"</string>
     <string name="remove_reconnect">"Remove &amp; Reconnect"</string>
+    <string name="host_key_not_confirmed">"The host key was not confirmed."</string>
     <string name="trust_this_server">"Trust This Server?"</string>
     <string name="a_new_ssh_host_key_was">"A new SSH host key was presented for:"</string>
     <string name="verify_this_fingerprint_matches_the_server">"Verify this fingerprint matches the server before trusting. Once trusted, it will be stored and checked on future connections."</string>

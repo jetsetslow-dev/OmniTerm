@@ -7,6 +7,9 @@ import com.jcraft.jsch.HostKeyRepository
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.ssh.AuthPrompt
+import com.jetsetslow.omniterm.data.ssh.InteractiveAuth
+import com.jetsetslow.omniterm.data.ssh.InteractiveAuthRequest
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust
 import com.jetsetslow.omniterm.data.ssh.SshTransport
@@ -30,6 +33,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -128,13 +132,90 @@ class HostKeyRejectionRobolectricTest {
         assertEquals("nobody is left to ask", HostKeyRepository.NOT_INCLUDED, checkFixtureKey())
     }
 
+    @Test
+    fun timeToCompareAKeyDoesNotCountTowardsTheHostTestsLimit() = withTestOfAllHosts(
+        asks = { askingHostKeysAsCaller { if (checkFixtureKey() == HostKeyRepository.OK) null else "reject HostKey: $HOST" } },
+    ) { model, main ->
+        waitWhileOnMain(main, 10_000) { model.pendingHostKeyApproval == null }
+        main.advance(100_000)
+        withContext(main) {
+            assertTrue("the test ended while its question was open", model.bulkTestRunning)
+            assertEquals(HOST, model.pendingHostKeyApproval?.host)
+            model.approveHostKey(false)
+        }
+        waitWhileOnMain(main, 10_000) { model.bulkTestRunning }
+        withContext(main) {
+            assertEquals(listOf("The host key was not confirmed."), model.bulkTestResults.map { it.error })
+        }
+    }
+
+    @Test
+    fun timeToAnswerASignInQuestionDoesNotCountTowardsTheHostTestsLimit() = withTestOfAllHosts(asks = ::askForACode) { model, main ->
+        waitWhileOnMain(main, 10_000) { model.pendingInteractiveAuth == null }
+        main.advance(100_000)
+        withContext(main) {
+            assertTrue("the test ended while its question was open", model.bulkTestRunning)
+            model.answerInteractiveAuth(listOf("123456"))
+        }
+        waitWhileOnMain(main, 10_000) { model.bulkTestRunning }
+        withContext(main) { assertEquals(listOf(null), model.bulkTestResults.map { it.error }) }
+    }
+
+    @Test
+    fun aHostThatAsksNothingKeepsItsTwentySeconds() = withTestOfAllHosts(asks = null) { model, main ->
+        main.advance(19_000)
+        withContext(main) { assertTrue(model.bulkTestRunning) }
+        main.advance(2_000)
+        waitWhileOnMain(main, 10_000) { model.bulkTestRunning }
+        withContext(main) { assertTrue(model.bulkTestResults.single().error.orEmpty().contains("timed out")) }
+    }
+
+    @Test
+    fun dismissingTheHostTestsTakesTheirQuestionAway() {
+        val questions = listOf<Pair<suspend (InteractiveAuth) -> String?, (AppViewModel) -> Any?>>(
+            Pair({ askingHostKeysAsCaller { checkFixtureKey() }; null }, { it.pendingHostKeyApproval }),
+            Pair(::askForACode, { it.pendingInteractiveAuth }),
+        )
+        questions.forEach { (asks, shown) ->
+            withTestOfAllHosts(asks) { model, main ->
+                waitWhileOnMain(main, 10_000) { shown(model) == null }
+                withContext(main) { model.dismissBulkTestResults() }
+                waitWhileOnMain(main, 10_000) { shown(model) != null }
+                withContext(main) { assertTrue(model.bulkTestResults.isEmpty()) }
+            }
+        }
+    }
+
+    /** "Test all hosts" for the fixture host, whose connection asks what [asks] does. */
+    private fun withTestOfAllHosts(
+        asks: (suspend (InteractiveAuth) -> String?)?,
+        body: suspend (AppViewModel, HandClockMainDispatcher) -> Unit,
+    ) {
+        val main = HandClockMainDispatcher()
+        withModel(main) { model, transport, _ ->
+            transport.testAsks = asks
+            withContext(main) {
+                model.selectedServerIdsForBulk.add(checkNotNull(model.selectedServerId))
+                model.testSelectedHosts()
+            }
+            body(model, main)
+        }
+    }
+
+    /** Asks for a code as JSch does: blocking, outside the coroutine of the connection. */
+    private suspend fun askForACode(auth: InteractiveAuth): String? {
+        val question = InteractiveAuthRequest("fixture@$HOST", "", "", listOf(AuthPrompt("Verification code: ", echo = false)))
+        val answers = @Suppress("BlockingMethodInNonBlockingContext") runBlocking { auth.answer(question) }
+        return if (answers == null) "Sign-in cancelled." else null
+    }
+
     /** Ends the ViewModel as closing the app does. */
     private var closeModel: () -> Unit = {}
 
     private fun withModel(
+        main: CoroutineDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher(),
         body: suspend kotlinx.coroutines.CoroutineScope.(AppViewModel, KeyCheckingTransport, CoroutineDispatcher) -> Unit,
     ) = runBlocking<Unit> {
-        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
         closeModel = store::clear
@@ -161,7 +242,7 @@ class HostKeyRejectionRobolectricTest {
                 SshHostKeyTrust.allowPromptAgain(HOST, 22)
                 SshHostKeyTrust.allowPromptAgain(OTHER_HOST, 22)
                 Dispatchers.resetMain()
-                main.close()
+                (main as AutoCloseable).close()
             }
         }
     }
@@ -184,7 +265,15 @@ class HostKeyRejectionRobolectricTest {
             onChunk: suspend (String) -> Unit,
         ): String = awaitCancellation()
 
+        /** What Test connection asks the user; the host never answers when it asks nothing. */
+        @Volatile var testAsks: (suspend (InteractiveAuth) -> String?)? = null
+
         override suspend fun testConnection(creds: SshCredentials): String? = awaitCancellation()
+
+        override suspend fun testConnection(creds: SshCredentials, interactiveAuth: InteractiveAuth?): String? {
+            val ask = testAsks ?: awaitCancellation()
+            return withContext(Dispatchers.IO) { ask(checkNotNull(interactiveAuth)) }
+        }
 
         override suspend fun openShell(
             creds: SshCredentials,

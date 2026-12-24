@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 
 data class HostKeyApprovalRequest(
@@ -47,7 +48,7 @@ internal enum class HostKeyQuestionPhase {
  * screen for a connection nobody wants any more.
  */
 internal suspend fun <T> askingHostKeysAsCaller(connect: () -> T): T =
-    SshHostKeyTrust.askingFor(currentCoroutineContext()[Job], connect)
+    SshHostKeyTrust.askingFor(currentCoroutineContext(), connect)
 
 /** [Session.connect] through [askingHostKeysAsCaller]. */
 internal suspend fun Session.connectAsCaller(timeoutMs: Int) = askingHostKeysAsCaller { connect(timeoutMs) }
@@ -71,9 +72,9 @@ internal object SshHostKeyTrust {
     private val firstPinCommitLock = Any()
 
     /** The coroutine a connect on this thread runs for. JSch asks about host keys on that thread. */
-    private val connectingFor = ThreadLocal<Job?>()
+    private val connectingFor = ThreadLocal<CoroutineContext?>()
 
-    internal fun <T> askingFor(caller: Job?, connect: () -> T): T {
+    internal fun <T> askingFor(caller: CoroutineContext?, connect: () -> T): T {
         val outer = connectingFor.get()
         connectingFor.set(caller)
         try {
@@ -115,11 +116,17 @@ internal object SshHostKeyTrust {
         request: HostKeyApprovalRequest,
         timeoutMs: Long = APPROVAL_TIMEOUT_MS,
     ): Boolean {
-        if (handler == null || rejectionKey(request) in rejectedKeys) {
-            request.deferred.complete(false)
-            return false
+        val user = connectingFor.get()?.get(WaitingForUser)
+        val approved = when {
+            handler == null || rejectionKey(request) in rejectedKeys -> {
+                request.deferred.complete(false)
+                false
+            }
+            user == null -> awaitApproval(handler, request, timeoutMs)
+            else -> user.during { awaitApproval(handler, request, timeoutMs) }
         }
-        return awaitApproval(handler, request, timeoutMs)
+        user?.hostKeyNotConfirmed = !approved
+        return approved
     }
 
     private fun sha256Fingerprint(encodedKey: String): String = runCatching {
@@ -359,7 +366,7 @@ internal object SshHostKeyTrust {
             request.deferred.complete(false)
             return false
         }
-        val caller = connectingFor.get()
+        val caller = connectingFor.get()?.get(Job)
         return try {
             caller?.ensureActive()
             handler(request)

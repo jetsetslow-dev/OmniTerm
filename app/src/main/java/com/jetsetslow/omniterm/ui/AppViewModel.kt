@@ -130,6 +130,8 @@ import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
+import com.jetsetslow.omniterm.data.ssh.askingFor
+import com.jetsetslow.omniterm.data.ssh.withTimeOutsideQuestions
 import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.KeyPair
@@ -420,6 +422,9 @@ internal fun broadcastFailuresExceed(failed: Int, total: Int, percent: Int): Boo
 
 /** How many of a sudo run's hosts its confirmation names before "…". */
 private const val SUDO_NAMED_HOSTS = 3
+
+/** How long each host of a bulk connection test may take, questions to the user not counted. */
+private const val BULK_TEST_LIMIT_MS = 20_000L
 
 /** Default hard stop for one Fleet Broadcast run. */
 private const val BROADCAST_TIMEOUT_MS = 10 * 60 * 1000L
@@ -12153,22 +12158,25 @@ class AppViewModel @JvmOverloads constructor(
                     allowJumpHostKeyPromptAgain(srv)
                     // One host gets a bounded wait: a connect stuck past it is that host's result
                     // ("timed out") and the loop moves on, instead of one dead host eating the
-                    // whole run. The Pair keeps a successful test (error null) apart from a
-                    // timeout (no Pair at all).
-                    val outcome = withTimeoutOrNull(20_000L) {
+                    // whole run. Its questions to the user have their own limit.
+                    val result = withTimeOutsideQuestions(BULK_TEST_LIMIT_MS) { user ->
                         val error = runCatching {
-                            sshTransport.testConnection(buildCredentials(srv), interactiveAuthFor(srv.name))
+                            val auth = interactiveAuthFor(srv.name).askingFor(user, coroutineContext.job)
+                            sshTransport.testConnection(buildCredentials(srv), auth)
                         }.getOrElse { failure ->
                             if (failure is CancellationException) throw failure
                             failure.message ?: "Could not test this host."
                         }
-                        true to error
-                    }
+                        BulkTestResult(
+                            srv.name,
+                            error?.let {
+                                if (user.hostKeyNotConfirmed) getApplication<Application>().getString(R.string.host_key_not_confirmed) else cleanSshError(it)
+                            },
+                        )
+                    } ?: BulkTestResult(srv.name, cleanSshError("Connection timed out"))
                     // Dismissed while this host was being tested: its late outcome goes nowhere.
                     if (!isActive) break
-                    val error = if (outcome == null) "Connection timed out" else outcome.second
-                    bulkTestResults =
-                        bulkTestResults + BulkTestResult(srv.name, error?.let { cleanSshError(it) })
+                    bulkTestResults = bulkTestResults + result
                 }
             } finally {
                 // Only the loop that owns the flag clears it: a dismissed loop finishing late must
