@@ -5,6 +5,11 @@ import org.cyclonedx.model.Component
 
 initscript {
     repositories {
+        // Google's mirror of Maven Central first, as in settings.gradle.kts: the plugin portal redirects
+        // everything it does not host to Maven Central, which answers 429 to GitHub's shared runners.
+        maven {
+            url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+        }
         gradlePluginPortal()
     }
     dependencies {
