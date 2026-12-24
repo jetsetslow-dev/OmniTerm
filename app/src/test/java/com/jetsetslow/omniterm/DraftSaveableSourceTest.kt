@@ -115,7 +115,7 @@ class DraftSaveableSourceTest {
         assertWithMessage("the SNMP device is the draft's").that(source("ui/SnmpScreen.kt").contains("var d by draft.deviceState")).isTrue()
         assertWithMessage("the Proxmox server is the draft's").that(source("ui/ProxmoxScreen.kt").contains("var s by draft.serverState")).isTrue()
         assertWithMessage("the cron fields are the draft's").that(source("ui/MonitorScreen.kt").contains("var minute by draft.minuteState")).isTrue()
-        assertWithMessage("the alert rule fields are the draft's").that(source("ui/ToolsScreen.kt").contains("var notesInput by draft.notesInputState")).isTrue()
+        assertWithMessage("the alert rule fields are the draft's").that(source("ui/AlertsScreen.kt").contains("var notesInput by draft.notesInputState")).isTrue()
         assertWithMessage("the bulk-edit choices are the draft's").that(source("ui/AppUi.kt").contains("var groupText by draft.groupTextState")).isTrue()
     }
 

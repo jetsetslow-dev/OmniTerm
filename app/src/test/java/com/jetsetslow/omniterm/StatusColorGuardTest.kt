@@ -70,7 +70,7 @@ class StatusColorGuardTest {
     @Test
     fun primaryAccentContentIsNeverHardCodedWhite() {
         val found = hits(Regex("""\bColor\.White\b"""))
-            .filter { it.startsWith("ui/SftpScreen.kt") || it.startsWith("ui/ToolsScreen.kt") }
+            .filter { it.startsWith("ui/SftpScreen.kt") || it.startsWith("ui/ToolsScreen.kt") || it.startsWith("ui/AlertsScreen.kt") }
         assertTrue("white where the theme's content colour belongs:\n" + found.joinToString("\n"), found.isEmpty())
     }
 
