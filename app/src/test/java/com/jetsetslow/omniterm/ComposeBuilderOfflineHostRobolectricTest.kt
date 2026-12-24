@@ -115,7 +115,9 @@ class ComposeBuilderOfflineHostRobolectricTest {
                 serverId = id
                 val model = withContext(main) { AppViewModel(application, transport) }
                 store.put("test", model)
-                waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id } }
+                // Waits for the model's launch reset, which marks every saved host offline.
+                repo.updateReachability(id, "online", 5)
+                waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id && it.status == "online" } }
                 withContext(main) { model.selectedServerId = id }
                 model
             }

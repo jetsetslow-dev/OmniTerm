@@ -4247,7 +4247,7 @@ class AppViewModel @JvmOverloads constructor(
     private var shareBookmarksShareId: Int? = null
     /** Bumped per loadAllBookmarks call; a slow earlier load must not overwrite a fresher list. */
     private var allBookmarksGeneration = 0
-    /** Serializes endpoint-bookmark read-modify-write cycles so rapid star/unstar cannot lose updates. */
+    /** Serializes endpoint-bookmark loads and read-modify-write cycles so rapid star/unstar cannot lose updates. */
     private val bookmarksMutex = Mutex()
     var sftpLoading by mutableStateOf(false); private set
     /** True while an SFTP mutate/open/archive op runs, mirroring shareOpRunning, to gate re-entry. */
@@ -6857,7 +6857,8 @@ class AppViewModel @JvmOverloads constructor(
             // label may lead completion by seconds — the same approximation already made.
             withContext(Dispatchers.Main) { lastTelemetryStartMs = System.currentTimeMillis() }
             probeServer(srv, manual = true)
-            doneRechecking(listOf(serverId))
+            // Without a mark of its own, one that is there belongs to a refresh that began meanwhile.
+            if (markChecking) doneRechecking(listOf(serverId))
             val refreshed = repository.getServerById(serverId)
             val failure = when {
                 refreshed == null -> "Refresh failed: host was removed."

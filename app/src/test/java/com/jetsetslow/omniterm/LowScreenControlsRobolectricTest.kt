@@ -70,6 +70,7 @@ class LowScreenControlsRobolectricTest {
     @Config(qualifiers = "w320dp-h640dp")
     fun theHostBarTakesTwoLines() = lowScreen(Screen.Shell) {
         fun bounds(tag: String) = compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }.first { it.width > 0 }
+        await(hasTestTag(HOST_BAR_NAME_TAG), unmerged = true)
         val name = bounds(HOST_BAR_NAME_TAG)
         val mark = bounds("hostbar.autoRefresh")
         val address = bounds(HOST_BAR_DETAIL_TAG)
@@ -181,8 +182,13 @@ class LowScreenControlsRobolectricTest {
         body()
     }
 
+    /** What depends on the host shows once the saved hosts are read. */
+    private fun await(what: SemanticsMatcher, unmerged: Boolean = false) =
+        compose.waitUntil(10_000) { compose.onAllNodes(what, useUnmergedTree = unmerged).fetchSemanticsNodes().isNotEmpty() }
+
     /** Scrolled to, the control shows at least [minHeight] dp of its height, and all of it unless [whole] is off. */
     private fun reachable(what: SemanticsMatcher, minHeight: Float = 40f, whole: Boolean = true) {
+        await(what)
         val found = compose.onAllNodes(what).onFirst()
         runCatching { found.performScrollTo() } // Only where its surroundings scroll.
         compose.waitForIdle()
