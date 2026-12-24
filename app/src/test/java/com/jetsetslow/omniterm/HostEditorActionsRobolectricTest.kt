@@ -592,6 +592,37 @@ class HostEditorActionsRobolectricTest {
     }
 
     /**
+     * A stored proxy command is not the editor's to clear: no connect path reads it any more, but
+     * old backups still carry it, so editing a host must leave the stored value alone.
+     */
+    @Test
+    fun editingAHostKeepsItsStoredProxyCommand() {
+        val legacy = runBlocking {
+            val repo = repository()
+            val id = repo.insertServer(
+                ServerEntity(
+                    name = "Legacy proxy fixture", host = "legacyproxy.invalid", username = "fixture-user",
+                    proxyCommand = "ssh -W %h:%p jump.invalid",
+                ),
+            )
+            repo.getServerById(id.toInt())!!
+        }
+        withEditor(serverToEdit = legacy) { model, _ ->
+            field("Display Name (Unique)").performTextReplacement("Legacy proxy renamed")
+            composeTestRule.onNodeWithText("Update Server").performClick()
+            composeTestRule.waitUntil(10_000) {
+                model.servers.value.firstOrNull { it.id == legacy.id }?.name == "Legacy proxy renamed"
+            }
+            val saved = model.servers.value.first { it.id == legacy.id }
+            org.junit.Assert.assertEquals(
+                "editing a host cleared a stored proxy command that old backups restore",
+                "ssh -W %h:%p jump.invalid",
+                saved.proxyCommand,
+            )
+        }
+    }
+
+    /**
      * Rotation keeps the typed form (non-secret fields) but never the typed password.
      * Robolectric's activity-scenario recreation does not carry the compose rule's saved-state
      * registry into a re-presented hierarchy, so rotation is simulated through the exact

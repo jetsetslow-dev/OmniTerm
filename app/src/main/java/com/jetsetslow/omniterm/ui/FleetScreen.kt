@@ -170,6 +170,7 @@ fun FleetSummaryBar(viewModel: AppViewModel, srvList: List<ServerEntity>) {
 /** Fleet's dashboard: cards for the online hosts in [srvList], and totals over [allHosts]. */
 @Composable
 fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, allHosts: List<ServerEntity>) {
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     var scoreDialogServer by remember { mutableStateOf<ServerEntity?>(null) }
     OverflowLazyColumn(
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -201,7 +202,7 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                                 Text(s.name, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, fontFamily = OmniFonts.ui, maxLines = HOST_NAME_MAX_LINES, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                 TunnelRouteBadge(s.id, modifier = Modifier.padding(start = 6.dp))
                             }
-                            Text(text = "${HostDisplay.userAtHost(s)}:${s.port}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(text = "${HostDisplay.userAtHost(s, profiles)}:${s.port}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
 
                         Box(
@@ -321,6 +322,7 @@ fun FleetBroadcastView(
     val confirm = rememberVmConfirm(viewModel, "fleet.broadcast")
     ConfirmHost(confirm)
     val quickScripts by viewModel.quickScripts.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     // The push dialog (+ its frozen target snapshot), the run-history dialog and the
     // clear-outputs confirm are VM-held (fleetPushDialogOpen/fleetRunHistoryOpen/
     // confirmClearBroadcastOutputs): rotation rebuilds Broadcast around them.
@@ -393,7 +395,7 @@ fun FleetBroadcastView(
         val failurePercent = retry?.failurePercent ?: viewModel.broadcastFailurePercent
         val batchSize = (retry?.batchSize ?: viewModel.broadcastBatchSize).takeIf { it in 1 until targets.size }
         appendLine()
-        targets.forEach { appendLine("• ${HostDisplay.name(it)} (${HostDisplay.userAtHost(it)})") }
+        targets.forEach { appendLine("• ${HostDisplay.name(it)} (${HostDisplay.userAtHost(it, profiles)})") }
         if (retry != null) {
             appendLine()
             appendLine(confirm.str(R.string.broadcast_retry_keeps_others))
@@ -1144,8 +1146,10 @@ private fun BroadcastTargetPicker(
     tags: List<String>,
     offlinePicks: List<ServerEntity>,
 ) {
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     FleetTargetPicker(
         targets = viewModel.broadcastTargets,
+        profiles = profiles,
         onTargetsChange = { updated ->
             viewModel.broadcastTargetMode = updated.mode
             if (viewModel.broadcastTargetServerIds.toSet() != updated.serverIds) {
@@ -1187,6 +1191,7 @@ internal fun FleetTargetPicker(
     targets: FleetTargets,
     onTargetsChange: (FleetTargets) -> Unit,
     srvList: List<ServerEntity>,
+    profiles: List<CredentialProfileEntity>,
     groups: List<String>,
     tags: List<String>,
     offlinePicks: List<ServerEntity>,
@@ -1295,6 +1300,7 @@ internal fun FleetTargetPicker(
             HostPickerField(
                 label = stringResource(R.string.target_hosts),
                 servers = srvList + offlinePicks,
+                profiles = profiles,
                 selectedIds = targets.serverIds,
                 onToggle = { id ->
                     onTargetsChange(

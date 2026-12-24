@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.HostDisplay
 import org.junit.After
@@ -31,7 +32,7 @@ class HostDisplayMaskingTest {
     fun addressesAreVisibleWhenHidingIsOff() {
         HostDisplay.hideSensitiveInfo = false
         assertEquals("192.168.1.50", HostDisplay.host(server))
-        assertEquals("root@192.168.1.50", HostDisplay.userAtHost(server))
+        assertEquals("root@192.168.1.50", HostDisplay.userAtHost(server, emptyList()))
         assertEquals("10.0.0.9", HostDisplay.sensitive("10.0.0.9"))
     }
 
@@ -39,8 +40,46 @@ class HostDisplayMaskingTest {
     fun serverAddressesFallBackToTheUserGivenName() {
         HostDisplay.hideSensitiveInfo = true
         assertEquals("prod-web", HostDisplay.host(server))
-        assertEquals("root@prod-web", HostDisplay.userAtHost(server))
+        assertEquals("root@prod-web", HostDisplay.userAtHost(server, emptyList()))
     }
+
+    /**
+     * The displayed user is the login user ([com.jetsetslow.omniterm.data.HostCredentials.loginName]):
+     * a profile host's profile user, never its stale stored username; a missing or mismatched
+     * profile (or no profile auth) falls back to the stored username.
+     */
+    @Test
+    fun userAtHostShowsTheLoginUser() {
+        val profile = CredentialProfileEntity(
+            id = 7,
+            profileName = "fixture-profile",
+            username = "profile-user",
+            authType = "password",
+        )
+        val otherProfile = profile.copy(id = 8, username = "other-user")
+        val profileServer = server.copy(authType = "profile", authProfileId = 7, username = "stored-user")
+        // (server, profiles handed to the display, hide-sensitive, expected)
+        val cases = listOf(
+            Quad(server, emptyList(), false, "root@192.168.1.50"),
+            Quad(server, listOf(profile), false, "root@192.168.1.50"),
+            Quad(profileServer, listOf(profile), false, "profile-user@192.168.1.50"),
+            Quad(profileServer.copy(authProfileId = 99), listOf(profile), false, "stored-user@192.168.1.50"),
+            Quad(profileServer, emptyList(), false, "stored-user@192.168.1.50"),
+            Quad(profileServer, listOf(otherProfile), false, "stored-user@192.168.1.50"),
+            Quad(profileServer, listOf(profile), true, "profile-user@prod-web"),
+        )
+        for ((srv, givenProfiles, hide, expected) in cases) {
+            HostDisplay.hideSensitiveInfo = hide
+            assertEquals(expected, HostDisplay.userAtHost(srv, givenProfiles))
+        }
+    }
+
+    private data class Quad(
+        val srv: ServerEntity,
+        val profiles: List<CredentialProfileEntity>,
+        val hide: Boolean,
+        val expected: String,
+    )
 
     /** The duplicate-host dialog interpolates both of these; neither may reveal the address. */
     @Test

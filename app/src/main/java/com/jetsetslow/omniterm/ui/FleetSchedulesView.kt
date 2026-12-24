@@ -263,6 +263,7 @@ private fun FleetScheduleEditor(
     onDismiss: () -> Unit,
 ) {
     val sets by viewModel.fleetTargetSets.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     // Every field below is the draft's own state (see FleetScheduleDraft): rotation
     // rebuilds this editor around the same unsaved picks instead of seeding afresh.
     var name by draft.nameState
@@ -376,6 +377,7 @@ private fun FleetScheduleEditor(
                         targets = targets,
                         onTargetsChange = { targets = it },
                         srvList = allHosts,
+                        profiles = profiles,
                         groups = targetGroups,
                         tags = targetTags,
                         offlinePicks = emptyList(),

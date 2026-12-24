@@ -309,6 +309,7 @@ private fun EditTokenDialog(
     val script = scripts.find { it.id == grant.scriptId }
     val changed = draft.changed
     val canSave = label.isNotBlank() && hostIds.isNotEmpty() && changed && !draft.saving
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
 
     AlertDialog(
         onDismissRequest = { if (!draft.saving) onDismiss() },
@@ -343,6 +344,7 @@ private fun EditTokenDialog(
                 HostPickerField(
                     label = stringResource(R.string.automation_hosts),
                     servers = servers,
+                    profiles = profiles,
                     selectedIds = hostIds.toSet(),
                     onToggle = { id -> if (!hostIds.remove(id)) hostIds.add(id) },
                     modifier = Modifier.testTag("automation.edit.hosts"),
@@ -408,6 +410,7 @@ private fun NewTokenDialog(
     val problem = viewModel.automationProblem(script)
     val hosts = hostNames(hostIds, servers)
     val canMake = problem == null && hostIds.isNotEmpty() && label.isNotBlank()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
 
     AlertDialog(
         onDismissRequest = { if (!authenticating) onDismiss() },
@@ -440,6 +443,7 @@ private fun NewTokenDialog(
                 HostPickerField(
                     label = stringResource(R.string.automation_hosts),
                     servers = servers,
+                    profiles = profiles,
                     selectedIds = hostIds.toSet(),
                     onToggle = { id -> if (!hostIds.remove(id)) hostIds.add(id) },
                     modifier = Modifier.testTag("automation.new.hosts"),

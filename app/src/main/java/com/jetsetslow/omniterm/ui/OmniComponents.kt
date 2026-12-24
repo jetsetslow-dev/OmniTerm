@@ -1166,6 +1166,7 @@ fun formatShortDateTime(timeMs: Long): String =
 fun HostPickerField(
     label: String,
     servers: List<com.jetsetslow.omniterm.data.ServerEntity>,
+    profiles: List<com.jetsetslow.omniterm.data.CredentialProfileEntity>,
     selectedIds: Set<Int>,
     onToggle: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -1218,6 +1219,7 @@ fun HostPickerField(
         HostPickerDialog(
             title = label,
             servers = servers,
+            profiles = profiles,
             selectedIds = selectedIds,
             onToggle = { id ->
                 onToggle(id)
@@ -1237,6 +1239,7 @@ fun HostPickerField(
 fun HostPickerDialog(
     title: String,
     servers: List<com.jetsetslow.omniterm.data.ServerEntity>,
+    profiles: List<com.jetsetslow.omniterm.data.CredentialProfileEntity>,
     selectedIds: Set<Int>,
     onToggle: (Int) -> Unit,
     singleSelect: Boolean,
@@ -1312,7 +1315,7 @@ fun HostPickerDialog(
                         val enabled = selectable || s.id in selectedIds
                         HostPickerRow(
                             name = s.name,
-                            detail = HostDisplay.userAtHost(s) + if (selectable) "" else " · offline",
+                            detail = HostDisplay.userAtHost(s, profiles) + if (selectable) "" else " · offline",
                             online = s.status == "online",
                             identity = getServerColor(s),
                             checked = s.id in selectedIds,

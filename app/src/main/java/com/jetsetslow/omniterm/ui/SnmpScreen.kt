@@ -9,12 +9,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -45,6 +43,13 @@ import kotlinx.coroutines.delay
 private const val SNMP_SCREEN_POLL_MS = 30_000L
 
 /**
+ * Whether tunnels can carry SNMP yet: they carry no UDP, so the tunnel chips are greyed out (a
+ * saved tunnel is kept and shown until Direct is picked) until the Go core carries UDP. Flip this
+ * one line when it does.
+ */
+private const val TUNNELS_CARRY_UDP = false
+
+/**
  * Tools → SNMP devices: saved devices, each polled from the phone while this screen is open, every
  * 30 seconds, for its name, uptime, CPU, memory, disks, interfaces with their traffic, errors and
  * discards, and a UPS's power source and battery. A screen of its own rather than part of Monitor,
@@ -59,7 +64,7 @@ fun SnmpToolView(viewModel: AppViewModel) {
 private fun SnmpDeviceList(viewModel: AppViewModel) {
     val devices by viewModel.snmpDevices.collectAsStateWithLifecycle()
     val editorDraft = viewModel.snmpDeviceDrafts.current
-    var deleting by remember { mutableStateOf<SnmpDeviceEntity?>(null) }
+    val confirm = rememberVmConfirm(viewModel, "snmp.devices")
     // Find devices: Host Scan, over this screen (owner, 2026-12-08: no jump to Network tools).
     var finding by rememberSaveable { mutableStateOf(false) }
     if (finding) {
@@ -113,7 +118,13 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
                     polling = device.id in viewModel.snmpPolling,
                     onPoll = { viewModel.pollSnmpDevice(device) },
                     onEdit = { viewModel.openSnmpDeviceEditor(device) },
-                    onDelete = { deleting = device },
+                    onDelete = {
+                        confirm.ask(
+                            confirm.str(R.string.snmp_delete_title, device.name),
+                            confirm.str(R.string.snmp_delete_text),
+                            confirmLabel = confirm.str(R.string.delete),
+                        ) { viewModel.deleteSnmpDevice(device) }
+                    },
                     alerts = { DeviceAlertsLine(viewModel, AlertSubjects.snmp(device.id), "snmp.alerts.${device.id}") },
                 )
             }
@@ -122,19 +133,7 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
     editorDraft?.let { draft ->
         SnmpDeviceDialog(viewModel, draft) { viewModel.closeSnmpDeviceEditor(draft) }
     }
-    deleting?.let { device ->
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text(stringResource(R.string.snmp_delete_title, device.name)) },
-            text = { Text(stringResource(R.string.snmp_delete_text)) },
-            confirmButton = {
-                TextButton(onClick = { viewModel.deleteSnmpDevice(device); deleting = null }, modifier = Modifier.testTag("snmp.delete.confirm")) {
-                    Text(stringResource(R.string.delete), color = OmniTheme.status.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.cancel)) } },
-        )
-    }
+    ConfirmHost(confirm)
 }
 
 @Composable
@@ -322,19 +321,22 @@ class SnmpDeviceDraft(val start: SnmpDeviceEntity) {
 @Composable
 internal fun SnmpDeviceDialog(viewModel: AppViewModel, draft: SnmpDeviceDraft, onDone: () -> Unit) {
     val savedServers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val start = draft.start
     var d by draft.deviceState
     var portText by draft.portTextState
     var error by draft.errorState
     var saving by draft.savingState
-    fun save() {
+    /** The device as entered, for Save and Test: only the chosen version's secrets are kept. */
+    fun entered(): SnmpDeviceEntity {
         val port = portText.toIntOrNull() ?: 0
-        // Only the chosen version's secrets are kept.
-        val toSave = if (d.version == 2) d.copy(port = port, user = "", authProtocol = "", authPassword = "", privProtocol = "", privPassword = "")
+        return if (d.version == 2) d.copy(port = port, user = "", authProtocol = "", authPassword = "", privProtocol = "", privPassword = "")
         else d.copy(port = port, community = "", authPassword = d.authPassword.takeIf { d.authProtocol.isNotEmpty() }.orEmpty(),
             privPassword = d.privPassword.takeIf { d.privProtocol.isNotEmpty() }.orEmpty())
+    }
+    fun save() {
         saving = true
-        viewModel.saveSnmpDevice(toSave) { problem ->
+        viewModel.saveSnmpDevice(entered()) { problem ->
             saving = false
             if (problem == null) onDone() else error = problem
         }
@@ -345,6 +347,7 @@ internal fun SnmpDeviceDialog(viewModel: AppViewModel, draft: SnmpDeviceDraft, o
         NameAddressPortFields(
             d.name, { d = d.copy(name = it) }, d.host, { d = d.copy(host = it) }, portText, { portText = it },
             stringResource(R.string.snmp_address), stringResource(R.string.snmp_port), "snmp",
+            profiles = profiles,
             savedServers = savedServers,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -376,7 +379,13 @@ internal fun SnmpDeviceDialog(viewModel: AppViewModel, draft: SnmpDeviceDraft, o
                 }
             }
         }
-        TunnelChoice(viewModel, d.tunnelId, { d = d.copy(tunnelId = it) }, stringResource(R.string.snmp_tunnel_note), "snmp")
+        TunnelChoice(viewModel, d.tunnelId, { d = d.copy(tunnelId = it) }, stringResource(R.string.snmp_tunnel_note), "snmp", tunnelsEnabled = TUNNELS_CARRY_UDP)
         OutlinedTextField(d.notes, { d = d.copy(notes = it) }, label = { Text(stringResource(R.string.notes_optional)) }, modifier = Modifier.fillMaxWidth())
+        DeviceFormTest("snmp", entered()) {
+            when (val outcome = viewModel.snmpOutcome(entered())) {
+                is SnmpDevices.Outcome.Answered -> null
+                is SnmpDevices.Outcome.Failed -> outcome.reason
+            }
+        }
     }
 }

@@ -9501,7 +9501,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // CRUDS FOR SERVERS
-    fun addServer(name: String, host: String, port: Int, username: String, group: String?, authType: String, notes: String, keepAlive: Int, compression: Boolean, proxy: String, password: String? = null, keyAlias: String? = null, profileId: Int? = null, createProfile: Boolean = false, serverColor: String = "Default", sudoPassword: String = "", proxyType: String = "none", proxyHost: String = "", proxyPort: Int = 0, proxyUser: String = "", proxyPassword: String = "", proxyKeyAlias: String? = null, persistentSession: Boolean = false, agentForwarding: Boolean = false, tunnelId: Int? = null, tunnelHost: String = "", tags: String = "", inFleet: Boolean = true, autoRefresh: Boolean = true, tmuxControlMode: Boolean? = null, jumpHostId: Int? = null, onResult: (String?) -> Unit) {
+    fun addServer(name: String, host: String, port: Int, username: String, group: String?, authType: String, notes: String, keepAlive: Int, compression: Boolean, proxy: String = "", password: String? = null, keyAlias: String? = null, profileId: Int? = null, createProfile: Boolean = false, serverColor: String = "Default", sudoPassword: String = "", proxyType: String = "none", proxyHost: String = "", proxyPort: Int = 0, proxyUser: String = "", proxyPassword: String = "", proxyKeyAlias: String? = null, persistentSession: Boolean = false, agentForwarding: Boolean = false, tunnelId: Int? = null, tunnelHost: String = "", tags: String = "", inFleet: Boolean = true, autoRefresh: Boolean = true, tmuxControlMode: Boolean? = null, jumpHostId: Int? = null, onResult: (String?) -> Unit) {
         // Only an SSH jump links a saved host; it then signs in with that host's own credentials.
         val linkedJump = jumpHostId?.takeIf { proxyType == "ssh" }
         safeScope.launch {
@@ -10906,18 +10906,6 @@ class AppViewModel @JvmOverloads constructor(
                 }
             }
         })
-    }
-
-    fun addFleetPreset(name: String, command: String) {
-        addQuickScript("RUN", name.trim(), command.trim(), "cyan", false, "Fleet", sortOrder = 100, availableForQuick = false, availableForFleet = true)
-    }
-
-    fun updateFleetPreset(preset: QuickScriptEntity, name: String, command: String) {
-        updateQuickScript(preset.copy(name = name.trim(), command = command.trim(), category = "Fleet", availableForFleet = true))
-    }
-
-    fun deleteFleetPreset(preset: QuickScriptEntity) {
-        deleteQuickScript(preset)
     }
 
     /** Enable/disable the homelab preset scripts. Disabling removes the (default) presets, dormant tokens and schedules included (see [removePresetScripts]). */

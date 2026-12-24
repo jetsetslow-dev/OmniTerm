@@ -180,6 +180,7 @@ fun ServerSelectorBar(
     modifier: Modifier = Modifier
 ) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val selectableServers = if (onlineOnly) servers.filter { viewModel.isPickableHost(it) || alsoOffer(it) } else servers
     val srv = overrideServer
         ?: selectableServers.find { it.id == viewModel.selectedServerId }
@@ -268,7 +269,7 @@ fun ServerSelectorBar(
                     // Whether OmniTerm checks this host by itself; a terminal that is no saved host has no such choice.
                     if (srv.id > 0 && subtitle == null) AutoRefreshMark(srv.autoRefresh, Modifier.testTag("hostbar.autoRefresh"))
                     Text(
-                        subtitle ?: "${HostDisplay.userAtHost(srv)} · $latency",
+                        subtitle ?: "${HostDisplay.userAtHost(srv, profiles)} · $latency",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = if (low) 1 else Int.MAX_VALUE,
@@ -325,7 +326,7 @@ fun ServerSelectorBar(
                 // The bar's own state: merely unchecked (auto refresh off, never probed) is unknown, not offline.
                 val pausedUnchecked = !s.autoRefresh && s.status != "online" && !viewModel.probedServerIds.containsKey(s.id)
                 DropdownMenuItem(
-                    text = { Text("${HostDisplay.name(s)} — ${HostDisplay.userAtHost(s)}", fontFamily = OmniFonts.mono) },
+                    text = { Text("${HostDisplay.name(s)} — ${HostDisplay.userAtHost(s, profiles)}", fontFamily = OmniFonts.mono) },
                     leadingIcon = { HostStatusMark(identity = getServerColor(s), state = when {
                         s.status == "online" -> DotState.Online
                         pausedUnchecked -> DotState.Unknown
@@ -2164,6 +2165,7 @@ private fun SavedSessionRemovalDialog(viewModel: AppViewModel, saved: Persistent
 @Composable
 internal fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val removal = viewModel.hostLimitRemoval
     val running = viewModel.hostLimitRemovalRunning
     val selectedId = viewModel.hostLimitKeepId
@@ -2217,7 +2219,7 @@ internal fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
                         Column(Modifier.weight(1f)) {
                             Text(server.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                "${HostDisplay.userAtHost(server)}:${server.port}",
+                                "${HostDisplay.userAtHost(server, profiles)}:${server.port}",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -4304,7 +4306,6 @@ fun AddServerSheet(
                     persistentSession = persistentSession,
                     tmuxControlMode = if (persistentSession && tmuxControlModeTouched) tmuxControlMode else serverToEdit.tmuxControlMode,
                     agentForwarding = agentForwarding,
-                    proxyCommand = "",
                     sudoPassword = effectiveSudoPassword(),
                     proxyType = proxyType,
                     proxyHost = proxyHost,
@@ -4342,7 +4343,6 @@ fun AddServerSheet(
                 compression = compression,
                 persistentSession = persistentSession,
                 agentForwarding = agentForwarding,
-                proxy = "",
                 password = if (authType == "password") password else null,
                 keyAlias = selectedKey,
                 profileId = selectedProfileId,
@@ -4598,7 +4598,7 @@ fun AddServerSheet(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         // Username lives with credentials; a selected profile overrides it.
                         OutlinedTextField(
-                            value = user,
+                            value = if (authType == "profile") savedProfiles.firstOrNull { it.id == selectedProfileId }?.username.orEmpty() else user,
                             onValueChange = { user = it },
                             label = { Text(stringResource(R.string.ssh_username)) },
                             modifier = Modifier.fillMaxWidth(),
@@ -4806,6 +4806,7 @@ fun AddServerSheet(
                             SavedJumpHostPicker(
                                 servers = allServers,
                                 candidates = proxyHostCandidates,
+                                profiles = savedProfiles,
                                 linkedId = linkedJump(),
                                 onPick = { candidate ->
                                     // Resolve through the candidate's credential profile. An SSH jump

@@ -76,6 +76,7 @@ class ChoiceFitRobolectricTest {
                 targets = FleetTargets(FleetTargetMode.Servers),
                 onTargetsChange = {},
                 srvList = emptyList(),
+                profiles = emptyList(),
                 groups = emptyList(),
                 tags = emptyList(),
                 offlinePicks = emptyList(),

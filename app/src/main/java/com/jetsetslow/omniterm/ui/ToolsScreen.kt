@@ -82,6 +82,29 @@ private fun alertMetricUnit(metricName: String, system: MeasurementSystem): Stri
     else -> "%"
 }
 
+/** Health-scoring tiers shown beside an alert threshold, in the metric's own unit. */
+internal data class AlertHealthTiers(val highAt: String, val criticalAt: String)
+
+/**
+ * The high and critical tiers at which [metricName] lowers a host's health score, or null when the
+ * metric is not part of that score.
+ */
+internal fun alertHealthTiers(
+    metricName: String,
+    config: HealthScoringConfig,
+    system: MeasurementSystem,
+): AlertHealthTiers? {
+    val tiers = when (metricName) {
+        "CPU Usage" -> config.cpu
+        "Memory Usage" -> config.mem
+        "Disk Usage" -> config.disk
+        "Latency" -> config.latency
+        else -> return null
+    }
+    val unit = alertMetricUnit(metricName, system)
+    return AlertHealthTiers("${tiers.highAt.fmtTier()}$unit", "${tiers.criticalAt.fmtTier()}$unit")
+}
+
 /**
  * Validates a typed alert threshold, in the unit currently shown to the user.
  *
@@ -141,6 +164,16 @@ internal fun alertPingCountError(metricName: String, input: String): String? {
     if (metricName != EndpointChecks.PING) return null
     // A count with no problem is null too, so `?.let(…) ?: "required"` refused a valid one.
     return EndpointChecks.pingCountProblem(input.trim().toIntOrNull())
+}
+
+/** The mount a rule saves: the entered one trimmed, "/" when blank. Only a Disk rule saves one. */
+internal fun alertMountPoint(metricName: String, input: String): String =
+    if (metricName == "Disk Usage") input.trim().ifEmpty { "/" } else "/"
+
+/** Last-seen mounts offered for [hostIds] (0 is all hosts): trimmed, blank-free, deduped. */
+internal fun alertMountOptions(mountsByHost: Map<Int, List<String>>, hostIds: Collection<Int>): List<String> {
+    val lists = if (0 in hostIds) mountsByHost.values else hostIds.mapNotNull { mountsByHost[it] }
+    return lists.flatMap { it }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 }
 
 internal fun alertTargetError(metricName: String, target: String, hostIds: Collection<Int>): String? {
@@ -777,6 +810,7 @@ class AlertRuleDraft(val initial: AlertRuleEntity?, measurementSystem: Measureme
     val notesInputState = mutableStateOf(initial?.notes ?: "")
     val targetInputState = mutableStateOf(initial?.target ?: "")
     val pingCountInputState = mutableStateOf((initial?.pingCount ?: 1).toString())
+    val mountInputState = mutableStateOf(initial?.mountPoint ?: "/")
     private val seedCheckScriptId: Int? = initial?.takeIf { it.metricName == HostChecks.SCRIPT_CHECK }?.let(ScriptChecks::scriptId)
     val checkScriptIdState = mutableStateOf(seedCheckScriptId)
     private val seedBackupTarget: BackupChecks.Target =
@@ -803,6 +837,7 @@ class AlertRuleDraft(val initial: AlertRuleEntity?, measurementSystem: Measureme
         notesInputState.value != (initial?.notes ?: "") ||
         targetInputState.value != (initial?.target ?: "") ||
         pingCountInputState.value != (initial?.pingCount ?: 1).toString() ||
+        mountInputState.value != (initial?.mountPoint ?: "/") ||
         checkScriptIdState.value != seedCheckScriptId ||
         backupTargetState.value != seedBackupTarget ||
         backupSecretState.value != initial?.secret.orEmpty() ||
@@ -824,6 +859,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
     val alertHistory by viewModel.alertHistory.collectAsStateWithLifecycle()
     val rules by viewModel.alertRules.collectAsStateWithLifecycle()
     val serversList by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
     val snmpDevices by viewModel.snmpDevices.collectAsStateWithLifecycle()
     val proxmoxServers by viewModel.proxmoxServers.collectAsStateWithLifecycle()
@@ -1234,6 +1270,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
         var notesInput by draft.notesInputState
         var targetInput by draft.targetInputState
         var pingCountInput by draft.pingCountInputState
+        var mountInput by draft.mountInputState
         var checkScriptId by draft.checkScriptIdState
         var backupTarget by draft.backupTargetState
         var backupSecret by draft.backupSecretState
@@ -1251,6 +1288,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
         }
         var pickingCheckScript by draft.pickingCheckScriptState
         var pickingRunbook by draft.pickingRunbookState
+        var mountMenuOpen by remember { mutableStateOf(false) }
         val sortedScripts = scripts.sortedWith(compareBy<QuickScriptEntity> { it.name.lowercase() }.thenBy { it.id })
         val checkScript = checkScriptId?.let { id -> scripts.find { it.id == id } }
         val runbook = runbookId?.let { id -> scripts.find { it.id == id } }
@@ -1296,6 +1334,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                     if (!deviceMetric) HostPickerField(
                         label = if (existing == null) "Hosts" else "Host",
                         servers = serversList,
+                        profiles = profiles,
                         selectedIds = selectedSrvIds.toSet(),
                         singleSelect = existing != null,
                         allHostsOption = true,
@@ -1430,6 +1469,33 @@ fun AlertsToolView(viewModel: AppViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    if (metricSelect == "Disk Usage") {
+                        val mountOptions = alertMountOptions(
+                            viewModel.hostMetricsById.mapValues { (_, metrics) -> metrics.disks.map { it.mount } },
+                            selectedSrvIds,
+                        )
+                        Box {
+                            OutlinedTextField(
+                                value = mountInput,
+                                onValueChange = { mountInput = it },
+                                label = { Text(stringResource(R.string.alert_rule_mount)) },
+                                singleLine = true,
+                                trailingIcon = if (mountOptions.isNotEmpty()) {
+                                    {
+                                        IconButton(onClick = { mountMenuOpen = true }, modifier = Modifier.testTag("alertRule.mount.pick")) {
+                                            Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.alert_rule_mount))
+                                        }
+                                    }
+                                } else null,
+                                modifier = Modifier.fillMaxWidth().testTag("alertRule.mount"),
+                            )
+                            OverflowDropdownMenu(expanded = mountMenuOpen && mountOptions.isNotEmpty(), onDismissRequest = { mountMenuOpen = false }) {
+                                mountOptions.forEach { opt ->
+                                    DropdownMenuItem(text = { Text(opt) }, onClick = { mountInput = opt; mountMenuOpen = false })
+                                }
+                            }
+                        }
+                    }
                     // A yes-or-no check alerts on "yes"; its threshold is fixed at 0.
                     if (!HostChecks.isYesNo(metricSelect) && !DeviceChecks.isYesNo(metricSelect)) {
                         OutlinedTextField(
@@ -1441,6 +1507,13 @@ fun AlertsToolView(viewModel: AppViewModel) {
                             isError = thresholdError != null,
                             supportingText = thresholdError?.let { { Text(it) } },
                         )
+                        alertHealthTiers(metricSelect, viewModel.healthConfig, measurementSystem)?.let { tiers ->
+                            Text(
+                                stringResource(R.string.alert_health_tiers, tiers.highAt, tiers.criticalAt),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     // Facts that hold until fixed (an old scrub, a pending reboot) alert at once.
                     if (metricSelect != EndpointChecks.TLS_EXPIRY && !(HostChecks.isHostCheck(metricSelect) && HostChecks.defaultWindow(metricSelect) == "0m") &&
@@ -1523,24 +1596,25 @@ fun AlertsToolView(viewModel: AppViewModel) {
                             ""
                         }
                         val pings = if (metricSelect == EndpointChecks.PING) pingCountInput.trim().toIntOrNull() ?: 1 else 1
+                        val mount = alertMountPoint(metricSelect, mountInput)
                         // A runbook deleted while the dialog was open is not saved.
                         val runbookToSave = runbook?.id?.takeIf { !deviceMetric }
                         val autoToSave = runbookAuto && runbookToSave != null
                         val device = deviceSubject
                         if (deviceMetric && device != null) {
                             if (existing == null) {
-                                viewModel.addAlertRule(device, metricSelect, "/", thresh, severitySelect, windowSelect, notesInput.trim(), target)
+                                viewModel.addAlertRule(device, metricSelect, mount, thresh, severitySelect, windowSelect, notesInput.trim(), target)
                             } else {
-                                viewModel.updateAlertRule(existing.copy(serverId = device, metricName = metricSelect, thresholdValue = thresh, severity = severitySelect, triggerWindow = windowSelect, notes = notesInput.trim(), target = target, runbookScriptId = null, runbookAuto = false, secret = ""))
+                                viewModel.updateAlertRule(existing.copy(serverId = device, metricName = metricSelect, mountPoint = mount, thresholdValue = thresh, severity = severitySelect, triggerWindow = windowSelect, notes = notesInput.trim(), target = target, runbookScriptId = null, runbookAuto = false, secret = ""))
                             }
                         } else if (existing == null) {
                             // One rule per picked host ("All hosts" collapses to a single id-0 rule).
                             val targets = if (0 in selectedSrvIds) listOf(0) else selectedSrvIds.toList()
                             targets.forEach { srvId ->
-                                viewModel.addAlertRule(srvId, metricSelect, "/", thresh, severitySelect, windowSelect, notesInput.trim(), target, runbookToSave, autoToSave, runbookNotify, secret, pings)
+                                viewModel.addAlertRule(srvId, metricSelect, mount, thresh, severitySelect, windowSelect, notesInput.trim(), target, runbookToSave, autoToSave, runbookNotify, secret, pings)
                             }
                         } else {
-                            viewModel.updateAlertRule(existing.copy(serverId = selectedSrvIds.first(), metricName = metricSelect, thresholdValue = thresh, severity = severitySelect, triggerWindow = windowSelect, notes = notesInput.trim(), target = target, runbookScriptId = runbookToSave, runbookAuto = autoToSave, runbookNotify = runbookNotify, secret = secret, pingCount = pings))
+                            viewModel.updateAlertRule(existing.copy(serverId = selectedSrvIds.first(), metricName = metricSelect, mountPoint = mount, thresholdValue = thresh, severity = severitySelect, triggerWindow = windowSelect, notes = notesInput.trim(), target = target, runbookScriptId = runbookToSave, runbookAuto = autoToSave, runbookNotify = runbookNotify, secret = secret, pingCount = pings))
                         }
                         viewModel.closeAlertRuleEditor(draft)
                     }
@@ -2786,6 +2860,7 @@ private fun SavedHostTargetPicker(
     onPick: (String) -> Unit,
 ) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     if (servers.isEmpty()) return
     // The route now, per saved host ([AppViewModel.effectiveHostAddress] over
     // HostRoute.tunnelNow): the tunnel address only while the tunnel is the way there —
@@ -2807,6 +2882,7 @@ private fun SavedHostTargetPicker(
     HostPickerField(
         label = stringResource(R.string.target_hosts),
         servers = servers,
+        profiles = profiles,
         selectedIds = selectedIds,
         singleSelect = true,
         onToggle = { id ->

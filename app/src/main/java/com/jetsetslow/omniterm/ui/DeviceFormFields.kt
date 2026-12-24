@@ -8,12 +8,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -21,12 +23,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 /*
  * Form pieces shared by the dialogs for things that are not hosts but are reached from the phone:
@@ -74,6 +79,49 @@ internal fun DeviceFormDialog(
 }
 
 /**
+ * A device form's Test, tagged `<tagPrefix>.test`, and what it found under it
+ * (`<tagPrefix>.test.result`): [onTest] probes the draft as typed and returns null when it
+ * answered, or why it failed, and never saves the draft. Save never depends on it. [entered] is
+ * what is tested: once it changes, the result no longer describes the form and is dropped, also
+ * when a test of the earlier values answers late.
+ */
+@Composable
+internal fun DeviceFormTest(tagPrefix: String, entered: Any, onTest: suspend () -> String?) {
+    var running by remember { mutableStateOf(false) }
+    var result by remember(entered) { mutableStateOf<Pair<Boolean, String>?>(null) }
+    val connected = stringResource(R.string.connected)
+    val scope = rememberCoroutineScope()
+    OutlinedButton(
+        onClick = {
+            running = true
+            result = null
+            scope.launch {
+                result = try {
+                    onTest()?.let { false to it } ?: (true to connected)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    false to (e.message ?: e.javaClass.simpleName)
+                }
+                running = false
+            }
+        },
+        enabled = !running,
+        modifier = Modifier.testTag("$tagPrefix.test"),
+    ) {
+        Text(stringResource(if (running) R.string.editor_testing else R.string.editor_test))
+    }
+    result?.let { (passed, text) ->
+        Text(
+            text,
+            fontSize = 12.sp,
+            color = if (passed) OmniTheme.status.ok else OmniTheme.status.error,
+            modifier = Modifier.testTag("$tagPrefix.test.result"),
+        )
+    }
+}
+
+/**
  * Name, address and port, tagged `<tagPrefix>.field.name`, `.host` and `.port`. The address is
  * trimmed as it is typed and the port keeps up to five digits.
  *
@@ -92,6 +140,7 @@ internal fun NameAddressPortFields(
     addressLabel: String,
     portLabel: String,
     tagPrefix: String,
+    profiles: List<CredentialProfileEntity>,
     savedServers: List<ServerEntity> = emptyList(),
 ) {
     var pickedSavedHostId by remember { mutableStateOf<Int?>(null) }
@@ -99,6 +148,7 @@ internal fun NameAddressPortFields(
         HostPickerField(
             label = stringResource(R.string.use_a_saved_host),
             servers = savedServers,
+            profiles = profiles,
             selectedIds = pickedSavedHostId?.let { setOf(it) } ?: emptySet(),
             singleSelect = true,
             onToggle = { id ->
@@ -123,6 +173,8 @@ internal fun NameAddressPortFields(
  * "Reach it through": Direct or one of the saved VPN tunnels. Shown only when there are tunnels, or
  * when it is set to one that no longer exists, so that can be changed;
  * [note] explains what a tunnel means for this kind of thing, under the chips while one is picked.
+ * With [tunnelsEnabled] false the tunnel chips are shown greyed out: a saved tunnel stays shown
+ * and is kept until Direct is picked. Direct is always available.
  */
 @Composable
 internal fun TunnelChoice(
@@ -132,6 +184,7 @@ internal fun TunnelChoice(
     note: String,
     tagPrefix: String,
     use: TunnelUse? = null,
+    tunnelsEnabled: Boolean = true,
 ) {
     val tunnels by viewModel.tunnels.collectAsStateWithLifecycle()
     if (tunnels.isEmpty() && tunnelId == null) return
@@ -146,7 +199,7 @@ internal fun TunnelChoice(
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilterChip(tunnelId == null, { onChange(null) }, label = { Text(stringResource(R.string.snmp_direct)) }, modifier = Modifier.testTag("$tagPrefix.tunnel.none"))
         visible.forEach { t ->
-            FilterChip(tunnelId == t.id, { onChange(t.id) }, label = { Text(t.name) }, modifier = Modifier.testTag("$tagPrefix.tunnel.${t.id}"))
+            FilterChip(tunnelId == t.id, { onChange(t.id) }, label = { Text(t.name) }, enabled = tunnelsEnabled, modifier = Modifier.testTag("$tagPrefix.tunnel.${t.id}"))
         }
         if (selectedExcluded != null) {
             FilterChip(

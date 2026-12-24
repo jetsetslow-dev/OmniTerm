@@ -140,7 +140,7 @@ class LowScreenControlsRobolectricTest {
         val bastion = ServerEntity(id = 7, name = "bastion", host = "bastion.invalid", username = "fixture")
         compose.setContent {
             Column {
-                SavedJumpHostPicker(listOf(bastion), listOf(bastion), linkedId = 7, onPick = {}, onUnlink = {}, tagPrefix = "test")
+                SavedJumpHostPicker(listOf(bastion), listOf(bastion), profiles = emptyList(), linkedId = 7, onPick = {}, onUnlink = {}, tagPrefix = "test")
             }
         }
         val all = compose.onNodeWithTag("test.jump.linked", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot

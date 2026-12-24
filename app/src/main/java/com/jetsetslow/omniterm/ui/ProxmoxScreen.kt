@@ -390,18 +390,21 @@ class ProxmoxServerDraft(val start: ProxmoxServerEntity) {
 @Composable
 internal fun ProxmoxServerDialog(viewModel: AppViewModel, draft: ProxmoxServerDraft, onDone: () -> Unit) {
     val savedServers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val start = draft.start
     var s by draft.serverState
     var portText by draft.portTextState
     var error by draft.errorState
     var saving by draft.savingState
-    fun save() {
-        // A new address or port is another server: its certificate is trusted afresh.
+    /** The server as entered, for Save and Test. A new address or port is another server: its certificate is trusted afresh. */
+    fun entered(): ProxmoxServerEntity {
         val port = portText.toIntOrNull() ?: 0
         val moved = s.host != start.host || port != start.port
-        val toSave = s.copy(port = port, tunnelHost = if (s.tunnelId == null) "" else s.tunnelHost, fingerprint = if (moved) "" else s.fingerprint)
+        return s.copy(port = port, tunnelHost = if (s.tunnelId == null) "" else s.tunnelHost, fingerprint = if (moved) "" else s.fingerprint)
+    }
+    fun save() {
         saving = true
-        viewModel.saveProxmoxServer(toSave) { r ->
+        viewModel.saveProxmoxServer(entered()) { r ->
             saving = false
             r.onSuccess { onDone() }.onFailure { error = it.message }
         }
@@ -412,6 +415,7 @@ internal fun ProxmoxServerDialog(viewModel: AppViewModel, draft: ProxmoxServerDr
         NameAddressPortFields(
             s.name, { s = s.copy(name = it) }, s.host, { s = s.copy(host = it) }, portText, { portText = it },
             stringResource(R.string.proxmox_address), stringResource(R.string.proxmox_port), "proxmox",
+            profiles = profiles,
             savedServers = savedServers,
         )
         OutlinedTextField(s.tokenId, { s = s.copy(tokenId = it.trim()) }, label = { Text(stringResource(R.string.proxmox_token_id)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("proxmox.field.tokenId"))
@@ -421,5 +425,9 @@ internal fun ProxmoxServerDialog(viewModel: AppViewModel, draft: ProxmoxServerDr
             OutlinedTextField(s.tunnelHost, { s = s.copy(tunnelHost = it.trim()) }, label = { Text(stringResource(R.string.proxmox_tunnel_host)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("proxmox.field.tunnelHost"))
         }
         OutlinedTextField(s.notes, { s = s.copy(notes = it) }, label = { Text(stringResource(R.string.notes_optional)) }, modifier = Modifier.fillMaxWidth())
+        DeviceFormTest("proxmox", entered()) {
+            viewModel.proxmoxApi(entered()).overview()
+            null
+        }
     }
 }
