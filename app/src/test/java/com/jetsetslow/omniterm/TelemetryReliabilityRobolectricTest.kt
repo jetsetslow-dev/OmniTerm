@@ -124,10 +124,8 @@ class TelemetryReliabilityRobolectricTest {
             model.setTelemetryProbingStopped(true)
 
             withTimeout(10_000) { while (repo.getMetricsForServer(id).isEmpty()) delay(20) }
-            assertTrue(
-                "the flush bumps the history revision",
-                model.metricHistoryRevision(id) > revisionBefore,
-            )
+            // The revision follows the stored sample, so the sample can be seen first.
+            waitWhileOnMain(harnessMain, 10_000) { model.metricHistoryRevision(id) <= revisionBefore }
         } finally {
             model.setTelemetryProbingStopped(true)
             repo.deleteServerAndDependents(id)
