@@ -16,7 +16,6 @@ import com.jetsetslow.omniterm.ui.BroadcastResultItem
 import com.jetsetslow.omniterm.ui.BroadcastStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -28,7 +27,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.util.concurrent.Executors
 
 /**
  * What a broadcast host's card says when the command did not simply succeed. A dropped connection
@@ -154,7 +152,7 @@ class FleetBroadcastOutcomeRobolectricTest {
         block: suspend (AppViewModel, kotlinx.coroutines.CoroutineDispatcher, ScriptedTransport) -> Unit,
     ) = runBlocking {
         // Real time: AppViewModel deliberately does database work on Dispatchers.IO.
-        val executor = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val executor = PhoneMainDispatcher()
         main = executor
         Dispatchers.setMain(executor)
         val store = ViewModelStore()

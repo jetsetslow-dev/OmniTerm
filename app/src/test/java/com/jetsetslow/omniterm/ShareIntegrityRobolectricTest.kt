@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import android.app.Application
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.billing.UnlockState
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
@@ -531,7 +532,7 @@ class ShareIntegrityRobolectricTest {
 
         // At the free-build limit (one credential method), a new password cannot mint — and
         // the share that needed it is not saved either.
-        withContext(main) { model.updateLicenseEntitlement(enabled = true, unlocked = false) }
+        withContext(main) { model.updateLicenseEntitlement(enabled = true, unlock = UnlockState.CONFIRMED_NONE) }
         var limitError: String? = null
         val saved3 = model.persistNetworkShare(shareNamed("three", "pw-other")) { limitError = it }
         assertTrue("the over-limit save is refused", saved3 == null)

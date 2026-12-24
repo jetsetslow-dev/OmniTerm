@@ -87,7 +87,7 @@ class E2ePhoneChecksTest {
             composeRule.onNodeWithContentDescription("Choose hosts").performClick()
             composeRule.onNodeWithText(HOST).performClick()
             composeRule.onNodeWithText("Done").performClick()
-            composeRule.onNodeWithText(EndpointChecks.TCP_PORT).performScrollTo().performClick()
+            composeRule.pickAlertMetric(EndpointChecks.TCP_PORT)
             composeRule.onNodeWithText("Enter a port, or host:port").performScrollTo()
             composeRule.onNodeWithTag("alertRule.target").performScrollTo().performTextReplacement(fixturePort.toString())
             // Once a port is typed, the error gives way to what a bare port means.

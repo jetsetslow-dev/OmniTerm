@@ -163,13 +163,7 @@ class E2ePullToRefreshStrandTest {
 
     /** Keeps view-model construction on the main thread, as Android requires. */
     private class AppViewModelHandle(app: Application) {
-        val viewModel: com.jetsetslow.omniterm.ui.AppViewModel = run {
-            var created: com.jetsetslow.omniterm.ui.AppViewModel? = null
-            InstrumentationRegistry.getInstrumentation().runOnMainSync {
-                created = com.jetsetslow.omniterm.ui.AppViewModel(app)
-            }
-            requireNotNull(created)
-        }
+        val viewModel: com.jetsetslow.omniterm.ui.AppViewModel = newAppViewModel(app)
     }
 
     private companion object {

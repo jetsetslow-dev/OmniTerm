@@ -6,7 +6,6 @@ import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -45,6 +44,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.ExternalResource
 import java.io.File
 
 /**
@@ -54,7 +54,8 @@ import java.io.File
  * counts, a Ping rule's count, Host Scan's pings, SNMP and ports, the host sort, the answer to
  * "Keep sessions active in background?", and a share's VPN tunnel and tunnel address. Each is
  * shown on its screen before the backup and after the restore. Two runs, with a clean install
- * between them:
+ * between them, as `scripts/backup-restore-settings.sh` does (the backup-restore-settings suite). By
+ * hand:
  * 1. `./scripts/test-hosts.sh suite E2eBackupRestoreSettingsTest#makeABackupWithTheSettingsChanged omniterm_e2e_backup_settings=make`;
  * 2. copy `files/e2e-settings-backup` off the phone (`run-as`), `adb uninstall` the app, install it
  *    again and copy the file back;
@@ -62,16 +63,20 @@ import java.io.File
  * Screenshots `backup-made-*` and `backup-restored-*` land in the app's files folder.
  */
 class E2eBackupRestoreSettingsTest {
-    @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
+    /** Before the app opens, since Term reads the saved tmux sessions only as the app starts. */
+    @get:Rule(order = 0) val seeded = object : ExternalResource() {
+        override fun before() {
+            if (InstrumentationRegistry.getArguments().getString(ARG) == "make") runBlocking { seed() }
+        }
+    }
+
+    @get:Rule(order = 1) val composeRule = createAndroidComposeRule<MainActivity>()
 
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val backupFile get() = File(context.filesDir, BACKUP_FILE)
 
-    @Test fun makeABackupWithTheSettingsChanged() = runBlocking {
-        assumeTrue(InstrumentationRegistry.getArguments().getString(ARG) == "make")
-        val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
+    private suspend fun seed() {
         val repo = AppRepository(AppDatabase.getDatabase(context))
-        composeRule.runOnUiThread { vm.isAppLocked = false }
         // Idempotent setup: a re-run after a failed first attempt must not double its fixtures.
         // Shares go before tunnels: a tunnel a share still uses cannot be deleted.
         repo.getAllNetworkShares().filter { it.name == SHARE }.forEach { repo.deleteNetworkShare(it) }
@@ -92,6 +97,14 @@ class E2eBackupRestoreSettingsTest {
         repo.insertRule(
             AlertRuleEntity(serverId = host, metricName = EndpointChecks.PING, thresholdValue = 200f, severity = "WARNING", target = "192.0.2.30", notes = RULE, pingCount = 5),
         )
+    }
+
+    @Test fun makeABackupWithTheSettingsChanged() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString(ARG) == "make")
+        val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
+        val repo = AppRepository(AppDatabase.getDatabase(context))
+        composeRule.runOnUiThread { vm.isAppLocked = false }
+        val host = repo.getAllServers().single { it.name == HOST }.id
         // The counts and Host Scan's choices as each screen keeps them.
         SAVED.forEach { (key, value) -> repo.insertSetting(key, value) }
         composeRule.runOnUiThread {
@@ -245,9 +258,10 @@ class E2eBackupRestoreSettingsTest {
         composeRule.runOnUiThread { vm.closeShareBrowser(); vm.activeSftpTab = 2; vm.navigateTo(Screen.SFTP) }
         composeRule.waitUntil(15_000) { shows("shares.list") }
         composeRule.onNodeWithTag("shares.list", useUnmergedTree = true).performScrollToKey(share.id)
-        val editShare = hasContentDescription("Edit share") and hasAnyAncestor(hasTestTag("share.card.${share.id}"))
-        composeRule.waitUntil(15_000) { composeRule.showsNode(editShare) }
-        composeRule.onNode(editShare).performClick()
+        composeRule.waitUntil(15_000) { shows("share.more.${share.id}") }
+        composeRule.onNodeWithTag("share.more.${share.id}").performClick()
+        composeRule.waitUntil(15_000) { shows("share.edit.${share.id}") }
+        composeRule.onNodeWithTag("share.edit.${share.id}").performClick()
         composeRule.waitUntil(10_000) { shows("share.tunnel.${tunnel.id}") }
         composeRule.onNodeWithTag("share.tunnel.${tunnel.id}").performScrollTo().assertIsSelected()
         composeRule.onNodeWithTag("share.tunnelHost").performScrollTo().assert(hasText(TUNNEL_HOST))

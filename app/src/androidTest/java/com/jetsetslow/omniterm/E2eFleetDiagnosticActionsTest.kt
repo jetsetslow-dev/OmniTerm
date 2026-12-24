@@ -54,7 +54,9 @@ class E2eFleetDiagnosticActionsTest {
             composeRule.waitForIdle()
             for ((label, signature) in listOf("Uptime" to "load average", "DF" to "Filesystem", "PS" to "PID")) {
                 val tag = "fleet.host.${host.id}.${label.lowercase()}"
-                composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag(tag))
+                val opener = if (label == "Uptime") tag else "fleet.host.${host.id}.more"
+                composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag(opener))
+                if (opener != tag) composeRule.onNodeWithTag(opener).performClick()
                 composeRule.onNodeWithTag(tag).performClick()
                 assertEquals("A single-host diagnostic must leave the unsent broadcast untouched", draft, vm.broadcastCommandText)
                 assertEquals(FleetTargetMode.Servers, vm.broadcastTargetMode)

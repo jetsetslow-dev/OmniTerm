@@ -168,6 +168,18 @@ ksp {
   arg("room.schemaLocation", "$projectDir/schemas")
 }
 
+// Every variant's KSP exports into that one schema directory, and under the configuration cache
+// tasks of a project can run side by side: one variant then reads a schema file while another is
+// still writing it. This service keeps the ksp tasks running one at a time.
+abstract class RoomSchemaExportService : org.gradle.api.services.BuildService<org.gradle.api.services.BuildServiceParameters.None>
+
+val roomSchemaExport = gradle.sharedServices.registerIfAbsent("roomSchemaExport", RoomSchemaExportService::class) {
+  maxParallelUsages.set(1)
+}
+tasks.matching { it.name.startsWith("ksp") }.configureEach {
+  usesService(roomSchemaExport)
+}
+
 // The Go tunnel library (tunnel/), built for the three ABIs the app ships (arm64-v8a, armeabi-v7a,
 // x86_64) with the repository's pinned Go toolchain and NDK. It is rebuilt only when its sources or the scripts that build it change.
 val goTunnelAar = rootProject.layout.projectDirectory.file("tunnel/build/omnitunnel.aar")
@@ -224,6 +236,11 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
   if (lowResourceBuild || linuxArm64Host) {
     maxParallelForks = 1
     maxHeapSize = "768m"
+  } else {
+    // One JVM runs every test class. Robolectric's loaded Android images keep about 370 MB alive in
+    // it, and TerminalSearchTest's 50,000 rows need over 160 MB more: too close to Gradle's
+    // default of 512 MB, at which that test ran out of memory on a hosted runner.
+    maxHeapSize = "1g"
   }
   if (lowResourceBuild || linuxArm64Host) {
     // Robolectric 4.16's Android 15 native runtime has no Linux ARM64 binary and fails before a
@@ -239,6 +256,11 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
       "**/TmuxResumeLatencyRobolectricTest.class",
       "**/TerminalPasteReceiptRobolectricTest.class",
       "**/TerminalLeavePersistenceRobolectricTest.class",
+      "**/BackupSelectionListRobolectricTest.class",
+      "**/FilesStatesUiRobolectricTest.class",
+      "**/RunNotifyPermissionRobolectricTest.class",
+      "**/TerminalStatesRobolectricTest.class",
+      "**/TextFilePickerRobolectricTest.class",
     )
   }
 }

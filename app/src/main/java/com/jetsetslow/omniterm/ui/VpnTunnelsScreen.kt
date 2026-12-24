@@ -37,11 +37,13 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -52,10 +54,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.data.ResourceUsage
+import com.jetsetslow.omniterm.data.SharedResource
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
+import com.jetsetslow.omniterm.data.tunnel.FirstHop
+import com.jetsetslow.omniterm.data.tunnel.TunnelAddress
 import com.jetsetslow.omniterm.data.tunnel.TunnelProbe
+import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
 import com.jetsetslow.omniterm.data.tunnel.TailscaleSettings
 import com.jetsetslow.omniterm.data.tunnel.TunnelNetworks
@@ -90,6 +97,28 @@ private fun TunnelKindRow(label: String, tag: String, onPick: () -> Unit) {
     }
 }
 
+/** Asks which kind of tunnel to add. The choices scroll, so large text or a low screen cuts none off. */
+@Composable
+internal fun AddTunnelDialog(onDismiss: () -> Unit, onPick: (kind: String) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.vpn_add_tunnel)) },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
+            ) {
+                TunnelKindRow(stringResource(R.string.vpn_add_wireguard), "vpn.add.wireguard") { onPick(TunnelKinds.WIREGUARD) }
+                TunnelKindRow(stringResource(R.string.vpn_add_tailscale), "vpn.add.tailscale") { onPick(TunnelKinds.TAILSCALE) }
+                TunnelKindRow(stringResource(R.string.vpn_add_nebula), "vpn.add.nebula") { onPick(TunnelKinds.NEBULA) }
+                TunnelKindRow(stringResource(R.string.vpn_add_access), "vpn.add.access") { onPick(TunnelKinds.CLOUDFLARE_ACCESS) }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
 /** The key a VPN tunnel editor's draft is held under: the tunnel id (0 for a new one) and its kind. */
 internal fun vpnEditorDraftKey(initial: TunnelEntity?, kind: String): String =
     "vpn:${initial?.id ?: 0}:$kind"
@@ -109,6 +138,8 @@ class TunnelEditDraft(override val initial: TunnelEntity?, override val kind: St
     val configState = mutableStateOf("")
     val problemState = mutableStateOf<String?>(null)
     val checkMessageState = mutableStateOf<String?>(null)
+    /** The configuration [checkMessageState] is about; another one is still being checked. */
+    val checkedConfigState = mutableStateOf<String?>(null)
     val savingState = mutableStateOf(false)
     val directWifiState = mutableStateOf(TunnelNetworks.names(initial?.directWifi.orEmpty()))
     internal val nebulaTarget = NebulaTestTarget()
@@ -143,6 +174,8 @@ class TailscaleEditDraft(override val initial: TunnelEntity?) : VpnEditorDraft {
     val loadedState = mutableStateOf(initial == null)
     val problemState = mutableStateOf<String?>(null)
     val checkMessageState = mutableStateOf<String?>(null)
+    /** The configuration [checkMessageState] is about; another one is still being checked. */
+    val checkedConfigState = mutableStateOf<String?>(null)
     val savingState = mutableStateOf(false)
     val directWifiState = mutableStateOf(TunnelNetworks.names(initial?.directWifi.orEmpty()))
     private val baseline = FieldBaseline {
@@ -160,13 +193,16 @@ class TailscaleEditDraft(override val initial: TunnelEntity?) : VpnEditorDraft {
     fun hasChanges(): Boolean = baseline.changed()
 }
 
+/** One hostname in the Cloudflare Access editor: [saved] as the tunnel has it ("" for a new one), [text] as edited. */
+data class AccessHostnameRow(val saved: String = "", val text: String = saved)
+
 /** The Cloudflare Access editor's work; its service token is replacement-only and always masked. */
 @Stable
 class AccessEditDraft(override val initial: TunnelEntity?) : VpnEditorDraft {
     override val kind: String = TunnelKinds.CLOUDFLARE_ACCESS
     override val key: String = vpnEditorDraftKey(initial, kind)
     val nameState = mutableStateOf(initial?.name.orEmpty())
-    val hostnameState = mutableStateOf("")
+    val hostnamesState = mutableStateOf(listOf(AccessHostnameRow()))
     val clientIdState = mutableStateOf("")
     val secretState = mutableStateOf("")
     val loadedState = mutableStateOf(initial == null)
@@ -174,7 +210,7 @@ class AccessEditDraft(override val initial: TunnelEntity?) : VpnEditorDraft {
     val problemState = mutableStateOf<String?>(null)
     val directWifiState = mutableStateOf(TunnelNetworks.names(initial?.directWifi.orEmpty()))
     private val baseline = FieldBaseline {
-        listOf(nameState.value, hostnameState.value, clientIdState.value, secretState.value, directWifiState.value)
+        listOf(nameState.value, hostnamesState.value, clientIdState.value, secretState.value, directWifiState.value)
     }
 
     init { if (initial == null) markLoaded() }
@@ -191,15 +227,15 @@ class AccessEditDraft(override val initial: TunnelEntity?) : VpnEditorDraft {
 fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
     val tunnels by viewModel.tunnels.collectAsStateWithLifecycle()
     val statuses by viewModel.tunnelStatuses.collectAsStateWithLifecycle()
-    val servers by viewModel.servers.collectAsStateWithLifecycle()
-    val shares by viewModel.networkShares.collectAsStateWithLifecycle()
+    // The same count a delete is refused by. Null until read, so no card says "nothing" too early.
+    val usageRows by viewModel.usageRows.collectAsStateWithLifecycle()
     val problems by viewModel.tunnelProblems.collectAsStateWithLifecycle()
     val wifi by CurrentWifi.state.collectAsStateWithLifecycle()
     val knownWifiNames = remember(tunnels) {
         tunnels.flatMap { TunnelNetworks.names(it.directWifi) }.distinct().sorted()
     }
     var choosingKind by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<TunnelEntity?>(null) }
+    var deletingTunnelId by rememberSaveable { mutableStateOf<Int?>(null) }
     val editorDraft = viewModel.vpnEditorDrafts.current
 
     ToolScaffold(viewModel, stringResource(R.string.vpn_title), header = !inPopup) {
@@ -220,8 +256,9 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
                 Text(stringResource(R.string.vpn_none_yet), fontSize = 13.sp, modifier = Modifier.padding(4.dp))
             }
             tunnels.forEach { tunnel ->
-                val users = servers.filter { it.tunnelId == tunnel.id }.map { it.name } +
-                    shares.filter { it.tunnelId == tunnel.id }.map { it.name }
+                val users = usageRows?.let { rows ->
+                    ResourceUsage.usageOf(SharedResource.Tunnel(tunnel.id), rows).map { it.name }
+                }
                 TunnelCard(
                     tunnel = tunnel,
                     status = statuses[tunnel.id],
@@ -231,41 +268,18 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
                     onConnect = { viewModel.connectTunnel(tunnel.id) },
                     onEdit = { viewModel.openVpnEditor(tunnel, tunnel.kind) },
                     onStop = { viewModel.stopTunnelNow(tunnel.id) },
-                    onDelete = { deleting = tunnel },
+                    onDelete = { deletingTunnelId = tunnel.id },
+                    onAddHost = { viewModel.addHostThroughTunnel(tunnel) },
                 )
             }
         }
     }
 
     if (choosingKind) {
-        AlertDialog(
-            onDismissRequest = { choosingKind = false },
-            title = { Text(stringResource(R.string.vpn_add_tunnel)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TunnelKindRow(stringResource(R.string.vpn_add_wireguard), "vpn.add.wireguard") {
-                        choosingKind = false
-                        viewModel.openVpnEditor(null, TunnelKinds.WIREGUARD)
-                    }
-                    TunnelKindRow(stringResource(R.string.vpn_add_tailscale), "vpn.add.tailscale") {
-                        choosingKind = false
-                        viewModel.openVpnEditor(null, TunnelKinds.TAILSCALE)
-                    }
-                    TunnelKindRow(stringResource(R.string.vpn_add_nebula), "vpn.add.nebula") {
-                        choosingKind = false
-                        viewModel.openVpnEditor(null, TunnelKinds.NEBULA)
-                    }
-                    TunnelKindRow(stringResource(R.string.vpn_add_access), "vpn.add.access") {
-                        choosingKind = false
-                        viewModel.openVpnEditor(null, TunnelKinds.CLOUDFLARE_ACCESS)
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { choosingKind = false }) { Text(stringResource(R.string.cancel)) }
-            },
-        )
+        AddTunnelDialog(onDismiss = { choosingKind = false }) { kind ->
+            choosingKind = false
+            viewModel.openVpnEditor(null, kind)
+        }
     }
 
     when (editorDraft) {
@@ -274,26 +288,16 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
         is TunnelEditDraft -> TunnelEditDialog(viewModel, editorDraft, knownWifiNames) { viewModel.closeVpnEditor(editorDraft) }
         null -> {}
     }
-    deleting?.let { tunnel ->
-        var problem by remember(tunnel.id) { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text(stringResource(R.string.vpn_delete_title, tunnel.name)) },
-            text = {
-                Text(
-                    problem ?: stringResource(if (tunnel.kind == TunnelKinds.TAILSCALE) R.string.vpn_ts_delete_body else R.string.vpn_delete_body),
-                    modifier = Modifier.testTag("vpn.delete.message"),
-                )
-            },
-            confirmButton = {
-                if (problem == null) {
-                    TextButton(
-                        onClick = { viewModel.deleteTunnel(tunnel.id) { err -> if (err == null) deleting = null else problem = err } },
-                        modifier = Modifier.testTag("vpn.delete.confirm"),
-                    ) { Text(stringResource(R.string.vpn_delete), color = MaterialTheme.colorScheme.error) }
-                }
-            },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.vpn_cancel)) } },
+    deletingTunnelId?.let { id -> tunnels.firstOrNull { it.id == id } }?.let { tunnel ->
+        // Refused while anything goes through it, listing what does.
+        DeleteSharedResourceDialog(
+            viewModel = viewModel,
+            resource = SharedResource.Tunnel(tunnel.id),
+            name = tunnel.name,
+            title = stringResource(R.string.vpn_delete_title, tunnel.name),
+            body = stringResource(if (tunnel.kind == TunnelKinds.TAILSCALE) R.string.vpn_ts_delete_body else R.string.vpn_delete_body),
+            onDismiss = { deletingTunnelId = null },
+            onDeleted = { deletingTunnelId = null },
         )
     }
 }
@@ -303,12 +307,13 @@ internal fun TunnelCard(
     tunnel: TunnelEntity,
     status: TunnelStatus?,
     problem: String?,
-    users: List<String>,
+    users: List<String>?,
     wifi: String?,
     onConnect: () -> Unit,
     onEdit: () -> Unit,
     onStop: () -> Unit,
     onDelete: () -> Unit,
+    onAddHost: (() -> Unit)? = null,
 ) {
     val tailscale = tunnel.kind == TunnelKinds.TAILSCALE
     var signInError by remember(tunnel.id) { mutableStateOf<String?>(null) }
@@ -344,11 +349,14 @@ internal fun TunnelCard(
             status?.advice?.takeIf { it.isNotEmpty() }?.let {
                 Text(it, fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("vpn.advice.${tunnel.id}"))
             }
-            Text(
-                if (users.isEmpty()) stringResource(R.string.vpn_used_by_none) else stringResource(R.string.vpn_used_by, users.joinToString(", ")),
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            users?.let {
+                Text(
+                    if (it.isEmpty()) stringResource(R.string.vpn_used_by_none) else stringResource(R.string.vpn_used_by, it.joinToString(", ")),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("vpn.users.${tunnel.id}"),
+                )
+            }
             val directOn = TunnelNetworks.names(tunnel.directWifi)
             if (directOn.isNotEmpty()) {
                 Text(
@@ -385,6 +393,9 @@ internal fun TunnelCard(
                     }
                 }
                 TextButton(onClick = onEdit, modifier = Modifier.testTag("vpn.edit.${tunnel.id}")) { Text(stringResource(R.string.vpn_edit)) }
+                onAddHost?.let {
+                    TextButton(onClick = it, modifier = Modifier.testTag("vpn.addHost.${tunnel.id}")) { Text(stringResource(R.string.vpn_add_host_through)) }
+                }
                 if (status != null) {
                     TextButton(onClick = onStop, modifier = Modifier.testTag("vpn.stop.${tunnel.id}")) { Text(stringResource(R.string.vpn_stop)) }
                 }
@@ -448,6 +459,7 @@ private fun TunnelEditDialog(
     var config by draft.configState
     var problem by draft.problemState
     var checkMessage by draft.checkMessageState
+    var checkedConfig by draft.checkedConfigState
     var saving by draft.savingState
     var directWifi by draft.directWifiState
     val importFailed = stringResource(R.string.vpn_import_failed)
@@ -464,7 +476,9 @@ private fun TunnelEditDialog(
     }
     SafeLaunchedEffect(config) {
         checkMessage = if (config.isBlank()) null else withContext(Dispatchers.Default) { viewModel.checkTunnelConfig(config, kind) }
+        checkedConfig = config
     }
+    val checkPassed = tunnelCheckPassed(config, checkedConfig, checkMessage)
     // Nebula can test the pasted configuration; WireGuard has no test before it is saved.
     var testing by remember { mutableStateOf(false) }
     var testResult by remember(config, draft.nebulaTarget.host, draft.nebulaTarget.port) { mutableStateOf<Pair<Boolean, String>?>(null) }
@@ -476,7 +490,7 @@ private fun TunnelEditDialog(
         name = name,
         onName = { name = it },
         saving = saving,
-        canSave = !saving && checkMessage == null,
+        canSave = !saving && checkPassed,
         hasChanges = draft::hasChanges,
         test = if (kind != TunnelKinds.NEBULA) null else EditorTest(
             onTest = {
@@ -490,7 +504,7 @@ private fun TunnelEditDialog(
                 }
             },
             running = testing,
-            enabled = checkMessage == null && config.isNotBlank() && draft.nebulaTarget.host.isNotBlank(),
+            enabled = checkPassed && config.isNotBlank() && draft.nebulaTarget.host.isNotBlank(),
             result = testResult?.second,
             passed = testResult?.first == true,
             tag = "vpn.nebula.test",
@@ -553,6 +567,7 @@ private fun TailscaleEditDialog(
     var loaded by draft.loadedState
     var problem by draft.problemState
     var checkMessage by draft.checkMessageState
+    var checkedConfig by draft.checkedConfigState
     var saving by draft.savingState
     var directWifi by draft.directWifiState
     SafeLaunchedEffect(existing?.id) {
@@ -571,13 +586,14 @@ private fun TailscaleEditDialog(
     val settings = TailscaleSettings(control, authKey, device)
     SafeLaunchedEffect(control, authKey, device) {
         checkMessage = withContext(Dispatchers.Default) { viewModel.checkTunnelConfig(settings.toConfig(), TunnelKinds.TAILSCALE) }
+        checkedConfig = settings.toConfig()
     }
     TunnelEditorFrame(
         title = stringResource(if (existing == null) R.string.vpn_ts_add_title else R.string.vpn_edit_title),
         name = name,
         onName = { name = it },
         saving = saving,
-        canSave = loaded && !saving && checkMessage == null,
+        canSave = loaded && !saving && tunnelCheckPassed(settings.toConfig(), checkedConfig, checkMessage),
         hasChanges = draft::hasChanges,
         onSave = {
             saving = true
@@ -637,31 +653,38 @@ private fun AccessEditDialog(
 ) {
     val existing = draft.initial
     var name by draft.nameState
-    var hostname by draft.hostnameState
+    var hostnames by draft.hostnamesState
     var clientId by draft.clientIdState
     var secret by draft.secretState
     var loaded by draft.loadedState
     var saving by draft.savingState
     var testing by remember { mutableStateOf(false) }
     var problem by draft.problemState
-    var result by remember(hostname, clientId, secret) { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var result by remember(hostnames, clientId, secret) { mutableStateOf<Pair<Boolean, String>?>(null) }
     var directWifi by draft.directWifiState
     val scope = rememberSafeCoroutineScope("VpnTunnelsScreen")
-    val success = stringResource(R.string.vpn_access_test_ok)
+    val resources = LocalResources.current
     SafeLaunchedEffect(existing?.id) {
         existing?.let {
             if (loaded) return@SafeLaunchedEffect
-            viewModel.loadAccessSettings(it.id) { saved -> hostname = saved?.hostname.orEmpty(); draft.markLoaded() }
+            viewModel.loadAccessSettings(it.id) { saved ->
+                saved?.hostnames?.takeIf(List<String>::isNotEmpty)?.let { names -> hostnames = names.map { name -> AccessHostnameRow(name) } }
+                draft.markLoaded()
+            }
         }
     }
-    val settings = CloudflareAccessSettings(hostname, clientId, secret)
+    val settings = CloudflareAccessSettings(hostnames.map { it.text }, clientId, secret)
+    // Hosts that use a hostname retyped here follow it.
+    val renames = hostnames.filter { it.saved.isNotEmpty() && it.text.isNotBlank() }.associate { it.saved to TunnelRules.hostname(it.text) }
     TunnelEditorFrame(
         title = stringResource(if (existing == null) R.string.vpn_add_access else R.string.vpn_edit_title),
-        name = name, onName = { name = it }, saving = saving, canSave = loaded && !saving,
+        name = name, onName = { name = it },
+        nameLabel = stringResource(if (existing == null) R.string.vpn_access_name else R.string.vpn_name),
+        saving = saving, canSave = loaded && !saving,
         hasChanges = draft::hasChanges,
         onSave = {
             saving = true
-            viewModel.saveAccessTunnel(existing?.id, name, settings, directWifi) { err ->
+            viewModel.saveAccessTunnel(existing?.id, name, settings, renames, directWifi) { err ->
                 saving = false
                 if (err == null) onDone() else problem = err
             }
@@ -671,10 +694,12 @@ private fun AccessEditDialog(
                 testing = true
                 result = null
                 scope.launch {
-                    val config = viewModel.accessConfig(existing?.id, settings)
+                    val config = viewModel.accessSettings(existing?.id, settings).toConfig()
                     result = withContext(Dispatchers.IO) {
-                        runCatching { TunnelProbe.access(config, hostname.trim()) }
-                            .fold({ true to success }, { false to (it.message ?: "Connection failed.") })
+                        runCatching { TunnelProbe.access(config) }.fold(
+                            { tried -> tried.all { it.second == null } to tried.joinToString("\n") { (host, why) -> why ?: resources.getString(R.string.vpn_access_test_ok, host) } },
+                            { false to (it.message ?: "Connection failed.") },
+                        )
                     }
                     testing = false
                 }
@@ -688,11 +713,26 @@ private fun AccessEditDialog(
         ),
     ) {
         Text(stringResource(R.string.vpn_access_privacy), fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("vpn.access.privacy"))
-        OutlinedTextField(
-            value = hostname, onValueChange = { hostname = it }, singleLine = true,
-            label = { Text(stringResource(R.string.vpn_access_hostname)) },
-            modifier = Modifier.fillMaxWidth().testTag("vpn.access.hostname"),
-        )
+        hostnames.forEachIndexed { index, row ->
+            OutlinedTextField(
+                value = row.text,
+                onValueChange = { typed -> hostnames = hostnames.mapIndexed { i, r -> if (i == index) r.copy(text = typed) else r } },
+                singleLine = true,
+                label = { Text(stringResource(R.string.vpn_access_hostname)) },
+                trailingIcon = if (hostnames.size == 1) null else {
+                    {
+                        IconButton(onClick = { hostnames = hostnames.filterIndexed { i, _ -> i != index } }, modifier = Modifier.testTag("vpn.access.hostname.remove.$index")) {
+                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.vpn_access_hostname_remove, row.text))
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().testTag(if (index == 0) "vpn.access.hostname" else "vpn.access.hostname.$index"),
+            )
+        }
+        TextButton(onClick = { hostnames = hostnames + AccessHostnameRow() }, modifier = Modifier.testTag("vpn.access.hostname.add")) {
+            Text(stringResource(R.string.vpn_access_hostname_add))
+        }
+        Text(stringResource(R.string.vpn_access_hostname_help), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         listOf(true, false).forEach { idField ->
             OmniSecretField(
                 value = if (idField) clientId else secret,
@@ -704,7 +744,6 @@ private fun AccessEditDialog(
         Text(stringResource(if (existing == null) R.string.vpn_access_token_help else R.string.vpn_access_keep), fontSize = 11.sp)
         problem?.let { Text(it, modifier = Modifier.testTag("vpn.problem"), color = MaterialTheme.colorScheme.error) }
         TunnelDirectWifiEditor(directWifi, knownWifiNames) { directWifi = it }
-        Text(stringResource(R.string.vpn_access_host_help), fontSize = 11.sp)
     }
 }
 
@@ -718,6 +757,7 @@ private fun TunnelEditorFrame(
     title: String,
     name: String,
     onName: (String) -> Unit,
+    nameLabel: String = stringResource(R.string.vpn_name),
     saving: Boolean,
     canSave: Boolean,
     hasChanges: () -> Boolean,
@@ -747,7 +787,7 @@ private fun TunnelEditorFrame(
                 OutlinedTextField(
                     value = name,
                     onValueChange = onName,
-                    label = { Text(stringResource(R.string.vpn_name)) },
+                    label = { Text(nameLabel) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("vpn.name"),
                 )
@@ -895,18 +935,32 @@ internal data class TunnelPickerText(
     @StringRes val neverDirect: Int,
     @StringRes val directOnWifi: Int,
     @StringRes val addressHelp: Int,
-    @StringRes val accessAddressHelp: Int,
+    @StringRes val accessChoose: Int,
 ) {
     companion object {
         val HOST = TunnelPickerText(
             R.string.vpn_host_none_set_up, R.string.vpn_host_direct_help, R.string.vpn_host_never_direct,
-            R.string.vpn_host_direct_on_wifi, R.string.vpn_host_address_help, R.string.vpn_access_host_help,
+            R.string.vpn_host_direct_on_wifi, R.string.vpn_host_address_help, R.string.vpn_access_host_choose,
         )
         val SHARE = TunnelPickerText(
             R.string.vpn_share_none_set_up, R.string.vpn_share_direct_help, R.string.vpn_share_never_direct,
-            R.string.vpn_share_direct_on_wifi, R.string.vpn_share_address_help, R.string.vpn_access_share_help,
+            R.string.vpn_share_direct_on_wifi, R.string.vpn_share_address_help, R.string.vpn_access_share_choose,
         )
     }
+}
+
+/**
+ * Why a host or share draft cannot be saved with the Access tunnel picked, whose [hostnames] these are
+ * (null when it is not one, or they are not read yet): it names none of them. Null too when it starts
+ * at a proxy or jump host ([viaHop]), whose name, not its own, is what goes through Access.
+ */
+internal fun accessProblem(
+    hostnames: List<String>?, ownAddress: String, tunnelHost: String, text: TunnelPickerText, viaHop: Boolean = false,
+): UiText? = when {
+    hostnames == null || viaHop || TunnelRules.accessHostFor(hostnames, ownAddress, tunnelHost) != null -> null
+    hostnames.isEmpty() -> UiText.Res(R.string.vpn_access_no_hostname)
+    tunnelHost.isNotBlank() -> UiText.Res(R.string.vpn_access_not_listed, listOf(tunnelHost.trim()))
+    else -> UiText.Res(text.accessChoose)
 }
 
 /**
@@ -928,9 +982,21 @@ internal fun VpnTunnelPicker(
     problem: String? = null,
     // Bulk editing picks the tunnel only: one tunnel address cannot be right for every host.
     showTunnelHost: Boolean = true,
+    // False when there are tunnels but none fits here (bulk editing): None (direct) is then still shown as the choice it is.
+    noneSetUp: Boolean = tunnels.isEmpty(),
+    // Each Cloudflare Access tunnel's hostnames, null until read. A host picks one and never types it;
+    // picking a tunnel that has just one picks that too.
+    accessHostnames: Map<Int, List<String>>? = null,
+    ownAddress: String = "",
+    // Fills in the host's own address when it is empty or another of the tunnel's hostnames.
+    onOwnAddress: (String) -> Unit = {},
+    // Where the connection starts: the host itself, or its proxy or jump host.
+    firstHop: FirstHop = FirstHop(TunnelAddress(ownAddress, tunnelHost), viaHop = false),
 ) {
+    fun isAccess(id: Int?) = TunnelRules.sshOnly(tunnels.firstOrNull { it.id == id }?.kind)
+    val access = isAccess(selected)
     Text(stringResource(R.string.vpn_host_header), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-    if (tunnels.isEmpty() && selected == null) {
+    if (noneSetUp && selected == null) {
         Text(stringResource(text.noneSetUp), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }
@@ -948,7 +1014,15 @@ internal fun VpnTunnelPicker(
         tunnels.forEach { tunnel ->
             FilterChip(
                 selected = selected == tunnel.id,
-                onClick = { onSelect(tunnel.id) },
+                onClick = {
+                    // An address inside another kind of tunnel means nothing to Cloudflare Access, nor the other way round.
+                    if (tunnel.id != selected && (access || isAccess(tunnel.id))) {
+                        val only = accessHostnames?.get(tunnel.id)?.singleOrNull()?.takeIf { !firstHop.viaHop }
+                        onTunnelHostChange(only.orEmpty())
+                        if (only != null && ownAddress.isBlank()) onOwnAddress(only)
+                    }
+                    onSelect(tunnel.id)
+                },
                 label = { Text(tunnel.name, fontSize = 11.sp) },
                 modifier = Modifier.testTag("$tagPrefix.tunnel.${tunnel.id}"),
             )
@@ -971,14 +1045,21 @@ internal fun VpnTunnelPicker(
                 modifier = Modifier.testTag("$tagPrefix.tunnel.directWifi"),
             )
         }
-        if (showTunnelHost) {
+        if (showTunnelHost && access && problem != null) {
+            // This one cannot use the tunnel at all, which is said above.
+        } else if (showTunnelHost && access) {
+            accessHostnames?.let { all ->
+                AccessHostnameChoice(all[selected].orEmpty(), firstHop, ownAddress, tunnelHost, text, tagPrefix) { host ->
+                    if (ownAddress.isBlank() || TunnelRules.hostname(ownAddress) in all[selected].orEmpty()) onOwnAddress(host)
+                    onTunnelHostChange(host)
+                }
+            }
+        } else if (showTunnelHost) {
             OutlinedTextField(
                 value = tunnelHost,
                 onValueChange = onTunnelHostChange,
                 label = { Text(stringResource(R.string.vpn_host_address)) },
-                supportingText = { Text(stringResource(
-                    if (tunnels.firstOrNull { it.id == selected }?.kind == TunnelKinds.CLOUDFLARE_ACCESS) text.accessAddressHelp else text.addressHelp,
-                ), fontSize = 11.sp) },
+                supportingText = { Text(stringResource(text.addressHelp), fontSize = 11.sp) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.tunnelHost"),
             )
@@ -988,6 +1069,58 @@ internal fun VpnTunnelPicker(
             Text(stringResource(text.directHelp), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+/**
+ * Which of a Cloudflare Access tunnel's [hostnames] a host or share is dialled at, exactly as
+ * [TunnelRules.accessDialled] has it on connecting: said once it names one, else an error with the
+ * hostnames to pick from ([onPick]), never typed. A host behind a proxy or jump host ([firstHop])
+ * has nothing to pick: that hop's own name goes through Access.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AccessHostnameChoice(
+    hostnames: List<String>, firstHop: FirstHop, ownAddress: String, tunnelHost: String, text: TunnelPickerText, tagPrefix: String,
+    onPick: (String) -> Unit,
+) {
+    val used = TunnelRules.accessDialled(hostnames, firstHop)
+    val viaHop = firstHop.viaHop
+    if (viaHop && firstHop.dialled.isBlank()) return // The form asks for the proxy or jump host itself.
+    if (used != null) {
+        Text(
+            stringResource(if (viaHop) R.string.vpn_access_hop_connects_to else R.string.vpn_access_connects_to, used),
+            fontSize = 12.sp, modifier = Modifier.testTag("$tagPrefix.access.uses"),
+        )
+    } else {
+        val problem = accessProblem(hostnames, ownAddress, tunnelHost, text, viaHop) ?: UiText.Res(R.string.vpn_access_hop_not_listed, listOf(firstHop.dialled))
+        Text(
+            problem.resolve(),
+            fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("$tagPrefix.access.problem"),
+        )
+    }
+    if (viaHop || (used != null && hostnames.size == 1)) return
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        hostnames.forEach { host ->
+            FilterChip(
+                selected = host == used,
+                onClick = { onPick(host) },
+                label = { Text(host, fontSize = 11.sp) },
+                modifier = Modifier.testTag("$tagPrefix.access.$host"),
+            )
+        }
+    }
+}
+
+/** Under a host's port: through a Cloudflare Access tunnel ([tunnelId] among [tunnels]) the port is not used. */
+@Composable
+internal fun AccessPortNote(tunnels: List<TunnelEntity>, tunnelId: Int?) {
+    if (!TunnelRules.sshOnly(tunnels.firstOrNull { it.id == tunnelId }?.kind)) return
+    Text(
+        stringResource(R.string.vpn_access_port_note),
+        fontSize = 11.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag("host.port.accessNote"),
+    )
 }
 
 private fun java.io.InputStream.readNBytesCapped(limit: Int): ByteArray {
@@ -1002,3 +1135,7 @@ private fun java.io.InputStream.readNBytesCapped(limit: Int): ByteArray {
 }
 
 private const val MAX_CONFIG_BYTES = 64 * 1024
+
+/** Whether [config] itself, not the text before it ([checked]), was checked and has nothing wrong ([message]). */
+internal fun tunnelCheckPassed(config: String, checked: String?, message: String?): Boolean =
+    checked == config && message == null

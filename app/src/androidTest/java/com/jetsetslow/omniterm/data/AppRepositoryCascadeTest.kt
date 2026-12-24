@@ -25,7 +25,7 @@ class AppRepositoryCascadeTest {
 
     @After fun tearDown() = db.close()
 
-    @Test fun keepNoneDeletesEveryHostScopedRowButPreservesFleetWideAlerts() = runBlocking {
+    @Test fun deletingAHostDeletesItsRowsButPreservesFleetWideAlerts() = runBlocking {
         val serverId = db.serverDao().insertServer(
             ServerEntity(name = "host", host = "host.test", username = "user"),
         ).toInt()
@@ -41,7 +41,7 @@ class AppRepositoryCascadeTest {
         db.persistentSessionDao().upsert(PersistentSessionEntity("omniterm-test", serverId, "host", 1))
         db.appSettingDao().insertSetting(AppSettingEntity("sftp_bookmarks_$serverId", "[]"))
 
-        repository.keepOnlyServers(emptySet())
+        repository.deleteServerAndDependents(serverId)
 
         assertEquals(0, count("servers"))
         assertEquals(0, count("metric_history"))

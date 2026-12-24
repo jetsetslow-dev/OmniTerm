@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import android.Manifest
 import android.app.Application
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.job.JobScheduler
 import android.net.ConnectivityManager
@@ -22,6 +23,7 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.alertNotificationId
 import com.jetsetslow.omniterm.ui.BackupSelection
 import com.jetsetslow.omniterm.ui.FleetTargetMode
+import com.jetsetslow.omniterm.ui.NotificationLinks
 import com.jetsetslow.omniterm.ui.Screen
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +81,66 @@ class HostCheckAlertsRobolectricTest {
         assertEquals("offline", model.hostCheckResults.getValue(ruleId to hostId).summary)
     }
 
+    /** Off because the user shut it down from here is no incident; going down by itself later is. */
+    @Test
+    fun aHostShutDownFromHereOpensNoIncidentUntilItHasBeenBack() {
+        val host = SwitchedHost()
+        withModel(host) { repository, model, hostId ->
+            shutDownFromHere(repository, model, hostId)
+            host.up = false
+            refreshUntil(model, hostId) { repository.getServerById(hostId)?.status == "offline" }
+            val ruleId = repository.getAllRules().single().id
+            refreshUntil(model, hostId) { model.hostCheckResults[ruleId to hostId]?.summary == "offline" }
+            repeat(3) { withContext(main) { model.refreshServer(hostId) }; delay(300) }
+            withContext(main) { model.awaitAlertSampleApplied() }
+            assertEquals(emptyList<Any>(), repository.getActiveAlerts())
+
+            host.up = true
+            refreshUntil(model, hostId) { repository.getServerById(hostId)?.status == "online" }
+            host.up = false
+            refreshUntil(model, hostId) { repository.getActiveAlerts().isNotEmpty() }
+        }
+    }
+
+    @Test
+    fun aHostThatRefusedToShutDownStillAlertsWhenItGoesOffline() {
+        val host = SwitchedHost(powerAnswer = "SSH Error: command failed (1): sudo: a password is required")
+        withModel(host) { repository, model, hostId ->
+            shutDownFromHere(repository, model, hostId)
+            host.up = false
+            refreshUntil(model, hostId) { repository.getActiveAlerts().isNotEmpty() }
+        }
+    }
+
+    /** Adds a Host Offline rule, waits for the host to be online and shuts it down as Monitor does. */
+    private suspend fun shutDownFromHere(repository: AppRepository, model: AppViewModel, hostId: Int) {
+        withContext(main) { model.addAlertRule(hostId, HostChecks.HOST_OFFLINE, "/", 0f, "CRITICAL", "0m") }
+        refreshUntil(model, hostId) { repository.getServerById(hostId)?.status == "online" && repository.getAllRules().isNotEmpty() }
+        val row = repository.getServerById(hostId)!!
+        withContext(main) { model.shutDownSelectedServer(row) }
+        waitWhileOnMain(main, 10_000) { model.pendingSudoAction == null }
+        withContext(main) { model.confirmPendingSudoAction() }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning || model.actionStreamOutput.isBlank() }
+    }
+
+    private suspend fun refreshUntil(model: AppViewModel, hostId: Int, reached: suspend () -> Boolean) = withTimeout(20_000) {
+        while (!reached()) {
+            withContext(main) { model.refreshServer(hostId) }
+            delay(200)
+        }
+    }
+
+    /** A host that answers while [up], and [powerAnswer] to a power command. */
+    private class SwitchedHost(private val powerAnswer: String = "") : FakeTransport() {
+        @Volatile var up = true
+        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = when {
+            !up -> "SSH Error: connect timed out"
+            "poweroff" in command -> powerAnswer
+            else -> ""
+        }
+        override suspend fun testConnection(creds: SshCredentials): String? = if (up) null else "connect timed out"
+    }
+
     /** A rule set to run its runbook starts it on the host when the incident opens; one that only offers it does not. */
     @Test
     fun anIncidentStartsTheRunbookOnlyForARuleSetToRunIt() {
@@ -122,6 +184,9 @@ class HostCheckAlertsRobolectricTest {
             withContext(main) { model.refreshServer(hostId) }
             delay(300)
         }
+        // The status poll proves a row landed, not that its evaluation ran (the same gap
+        // awaitAlertSampleApplied covers above): wait for the last evaluation to end.
+        withContext(main) { model.awaitAlertSampleApplied() }
         assertTrue(repository.getActiveAlerts().isEmpty())
     }
 
@@ -642,6 +707,8 @@ class HostCheckAlertsRobolectricTest {
     fun anImageWithANewerBuildOpensAnIncidentAndRegistriesAreAskedOnce() {
         val host = AnsweringHost()
         withModel(host) { repository, model, hostId ->
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            shadowOf(application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
             withContext(main) { model.addAlertRule(hostId, HostChecks.IMAGE_UPDATES, "/", 0f, "WARNING", "0m") }
             val alert = withTimeout(15_000) {
                 while (repository.getActiveAlerts().isEmpty()) {
@@ -654,6 +721,22 @@ class HostCheckAlertsRobolectricTest {
             assertEquals(1f, alert.currentValue)
             val ruleId = repository.getAllRules().single().id
             assertEquals("1 image with an update: registry:5000/team/app:latest", model.hostCheckResults.getValue(ruleId to hostId).summary)
+            // Its notification names the image too, and opens the list of them.
+            val shown = withTimeout(10_000) {
+                val manager = shadowOf(application.getSystemService(NotificationManager::class.java))
+                var notice = manager.getNotification(alertNotificationId(ruleId, hostId))
+                while (notice == null) { delay(50); notice = manager.getNotification(alertNotificationId(ruleId, hostId)) }
+                notice
+            }
+            assertTrue("registry:5000/team/app:latest" in shown.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+            assertEquals(NotificationLinks.imageUpdates(hostId), shadowOf(shown.contentIntent).savedIntent.dataString)
+            withContext(main) { model.openImageUpdates(hostId) }
+            waitWhileOnMain(main, 10_000) { model.currentScreen != Screen.Infra }
+            withContext(main) {
+                assertEquals(hostId, model.imageUpdateListHostId)
+                assertEquals(hostId, model.selectedServerId)
+                model.imageUpdateListHostId = null
+            }
             val polled = host.metricsRuns.get()
             withTimeout(15_000) {
                 while (host.metricsRuns.get() < polled + 6) {
@@ -702,6 +785,18 @@ class HostCheckAlertsRobolectricTest {
                 }
             }
             assertEquals("the rule check reuses the fresh report within its interval", 3, host.registryChecks.get())
+
+            // An update or a pull ran since: the report no longer holds, however fresh it is.
+            // Host checks run at most once a minute; adding a rule makes them due at once.
+            withContext(main) { model.imageUpdateReports[hostId] = model.imageUpdateReports.getValue(hostId).copy(outdated = true) }
+            withContext(main) { model.addAlertRule(hostId, HostChecks.REBOOT_REQUIRED, "/", 0f, "WARNING", "0m") }
+            withTimeout(15_000) {
+                while (host.registryChecks.get() < 4) {
+                    withContext(main) { model.refreshServer(hostId) }
+                    delay(100)
+                }
+            }
+            waitWhileOnMain(main, 10_000) { model.imageUpdateReports.getValue(hostId).outdated }
         }
     }
 

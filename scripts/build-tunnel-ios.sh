@@ -54,9 +54,16 @@ RETRY="$ROOT/scripts/retry-network.sh"
 
 tmp="$OUT.tmp.xcframework"
 rm -rf "$tmp"
+trap 'rm -rf "$tmp"' EXIT
 # The tags that ship (tunnel/build-tags.txt): gomobile is given them itself too, not only
 # in GOFLAGS, exactly as the Android build does.
 TAGS="$(grep -v '^#' "$ROOT/tunnel/build-tags.txt" | tr -d '[:space:]')"
+case ",$TAGS," in
+  *",omniterm_access_fixture,"*)
+    echo "build-tunnel-ios: tunnel/build-tags.txt carries omniterm_access_fixture; an iOS build must never ship the Access test seam" >&2
+    exit 1
+    ;;
+esac
 "$RETRY" gomobile bind \
   -target="$TARGETS" \
   -tags="$TAGS" \
@@ -73,21 +80,25 @@ if [[ ! -f "$tmp/Info.plist" ]]; then
   rm -rf "$tmp"
   exit 1
 fi
-check_slice() {
-  if ! grep -q "$1" "$tmp/Info.plist"; then
+check_slice() { # <slice name in Info.plist, as an extended regex> <what it is>
+  if ! grep -qE "<string>$1</string>" "$tmp/Info.plist"; then
     echo "build-tunnel-ios: $tmp is missing the $2 slice ($1 in Info.plist) for targets $TARGETS" >&2
-    rm -rf "$tmp"
     exit 1
   fi
 }
-case ",$TARGETS," in
-  *,ios/arm64,* | *,ios,* ) check_slice "ios-arm64" "device" ;;
-esac
-case ",$TARGETS," in
-  *,iossimulator/arm64,* ) check_slice "ios-arm64-simulator" "simulator" ;;
-  *,iossimulator/amd64,* ) check_slice "ios-x86_64-simulator" "simulator" ;;
-  *,iossimulator,* ) check_slice "simulator" "simulator" ;;
-esac
+# Both simulator architectures asked for together arrive as one slice, ios-arm64_x86_64-simulator.
+IFS=',' read -ra requested <<<"$TARGETS"
+for target in "${requested[@]}"; do
+  case "$target" in
+    ios|ios/arm64) check_slice "ios-arm64" "device" ;;
+    iossimulator/arm64) check_slice "ios-arm64(_x86_64)?-simulator" "simulator arm64" ;;
+    iossimulator/amd64) check_slice "ios-(arm64_)?x86_64-simulator" "simulator amd64" ;;
+    iossimulator) check_slice "ios-(arm64|x86_64|arm64_x86_64)-simulator" "simulator" ;;
+    *) echo "build-tunnel-ios: unknown iOS target $target in $TARGETS" >&2; exit 1 ;;
+  esac
+done
+
+python3 -I -B "$ROOT/scripts/check-tunnel-seam.py" "$tmp"
 
 rm -rf "$OUT"
 mv "$tmp" "$OUT"

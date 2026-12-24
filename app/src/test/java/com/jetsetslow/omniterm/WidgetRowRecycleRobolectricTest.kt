@@ -25,7 +25,7 @@ import org.robolectric.annotation.Config
 /**
  * The launcher recycles widget row views and applies each new RemoteViews on top of the last one.
  * A row that was stale or hidden must come back fully live and visible when its data is fresh or
- * the hide-sensitive setting is turned off, instead of keeping the grey colour or hidden lines.
+ * "Hide details on widgets" is turned off, instead of keeping the grey colour or hidden lines.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])

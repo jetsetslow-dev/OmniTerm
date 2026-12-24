@@ -39,6 +39,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -49,7 +51,6 @@ import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material3.*
@@ -230,8 +231,10 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                                     }
                                 )
                             }
-                            // Manual reconnect for a dropped session whose auto-retry gave up.
-                            if (!s.isConnected && !s.reconnecting && s.endedExitStatus == null) {
+                            // Manual reconnect for a dropped session whose auto-retry gave up. Not
+                            // for one whose tmux session is confirmed gone: there is nothing to
+                            // reattach, and the reconnect would return without a word.
+                            if (!s.isConnected && !s.reconnecting && s.endedExitStatus == null && !s.tmuxSessionMissing) {
                                 IconButton(onClick = { viewModel.retrySession(s.id) }) {
                                     Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reconnect), tint = OmniTheme.status.info)
                                 }
@@ -273,12 +276,18 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                                     SessionAgeLine(s.createdAt, s.backgroundedAt, ageNowMs, fontSize = 12.sp, color = chrome.mutedText)
                                     Text(stringResource(R.string.tap_to_reattach_tmux_session), fontSize = 12.sp, color = OmniTheme.status.warn)
                                 }
-                                IconButton(onClick = { viewModel.resumePersistentSession(s.serverId, s.tmuxName) }) {
-                                    Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.resume), tint = OmniTheme.status.info)
-                                }
-                                IconButton(onClick = { viewModel.requestRemoveSavedSession(s.serverId, s.tmuxName) }) {
-                                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.remove_saved_session), tint = OmniTheme.status.error)
-                                }
+                                ActionMenuButton(
+                                    actions = listOf(
+                                        MenuAction(
+                                            label = stringResource(R.string.remove_saved_session),
+                                            testTag = "term.savedSession.remove.${s.serverId}.${s.tmuxName}",
+                                            destructive = true,
+                                            onClick = { viewModel.requestRemoveSavedSession(s.serverId, s.tmuxName) },
+                                        ),
+                                    ),
+                                    testTag = "term.savedSession.actions.${s.serverId}.${s.tmuxName}",
+                                    description = stringResource(R.string.more_actions_for, displayTmuxSessionName(s.tmuxName)),
+                                )
                             }
                         }
                     }
@@ -459,8 +468,10 @@ fun ShellScreen(viewModel: AppViewModel) {
     // session picker stays reachable when every host is offline at once.
     // A Quick connect, Telnet or serial session is no saved host; it stands for itself, and keeps
     // the session picker reachable when no saved host is online (or none exists).
+    // The host shown stays when it goes offline: Connect must never quietly point at another host.
+    var shownHostId by rememberSaveable { mutableStateOf<Int?>(null) }
     val srv = headerSession?.let { s -> servers.find { it.id == s.serverId } ?: s.unsavedHost }
-        ?: onlineServers.find { it.id == viewModel.selectedServerId }
+        ?: servers.find { it.id == viewModel.selectedServerId && (viewModel.isPickableHost(it) || it.id == shownHostId) }
         // A failed connect shows on its own host's card, offline as such a host often is, not on
         // the first online host's view in its place.
         ?: viewModel.selectedServer?.takeIf { viewModel.hasOwnConnectError(it.id) }
@@ -515,6 +526,7 @@ fun ShellScreen(viewModel: AppViewModel) {
     // Keep the VM selection on the host shown here so Connect / NEW / split-pane actions target
     // exactly what's displayed (the displayed host can differ when the selected one went offline).
     SafeLaunchedEffect(srv.id, headerSession?.id) {
+        shownHostId = srv.id
         if (headerSession == null && !viewModel.isTerminalConnecting && srv.id > 0 && viewModel.selectedServerId != srv.id) {
             viewModel.selectedServerId = srv.id
         }
@@ -540,6 +552,26 @@ fun ShellScreen(viewModel: AppViewModel) {
             // Status bar is handled by the app bar above; only lift the key bar above the keyboard.
             .imePadding(),
     ) {
+        if (TerminalSessionManager.keepAliveServiceFailed) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.keep_alive_service_failed),
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    fontSize = 11.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { TerminalSessionManager.dismissKeepAliveServiceFailure() }) {
+                    Text(stringResource(R.string.dismiss), fontSize = 11.sp)
+                }
+            }
+        }
         if (viewModel.isTerminalConnecting && viewModel.isMultiSsh) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -609,6 +641,12 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     viewModel.connectTerminal()
                                 }
                             }
+                        } else if (headerSession == null && viewModel.isTerminalConnecting) {
+                            // No session yet: the bar stays live during the connect, so follow the
+                            // pick instead of letting the header name one host while the connect
+                            // keeps its original one (its failure would be kept under that host).
+                            viewModel.cancelConnect()
+                            viewModel.connectTerminal()
                         }
                     },
                     allowSplitSelection = viewModel.isMultiSsh,
@@ -665,20 +703,6 @@ fun ShellScreen(viewModel: AppViewModel) {
                             modifier = Modifier.weight(1f).horizontalScrollWithIndicators(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            // Disconnect is ALWAYS available whenever a session exists — including
-                            // mid-reconnect (it cancels any in-flight reconnect and tears the
-                            // session down).
-                            CompactIconButton(
-                                onClick = { actionSession?.let { viewModel.requestDisconnectSession(it.id) } },
-                                modifier = Modifier.testTag("term.disconnect.quick"),
-                                enabled = actionSession != null,
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ExitToApp,
-                                    contentDescription = stringResource(R.string.disconnect_current_session),
-                                    tint = OmniTheme.status.error,
-                                )
-                            }
                             CompactIconButton(
                                 onClick = { actionSession?.let { confirm.askLeaveOrBackgroundSession(viewModel, it) } },
                                 modifier = Modifier.testTag("term.quick.leave"),
@@ -686,7 +710,11 @@ fun ShellScreen(viewModel: AppViewModel) {
                             ) {
                                 Icon(
                                     Icons.Filled.Archive,
-                                    contentDescription = if (persistent) "Leave current tmux session resumable" else "Send current session to background",
+                                    contentDescription = if (persistent) {
+                                        stringResource(R.string.leave_tmux_session_resumable)
+                                    } else {
+                                        stringResource(R.string.send_current_session_to_background)
+                                    },
                                 )
                             }
                             if (viewModel.isMultiSsh) {
@@ -700,7 +728,11 @@ fun ShellScreen(viewModel: AppViewModel) {
                                 ) {
                                     Icon(
                                         if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) Icons.Filled.ViewColumn else Icons.Filled.ViewModule,
-                                        contentDescription = if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) "Stack split panes" else "Show split panes side by side",
+                                        contentDescription = if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) {
+                                            stringResource(R.string.stack_split_panes)
+                                        } else {
+                                            stringResource(R.string.show_split_panes_side_by_side)
+                                        },
                                     )
                                 }
                             } else {
@@ -728,13 +760,17 @@ fun ShellScreen(viewModel: AppViewModel) {
                             ) {
                                 Icon(
                                     if (viewModel.terminalReadOnly) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                                    contentDescription = if (viewModel.terminalReadOnly) "Disable read-only terminal mode" else "Enable read-only terminal mode",
+                                    contentDescription = if (viewModel.terminalReadOnly) {
+                                        stringResource(R.string.disable_read_only_terminal_mode)
+                                    } else {
+                                        stringResource(R.string.enable_read_only_terminal_mode)
+                                    },
                                 )
                             }
                             // A dropped session that isn't already retrying gets a manual reconnect
                             // here, so a stuck/exhausted auto-reconnect can be re-kicked without
-                            // leaving the terminal view.
-                            if (actionSession != null && !connected && !reconnecting && actionSession.endedExitStatus == null) {
+                            // leaving the terminal view. Not when its tmux session is gone.
+                            if (actionSession != null && !connected && !reconnecting && actionSession.endedExitStatus == null && !actionSession.tmuxSessionMissing) {
                                 CompactIconButton(
                                     onClick = { viewModel.retrySession(actionSession.id) },
                                     modifier = Modifier.testTag("term.quick.reconnect"),
@@ -744,6 +780,24 @@ fun ShellScreen(viewModel: AppViewModel) {
                                         contentDescription = stringResource(R.string.reconnect_current_session),
                                     )
                                 }
+                            }
+                            VerticalDivider(
+                                modifier = Modifier.padding(horizontal = 6.dp).height(20.dp).testTag("term.quick.divider"),
+                                color = chrome.border,
+                            )
+                            // Disconnect is ALWAYS available whenever a session exists — including
+                            // mid-reconnect (it cancels any in-flight reconnect and tears the
+                            // session down). It comes last, after the harmless actions.
+                            CompactIconButton(
+                                onClick = { actionSession?.let { viewModel.requestDisconnectSession(it.id) } },
+                                modifier = Modifier.testTag("term.disconnect.quick"),
+                                enabled = actionSession != null,
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ExitToApp,
+                                    contentDescription = stringResource(R.string.disconnect_current_session),
+                                    tint = OmniTheme.status.error,
+                                )
                             }
                         }
                         Box {
@@ -817,9 +871,12 @@ fun ShellScreen(viewModel: AppViewModel) {
         // The JuiceSSH-style special-key accessory bar sits directly above the keyboard. In split
         // view it targets the focused pane (input routing already follows the focused session).
         val keyBarSession = if (viewModel.isMultiSsh) viewModel.multiSshPaneSession(viewModel.multiSshFocusedPane) else currentSession
-        if (keyBarSession?.isConnected == true) {
-            if (viewModel.terminalReadOnly) TerminalReadOnlyNavigationBar(viewModel)
-            else TerminalKeyBar(viewModel, compact = compactIme)
+        // Measured also without keys, as 0: the floating alerts button keeps clear of them.
+        Box(Modifier.fillMaxWidth().onSizeChanged { viewModel.terminalKeysHeightPx = it.height }) {
+            if (keyBarSession?.isConnected == true) {
+                if (viewModel.terminalReadOnly) TerminalReadOnlyNavigationBar(viewModel)
+                else TerminalKeyBar(viewModel, compact = compactIme)
+            }
         }
     }
 
@@ -1205,7 +1262,10 @@ internal fun TerminalOpenPicker(
                 )
             }
         }
-        if (showHostPicker) NewSessionHostPicker(viewModel) { showHostPicker = false }
+        if (showHostPicker) NewSessionHostPicker(viewModel) {
+            viewModel.cancelTmuxNameCheck()
+            showHostPicker = false
+        }
     }
 }
 
@@ -1421,6 +1481,7 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                 .padding(24.dp)
                 .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(12.dp))
                 .border(1.dp, chrome.border, RoundedCornerShape(12.dp))
+                .verticalScrollWithIndicators(rememberScrollState()) // Large text on a small phone: Connect stays within reach.
                 .padding(28.dp),
         ) {
             Text(">_", color = OmniTheme.status.info, fontSize = 34.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold)
@@ -1464,25 +1525,16 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                 }
             }
             Spacer(Modifier.height(18.dp))
-            Box(
-                Modifier
-                    .clickable {
-                        if (viewModel.terminalConnectError != null) viewModel.retryTerminalConnectError()
-                        else viewModel.connectTerminal()
-                    }
-                    .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(8.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 22.dp, vertical = 12.dp),
-            ) {
-                Text(
-                    stringResource(
-                        if (viewModel.terminalConnectError == null) R.string.connect else R.string.retry,
-                    ),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp,
-                )
-            }
+            OmniActionButton(
+                label = stringResource(
+                    if (viewModel.terminalConnectError == null) R.string.connect else R.string.retry,
+                ),
+                onClick = {
+                    if (viewModel.terminalConnectError != null) viewModel.retryTerminalConnectError()
+                    else viewModel.connectTerminal()
+                },
+                modifier = Modifier.testTag("terminal.connectCard.connect"),
+            )
             if (viewModel.isQuickConnectAvailable) {
                 Spacer(Modifier.height(10.dp))
                 TextButton(onClick = { viewModel.quickConnectSheetOpen = true }) {
@@ -1535,7 +1587,9 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
     var proxyUser by rememberSaveable { mutableStateOf("") }
     var proxyPassword by remember { mutableStateOf("") }
     var proxyKeyAlias by rememberSaveable { mutableStateOf("") }
-    var showProxyHostPicker by rememberSaveable { mutableStateOf(false) }
+    var proxyExpanded by rememberSaveable { mutableStateOf(false) }
+    // The saved host this connection jumps through, picked from the list; null = the typed fields.
+    var jumpHostId by rememberSaveable { mutableStateOf<Int?>(null) }
 
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -1547,55 +1601,12 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
     }
 
     // Saved hosts offered as jump hosts. Only meaningful for an SSH jump (an HTTP/SOCKS proxy is not
-    // a shell host), and a saved host's own key alias carries over so the jump authenticates the
-    // same way it does when that host is connected to directly. The typed target itself is never
+    // a shell host); the jump signs in as that saved host does. The typed target itself is never
     // offered: a host cannot jump to itself.
     val jumpCandidates = servers.filterNot { candidate ->
         candidate.host.equals(host.trim(), ignoreCase = true) && candidate.port == port.trim().toIntOrNull()
     }
-    if (showProxyHostPicker) {
-        AlertDialog(
-            onDismissRequest = { showProxyHostPicker = false },
-            title = { Text(stringResource(R.string.use_a_saved_host_as_jump)) },
-            text = {
-                if (jumpCandidates.isEmpty()) {
-                    Text(stringResource(R.string.no_saved_hosts_to_use_as))
-                } else {
-                    OverflowLazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
-                        items(jumpCandidates) { candidate ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .clickable {
-                                        // Resolve through the candidate's credential profile: a
-                                        // profile-auth jump contributed a blank user and no key
-                                        // before. A password profile sets the user only; no stored
-                                        // password is ever copied into a form field.
-                                        val fields = jumpHostFields(candidate, savedProfiles)
-                                        proxyHost = fields.host
-                                        proxyPort = fields.port.toString()
-                                        proxyUser = fields.username
-                                        proxyKeyAlias = fields.keyAlias
-                                        proxyPassword = ""
-                                        showProxyHostPicker = false
-                                    }
-                                    .padding(vertical = 8.dp),
-                            ) {
-                                Text(candidate.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(
-                                    "${HostDisplay.userAtHost(candidate)}:${candidate.port}",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showProxyHostPicker = false }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) { Text(stringResource(R.string.cancel)) } },
-        )
-    }
+    val linkedJump = jumpHostId?.takeIf { proxyType == "ssh" }
 
     AlertDialog(
         onDismissRequest = { dismiss() },
@@ -1650,12 +1661,12 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
 
                 Text(stringResource(R.string.authentication), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("password" to "Password", "key" to "SSH key", "profile" to "Profile")
-                        .forEach { (key, label) ->
+                    listOf("password" to R.string.password, "key" to R.string.ssh_key, "profile" to R.string.profile)
+                        .forEach { (key, labelRes) ->
                             FilterChip(
                                 selected = authType == key,
                                 onClick = { authType = key },
-                                label = { Text(label, fontSize = 11.sp) },
+                                label = { Text(stringResource(labelRes), fontSize = 11.sp) },
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             )
                         }
@@ -1726,25 +1737,58 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                 }
 
                 HorizontalDivider()
-                Text(stringResource(R.string.proxy_jump_host), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("none" to "None", "ssh" to "SSH jump", "http" to "HTTP", "socks5" to "SOCKS5")
-                        .forEach { (key, label) ->
+                val proxyTypeLabelRes = when (proxyType) {
+                    "ssh" -> R.string.proxy_type_ssh_jump
+                    "http" -> R.string.proxy_type_http
+                    "socks5" -> R.string.proxy_type_socks5
+                    else -> R.string.proxy_type_none
+                }
+                OutlinedButton(
+                    onClick = { proxyExpanded = !proxyExpanded },
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("quickConnect.proxy.toggle")
+                        .opensAndCloses(proxyExpanded) { proxyExpanded = !proxyExpanded },
+                ) {
+                    Text(
+                        stringResource(R.string.proxy_jump_host_value, stringResource(proxyTypeLabelRes)),
+                        modifier = Modifier.weight(1f),
+                        fontSize = 12.sp,
+                    )
+                    Icon(if (proxyExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null)
+                }
+                if (proxyExpanded) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "none" to R.string.proxy_type_none,
+                        "ssh" to R.string.proxy_type_ssh_jump,
+                        "http" to R.string.proxy_type_http,
+                        "socks5" to R.string.proxy_type_socks5,
+                    )
+                        .forEach { (key, labelRes) ->
                             FilterChip(
                                 selected = proxyType == key,
                                 onClick = { proxyType = key },
-                                label = { Text(label, fontSize = 11.sp) },
+                                label = { Text(stringResource(labelRes), fontSize = 11.sp) },
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             )
                         }
                 }
 
-                if (proxyType != "none") {
-                    if (proxyType == "ssh" && servers.isNotEmpty()) {
-                        TextButton(onClick = { showProxyHostPicker = true }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
-                            Text(stringResource(R.string.use_a_saved_host), fontSize = 12.sp)
-                        }
-                    }
+                if (proxyType == "ssh") {
+                    SavedJumpHostPicker(
+                        servers = servers,
+                        candidates = jumpCandidates,
+                        linkedId = linkedJump,
+                        onPick = { candidate ->
+                            // The jump signs in as the saved host does, read when connecting; no
+                            // stored password is ever copied into a form field.
+                            jumpHostId = candidate.id
+                            proxyPassword = ""
+                        },
+                        onUnlink = { jumpHostId = null },
+                        tagPrefix = "quickConnect",
+                    )
+                }
+                if (proxyType != "none" && linkedJump == null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = proxyHost,
@@ -1805,6 +1849,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                         }
                     }
                 }
+                }
 
                 errorText?.let {
                     Text(it, color = OmniTheme.status.error, fontSize = 12.sp)
@@ -1820,7 +1865,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                     // Field-level checks first so the message points at the offending field; the VM
                     // repeats them because it is also the entry point for any non-UI caller.
                     portIssue?.let { errorText = "SSH port: $it"; return@Button }
-                    proxyPortIssue?.let { errorText = "Proxy port: $it"; return@Button }
+                    if (linkedJump == null) proxyPortIssue?.let { proxyExpanded = true; errorText = "Proxy port: $it"; return@Button }
                     viewModel.quickConnect(
                         host = host,
                         port = port.trim().toIntOrNull() ?: 22,
@@ -1835,6 +1880,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                         proxyUser = proxyUser,
                         proxyPassword = proxyPassword,
                         proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
+                        jumpHostId = linkedJump,
                     ) { validationError ->
                         // Rejected input only: the sheet stays open showing why. An accepted
                         // connection closes the sheet and reports its own outcome in the terminal.
@@ -1891,7 +1937,7 @@ private fun MultiSshTerminalView(viewModel: AppViewModel, confirm: ConfirmContro
     @Composable
     fun paneContent(paneIndex: Int, session: ShellSession?, modifier: Modifier) {
         val isFocused = focused == paneIndex
-        val accessibilityLabel = session?.serverName ?: "Empty pane"
+        val accessibilityLabel = session?.serverName ?: stringResource(R.string.empty_pane)
         TerminalPaneFrame(
             paneIndex = paneIndex,
             label = accessibilityLabel,
@@ -2055,7 +2101,7 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val hostLabel = session?.let { s -> servers.find { it.id == s.serverId }?.name ?: s.serverName }
     val label = when {
-        session == null -> "Empty pane"
+        session == null -> stringResource(R.string.empty_pane)
         session.persistent -> "${hostLabel.orEmpty()} · ${displayTmuxSessionName(session.tmuxName)}"
         else -> hostLabel.orEmpty()
     }
@@ -2102,14 +2148,17 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
             } else {
                 stringResource(R.string.send_to_background_2, label)
             }
+            // Same gate as the header's chip: a dead non-persistent session cannot be kept
+            // in the background, so its confirmation would promise something untrue.
+            val canLeave = session.persistent || session.isConnected
             Text(
                 if (session.persistent) stringResource(R.string.leave) else stringResource(R.string.bg),
-                color = chrome.mutedText,
+                color = if (canLeave) chrome.mutedText else chrome.disabledText,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
-                    .clickable {
+                    .clickable(enabled = canLeave) {
                         confirm.askLeaveOrBackgroundSession(viewModel, session)
                     }
                     .heightIn(min = 28.dp)
@@ -2118,6 +2167,10 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
                     .semantics {
                         contentDescription = leaveDescription
                     },
+            )
+            VerticalDivider(
+                modifier = Modifier.padding(horizontal = 4.dp).height(16.dp).testTag("term.paneHeader.divider"),
+                color = chrome.border,
             )
             // Solid chip, not a bare glyph: the close affordance must read on every terminal
             // palette and stay a comfortable tap target.
@@ -2280,7 +2333,7 @@ private fun MultiSshPanePicker(
 @Composable
 private fun MultiSshEmptyPane(viewModel: AppViewModel, paneIndex: Int) {
     val chrome = shellChromePalette()
-    if (viewModel.isTerminalConnecting && viewModel.multiSshFocusedPane == paneIndex) {
+    if (viewModel.isTerminalConnecting && viewModel.multiSshConnectingPane == paneIndex) {
         Column(
             Modifier.fillMaxSize().padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -2306,8 +2359,9 @@ private fun MultiSshEmptyPane(viewModel: AppViewModel, paneIndex: Int) {
     ) {
         Text(stringResource(R.string.empty_pane), color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         // A failed connect into this pane must not vanish with the connecting state — the single
-        // view surfaces it on ConnectPrompt; this is the split-view equivalent.
-        if (viewModel.multiSshFocusedPane == paneIndex) {
+        // view surfaces it on ConnectPrompt; this is the split-view equivalent. The pane that
+        // started the connect keeps it even when focus is on the other one.
+        if ((viewModel.multiSshConnectingPane ?: viewModel.multiSshFocusedPane) == paneIndex) {
             viewModel.terminalConnectError?.let {
                 Spacer(Modifier.height(8.dp))
                 Text(it, color = OmniTheme.status.error, fontSize = 11.sp, fontFamily = OmniFonts.mono, textAlign = TextAlign.Center)
@@ -3217,9 +3271,9 @@ private fun PaneTerminalContent(
                         // A message longer than the row wraps rather than pushing Retry off screen.
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (endedExitStatus != null) {
-                        // The shell exited on the server, so there is nothing to retry; the
-                        // scrollback stays until this dismisses it.
+                    if (endedExitStatus != null || (currentSession.tmuxSessionMissing && !reconnecting)) {
+                        // The shell exited on the server, or its tmux session is gone, so there is
+                        // nothing to retry; the scrollback stays until this dismisses it.
                         TextButton(
                             onClick = { viewModel.requestDisconnectSession(currentSession.id) },
                             modifier = Modifier.testTag("shell.dismiss"),
@@ -3589,13 +3643,12 @@ private fun PaneTerminalContent(
                             }
                         }
                         /**
-                         * Host-side clipboard actions, beside the phone-clipboard paste above. The
-                         * dialog stays open while one runs (busy disables the rows and the failure
-                         * shows inline); success closes it — copy through the awaited copy helper,
-                         * paste through the guarded paste path or host-side `paste-buffer`.
+                         * The host-side copy, beside the phone-clipboard paste above. The dialog
+                         * stays open while it runs (busy disables it and the failure shows inline);
+                         * success closes it through the awaited copy helper.
                          */
                         @Composable
-                        fun RemoteClipboardActions() {
+                        fun CopyHostAction() {
                             val busy = currentSession.remoteClipboardBusy
                             val persistent = currentSession.persistent
                             OutlinedButton(
@@ -3612,61 +3665,6 @@ private fun PaneTerminalContent(
                                 Spacer(Modifier.width(8.dp))
                                 Text(stringResource(if (persistent) R.string.copy_tmux_buffer else R.string.copy_host_clipboard))
                             }
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.pasteRemoteClipboardIntoSession(currentSession) {
-                                        currentSession.copyOptionsOpen = false
-                                        if (persistent) {
-                                            android.widget.Toast.makeText(
-                                                linkContext,
-                                                linkResources.getString(R.string.tmux_buffer_pasted),
-                                                android.widget.Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                    }
-                                },
-                                enabled = !busy && !currentSession.inputLocked && currentSession.pasteFeedback?.busy != true,
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("terminal.clipboard.pasteHost"),
-                            ) {
-                                Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    when {
-                                        currentSession.inputLocked -> stringResource(R.string.paste_unavailable_in_read_only_mode)
-                                        persistent -> stringResource(R.string.paste_tmux_buffer)
-                                        else -> stringResource(R.string.paste_host_clipboard)
-                                    },
-                                )
-                            }
-                            if (persistent) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val text = phoneClipboardText()
-                                        if (text.isNullOrEmpty()) {
-                                            android.widget.Toast.makeText(
-                                                linkContext,
-                                                linkResources.getString(R.string.clipboard_has_no_text_to_paste),
-                                                android.widget.Toast.LENGTH_SHORT,
-                                            ).show()
-                                        } else {
-                                            viewModel.sendPhoneClipboardToTmuxBuffer(currentSession, text) {
-                                                currentSession.copyOptionsOpen = false
-                                                android.widget.Toast.makeText(
-                                                    linkContext,
-                                                    linkResources.getString(R.string.clipboard_sent_to_tmux_buffer),
-                                                    android.widget.Toast.LENGTH_SHORT,
-                                                ).show()
-                                            }
-                                        }
-                                    },
-                                    enabled = !busy,
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("terminal.clipboard.sendToTmux"),
-                                ) {
-                                    Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(stringResource(R.string.send_clipboard_to_tmux_buffer))
-                                }
-                            }
                             if (busy) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     CircularProgressIndicator(Modifier.size(16.dp))
@@ -3679,11 +3677,9 @@ private fun PaneTerminalContent(
                             }
                         }
                         @Composable
-                        fun ColumnScope.SessionOptions() {
-                            // Keep primary/range actions visible; only settings and explanations scroll.
+                        fun SessionOptions(modifier: Modifier) {
                             Column(
-                                Modifier.fillMaxWidth().weight(1f, fill = false)
-                                    .verticalScrollWithIndicators(rememberScrollState()),
+                                modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Text(
@@ -3696,12 +3692,6 @@ private fun PaneTerminalContent(
                                 // Rendered as Switch rows: the switch shows current state at a glance, and
                                 // flipping it acts immediately. Unlike the copy actions, these stay on the
                                 // menu after toggling so the user can adjust both without re-opening it.
-                                OutlinedButton(onClick = {
-                                    currentSession.copyOptionsOpen = false
-                                    viewModel.showTerminalTypingPicker = true
-                                }, modifier = Modifier.fillMaxWidth().testTag("terminal.typing.options")) {
-                                    Text(stringResource(R.string.type_to_terminals))
-                                }
                                 Text(stringResource(R.string.this_session), fontWeight = FontWeight.Bold, fontSize = 18.sp)
                                 TerminalToggleRow(
                                     title = stringResource(R.string.swipe_typing),
@@ -3722,7 +3712,7 @@ private fun PaneTerminalContent(
                             }
                         }
                         @Composable
-                        fun RowScope.RangeActions() {
+                        fun RangeActions() = FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Button(
                                 onClick = {
                                     val start = viewport.firstVisibleRow.coerceIn(0, snapshot.totalRows)
@@ -3737,7 +3727,7 @@ private fun PaneTerminalContent(
                                     captureFullBufferText(fromOptions = true, kindBefore = currentSession.copyDialogKind)
                                 },
                                 enabled = !currentSession.copyCaptureBusy,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).testTag("terminal.clipboard.fullBuffer"),
                             ) {
                                 CopyCaptureBusyIndicator()
                                 Text(stringResource(R.string.full_buffer))
@@ -3745,21 +3735,95 @@ private fun PaneTerminalContent(
                         }
                         @Composable
                         fun RowScope.ClosingActions() {
-                            OutlinedButton(
-                                onClick = {
-                                    currentSession.copyOptionsOpen = false
-                                    confirm.ask(
-                                        confirm.str(R.string.clear_scrollback_2),
-                                        confirm.str(R.string.clear_the_current_terminal_scrollback_buffer),
-                                        confirmLabel = confirm.str(R.string.clear),
-                                    ) {
-                                        viewModel.clearTerminalScrollbackFor(currentSession)
-                                    }
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(stringResource(R.string.clear_scrollback))
-                            }
+                            val busy = currentSession.remoteClipboardBusy
+                            val persistent = currentSession.persistent
+                            GroupedActionMenuButton(
+                                listOf(
+                                    MenuGroup(R.string.term_group_host_clipboard, buildList {
+                                        add(
+                                            MenuAction(
+                                                label = when {
+                                                    currentSession.inputLocked -> stringResource(R.string.paste_unavailable_in_read_only_mode)
+                                                    persistent -> stringResource(R.string.paste_tmux_buffer)
+                                                    else -> stringResource(R.string.paste_host_clipboard)
+                                                },
+                                                testTag = "terminal.clipboard.pasteHost",
+                                                enabled = !busy && !currentSession.inputLocked && currentSession.pasteFeedback?.busy != true,
+                                                onClick = {
+                                                    viewModel.pasteRemoteClipboardIntoSession(currentSession) {
+                                                        currentSession.copyOptionsOpen = false
+                                                        if (persistent) {
+                                                            android.widget.Toast.makeText(
+                                                                linkContext,
+                                                                linkResources.getString(R.string.tmux_buffer_pasted),
+                                                                android.widget.Toast.LENGTH_SHORT,
+                                                            ).show()
+                                                        }
+                                                    }
+                                                },
+                                            ),
+                                        )
+                                        if (persistent) {
+                                            add(
+                                                MenuAction(
+                                                    label = stringResource(R.string.send_clipboard_to_tmux_buffer),
+                                                    testTag = "terminal.clipboard.sendToTmux",
+                                                    enabled = !busy,
+                                                    onClick = {
+                                                        val text = phoneClipboardText()
+                                                        if (text.isNullOrEmpty()) {
+                                                            android.widget.Toast.makeText(
+                                                                linkContext,
+                                                                linkResources.getString(R.string.clipboard_has_no_text_to_paste),
+                                                                android.widget.Toast.LENGTH_SHORT,
+                                                            ).show()
+                                                        } else {
+                                                            viewModel.sendPhoneClipboardToTmuxBuffer(currentSession, text) {
+                                                                currentSession.copyOptionsOpen = false
+                                                                android.widget.Toast.makeText(
+                                                                    linkContext,
+                                                                    linkResources.getString(R.string.clipboard_sent_to_tmux_buffer),
+                                                                    android.widget.Toast.LENGTH_SHORT,
+                                                                ).show()
+                                                            }
+                                                        }
+                                                    },
+                                                ),
+                                            )
+                                        }
+                                    }),
+                                    MenuGroup(R.string.term_group_session, listOf(
+                                        MenuAction(
+                                            label = stringResource(R.string.type_to_terminals),
+                                            testTag = "terminal.typing.options",
+                                            onClick = {
+                                                currentSession.copyOptionsOpen = false
+                                                viewModel.showTerminalTypingPicker = true
+                                            },
+                                        ),
+                                    )),
+                                    MenuGroup(R.string.action_group_remove, listOf(
+                                        MenuAction(
+                                            label = stringResource(R.string.clear_scrollback),
+                                            testTag = "terminal.clipboard.clearScrollback",
+                                            destructive = true,
+                                            onClick = {
+                                                currentSession.copyOptionsOpen = false
+                                                confirm.ask(
+                                                    confirm.str(R.string.clear_scrollback_2),
+                                                    confirm.str(R.string.clear_the_current_terminal_scrollback_buffer),
+                                                    confirmLabel = confirm.str(R.string.clear),
+                                                ) {
+                                                    viewModel.clearTerminalScrollbackFor(currentSession)
+                                                }
+                                            },
+                                        ),
+                                    )),
+                                ),
+                                testTag = "terminal.copyOptions.more",
+                                description = stringResource(R.string.more_actions),
+                            )
+                            Spacer(Modifier.weight(1f))
                             TextButton(
                                 onClick = { currentSession.copyOptionsOpen = false },
                             ) {
@@ -3787,40 +3851,56 @@ private fun PaneTerminalContent(
                                 Text(stringResource(R.string.choose_the_terminal_text_range_to), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
+                        @Composable
+                        fun AllButClosing(sessionOptions: Modifier) {
+                            PasteAction()
+                            CopyHostAction()
+                            SessionOptions(sessionOptions)
+                            HorizontalDivider()
+                            FindAction()
+                            CopyHeading(withDescription = true)
+                            RangeActions()
+                            CopyCaptureErrorText()
+                        }
+                        // With large text or in a short window the actions alone are taller than the card, which cut
+                        // the menu and Cancel off. Everything but that last row then scrolls as one.
+                        // The buttons keep their height at every text size and only the text grows, so the room needed
+                        // is a fixed part (system bars included) plus a part for the text.
+                        val textScale = LocalDensity.current.fontScale
+                        val short = LocalConfiguration.current.screenHeightDp < if (wideLayout) 240 + 70 * textScale else 250 + 300 * textScale
                         Column(
                             Modifier.fillMaxWidth().padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            // Keep primary/range actions visible; only settings and explanations scroll.
+                            val ownScroll = Modifier.weight(1f, fill = false).verticalScrollWithIndicators(rememberScrollState())
                             // Each heading stays beside the controls it names. Landscape splits input/session options
                             // from the copy actions so neither group is squeezed behind the other's scroll area;
                             // the copy column omits its one-line explanation there to keep every action on screen.
-                            if (wideLayout) {
+                            if (wideLayout && !short) {
                                 Row(
                                     Modifier.fillMaxWidth().weight(1f, fill = false),
                                     horizontalArrangement = Arrangement.spacedBy(20.dp),
                                 ) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         PasteAction()
-                                        RemoteClipboardActions()
-                                        SessionOptions()
+                                        CopyHostAction()
+                                        SessionOptions(ownScroll)
                                     }
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         FindAction()
                                         CopyHeading(withDescription = false)
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { RangeActions() }
+                                        RangeActions()
                                         CopyCaptureErrorText()
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { ClosingActions() }
                                     }
                                 }
                             } else {
-                                PasteAction()
-                                RemoteClipboardActions()
-                                SessionOptions()
-                                HorizontalDivider()
-                                FindAction()
-                                CopyHeading(withDescription = true)
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { RangeActions() }
-                                CopyCaptureErrorText()
+                                if (short) {
+                                    Column(ownScroll, verticalArrangement = Arrangement.spacedBy(6.dp)) { AllButClosing(Modifier) }
+                                } else {
+                                    AllButClosing(ownScroll)
+                                }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { ClosingActions() }
                             }
                         }
@@ -3946,8 +4026,9 @@ private fun PaneTerminalContent(
                     tonalElevation = 6.dp,
                 ) {
                     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        // The hint goes under the title where large text leaves no room beside it.
+                        FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+                            Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             Text(stringResource(R.string.drag_to_select_or_copy_all), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Spacer(Modifier.height(8.dp))
@@ -4444,33 +4525,45 @@ private fun rowGlyphAt(row: TermRow, targetCol: Int): CursorGlyph? {
     return CursorGlyph(" ", targetCol, 1)
 }
 
+/**
+ * One row of keys needs this much width: below it HOME and PGUP no longer fit their caps, and the
+ * 20 symbols, which share the same room, get narrower than 24 dp to the touch. A phone in
+ * landscape has it; a split-screen or pop-up window may not.
+ */
+private val ONE_ROW_KEY_BAR_MIN_WIDTH = 600.dp
+
 @Composable
-private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
-    val chrome = shellChromePalette()
-    var showSymbols by remember { mutableStateOf(false) }
+internal fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
+    val symbols = remember { mutableStateOf(false) }
     if (compact) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .background(chrome.keyBackground)
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-        ) {
-            // Like the two-row bar, every compact layer fills the same number of weighted cells so
-            // SYM and FN keep a fixed screen position: they are always the last two caps in the row.
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth >= ONE_ROW_KEY_BAR_MIN_WIDTH) OneRowKeyBar(viewModel, symbols) else TwoRowKeyBar(viewModel, symbols)
+        }
+    } else {
+        TwoRowKeyBar(viewModel, symbols)
+    }
+}
+
+@Composable
+private fun OneRowKeyBar(viewModel: AppViewModel, symbols: MutableState<Boolean>) {
+    val chrome = shellChromePalette()
+    var showSymbols by symbols
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(chrome.keyBackground)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+    ) {
+        // Like the two-row bar, every layer keeps SYM and FN (NAV in the FN layer) at one screen
+        // position and size, so a layer swaps in under the finger: they are the last two caps, in
+        // a block of their own that takes 2 of 20 columns whatever number of keys a layer has.
+        Row(Modifier.weight(18f)) {
             when {
-                showSymbols -> {
-                    listOf("~", "_", ".", ":", ";", "'", "\"", "`", "\$", "&", "*", "(", ")", "[", "]", "{", "}", "|").forEach { symbol ->
+                showSymbols ->
+                    // The same 20 symbols as the two-row bar, in the same order: row 1 then row 2.
+                    listOf("~", "_", ".", ":", ";", "'", "\"", "`", "|", "\\", "\$", "&", "*", "(", ")", "[", "]", "{", "}", "!").forEach { symbol ->
                         KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
                     }
-                    KeyCap("SYM", Modifier.weight(1f)) {
-                        showSymbols = false
-                        viewModel.isFunctionSetVisible = false
-                    }
-                    KeyCap("FN", Modifier.weight(1f)) {
-                        showSymbols = false
-                        viewModel.isFunctionSetVisible = true
-                    }
-                }
                 viewModel.isFunctionSetVisible -> {
                     (1..12).forEach { number ->
                         val key = when (number) {
@@ -4480,17 +4573,6 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                         }
                         KeyCap("F$number", Modifier.weight(1f)) { viewModel.sendKey(key) }
                     }
-                    KeyCap("PGUP", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.PAGE_UP) }
-                    KeyCap("PGDN", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.PAGE_DOWN) }
-                    KeyCap("HOME", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.HOME) }
-                    KeyCap("END", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.END) }
-                    KeyCap("ESC", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ESC) }
-                    KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
-                    KeyCap("SYM", Modifier.weight(1f)) {
-                        viewModel.isFunctionSetVisible = false
-                        showSymbols = true
-                    }
-                    KeyCap("NAV", Modifier.weight(1f)) { viewModel.isFunctionSetVisible = false }
                 }
                 else -> {
                     // Same left-to-right zone order as the two-row bar, flattened onto one line. An
@@ -4520,13 +4602,26 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                     KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
                     KeyCap("DEL", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.DELETE) }
                     KeyCap("↵", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ENTER) }
-                    KeyCap("SYM", Modifier.weight(1f)) { showSymbols = true }
-                    KeyCap("FN", Modifier.weight(1f)) { viewModel.isFunctionSetVisible = true }
                 }
             }
         }
-        return
+        Row(Modifier.weight(2f)) {
+            KeyCap("SYM", Modifier.weight(1f)) {
+                viewModel.isFunctionSetVisible = false
+                showSymbols = !showSymbols
+            }
+            KeyCap(if (viewModel.isFunctionSetVisible && !showSymbols) "NAV" else "FN", Modifier.weight(1f)) {
+                viewModel.isFunctionSetVisible = showSymbols || !viewModel.isFunctionSetVisible
+                showSymbols = false
+            }
+        }
     }
+}
+
+@Composable
+private fun TwoRowKeyBar(viewModel: AppViewModel, symbols: MutableState<Boolean>) {
+    val chrome = shellChromePalette()
+    var showSymbols by symbols
     Column(
         Modifier
             .fillMaxWidth()

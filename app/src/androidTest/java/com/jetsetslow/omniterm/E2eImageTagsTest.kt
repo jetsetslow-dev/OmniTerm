@@ -229,8 +229,12 @@ class E2eImageTagsTest {
         composeRule.waitForIdle()
 
         // Row by row, as a finger scrolls: every row passes through the list's look-ahead cache.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
         for (img in images) {
-            onSettledList(vm) { performScrollToNode(hasText("${img.repository}:${img.tag}")) }
+            // An image with no tag is named by its repository, or by its short ID when it has neither.
+            val name = if (img.tag != "<none>") "${img.repository}:${img.tag}"
+            else context.getString(R.string.untagged_image, img.repository.takeIf { it != "<none>" } ?: img.id.take(12))
+            onSettledList(vm) { performScrollToNode(hasText(name)) }
             composeRule.waitForIdle()
         }
         // The list's two header cards come before the images.

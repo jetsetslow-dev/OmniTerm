@@ -62,18 +62,53 @@ expect([a for a, e in CONFIG["area"].items() if "crash-smoke" not in e["suites"]
 expect(suites(["scripts/crash-smoke.sh"]), ["crash-smoke"], "a change to the crash smoke script")
 expect(scope.suite_line("crash-smoke", CONFIG).split("\t"), ["crash-smoke", "scripts/crash-smoke.sh", "0", "-", "-", "-"],
        "a script suite's line")
+for path in ("scripts/backup-restore-settings.sh", scope.ANDROID_TEST + "E2eBackupRestoreSettingsTest.kt"):
+    expect("backup-restore-settings" in suites([path]), True, f"{path} selects its script suite")
 expect(suites(["README.md", "docs/RELEASE_RUNBOOK.md", "scripts/local-pr-check.sh", ".github/dependabot.yml",
                "app/src/test/java/com/jetsetslow/omniterm/XTest.kt"]), [], "docs, tooling and JVM tests")
 expect(suites([APP + "ui/SomethingNew.kt"]), SMOKE, "an unknown path gets the smoke set")
 expect(suites(["app/src/androidTest/java/com/jetsetslow/omniterm/E2eVpnTunnelTest.kt"]), ["vpn"],
        "a changed suite runs itself")
+# OC-U7-ci-tests-3: each namesake production file selects the suite written for its component.
+expect("mcp" in suites([APP + "mcp/McpService.kt"]), True, "McpService selects mcp")
+expect("mcp" in suites([APP + "data/mcp/McpHttpServer.kt"]), True, "data/mcp selects mcp")
+expect("mcp" in suites([APP + "ui/McpScreen.kt"]), True, "McpScreen selects mcp")
+expect("incoming" in suites([APP + "incoming/IncomingActivity.kt"]), True, "IncomingActivity selects incoming")
+expect("key-install" in suites([APP + "data/KeyInstall.kt"]), True, "KeyInstall selects key-install")
+expect("backup-checks" in suites([APP + "data/BackupChecks.kt"]), True, "BackupChecks selects backup-checks")
+expect("host-checks" in suites([APP + "data/HostChecks.kt"]), True, "HostChecks selects host-checks")
+expect("script-check" in suites([APP + "data/ScriptChecks.kt"]), True, "ScriptChecks selects script-check")
+expect("remote-files-stress" in suites([APP + "ui/SftpScreen.kt"]), True, "SftpScreen selects a shares suite")
 expect(suites(["app/src/androidTest/java/com/jetsetslow/omniterm/E2eShareTunnelTest.kt"]),
        ["share-wireguard", "share-tailscale", "share-nebula"], "every suite that runs a changed class")
+# OC-U7-ci-tests-15: the crash-capture suite is selected by its own class and by CrashLog.
+expect(suites(["app/src/androidTest/java/com/jetsetslow/omniterm/E2eCrashCaptureStressTest.kt"]),
+       ["crash-capture"], "a changed crash-capture class")
+expect("crash-capture" in suites([APP + "data/CrashLog.kt"]), True, "CrashLog selects crash-capture")
+# OC-U7-ci-tests-16: the fleet compose file's services route to the areas they serve.
+COMPOSE_SUITES = suites(["scripts/test-hosts/docker-compose.yml"])
+for expected_suite in ("vpn", "remote-files-stress", "snmp", "proxmox"):
+    expect(expected_suite in COMPOSE_SUITES, True, f"docker-compose.yml selects {expected_suite}")
+# OC-U7-ci-tests-17: the screenshots area is reachable from theme code and its own sources.
+expect("docs-screenshots" in suites([APP + "ui/theme/Theme.kt"]), True, "theme code selects screenshots")
+expect("docs-screenshots" in suites(["app/src/androidTest/java/com/jetsetslow/omniterm/E2eScreenshots.kt"]), True,
+       "the screenshot helper selects screenshots")
+# OC-U7-ci-tests-18: the harness files themselves select smoke, never nothing.
+for harness_path in ("scripts/device-suites.toml", "scripts/change-scope.py", "scripts/test-hosts.sh",
+                     "scripts/device-sweep.sh"):
+    expect(suites([harness_path]), SMOKE, f"the harness file {harness_path} selects smoke")
+expect(scope.selected(["scripts/device-suites.toml"], scope.HARNESS_LOGIC),
+       ["scripts/device-suites.toml"], "the map is harness logic")
 # Libraries from the version catalog: a runtime library runs its feature's suites, a tool none, and
 # anything unknown (the Android Gradle Plugin included) the smoke set.
 expect(suites([], ["com.hierynomus:smbj"]), SHARES + ["crash-smoke"], "SMB library")
 expect(suites([], ["io.github.takahirom.roborazzi:roborazzi", "junit:junit"]), [], "test tools")
 expect(suites([], ["com.android.application"]), SMOKE, "the Android Gradle Plugin")
+# OC-U7-ci-tests-4: the shared module's files route to the areas they serve, not smoke alone.
+SHARED = "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/"
+expect("auto-refresh" in suites([SHARED + "RefreshOutcome.kt"]), True, "shared RefreshOutcome selects monitor")
+expect("host-checks" in suites([SHARED + "HealthScoring.kt"]), True, "shared HealthScoring selects monitor")
+expect("terminal" in suites([SHARED + "SshConfig.kt"]), True, "shared SshConfig selects terminal")
 # The order device-sweep.sh needs: suites that must not meet the lab host first, then the Access
 # fixture library's, then scripts, which may install the app again.
 order = scope.ordered(["crash-smoke", "access", "app-surfaces", "host-sort", "vpn"], CONFIG)
@@ -116,15 +151,47 @@ expect(any("never reads omniterm_e2e_nope" in p for p in broken(lambda c: c["sui
        True, "an opt-in the class never reads")
 expect(any("does not fill in secret_thing" in p for p in broken(lambda c: c["suite"]["vpn"]["args"].append("secret_thing"))),
        True, "a fixture name test-hosts.sh does not know")
+expect(any("never reads host" in p for p in broken(lambda c: c["suite"]["ux-screens"]["args"].append("host"))),
+       True, "a bare argument the class never reads")
+expect(any("omniterm_e2e_vpn must be exactly yes" in p
+           for p in broken(lambda c: c["suite"]["vpn"].update(
+               args=["omniterm_e2e_vpn=Yes" if a.startswith("omniterm_e2e_vpn=") else a
+                     for a in c["suite"]["vpn"]["args"]]))),
+       True, "an opt-in passed with a value other than yes")
 expect(any("no suite ghost" in p for p in broken(lambda c: c["area"]["tunnels"]["suites"].append("ghost"))),
        True, "an area naming no suite")
 expect(any("not both or neither" in p for p in broken(lambda c: c["suite"]["crash-smoke"].update(run="E2eVpnTunnelTest"))),
        True, "a suite with both a class and a script")
 expect(any("a script suite runs scripts/<name>.sh" in p
            for p in broken(lambda c: c["suite"]["crash-smoke"]["args"].append("ts_key"))), True, "a script suite given a secret")
+expect(any("never runs E2eGoneTest" in p
+           for p in broken(lambda c: c["suite"]["backup-restore-settings"].update(test="E2eGoneTest"))), True,
+       "a script suite for a class its script does not run")
 expect(any("a script suite runs scripts/<name>.sh" in p
            for p in broken(lambda c: c["suite"]["crash-smoke"].update(script="/tmp/x.sh"))), True, "a script outside scripts/")
 expect(any("no [area.smoke]" in p for p in broken(lambda c: c["area"].pop("smoke"))), True, "no smoke area")
+expect(any("matches no tracked file" in p
+           for p in broken(lambda c: c["rule"].append({"paths": ["no/such/file.kt"], "areas": ["smoke"]}))), True,
+       "a rule pattern matching no tracked file")
+
+
+def drop_crash_capture(c):
+    c["suite"].pop("crash-capture", None)
+    c["area"]["smoke"]["suites"] = [s for s in c["area"]["smoke"]["suites"] if s != "crash-capture"]
+
+
+expect(any("E2eCrashCaptureStressTest" in p and "no suite runs" in p for p in broken(drop_crash_capture)), True,
+       "an E2e test class no suite runs")
+
+
+def drop_screenshots(c):
+    for r in c["rule"]:
+        r["areas"] = [a for a in r["areas"] if a != "screenshots"]
+    c["rule"] = [r for r in c["rule"] if r["areas"]]
+
+
+expect(any("area screenshots" in p and "no rule or library names it" in p for p in broken(drop_screenshots)), True,
+       "an area no rule or library names")
 expect(any("short_lived ts_key" in p for p in broken(lambda c: c["short_lived"][0].update(renew="rm -rf state"))),
        True, "a short-lived credential renewed other than by test-hosts.sh")
 expect(any("short_lived nebula_config" in p for p in broken(lambda c: c["short_lived"][1].update(expires="age:3"))),
@@ -176,10 +243,9 @@ with tempfile.TemporaryDirectory() as tmp:
     env.write_text(f"OMNITERM_TEST_TS_PHONE_KEY_EXPIRES={NOW - 1}\n")
     expect(expired(root, ["tailscale", "proxmox-tailnet"], NOW), [KEY], "an expired tailnet key")
     env.write_text("OMNITERM_TEST_TS_PHONE_KEY=x\n")
-    os.utime(env, (NOW - 25 * 3600, NOW - 25 * 3600))
-    expect(expired(root, ["tailscale"], NOW), [KEY], "a key minted before its end was recorded, by the file's age")
     os.utime(env, (NOW - 3600, NOW - 3600))
-    expect(expired(root, ["tailscale"], NOW), [], "a key minted an hour ago, by the file's age")
+    expect(expired(root, ["tailscale"], NOW), [KEY],
+           "a tailnet key with no recorded end counts as expired, whatever the file's age")
 
 with tempfile.TemporaryDirectory() as tmp:
     text = (HERE.parent / ".github/dependabot.yml").read_text()
@@ -264,5 +330,37 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(cli + ["step", "record-suites", "--state", str(state), *TUNNELS], cwd=repo, check=True)
     (repo / "gradle/libs.versions.toml").write_text("[versions]\nx = \"1\"\n")
     expect(names(), TUNNELS, "a build change after the pass reruns them")
+
+# OC-U7-ci-tests-18: a harness change after a suite passed keeps that suite rerunning, even
+# though no path it covers changed (its definition may be what changed).
+with tempfile.TemporaryDirectory() as tmp:
+    repo = pathlib.Path(tmp)
+    (repo / "scripts").mkdir()
+    for name in ("change-scope.py", "device-suites.toml"):
+        shutil.copy(HERE / name, repo / "scripts" / name)
+    git = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True, text=True).stdout
+    git("init", "-q")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "test")
+    git("config", "commit.gpgsign", "false")
+    (repo / "tunnel").mkdir()
+    (repo / "tunnel/x.go").write_text("x\n")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    state = repo / ".git/gate"
+    subprocess.run(["python3", "-I", "-B", str(repo / "scripts/change-scope.py"), "step", "record-suites",
+                    "--state", str(state), *TUNNELS], cwd=repo, check=True)
+    saved_root, saved_map = scope.ROOT, scope.MAP
+    scope.ROOT, scope.MAP = repo, repo / "scripts/device-suites.toml"
+    try:
+        config = scope.load_map()
+        expect(scope.since_last_pass(TUNNELS, scope.State(state), config), [],
+               "recorded tunnel suites drop with nothing changed")
+        (repo / "scripts/device-suites.toml").write_text(
+            (repo / "scripts/device-suites.toml").read_text() + "# harness change\n")
+        expect(scope.since_last_pass(TUNNELS, scope.State(state), config), TUNNELS,
+               "a harness change after the pass reruns them")
+    finally:
+        scope.ROOT, scope.MAP = saved_root, saved_map
 
 print("change-scope checks passed.")

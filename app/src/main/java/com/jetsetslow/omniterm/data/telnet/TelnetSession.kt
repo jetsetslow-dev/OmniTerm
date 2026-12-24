@@ -1,10 +1,10 @@
 package com.jetsetslow.omniterm.data.telnet
 
 import com.jetsetslow.omniterm.data.term.ByteStreamTerminalSession
+import com.jetsetslow.omniterm.data.tunnel.HostRoute
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
-import java.net.InetSocketAddress
 import java.net.Socket
 
 /**
@@ -56,11 +56,15 @@ class TelnetSession private constructor(
         const val DEFAULT_PORT = 23
         private const val CONNECT_TIMEOUT_MS = 10_000
 
-        /** Connects to [host]:[port]; throws when it cannot. Options are offered only on the Telnet port. */
-        suspend fun open(host: String, port: Int, cols: Int, rows: Int): TelnetSession = withContext(Dispatchers.IO) {
-            val socket = Socket()
+        /**
+         * Connects to [host]:[port]; throws when it cannot. Options are offered only on the Telnet
+         * port. With [tunnelId] (the route now, from [HostRoute.routeNow]) the connection goes
+         * through that tunnel only, never directly, even when the tunnel is down.
+         */
+        suspend fun open(host: String, port: Int, cols: Int, rows: Int, tunnelId: Int? = null): TelnetSession = withContext(Dispatchers.IO) {
+            val timeout = if (tunnelId != null) HostRoute.TUNNEL_CONNECT_MS else CONNECT_TIMEOUT_MS
+            val socket = HostRoute.connect(tunnelId, host, port, timeout)
             try {
-                socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
                 socket.tcpNoDelay = true
                 socket.keepAlive = true
                 TelnetSession(socket, TelnetCodec(cols, rows), offerOptions = port == DEFAULT_PORT)

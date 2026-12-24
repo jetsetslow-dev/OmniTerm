@@ -5,7 +5,6 @@ import android.app.NotificationManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.ServerEntity
-import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.Screen
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import kotlinx.coroutines.delay
@@ -33,7 +32,7 @@ class E2eTerminalNetworkRecoveryStressTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         assumeTrue(E2eArgs.on("omniterm_e2e_terminal_network"))
         val app = instrumentation.targetContext.applicationContext as Application
-        val vm = AppViewModel(app)
+        val vm = newAppViewModel(app)
         val network = E2eArgs.require("network_host")
         val user = E2eArgs.require("user")
         val pass = E2eArgs.require("pass")

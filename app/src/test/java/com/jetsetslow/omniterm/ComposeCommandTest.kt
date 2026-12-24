@@ -1,8 +1,11 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.RemoteCommands
+import com.jetsetslow.omniterm.data.RemoteParsers
 import com.jetsetslow.omniterm.data.SimDockerImage
+import com.jetsetslow.omniterm.data.SimDockerVolume
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -463,9 +466,44 @@ class ComposeCommandTest {
     fun docker_restarts_uses_runtime_correct_id_placeholder() {
         // Docker's inspect template field is `.Id`; Podman's is `.ID` (its `.Id` errors with
         // `can't evaluate field Id`). Both expose `.RestartCount`.
-        assertTrue("docker branch uses .Id", RemoteCommands.DOCKER_RESTARTS.contains("docker\\t{{.Id}}\\t{{.RestartCount}}"))
+        assertTrue("docker branch uses .Id", RemoteCommands.DOCKER_RESTARTS.contains("{{.Id}}{{\"\\t\"}}{{.RestartCount}}"))
         assertTrue("podman branch uses .ID", RemoteCommands.DOCKER_RESTARTS.contains("podman\\t{{.ID}}\\t{{.RestartCount}}"))
         assertValidShell(RemoteCommands.DOCKER_RESTARTS)
+    }
+
+    /**
+     * Docker's `inspect --format` prints a written `\t` as it stands: only a template string makes a
+     * tab there. The rows then had one field, so every restart count was 0 and no network showed its
+     * subnet or containers. The fake docker answers as Docker 29 does.
+     */
+    @Test
+    fun docker_inspect_rows_reach_the_parsers_with_real_tabs() {
+        org.junit.Assume.assumeTrue(File("/bin/sh").canExecute())
+        val dir = File.createTempFile("inspect", "").apply { delete(); mkdirs() }
+        try {
+            File(dir, "docker").apply {
+                writeText(
+                    """
+                    #!/bin/sh
+                    case "${'$'}1" in ps) echo abc123456789; exit 0 ;; esac
+                    while [ "${'$'}1" != --format ]; do shift; done
+                    printf '%s\n' "${'$'}2" | sed -e "s/{{\"\\\\t\"}}/$(printf '\t')/g" -e 's/{{.Id}}/abc123456789/' \
+                      -e 's/{{.RestartCount}}/7/' -e 's/{{.Name}}/bridge/' -e 's/{{len .Containers}}/2/' \
+                      -e 's/{{range .IPAM.Config}}//; s/{{end}}//' -e 's/{{.Subnet}}/192.0.2.0\/24/' -e 's/{{.Gateway}}/192.0.2.1/'
+                    """.trimIndent() + "\n",
+                )
+                setExecutable(true)
+            }
+            fun run(command: String) = TestShell.run(command, env = mapOf("PATH" to "${dir.absolutePath}:/usr/bin:/bin")).output
+            assertEquals(mapOf("docker:abc123456789" to 7), RemoteParsers.parseDockerRestartCounts(run(RemoteCommands.DOCKER_RESTARTS)))
+
+            val listed = "docker\t2f259bab93aa\tbridge\tbridge\n"
+            val details = run(RemoteCommands.dockerNetworkInspect(RemoteParsers.parseDockerNetworks(listed)))
+            val bridge = RemoteParsers.parseDockerNetworks(listed + details).single()
+            assertEquals(listOf("192.0.2.0/24", "192.0.2.1", 2), listOf(bridge.subnet, bridge.gateway, bridge.containerCount))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test
@@ -500,8 +538,39 @@ class ComposeCommandTest {
         assertEquals("podman rmi 'nginx:latest' 2>&1", RemoteCommands.dockerImagesRemove(listOf(image)))
         assertEquals("podman rmi -f 'nginx:latest' 2>&1", RemoteCommands.dockerImagesRemove(listOf(image), force = true))
         assertValidShell(RemoteCommands.dockerImageUsers(listOf(image, image.copy(repository = "<none>", tag = "<none>", runtime = "docker"))))
-        assertTrue(RemoteCommands.dockerVolumeAction("data", "remove", runtime = "podman").startsWith("podman volume rm -f"))
         assertTrue(RemoteCommands.dockerNetworkAction("net", "remove", runtime = "podman").startsWith("podman network rm"))
+    }
+
+    /** Never forced, and the runtime's own words are shown unless the volume was already gone. */
+    @Test
+    fun removing_a_volume_is_not_forced_and_reads_clearly_when_it_is_gone() {
+        fun answer(runtime: String, said: String, code: Int): Pair<String, Int> {
+            val fake = "$runtime() { [ \"\$*\" = 'volume rm it'\\''s' ] || { echo \"asked: \$*\"; return 9; }; echo '$said' >&2; return $code; }; "
+            val result = TestShell.run(fake + RemoteCommands.dockerVolumeRemove("it's", runtime))
+            return result.output.trim() to result.exit
+        }
+        val gone = "Volume it's is already gone. Nothing was removed." to 0
+        assertEquals(gone, answer("docker", "Error response from daemon: get x: no such volume", 1))
+        assertEquals(gone, answer("docker", "Error: No such volume: x", 1))
+        assertEquals(gone, answer("podman", "Error: no volume with name \"x\" found: no such volume", 1))
+        val used = "Error response from daemon: remove x: volume is in use - [c0ffee]"
+        assertEquals(used to 1, answer("docker", used, 1))
+        assertEquals("x" to 0, answer("podman", "x", 0))
+        listOf("docker", "podman", "").forEach { assertFalse("--force" in RemoteCommands.dockerVolumeRemove("x", it) || " -f" in RemoteCommands.dockerVolumeRemove("x", it)) }
+    }
+
+    /** Docker before 20.10 has no State column: asking for it failed, and every volume looked unanswerable. */
+    @Test
+    fun volume_users_are_asked_in_words_every_runtime_knows() {
+        val volume = SimDockerVolume(name = "data", driver = "local", mountpoint = "", runtime = "docker")
+        val command = RemoteCommands.dockerVolumeUsers(listOf(volume, volume.copy(name = "db", runtime = "podman")))
+        assertFalse(command, ".State" in command)
+        val fake = "docker() { echo 'web (Up 2 hours)'; }; podman() { return 1; }; "
+        assertEquals(
+            "a runtime that cannot answer leaves no mark",
+            mapOf(0 to listOf("web (Up 2 hours)")),
+            RemoteParsers.parseImageUsers(TestShell.run(fake + command).output),
+        )
     }
 
     @Test

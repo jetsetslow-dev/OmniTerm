@@ -2,9 +2,14 @@ package com.jetsetslow.omniterm.data
 
 import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineScope
+import com.jetsetslow.omniterm.data.tunnel.AccessHostInUse
+import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
+import com.jetsetslow.omniterm.data.tunnel.TunnelAddress
+import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -154,52 +159,68 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun updateAuthState(id: Int, authStatus: String, authError: String?) =
         afterConnectionStateReset { db.serverDao().updateAuthState(id, authStatus, authError) }
     suspend fun deleteServer(server: ServerEntity) = db.serverDao().deleteServer(server)
+    /**
+     * One kind of row stored for a host: how it is deleted, and how it is added to what the delete
+     * dialogs list. Rows without a [count] are history, which the dialogs name without a number.
+     */
+    private class HostOwned(
+        val delete: suspend (serverId: Int) -> Unit,
+        val count: suspend HostDependentCounts.(serverIds: Set<Int>) -> HostDependentCounts = { this },
+    )
+
+    /** Everything a host owns. Both the deletion and the list shown before it walk this, so they cannot differ. */
+    private val hostOwned = listOf(
+        HostOwned({ db.metricHistoryDao().deleteForServer(it) }),
+        HostOwned({ db.alertRuleDao().deleteForServer(it) }) { ids -> copy(alertRules = getAllRules().count { it.serverId in ids }) },
+        HostOwned({ db.activeAlertDao().deleteForServer(it) }),
+        HostOwned({ db.alertHistoryDao().deleteForServer(it) }),
+        HostOwned({ db.portForwardDao().deleteForServer(it) }) { ids -> copy(tunnels = getAllPortForwards().count { it.serverId in ids }) },
+        HostOwned({ db.stackRegistryDao().deleteForServer(it) }) { ids -> copy(composeStacks = ids.sumOf { getStacksForServer(it).size }) },
+        HostOwned({ db.persistentSessionDao().deleteForServer(it) }) { ids ->
+            copy(savedTmuxSessions = getPersistentSessions().count { it.serverId in ids })
+        },
+        HostOwned({ db.ansiblePlaybookDao().deleteForControlHost(it) }) { ids ->
+            copy(ansiblePlaybooks = getAllAnsiblePlaybooks().count { it.controlHostId in ids })
+        },
+        HostOwned({ db.terraformConfigDao().deleteForControlHost(it) }) { ids ->
+            copy(terraformConfigs = getAllTerraformConfigs().count { it.controlHostId in ids })
+        },
+        HostOwned({ db.appSettingDao().deleteSetting("sftp_bookmarks_$it") }) { ids ->
+            copy(bookmarks = ids.sumOf { decodeBookmarkPaths(getSetting("sftp_bookmarks_$it")).size })
+        },
+    )
+
     suspend fun deleteServerAndDependents(serverId: Int) = db.withTransaction {
-        db.metricHistoryDao().deleteForServer(serverId)
-        db.alertRuleDao().deleteForServer(serverId)
-        db.activeAlertDao().deleteForServer(serverId)
-        db.alertHistoryDao().deleteForServer(serverId)
-        db.portForwardDao().deleteForServer(serverId)
-        db.stackRegistryDao().deleteForServer(serverId)
-        db.persistentSessionDao().deleteForServer(serverId)
-        db.ansiblePlaybookDao().deleteForControlHost(serverId)
-        db.terraformConfigDao().deleteForControlHost(serverId)
-        db.appSettingDao().deleteSetting("sftp_bookmarks_$serverId")
+        detachJumpDependents(setOf(serverId))
+        hostOwned.forEach { it.delete(serverId) }
         db.serverDao().deleteById(serverId)
     }
 
-    /** What [deleteServerAndDependents] takes with [serverIds], counted for the delete dialog. */
-    suspend fun dependentCounts(serverIds: Set<Int>): HostDependentCounts = HostDependentCounts(
-        bookmarks = serverIds.sumOf { id ->
-            decodeBookmarkPaths(getSetting("sftp_bookmarks_$id")).size
-        },
-        tunnels = getAllPortForwards().count { it.serverId in serverIds },
-        alertRules = getAllRules().count { it.serverId in serverIds },
-        savedTmuxSessions = getPersistentSessions().count { it.serverId in serverIds },
-        composeStacks = serverIds.sumOf { getStacksForServer(it).size },
-        ansiblePlaybooks = getAllAnsiblePlaybooks().count { it.controlHostId in serverIds },
-        terraformConfigs = getAllTerraformConfigs().count { it.controlHostId in serverIds },
-    )
-    suspend fun keepOnlyServers(keepServerIds: Set<Int>) {
-        // Room expands an empty IN-list inconsistently across SQLite versions. A server ID is an
-        // auto-generated positive integer, so this impossible sentinel makes the "keep none" case
-        // explicit while still preserving fleet-wide rule/alert/history rows with serverId == 0,
-        // and those about a device (below 0, see AlertSubjects), which no host owns.
-        val ids = keepServerIds.ifEmpty { setOf(Int.MIN_VALUE) }.toList()
-        db.withTransaction {
-            db.metricHistoryDao().deleteExceptServers(ids)
-            db.alertRuleDao().deleteExceptServers(ids)
-            db.activeAlertDao().deleteExceptServers(ids)
-            db.alertHistoryDao().deleteExceptServers(ids)
-            db.portForwardDao().deleteExceptServers(ids)
-            db.stackRegistryDao().deleteExceptServers(ids)
-            db.persistentSessionDao().deleteExceptServers(ids)
-            db.ansiblePlaybookDao().deleteExceptControlHosts(ids)
-            db.terraformConfigDao().deleteExceptControlHosts(ids)
-            db.appSettingDao().deleteSftpBookmarksExcept(ids.map { "sftp_bookmarks_$it" })
-            db.serverDao().deleteServersExcept(ids)
+    /**
+     * Hosts that jump through one of [removedIds] get a manual jump to that host's current address,
+     * port, user and key alias ([JumpHostLinks.detached]) before it goes, so none is left with a link
+     * to a host that no longer exists. The jump host's password is not copied. Callers run this inside their delete transaction.
+     */
+    private suspend fun detachJumpDependents(removedIds: Set<Int>) {
+        if (removedIds.isEmpty()) return
+        val all = getAllServers()
+        val dependents = JumpHostLinks.dependentsOf(all, removedIds)
+        if (dependents.isEmpty()) return
+        val profiles = getAllProfiles()
+        dependents.forEach { dependent ->
+            val target = all.firstOrNull { it.id == dependent.jumpHostId }
+            val manual = JumpHostLinks.detached(dependent, target, profiles)
+            db.serverDao().detachJumpHost(manual.id, manual.proxyHost, manual.proxyPort, manual.proxyUser, manual.proxyKeyAlias)
         }
     }
+
+    /** Links [id] to jump host [jumpHostId] alone (a restore links its hosts once all are in). */
+    suspend fun linkJumpHost(id: Int, jumpHostId: Int) = db.serverDao().linkJumpHost(id, jumpHostId)
+
+    /** What [deleteServerAndDependents] takes with [serverIds], counted for the delete dialog. */
+    suspend fun dependentCounts(serverIds: Set<Int>): HostDependentCounts = hostOwned.fold(
+        HostDependentCounts(jumpDependentNames = JumpHostLinks.dependentsOf(getAllServers(), serverIds).map { it.name }),
+    ) { counts, owned -> owned.count(counts, serverIds) }
 
     // Metric functions
     fun getMetricsForServerFlow(serverId: Int): Flow<List<MetricHistoryEntity>> = db.metricHistoryDao().getMetricsForServerFlow(serverId)
@@ -217,6 +238,8 @@ class AppRepository(private val db: AppDatabase) {
         db.metricHistoryDao().insertMetrics(metrics.filter { it.serverId in live })
     }
     suspend fun hourlyMetricsSince(serverId: Int, since: Long): List<HourlyMetricRow> = db.metricHistoryDao().hourlySince(serverId, since)
+    suspend fun hasMetricsBefore(cutoff: Long): Boolean = db.metricHistoryDao().hasMetricsBefore(cutoff)
+    suspend fun hasAlertHistoryBeyond(limitPerServer: Int): Boolean = db.alertHistoryDao().hasMoreThanPerServer(limitPerServer)
     suspend fun pruneMetrics(cutoff: Long) = db.metricHistoryDao().pruneMetrics(cutoff)
 
     // SSH Key functions
@@ -227,7 +250,13 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun getKeyByAlias(alias: String): SshKeyEntity? = db.sshKeyDao().getByAlias(alias)?.let(::decryptKey)
     suspend fun insertKey(key: SshKeyEntity) =
         db.sshKeyDao().insertKey(encryptKey(key, if (key.id > 0) db.sshKeyDao().getById(key.id)?.privateKey else null))
-    suspend fun deleteKey(key: SshKeyEntity) = db.sshKeyDao().deleteKey(key)
+    /**
+     * Deletes [key] unless something still uses it ([ResourceUsage]), and returns those users:
+     * empty means it was deleted. Every caller, the UI, restore and tests, goes through this check.
+     */
+    suspend fun deleteKey(key: SshKeyEntity): List<ResourceUser> = deleteUnlessUsed(SharedResource.Key(key.alias)) {
+        db.sshKeyDao().deleteKey(key)
+    }
 
     // Credential Profile functions
     val profilesFlow: Flow<List<CredentialProfileEntity>> =
@@ -244,7 +273,9 @@ class AppRepository(private val db: AppDatabase) {
         val existingCipher = if (profile.id > 0) db.credentialProfileDao().getProfileById(profile.id)?.password else null
         db.credentialProfileDao().insertProfile(encryptProfile(profile, existingCipher))
     }
-    suspend fun deleteProfile(profile: CredentialProfileEntity) = db.credentialProfileDao().deleteProfile(profile)
+    /** Deletes [profile] unless a host or share still uses it, and returns those users: empty means deleted. */
+    suspend fun deleteProfile(profile: CredentialProfileEntity): List<ResourceUser> =
+        deleteUnlessUsed(SharedResource.Profile(profile.id)) { db.credentialProfileDao().deleteProfile(profile) }
     suspend fun getCredentialProfileById(id: Int): CredentialProfileEntity? = db.credentialProfileDao().getProfileById(id)?.let(::decryptProfile)
 
     // Alert Rule functions
@@ -295,6 +326,11 @@ class AppRepository(private val db: AppDatabase) {
     // tunnel's node state is read by the tunnel alone ([tunnelNodeState]): nothing else gets it.
     val tunnelsFlow: Flow<List<TunnelEntity>> =
         db.tunnelDao().tunnelsFlow().map { list -> list.map { it.copy(config = "", nodeState = "") } }
+    /** Each Cloudflare Access tunnel's hostnames, by id, for the host and share forms: never its token. */
+    val accessHostnamesFlow: Flow<Map<Int, List<String>>> = db.tunnelDao().tunnelsFlow().map { list ->
+        list.filter { TunnelRules.sshOnly(it.kind) }
+            .associate { it.id to CloudflareAccessSettings.parse(decryptTunnel(it).config)?.hostnames.orEmpty() }
+    }.flowOn(Dispatchers.IO)
     suspend fun getTunnel(id: Int): TunnelEntity? = db.tunnelDao().get(id)?.let(::decryptTunnel)
     suspend fun getAllTunnels(): List<TunnelEntity> = db.tunnelDao().getAll().map(::decryptTunnel)
     /** The Wi-Fi networks tunnel [id]'s hosts dial directly on, read on every dial: its key is not decrypted for it. */
@@ -316,6 +352,54 @@ class AppRepository(private val db: AppDatabase) {
             ),
         )
     }
+    /**
+     * [updateTunnel] for a Cloudflare Access tunnel: each host and share through it keeps the Access
+     * application it uses when hostnames were added or retyped ([renames], [TunnelRules.rehomed]).
+     * A host uses the one its connection starts at: a typed proxy or jump host is renamed with it, a
+     * linked jump host on this tunnel moves on its own row, for every host behind it. Nothing is
+     * saved when a hostname still in use was removed, or retyped where a linked jump host that is not
+     * on this tunnel has it as its own address: returns which, with who uses it.
+     */
+    suspend fun updateAccessTunnel(
+        id: Int, name: String, settings: CloudflareAccessSettings, directWifi: String, renames: Map<String, String>,
+    ): Map<String, List<String>> = db.withTransaction {
+        val before = getTunnel(id)?.let { CloudflareAccessSettings.parse(it.config) }?.hostnames.orEmpty()
+        val after = CloudflareAccessSettings.cleanHostnames(settings.hostnames)
+        val inUse = linkedMapOf<String, MutableList<String>>()
+        val moves = mutableListOf<suspend () -> Unit>()
+        val dao = db.tunnelDao()
+        // [set] is null where no saved field of this tunnel's holds the name, so nothing can follow a rename.
+        fun rehome(user: String, address: TunnelAddress, set: (suspend (String) -> Unit)?) = try {
+            TunnelRules.rehomed(before, after, renames, address.own, address.through)?.let { now ->
+                val follow = set ?: throw AccessHostInUse(TunnelRules.hostname(address.own))
+                moves += { follow(now) }
+            }
+        } catch (e: AccessHostInUse) {
+            inUse.getOrPut(e.hostname) { mutableListOf() } += user
+        }
+        fun tunnelHostOf(server: Int): suspend (String) -> Unit = { dao.setServerTunnelHost(server, it) }
+        fun proxyHostOf(server: Int): suspend (String) -> Unit = { dao.setServerProxyHost(server, it) }
+        for (host in dao.serversThrough(id)) {
+            val linked = host.jumpHostId?.takeIf { host.proxyType == "ssh" }
+            // Its linked jump host is gone: it connects nowhere until it is edited, so it uses no hostname.
+            if (linked != null && host.jumpAddress == null) continue
+            val jump = linked?.let { TunnelRules.linkedJumpAddress(id, host.jumpAddress.orEmpty(), host.jumpTunnelId, host.jumpTunnelHost.orEmpty()) }
+            val start = TunnelRules.firstHop(host.proxyType, host.proxyHost, host.address, host.tunnelHost, jump)
+            val follow: (suspend (String) -> Unit)? = when {
+                !start.viaHop -> tunnelHostOf(host.id)
+                linked == null -> proxyHostOf(host.id)
+                host.jumpTunnelId == id -> tunnelHostOf(linked)
+                else -> null
+            }
+            rehome(host.name, start.address, follow)
+        }
+        dao.sharesThrough(id).forEach { share -> rehome(share.name, TunnelAddress(share.address, share.tunnelHost)) { dao.setShareTunnelHost(share.id, it) } }
+        if (inUse.isEmpty()) {
+            updateTunnel(id, name, settings.toConfig(), directWifi)
+            moves.forEach { it() }
+        }
+        inUse
+    }
     /** Tunnel [id]'s node state (a Tailscale node's keys and sign-in), or "" for none. */
     suspend fun tunnelNodeState(id: Int): String = db.tunnelDao().nodeState(id)?.let(SecretStore::decrypt).orEmpty()
     /** Keeps [state] as tunnel [id]'s node state, encrypted; "" forgets it. */
@@ -323,13 +407,46 @@ class AppRepository(private val db: AppDatabase) {
         id, requireNotNull(SecretStore.encrypt(state)) { "The tunnel's state could not be encrypted on this phone." },
     )
     /**
-     * Deletes [id] unless a host or share still goes through it, and returns their names. One whose
-     * tunnel is selected never goes direct, so the user picks another tunnel or None for it first.
+     * Deletes [id] unless something still goes through it ([ResourceUsage]), and returns those users. One whose tunnel is selected never goes direct, so the user picks another
+     * tunnel or None for it first.
      */
-    suspend fun deleteTunnel(id: Int): List<String> = db.withTransaction {
-        val users = db.tunnelDao().hostsUsing(id)
-        if (users.isEmpty()) db.tunnelDao().delete(id)
-        users
+    suspend fun deleteTunnel(id: Int): List<ResourceUser> = deleteUnlessUsed(SharedResource.Tunnel(id)) { db.tunnelDao().delete(id) }
+
+    /**
+     * Who uses [resource] now ([ResourceUsage.usageOf]), read from the rows as stored: only
+     * plaintext reference columns are looked at, so no secret is decrypted for it.
+     */
+    suspend fun usageOf(resource: SharedResource): List<ResourceUser> = ResourceUsage.usageOf(resource, usageRows())
+
+    /** The rows [usageOf] reads, as a snapshot a screen can count many resources against. */
+    val usageRowsFlow: Flow<UsageRows> = combine(
+        combine(
+            db.serverDao().getAllServersFlow(),
+            db.credentialProfileDao().getAllProfilesFlow(),
+            db.networkShareDao().getAllNetworkSharesFlow(),
+            db.snmpDeviceDao().getAllSnmpDevicesFlow(),
+            db.proxmoxServerDao().getAllFlow(),
+        ) { servers, profiles, shares, snmp, proxmox -> UsageRows(servers, profiles, shares, snmp, proxmox) },
+        db.kubeClusterDao().getAllKubeClustersFlow(),
+        db.telnetHostDao().getAllTelnetHostsFlow(),
+    ) { rows, kube, telnet -> rows.copy(kubeClusters = kube, telnetHosts = telnet).referencesOnly() }
+        .flowOn(Dispatchers.Default)
+
+    private suspend fun usageRows() = UsageRows(
+        servers = db.serverDao().getAllServers(),
+        profiles = db.credentialProfileDao().getAllProfiles(),
+        shares = db.networkShareDao().getAllNetworkShares(),
+        snmpDevices = db.snmpDeviceDao().getAllSnmpDevices(),
+        proxmoxServers = db.proxmoxServerDao().getAll(),
+        kubeClusters = db.kubeClusterDao().getAllKubeClusters(),
+        telnetHosts = db.telnetHostDao().getAllTelnetHosts(),
+    )
+
+    /** Runs [delete] in one transaction with the check, so nothing can start using [resource] in between. */
+    private suspend fun deleteUnlessUsed(resource: SharedResource, delete: suspend () -> Unit): List<ResourceUser> = db.withTransaction {
+        val blockers = ResourceUsage.blockers(resource, usageRows())
+        if (blockers.isEmpty()) delete()
+        blockers
     }
     private fun encryptTunnel(tunnel: TunnelEntity) = tunnel.copy(
         config = requireNotNull(SecretStore.encrypt(tunnel.config)) { "The tunnel could not be encrypted on this phone." },
@@ -650,6 +767,7 @@ class AppRepository(private val db: AppDatabase) {
 
     val kubeClustersFlow: Flow<List<KubeClusterEntity>> =
         db.kubeClusterDao().getAllKubeClustersFlow().map { list -> list.map(::decryptKubeCluster) }.flowOn(Dispatchers.Default)
+    suspend fun getKubeCluster(id: Int): KubeClusterEntity? = db.kubeClusterDao().getById(id)?.let(::decryptKubeCluster)
     suspend fun getAllKubeClusters(): List<KubeClusterEntity> = db.kubeClusterDao().getAllKubeClusters().map(::decryptKubeCluster)
     suspend fun insertKubeCluster(cluster: KubeClusterEntity): Long =
         db.kubeClusterDao().insertKubeCluster(
@@ -866,6 +984,8 @@ data class HostDependentCounts(
     val ansiblePlaybooks: Int = 0,
     val terraformConfigs: Int = 0,
     val trustedHostKeys: Int = 0,
+    // Hosts that jump through it, by name: they keep its plain address as a manual jump (its password is not copied).
+    val jumpDependentNames: List<String> = emptyList(),
 )
 
 /**

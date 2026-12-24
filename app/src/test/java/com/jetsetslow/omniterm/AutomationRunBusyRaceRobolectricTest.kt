@@ -55,7 +55,10 @@ class AutomationRunBusyRaceRobolectricTest {
         val transport = HeldPlaybookTransport()
         try {
             val application = ApplicationProvider.getApplicationContext<Application>()
-            val repository = AppRepository(AppDatabase.getDatabase(application))
+            val database = AppDatabase.getDatabase(application)
+            // The run targets every saved host: one an earlier test left would add its own line to the output.
+            withContext(Dispatchers.IO) { database.clearAllTables() }
+            val repository = AppRepository(database)
             val hostId = repository.insertServer(
                 ServerEntity(name = "Race control", host = "fixture.invalid", username = "fixture"),
             ).toInt()

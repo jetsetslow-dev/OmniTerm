@@ -106,9 +106,9 @@ class E2eUxScreensTest {
                 composeRule.runOnUiThread { vm.selectedServerId = host.id; vm.activeSftpTab = 1; vm.navigateTo(Screen.SFTP) }
                 composeRule.waitUntil(60_000) {
                     composeRule.runOnUiThread { if (vm.pendingHostKeyApproval != null) vm.approveHostKey(true) }
-                    runCatching { composeRule.onNodeWithContentDescription("Sort files").assertExists() }.isSuccess
+                    runCatching { composeRule.onNodeWithTag("sftp.toolbar.more").assertExists() }.isSuccess
                 }
-                composeRule.onNodeWithContentDescription("Sort files").performClick()
+                composeRule.onNodeWithTag("sftp.toolbar.more").performClick()
                 composeRule.waitUntil(5_000) { shows("sftp.sort.name.up") }
                 composeRule.saveScreen("ux-files-sort-$theme")
                 Espresso.pressBack()

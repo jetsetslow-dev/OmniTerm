@@ -5,6 +5,7 @@ import android.os.Looper
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.billing.UnlockState
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
@@ -502,7 +503,7 @@ class Round2TerminalRobolectricTest {
             transport,
             ServerEntity(name = "Only", host = "only.invalid", username = "fixture"),
         ) { model, repo, id, main, _ ->
-            withContext(main) { model.updateLicenseEntitlement(enabled = true, unlocked = false) }
+            withContext(main) { model.updateLicenseEntitlement(enabled = true, unlock = UnlockState.CONFIRMED_NONE) }
             fun host(alias: String) = SshConfigHost(
                 alias = alias, hostName = "imported.invalid", port = 22, user = "deploy",
                 identityFile = null, jump = null, forwardAgent = false, compression = false,

@@ -20,7 +20,6 @@ import com.jetsetslow.omniterm.ui.BroadcastStatus
 import com.jetsetslow.omniterm.ui.FleetTargetMode
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -37,7 +36,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
 
 /**
  * Fleet's run history: each Broadcast run is kept once it ends, with each host's result, so a run
@@ -245,8 +243,19 @@ class FleetRunHistoryRobolectricTest {
         assertEquals(1, repository.fleetRunHosts(run.id).size)
     }
 
+    /**
+     * The host's own run ends before the call that started it returns: nothing it waits for has to
+     * wait. Its result showed on the card and never reached the history.
+     */
     @Test
-    fun aHostThatFinishesLaterUpdatesItsOwnRun() = withFleet { model, main, transport ->
+    fun aHostThatFinishesAtOnceUpdatesItsOwnRunToo() {
+        InstantDatabase(ApplicationProvider.getApplicationContext()).use { finishLaterAndCheckTheHistory() }
+    }
+
+    @Test
+    fun aHostThatFinishesLaterUpdatesItsOwnRun() = finishLaterAndCheckTheHistory()
+
+    private fun finishLaterAndCheckTheHistory() = withFleet { model, main, transport ->
         transport.execReplies[NAS] = RemoteCommands.BROADCAST_NO_TMUX + "\n"
         withContext(main) {
             model.updateBroadcastInTmux(true)
@@ -391,7 +400,7 @@ class FleetRunHistoryRobolectricTest {
         block: suspend (AppViewModel, CoroutineDispatcher, HostTransport) -> Unit,
     ) = runBlocking {
         // Real time: AppViewModel deliberately does database work on Dispatchers.IO.
-        val executor = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val executor = PhoneMainDispatcher()
         Dispatchers.setMain(executor)
         val store = ViewModelStore()
         val transport = HostTransport()

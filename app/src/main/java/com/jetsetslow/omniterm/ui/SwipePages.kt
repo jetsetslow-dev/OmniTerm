@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.animate
@@ -23,8 +24,10 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.TabIndicatorScope
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -41,8 +44,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
@@ -200,9 +206,13 @@ fun Modifier.swipeTabs(motion: SwipeMotion): Modifier = pointerInput(motion) {
  * while it is off screen, as a back stack entry does: Back, or a tab tapped again, returns to it
  * where the user left it instead of scrolled to the top. A screen [keep] no longer wants is
  * forgotten once it has left, so a screen popped by Back opens fresh the next time.
+ *
+ * The state is kept under the screen's name, not the enum constant: Compose mixes the key's hash
+ * into the key of each saved value, and a constant's hash is another one in each process, so after
+ * a restart nothing saved in a screen was found again.
  */
 @Composable
-fun <T : Any> ScreenSwipeHost(
+fun <T : Enum<*>> ScreenSwipeHost(
     target: T,
     motion: SwipeMotion,
     modifier: Modifier = Modifier,
@@ -213,7 +223,7 @@ fun <T : Any> ScreenSwipeHost(
     val saved = remember { mutableSetOf<T>() }
     SafeLaunchedEffect(target) {
         saved.filter { it != target && !keep(it) }.forEach { screen ->
-            states.removeState(screen)
+            states.removeState(screen.name)
             saved.remove(screen)
         }
     }
@@ -265,7 +275,7 @@ fun <T : Any> ScreenSwipeHost(
             },
         ) {
             saved.add(screen)
-            states.SaveableStateProvider(screen) { content(screen) }
+            states.SaveableStateProvider(screen.name) { content(screen) }
         }
     }
 }
@@ -393,15 +403,21 @@ fun SubtabPager(pages: SubtabPages, modifier: Modifier = Modifier, page: @Compos
     ) { index -> page(index) }
 }
 
+/** Space beside a tab's label: none while the tabs share the row's width, some once each is only as wide as its label. */
+internal val LocalSubtabLabelInset = compositionLocalOf { 0.dp }
+
 /**
  * The tab row over [pages]: Material's primary tab row ([scrollable] for many tabs), with its
- * indicator under the pages as they move rather than jumping when a swipe ends.
+ * indicator under the pages as they move rather than jumping when a swipe ends. With
+ * [scrollableWhenOverflow] the row stays the equal-width primary row and only scrolls when a
+ * measured tab is wider than its equal share of the row, so a label cannot fit on one line.
  */
 @Composable
 fun SubtabRow(
     pages: SubtabPages,
     modifier: Modifier = Modifier,
     scrollable: Boolean = false,
+    scrollableWhenOverflow: Boolean = false,
     edgePadding: Dp = TabRowDefaults.ScrollableTabRowEdgeStartPadding,
     containerColor: Color = TabRowDefaults.primaryContainerColor,
     tabs: @Composable () -> Unit,
@@ -418,14 +434,40 @@ fun SubtabRow(
             width = Dp.Unspecified,
         )
     }
-    if (scrollable) {
+    var contentOverflows by remember { mutableStateOf(false) }
+    if (scrollableWhenOverflow) {
+        // Measure the tabs at the width each one asks for, against an equal share of the row's
+        // width. They are never placed, and the clearing semantics keep them out of the merged tree.
+        Layout(
+            content = tabs,
+            modifier = Modifier.clearAndSetSemantics { },
+            measurePolicy = { measurables, constraints ->
+                val share = if (measurables.isEmpty() || constraints.maxWidth == Constraints.Infinity) {
+                    Int.MAX_VALUE
+                } else {
+                    constraints.maxWidth / measurables.size
+                }
+                val overflows = measurables.any { measurable ->
+                    measurable.measure(Constraints(maxWidth = Constraints.Infinity, maxHeight = constraints.maxHeight)).width > share
+                }
+                if (overflows != contentOverflows) contentOverflows = overflows
+                layout(0, 0) { }
+            },
+        )
+    }
+    if (scrollable || (scrollableWhenOverflow && contentOverflows)) {
+        // Tabs as wide as their label (Material's 90 dp minimum pushed the last of five off a
+        // phone's edge), and an arrow wherever more of them are out of sight.
+        val scroll = rememberScrollState()
         PrimaryScrollableTabRow(
             selectedTabIndex = selected,
-            modifier = modifier,
+            modifier = modifier.scrollOverflowIndicators(scroll, horizontal = true, arrowStrip = true),
+            scrollState = scroll,
+            minTabWidth = 0.dp,
             containerColor = containerColor,
             edgePadding = edgePadding,
             indicator = indicator,
-            tabs = tabs,
+            tabs = { CompositionLocalProvider(LocalSubtabLabelInset provides 10.dp, content = tabs) },
         )
     } else {
         PrimaryTabRow(selectedTabIndex = selected, modifier = modifier, containerColor = containerColor, indicator = indicator, tabs = tabs)

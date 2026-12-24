@@ -6,9 +6,11 @@ import com.jetsetslow.omniterm.data.KubeApi
 import com.jetsetslow.omniterm.data.KubeApiTooLarge
 import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.KubeConfigFile
+import com.jetsetslow.omniterm.data.KubeContextConfig
 import com.jetsetslow.omniterm.data.KubeExecSession
 import com.jetsetslow.omniterm.data.KubeHealth
 import com.jetsetslow.omniterm.data.KubePem
+import com.jetsetslow.omniterm.data.kubeClustersFromImport
 import com.jetsetslow.omniterm.data.kubeLabelSelector
 import com.jetsetslow.omniterm.ui.awaitKubeClusterIn
 import com.squareup.moshi.Moshi
@@ -318,7 +320,7 @@ class KubeDirectTest {
     @Test
     fun aClusterWithItsOwnCaBuildsAClient() {
         assertThat(KubePem.certificates(TEST_CA).single().subjectX500Principal.name).isEqualTo("CN=omniterm-test-ca")
-        KubeApi(KubeClusterEntity(name = "lab", server = "https://10.0.0.1:6443", caPem = TEST_CA, token = "t"))
+        KubeApi(KubeClusterEntity(name = "lab", server = "https://10.0.0.1:6443", caPem = TEST_CA, token = "t"), tunnelId = null)
         assertThrows(IllegalArgumentException::class.java) { KubePem.certificates("not a certificate") }
     }
 
@@ -443,6 +445,38 @@ class KubeDirectTest {
         // Exactly at the cap is still read whole.
         val atCap = okio.Buffer().writeUtf8("y".repeat(1_024))
         assertThat(KubeApi.readLimited(atCap, 1_024).size).isEqualTo(1_024)
+    }
+
+    /**
+     * Importing a kubeconfig again updates the saved cluster of that context name in place, keeping
+     * its id (so its open tabs) and its tunnel, instead of saving a second row (OB-12).
+     */
+    @Test
+    fun importingASavedContextAgainUpdatesItInPlace() {
+        fun context(name: String, server: String, token: String) =
+            KubeContextConfig(name, server, caPem = null, clientCertPem = null, clientKeyPem = null, token = token, namespace = "shop", unsupported = null)
+        val saved = listOf(
+            KubeClusterEntity(id = 4, name = "lab", server = "https://10.0.0.1:6443", token = "old", tunnelId = 2),
+            KubeClusterEntity(id = 5, name = "edge", server = "https://10.0.0.9:6443", token = "e"),
+        )
+
+        val rows = kubeClustersFromImport(
+            saved,
+            listOf(context("lab", "https://10.0.0.7:6443", "new"), context("staging", "https://10.0.0.8:6443", "s")),
+        )
+
+        assertThat(rows).containsExactly(
+            KubeClusterEntity(id = 4, name = "lab", server = "https://10.0.0.7:6443", token = "new", namespace = "shop", tunnelId = 2),
+            KubeClusterEntity(id = 0, name = "staging", server = "https://10.0.0.8:6443", token = "s", namespace = "shop"),
+        ).inOrder()
+
+        // A tunnel picked in the import is saved with each of them, in place of the one it had.
+        assertThat(kubeClustersFromImport(saved, listOf(context("lab", "https://10.0.0.7:6443", "new"), context("staging", "https://10.0.0.8:6443", "s")), tunnelId = 9).map { it.tunnelId })
+            .containsExactly(9, 9)
+
+        // Two saved under one name (from before this rule): the one at the same address is updated.
+        val twins = saved + KubeClusterEntity(id = 6, name = "lab", server = "https://10.0.0.7:6443", token = "x")
+        assertThat(kubeClustersFromImport(twins, listOf(context("lab", "https://10.0.0.7:6443", "new"))).single().id).isEqualTo(6)
     }
 
     /**

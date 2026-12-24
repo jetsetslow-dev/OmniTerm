@@ -1,0 +1,211 @@
+package com.jetsetslow.omniterm
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
+import com.jetsetslow.omniterm.data.PortForwardEntity
+import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.ui.HOST_BAR_DETAIL_TAG
+import com.jetsetslow.omniterm.ui.HOST_BAR_NAME_TAG
+import com.jetsetslow.omniterm.ui.SavedJumpHostPicker
+import com.jetsetslow.omniterm.ui.Screen
+import com.jetsetslow.omniterm.ui.TerminalAlertsButton
+import kotlinx.coroutines.withContext
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * Small phone (320 x 640 dp without the system bars), largest text: what sits above a list or a result
+ * used to take the whole screen and did not scroll, so the start buttons of the Network tools, the tabs
+ * of the Alerts Center, the scripts and the terminal's Connect button could not be reached at all.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w320dp-h592dp")
+class LowScreenControlsRobolectricTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Before
+    fun skipOnAarch64() {
+        assumeFalse(
+            "Robolectric native runtime is not available on Linux aarch64 hosts.",
+            System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
+                System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
+        )
+        RuntimeEnvironment.setFontScale(2f)
+    }
+
+    /** The whole of the 640 dp, as a phone reports it: the limit once sat exactly there, and the bar kept its five lines. */
+    @Test
+    @Config(qualifiers = "w320dp-h640dp")
+    fun theHostBarTakesTwoLines() = lowScreen(Screen.Shell) {
+        fun bounds(tag: String) = compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }.first { it.width > 0 }
+        await(hasTestTag(HOST_BAR_NAME_TAG), unmerged = true)
+        val name = bounds(HOST_BAR_NAME_TAG)
+        val mark = bounds("hostbar.autoRefresh")
+        val address = bounds(HOST_BAR_DETAIL_TAG)
+        val dp = compose.density.density
+        assertTrue("the name is ${name.height / dp} dp high", name.height <= 56 * dp)
+        assertTrue("the address is ${address.height / dp} dp high", address.height <= 48 * dp)
+        assertTrue("the address is under its mark: $mark, $address", address.top < mark.bottom)
+    }
+
+    @Test fun pingStarts() = network(PING) { reachable(hasTestTag("ping.start")) }
+
+    @Test fun tracerouteStarts() = network(TRACEROUTE) { reachable(hasText("Start Traceroute") and hasClickAction()) }
+
+    @Test fun dnsLookupStarts() = network(DNS) { reachable(hasTestTag("dns.start")) }
+
+    @Test fun whoisStarts() = network(WHOIS) { reachable(hasTestTag("whois.start")) }
+
+    @Test fun speedTestStarts() = network(SPEED) { reachable(hasText("Start Speed Test") and hasClickAction()) }
+
+    @Test
+    fun portScanStartsAndItsResultsHaveRoom() = network(PORT_SCAN) {
+        reachable(hasTestTag("portScan.start"))
+        withContext(main) {
+            model.portScanProbe = { _, _ -> "Open" }
+            model.portScannerTarget = "192.0.2.10"
+            model.portScannerRange = "22"
+            model.runPortScanner()
+        }
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Port 22").fetchSemanticsNodes().isNotEmpty() }
+        reachable(hasText("Port 22"), minHeight = 20f)
+        reachable(hasTestTag("portScan.start"))
+        reachable(hasTestTag("portScan.range"), whole = false) // Beside the Play build's banner and ad a little lower than the field.
+    }
+
+    @Test
+    fun aSavedTunnelCanBeSwitched() = lowScreen(Screen.Network, { model.activeNetworkTab = TUNNELS }, seed = true) {
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("fixture-forward").fetchSemanticsNodes().isNotEmpty() }
+        reachable(isToggleable(), minHeight = 30f)
+    }
+
+    @Test
+    fun theAlertsCenterKeepsItsSwitchTabsAndList() = lowScreen(Screen.Alerts, { model.activeAlertsTab = 1 }) {
+        reachable(isToggleable(), minHeight = 30f)
+        reachable(hasText("Rules") and hasClickAction())
+        reachable(hasText("History") and hasClickAction())
+    }
+
+    @Test
+    fun theScriptsKeepTheirList() = lowScreen(Screen.QuickScripts) {
+        val list = compose.onAllNodes(hasScrollToIndexAction()).fetchSemanticsNodes().filter { it.boundsInRoot.width > 0 }
+        assertTrue("lists: ${list.map { it.boundsInRoot }}", list.any { it.boundsInRoot.height >= 72 * compose.density.density })
+        reachable(isToggleable(), minHeight = 30f)
+    }
+
+    @Test
+    fun theComposeBuilderKeepsItsFormAndDeploy() = lowScreen(Screen.Infra, { model.activeInfraTab = 1 }) {
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Deploy Stack").fetchSemanticsNodes().isNotEmpty() }
+        reachable(hasText("Deploy Stack") and hasClickAction(), minHeight = 24f)
+        reachable(hasSetTextAction(), whole = false) // Higher than the room it has: it is read by scrolling.
+    }
+
+    @Test
+    fun theTerminalsStartCardConnects() = lowScreen(Screen.Shell) { reachable(hasTestTag("terminal.connectCard.connect"), minHeight = 24f) }
+
+    /** Beside its two buttons the linked jump host had a column one word wide, or one syllable. */
+    @Test
+    fun aLinkedJumpHostHasTheWholeWidthForItsText() {
+        val bastion = ServerEntity(id = 7, name = "bastion", host = "bastion.invalid", username = "fixture")
+        compose.setContent {
+            Column {
+                SavedJumpHostPicker(listOf(bastion), listOf(bastion), linkedId = 7, onPick = {}, onUnlink = {}, tagPrefix = "test")
+            }
+        }
+        val all = compose.onNodeWithTag("test.jump.linked", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val button = compose.onNodeWithTag("test.jump.change", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val text = compose.onNodeWithText("Its current address", substring = true, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("the buttons at $button take width from the text at $text in $all", button.top >= text.bottom)
+    }
+
+    /** A landscape phone with its keyboard open: the button lay on the FN key. */
+    @Test
+    fun theAlertsButtonNeverCoversTheTerminalsKeys() {
+        var keys by mutableIntStateOf(0)
+        compose.setContent {
+            Box(Modifier.height(130.dp)) { TerminalAlertsButton(count = 0, keysHeight = { keys }, onClick = {}) }
+        }
+        val button = compose.onNodeWithContentDescription("Open alerts popup")
+        button.assertIsDisplayed()
+        keys = (72 * compose.density.density).toInt()
+        compose.waitForIdle()
+        button.assertIsNotDisplayed()
+    }
+
+    private fun network(tab: Int, body: suspend HostsScreen.() -> Unit) = lowScreen(Screen.Network, { model.activeNetworkTab = tab }, body = body)
+
+    private fun lowScreen(
+        screen: Screen,
+        tab: HostsScreen.() -> Unit = {},
+        seed: Boolean = false,
+        body: suspend HostsScreen.() -> Unit,
+    ) = withHostsScreen(
+        compose,
+        ServerEntity(name = "A fixture host", host = "low.invalid", username = "fixture"),
+        RecordingShellTransport(),
+        seed = { if (seed) it.insertPortForward(PortForwardEntity(name = "fixture-forward", serverId = it.getAllServers().first().id, bindPort = 18080, destPort = 80)) },
+    ) {
+        withContext(main) { if (screen == Screen.Infra || screen == Screen.Shell) model.selectedServerId = hostId; model.navigateTo(screen); tab() }
+        compose.waitForIdle()
+        body()
+    }
+
+    /** What depends on the host shows once the saved hosts are read. */
+    private fun await(what: SemanticsMatcher, unmerged: Boolean = false) =
+        compose.waitUntil(10_000) { compose.onAllNodes(what, useUnmergedTree = unmerged).fetchSemanticsNodes().isNotEmpty() }
+
+    /** Scrolled to, the control shows at least [minHeight] dp of its height, and all of it unless [whole] is off. */
+    private fun reachable(what: SemanticsMatcher, minHeight: Float = 40f, whole: Boolean = true) {
+        await(what)
+        val found = compose.onAllNodes(what).onFirst()
+        runCatching { found.performScrollTo() } // Only where its surroundings scroll.
+        compose.waitForIdle()
+        val node: SemanticsNode = found.fetchSemanticsNode()
+        val seen = node.boundsInRoot
+        val dp = compose.density.density
+        assertTrue("${what.description} is ${seen.height / dp} dp high", seen.height >= minHeight * dp)
+        assertTrue("${what.description} is cut: $seen of ${node.size}", !whole || seen.height >= node.size.height - 1)
+    }
+
+    private companion object {
+        const val PING = 2
+        const val TRACEROUTE = 3
+        const val PORT_SCAN = 4
+        const val DNS = 5
+        const val WHOIS = 6
+        const val SPEED = 7
+        const val TUNNELS = 8
+    }
+}

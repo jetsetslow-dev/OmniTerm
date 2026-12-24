@@ -32,8 +32,8 @@ class WidgetRowModelTest {
     )
 
     @Test
-    fun `hide sensitive leaves no host name health or metric in the row model`() {
-        val row = widgetRowModel(host, sample, hideSensitiveInfo = true)
+    fun `hide details leaves no host name health or metric in the row model`() {
+        val row = widgetRowModel(host, sample, hideDetails = true)
 
         assertThat(row.name).isNull()
         assertThat(row.healthScore).isNull()
@@ -42,15 +42,15 @@ class WidgetRowModelTest {
     }
 
     @Test
-    fun `hide sensitive keeps the id the row's click target needs`() {
-        val row = widgetRowModel(host, sample, hideSensitiveInfo = true)
+    fun `hide details keeps the id the row's click target needs`() {
+        val row = widgetRowModel(host, sample, hideDetails = true)
 
         assertThat(row.serverId).isEqualTo(7)
     }
 
     @Test
     fun `visible rows keep the host name health and metric`() {
-        val row = widgetRowModel(host, sample, hideSensitiveInfo = false)
+        val row = widgetRowModel(host, sample, hideDetails = false)
 
         assertThat(row.name).isEqualTo("prod-db")
         assertThat(row.healthScore).isEqualTo(93)
@@ -59,8 +59,8 @@ class WidgetRowModelTest {
     }
 
     @Test
-    fun `hide sensitive keeps the sample time so the row can still show its age`() {
-        val row = widgetRowModel(host, sample, hideSensitiveInfo = true)
+    fun `hide details keeps the sample time so the row can still show its age`() {
+        val row = widgetRowModel(host, sample, hideDetails = true)
 
         assertThat(row.sampledAt).isEqualTo(sample.timestamp)
     }

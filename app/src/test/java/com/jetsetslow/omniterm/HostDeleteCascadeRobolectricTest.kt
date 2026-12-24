@@ -7,6 +7,8 @@ import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.AnsiblePlaybookEntity
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.AppSettingDao
+import com.jetsetslow.omniterm.data.AppSettingEntity
 import com.jetsetslow.omniterm.data.TerraformConfigEntity
 import com.jetsetslow.omniterm.data.HostDependentCounts
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
@@ -18,6 +20,9 @@ import com.jetsetslow.omniterm.data.StackRegistryEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ConfirmController
 import com.jetsetslow.omniterm.ui.hostDeleteMessage
+import io.mockk.every
+import io.mockk.spyk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -27,6 +32,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -75,6 +81,43 @@ class HostDeleteCascadeRobolectricTest {
         assertEquals(listOf("/srv/other"), decodeBookmarkPaths(repository.getSetting("sftp_bookmarks_$other")))
         assertEquals(listOf("/srv/kept"), decodeBookmarkPaths(repository.getSetting("sftp_bookmarks_$kept")))
         awaitTrue { onMain { model.sftpBookmarks.toList() } == listOf("/srv/other") }
+    }
+
+    @Test
+    fun aFolderStarredWhileTheListIsReadStaysStarred() {
+        val read = LateRead()
+        withHosts(read) { model, repository, _, other ->
+            val key = "sftp_bookmarks_$other"
+            read.key = key
+            onMain {
+                model.selectedServerId = other
+                model.ensureSftpLoadedForSelectedServer()
+            }
+            read.answered.await()
+            onMain { model.addSftpBookmark("/srv/other") }
+            // The edit either waits for that read or is saved before its answer arrives.
+            withTimeoutOrNull(500) { awaitTrue { repository.getSetting(key) != null } }
+            read.deliver.complete(Unit)
+            awaitTrue { onMain { model.sftpStatus != null } }
+            awaitTrue { onMain { model.sftpBookmarks.toList() } == listOf("/srv/other") }
+        }
+    }
+
+    @Test
+    fun aBookmarkRemovedWhileTheListIsReadStaysRemoved() {
+        val read = LateRead()
+        withHosts(read) { model, repository, kept, _ ->
+            val key = "sftp_bookmarks_$kept"
+            repository.insertSetting(key, "/srv/kept")
+            read.key = key
+            onMain { model.loadAllBookmarks() }
+            read.answered.await()
+            onMain { model.removeEndpointBookmark(AppViewModel.EndpointBookmark(kept, null, "Kept", "/srv/kept")) }
+            withTimeoutOrNull(500) { awaitTrue { decodeBookmarkPaths(repository.getSetting(key)).isEmpty() } }
+            read.deliver.complete(Unit)
+            awaitTrue { decodeBookmarkPaths(repository.getSetting(key)).isEmpty() && onMain { !model.allBookmarksLoading } }
+            awaitTrue { onMain { model.allBookmarks.isEmpty() } }
+        }
     }
 
     @Test
@@ -164,6 +207,32 @@ class HostDeleteCascadeRobolectricTest {
     }
 
     @Test
+    fun aJumpHostsDeleteDialogNamesTheHostsBehindItAndWarnsAboutItsTunnelAddress() = withHosts { model, repository, _, _ ->
+        val confirm = ConfirmController().apply { resources = ApplicationProvider.getApplicationContext<Application>().resources }
+        suspend fun messageFor(vararg dependents: String): String {
+            val host = "bastion-${dependents.size}.invalid"
+            val jump = repository.insertServer(ServerEntity(name = "Bastion ${dependents.size}", host = host, username = "fixture")).toInt()
+            dependents.forEach { name ->
+                repository.insertServer(
+                    ServerEntity(
+                        name = name, host = "$name.invalid", username = "fixture",
+                        proxyType = "ssh", proxyHost = host, proxyPort = 22, jumpHostId = jump,
+                    ),
+                )
+            }
+            return hostDeleteMessage(confirm, "Lead.", model.hostDeletionCounts(setOf(jump)))
+        }
+
+        val four = messageFor("alpha", "bravo", "charlie", "delta")
+        assertTrue(four, "alpha, bravo, charlie and 1 more" in four)
+        assertTrue(four, "VPN tunnel address" in four)
+        val one = messageFor("solo")
+        assertTrue(one, "1 other host goes through it as its jump host: solo." in one)
+        val two = messageFor("one", "two")
+        assertTrue(two, "2 other hosts go through it as their jump host: one and two." in two)
+    }
+
+    @Test
     fun aMetricsBatchStoredAfterItsHostIsDeletedKeepsOnlyLiveHosts() = withHosts { _, repository, kept, doomed ->
         // A flush can snapshot its batch before the delete and store it after it commits.
         repository.deleteServerAndDependents(doomed)
@@ -180,6 +249,25 @@ class HostDeleteCascadeRobolectricTest {
 
     private val hosts = QuietHosts()
 
+    /** Holds back the answer of the ViewModel's first read of [key], once the database has given it. */
+    private class LateRead {
+        @Volatile var key: String? = null
+        val answered = CompletableDeferred<Unit>()
+        val deliver = CompletableDeferred<Unit>()
+
+        fun over(db: AppDatabase): AppDatabase {
+            val settings = db.appSettingDao()
+            val late = object : AppSettingDao by settings {
+                override suspend fun getSetting(key: String): AppSettingEntity? {
+                    val row = settings.getSetting(key)
+                    if (key == this@LateRead.key && answered.complete(Unit)) deliver.await()
+                    return row
+                }
+            }
+            return spyk(db) { every { appSettingDao() } returns late }
+        }
+    }
+
     private lateinit var main: ExecutorCoroutineDispatcher
 
     private suspend fun <T> onMain(block: () -> T): T = withContext(main) { block() }
@@ -188,7 +276,7 @@ class HostDeleteCascadeRobolectricTest {
         while (!condition()) delay(10)
     }
 
-    private fun withHosts(block: suspend (AppViewModel, AppRepository, Int, Int) -> Unit) = runBlocking {
+    private fun withHosts(read: LateRead? = null, block: suspend (AppViewModel, AppRepository, Int, Int) -> Unit) = runBlocking {
         // Real time: AppViewModel deliberately does database work on Dispatchers.IO.
         main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
@@ -202,7 +290,12 @@ class HostDeleteCascadeRobolectricTest {
             val ids = listOf("Kept", "Doomed").map { name ->
                 repository.insertServer(ServerEntity(name = name, host = "127.0.0.1", port = 1, username = "fixture")).toInt()
             }
-            val model = withContext(main) { AppViewModel(application, hosts) }
+            read?.let { AppDatabase.replaceForTests(it.over(db)) }
+            val model = try {
+                withContext(main) { AppViewModel(application, hosts) }
+            } finally {
+                AppDatabase.replaceForTests(db)
+            }
             store.put("test", model)
             awaitTrue { model.servers.value.count { it.id in ids } == 2 }
             block(model, repository, ids[0], ids[1])

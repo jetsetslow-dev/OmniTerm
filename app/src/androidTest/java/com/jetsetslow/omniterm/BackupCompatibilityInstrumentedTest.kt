@@ -86,6 +86,10 @@ class BackupCompatibilityInstrumentedTest {
             )
             assertEquals(profileId, repository.getServerById(indirectId)?.authProfileId)
             // The same rejection must be visible inside the actual editor, not behind its dialog.
+            // The row is fed by Room's profile flow, which can emit after the edit callback returns.
+            composeRule.waitUntil(15_000) {
+                composeRule.onAllNodesWithTag("profile.edit.$profileId").fetchSemanticsNodes().isNotEmpty()
+            }
             composeRule.onNodeWithTag("profile.edit.$profileId").performScrollTo().performClick()
             composeRule.onNodeWithText("Username").performTextReplacement("root")
             composeRule.onNodeWithText("Save Changes").performClick()

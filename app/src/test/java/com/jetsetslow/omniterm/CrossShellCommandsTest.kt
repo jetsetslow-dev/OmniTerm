@@ -8,7 +8,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.File
 
 /**
@@ -21,6 +23,8 @@ import java.io.File
  * so the escaping is checked rather than only the command text.
  */
 class CrossShellCommandsTest {
+
+    @get:Rule val temp = TemporaryFolder()
 
     /** Quotes of both kinds, backslashes, `!`, `%`, `$`, backticks, non-ASCII, newlines and globs. */
     private val tricky = """
@@ -36,8 +40,14 @@ class CrossShellCommandsTest {
     private val loginShells = listOf("sh", "dash", "bash", "zsh", "ksh", "mksh", "tcsh", "csh", "fish")
         .mapNotNull { TestShell.find(it) }
 
+    // Clean environment, temp HOME and a pinned PATH: login shells source rc files
+    // ($ZDOTDIR/.zshenv, $BASH_ENV, fish's config) from the developer's real HOME otherwise,
+    // and TestShell merges their output into the strict equalities asserted below.
     private fun run(shell: File, command: String): Pair<String, Int> =
-        TestShell.run(command, shell = shell).let { it.output to it.exit }
+        TestShell.run(
+            command, shell = shell, clean = true,
+            env = mapOf("HOME" to temp.root.path, "PATH" to "/usr/bin:/bin"),
+        ).let { it.output to it.exit }
 
     @Test
     fun everyLoginShellRunsTheWrappedScriptAsSh() {

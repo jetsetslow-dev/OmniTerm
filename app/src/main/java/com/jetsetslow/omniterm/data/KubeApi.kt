@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm.data
 
 import com.jetsetslow.omniterm.data.term.ByteStreamTerminalSession
+import com.jetsetslow.omniterm.data.tunnel.HostRoute
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -97,18 +98,22 @@ object KubePem {
 /**
  * A Kubernetes API server reached from the phone, as one saved kubeconfig context describes it.
  * Lists come back in the rows [Kube] reads kubectl's output in, so both paths make the same objects.
+ * [tunnelId] is the route now (from [HostRoute.routeNow]): with one, every request, stream and
+ * shell goes through that tunnel only, never directly, and the phone looks no name up itself.
  */
-class KubeApi(private val cluster: KubeClusterEntity, baseClient: OkHttpClient = OkHttpClient()) {
+class KubeApi(private val cluster: KubeClusterEntity, tunnelId: Int?, baseClient: OkHttpClient = OkHttpClient()) {
     private val base: HttpUrl = cluster.server.trimEnd('/').toHttpUrl()
 
     private val client: OkHttpClient = run {
         val trust = trustManager()
         val context = SSLContext.getInstance("TLS")
         context.init(keyManagers(), arrayOf(trust), null)
+        val connectMs = if (tunnelId != null) HostRoute.TUNNEL_CONNECT_MS else DIRECT_CONNECT_MS
         baseClient.newBuilder()
             .sslSocketFactory(context.socketFactory, trust)
-            .connectTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(connectMs.toLong(), TimeUnit.MILLISECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            .let { HostRoute.http(it, tunnelId, base.host) }
             .build()
     }
 
@@ -357,6 +362,7 @@ class KubeApi(private val cluster: KubeClusterEntity, baseClient: OkHttpClient =
 
     companion object {
         private const val PAGE_SIZE = 500
+        private const val DIRECT_CONNECT_MS = 10_000
 
         /** List bounds: a cluster answering more than this is shown as a per-view error, not read whole. */
         internal const val MAX_LIST_PAGES = 20

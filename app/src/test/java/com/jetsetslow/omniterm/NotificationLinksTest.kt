@@ -23,6 +23,17 @@ class NotificationLinksTest {
     }
 
     @Test
+    fun anImageUpdatesLinkReadsBackAsItsHost() {
+        val link = NotificationLinks.imageUpdates(3)
+        assertEquals("omniterm://notification/image-updates/3", link)
+        assertEquals(3, NotificationLinks.parseImageUpdates(link.removePrefix("omniterm://notification/").split('/')))
+        assertNull(NotificationLinks.parseImageUpdates(listOf("image-updates")))
+        assertNull(NotificationLinks.parseImageUpdates(listOf("image-updates", "0")))
+        assertNull(NotificationLinks.parseImageUpdates(listOf("image-updates", "x")))
+        assertNull(NotificationLinks.parseImageUpdates(listOf("alert", "3")))
+    }
+
+    @Test
     fun aRunLinkReadsBackAsItsRunKey() {
         val key = "automation-0b3e9f2a-7c1d-4e5f-9a8b-1c2d3e4f5a6b"
         val link = NotificationLinks.fleetRun(key)
@@ -39,5 +50,16 @@ class NotificationLinksTest {
         assertNull(NotificationLinks.parseFleetRun(listOf("fleet-run", "x".repeat(81))))
         assertNull(NotificationLinks.parseFleetRun(listOf("fleet-run", "key", "more")))
         assertNull(NotificationLinks.parseFleetRun(listOf("runbook", "12", "3")))
+    }
+
+    @Test
+    fun anAlertLinkReadsBackAsItsRuleAndHost() {
+        val link = NotificationLinks.alert(12, 3)
+        assertEquals("omniterm://notification/alert/12/3", link)
+        assertEquals(12 to 3, NotificationLinks.parseAlert(link.removePrefix("omniterm://notification/").split('/')))
+        assertNull(NotificationLinks.parseAlert(listOf("alert", "12")))
+        assertNull(NotificationLinks.parseAlert(listOf("alert", "0", "3")))
+        assertNull(NotificationLinks.parseAlert(listOf("alert", "12", "x")))
+        assertNull(NotificationLinks.parseAlert(listOf("runbook", "12", "3")))
     }
 }

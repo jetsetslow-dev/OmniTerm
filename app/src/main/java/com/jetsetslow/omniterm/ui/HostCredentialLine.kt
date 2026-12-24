@@ -61,6 +61,7 @@ internal fun HostCredentialLines(
     trailing: @Composable () -> Unit = {},
     showEndpoint: Boolean = true,
     chipGap: androidx.compose.ui.unit.Dp = 4.dp,
+    jumpHost: ServerEntity? = null,
 ) {
     val user = HostCredentials.loginName(server, profile)
     val (kind, name) = remember(server.authType, server.authKeyAlias, profile) { hostAuthKind(server, profile) }
@@ -71,7 +72,8 @@ internal fun HostCredentialLines(
         HostAuthKind.Profile -> stringResource(R.string.host_auth_profile, name)
         HostAuthKind.ProfileUnset -> stringResource(R.string.host_auth_profile_missing)
     }
-    val via = HostDisplay.sensitive("${server.proxyHost}:${server.proxyPort}")
+    // A linked jump host by its current name: the address kept beside the link can be out of date.
+    val via = jumpHost?.name ?: HostDisplay.sensitive("${server.proxyHost}:${server.proxyPort}")
     val jumpLabel = when {
         server.proxyType == "ssh" && server.proxyHost.isNotBlank() -> stringResource(R.string.host_via_ssh_jump, via)
         server.proxyType == "http" && server.proxyHost.isNotBlank() -> stringResource(R.string.host_via_http_proxy, via)

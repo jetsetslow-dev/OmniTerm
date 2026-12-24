@@ -21,6 +21,28 @@ data class KubeContextConfig(
 )
 
 /**
+ * The rows to save for [contexts] imported over the clusters already [existing]: a context whose
+ * name is saved already updates that row in place (the one at the same address first), keeping its
+ * id and its tunnel; any other is a new row. A [tunnelId] picked in the import is every one's. Importing a kubeconfig again after the cluster's
+ * address or credentials changed so updates the cluster instead of adding a second one.
+ */
+internal fun kubeClustersFromImport(existing: List<KubeClusterEntity>, contexts: List<KubeContextConfig>, tunnelId: Int? = null): List<KubeClusterEntity> =
+    contexts.map { c ->
+        val replaces = existing.firstOrNull { it.name == c.name && it.server == c.server } ?: existing.firstOrNull { it.name == c.name }
+        KubeClusterEntity(
+            id = replaces?.id ?: 0,
+            name = c.name,
+            server = c.server,
+            caPem = c.caPem.orEmpty(),
+            clientCertPem = c.clientCertPem.orEmpty(),
+            clientKeyPem = c.clientKeyPem.orEmpty(),
+            token = c.token.orEmpty(),
+            namespace = c.namespace.orEmpty(),
+            tunnelId = tunnelId ?: replaces?.tunnelId,
+        )
+    }
+
+/**
  * Reads a kubeconfig: the YAML kubectl writes (block maps and lists, plain and quoted scalars,
  * comments, `{}`/`[]`, literal blocks) or the same document as JSON.
  */

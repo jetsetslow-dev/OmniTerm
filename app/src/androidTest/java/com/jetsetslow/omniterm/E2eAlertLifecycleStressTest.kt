@@ -71,7 +71,7 @@ class E2eAlertLifecycleStressTest {
             // Percentage validation intentionally rejects the old -1 sentinel. Memory usage is
             // always positive on the disposable host, so zero is both a real user-valid threshold
             // and a deterministic way to fire the rule without bypassing the visible form.
-            composeRule.onNodeWithText("Memory Usage").performClick()
+            composeRule.pickAlertMetric("Memory Usage")
             val textFields = composeRule.onAllNodes(hasSetTextAction())
             textFields[0].performTextReplacement("0")
             textFields[1].performTextReplacement(NOTE)

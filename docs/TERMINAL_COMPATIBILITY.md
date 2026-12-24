@@ -13,7 +13,7 @@ This matrix describes the implemented contract, not full xterm compatibility. Th
 | Character sets | Supported subset | G0–G3 designation with SO/SI; DEC Special Graphics (`ESC ( 0`, the line drawing ncurses uses) and the UK set. |
 | Alternate screen | Supported | DEC 47/1047/1049, including resize preservation for TUIs such as `vim`, `less`, and `htop`. |
 | Normal-screen reflow | Supported | Soft-wrapped lines reflow on width changes; hard line breaks remain distinct. |
-| OSC | Safely ignored | BEL and ST termination are parsed, but titles, hyperlinks, clipboard operations, and notifications are not acted on. In particular, OSC 52 cannot write the Android clipboard. |
+| OSC | Supported subset | BEL and ST termination are parsed. Titles, hyperlinks and notifications are not acted on, and an OSC 52 query is never answered. An OSC 52 clipboard set is handed to the app, which copies it to the phone's clipboard while "Copy from host to this device" in Settings is on (on by default); an empty set does not clear the clipboard. |
 | Mouse reporting | Supported (wheel) | DECSET/DECRST ?1000/?1002/?1003/?1006/?1007 are tracked. Touch drags and hardware wheel either scroll the local buffer (reporting off), forward SGR (1006) or X10 wheel presses at the gesture's cell coordinates (reporting on; tmux forwards them to the pane), or emit cursor up/down keys (alternate scroll ?1007 only). Button press/drag motion reporting is not implemented. tmux mouse mode is disabled for app-created persistent sessions. |
 | Bracketed paste | Supported | DECSET 2004 is tracked and pasted blocks are wrapped with the standard begin/end markers. |
 | Focus reporting | Not supported | Android focus changes are not emitted as terminal focus events. |

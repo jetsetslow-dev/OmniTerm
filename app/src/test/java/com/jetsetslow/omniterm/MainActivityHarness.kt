@@ -39,9 +39,10 @@ internal class MainActivityHarness {
     }
 
     /** A new screen, started and resumed, whose ViewModel has read its settings. */
-    fun openScreen(): Screen {
+    fun openScreen(saved: android.os.Bundle? = null): Screen {
         checkComposeMainDispatcherRuns()
-        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val builder = Robolectric.buildActivity(MainActivity::class.java)
+        val controller = if (saved == null) builder.setup() else builder.setup(saved)
         open += controller
         val model = ViewModelProvider(controller.get())[AppViewModel::class.java]
         idleUntil("the new screen read its settings") { model.securitySettingsLoaded }
@@ -75,6 +76,14 @@ internal class MainActivityHarness {
             open -= controller
         }
 
+        /** Android drops a stopped screen, then rebuilds it from its saved state with a new ViewModel. */
+        fun restoredAfterSystemKill(): Screen {
+            val saved = android.os.Bundle()
+            controller.pause().stop().saveInstanceState(saved).destroy()
+            open -= controller
+            return openScreen(saved)
+        }
+
         /** A rotation: the screen is rebuilt over the same ViewModel. */
         fun rotate(): Screen {
             open -= controller
@@ -87,15 +96,7 @@ internal class MainActivityHarness {
 
     fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
-    fun idleUntil(what: String, timeoutMs: Long = 10_000, done: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        idle()
-        while (!done()) {
-            check(System.currentTimeMillis() < deadline) { "$what: not within $timeoutMs ms" }
-            Thread.sleep(10)
-            idle()
-        }
-    }
+    fun idleUntil(what: String, timeoutMs: Long = 10_000, done: () -> Boolean) = idleMainUntil(what, timeoutMs, done)
 
     fun closeAll() {
         open.toList().forEach { controller ->

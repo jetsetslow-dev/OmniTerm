@@ -199,6 +199,13 @@ data class SshCredentials(
     val tunnelId: Int? = null,
     /** The address [host] has through the tunnel, when it differs; blank means the same. */
     val tunnelHost: String = "",
+    /**
+     * [proxyHost]'s address through the tunnel when it is a saved host this one is linked to
+     * ([com.jetsetslow.omniterm.data.tunnel.TunnelRules.linkedJumpAddress]), blank when it is dialled at
+     * [proxyHost]; null for a typed proxy or jump host. [proxyHost] stays the jump host's own address,
+     * which its saved host key is kept under, as when connecting to it directly.
+     */
+    val jumpTunnelHost: String? = null,
     /** Whose login this is, so a tunnel that no longer exists is named as a host's or an SFTP share's. */
     val tunnelOwner: com.jetsetslow.omniterm.data.tunnel.TunnelOwner = com.jetsetslow.omniterm.data.tunnel.TunnelOwner.HOST,
 )

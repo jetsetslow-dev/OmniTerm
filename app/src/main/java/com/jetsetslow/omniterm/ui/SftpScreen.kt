@@ -21,6 +21,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -42,6 +43,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -99,30 +101,46 @@ private fun CompactSftpIconButton(
     )
 }
 
+/** One action in a file's dialog: its icon and words, a whole row to tap. */
 @Composable
-private fun CompactSftpIconToggleButton(
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-    content: @Composable BoxScope.() -> Unit,
+private fun FileActionButton(
+    @StringRes label: Int,
+    icon: ImageVector,
+    testTag: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
 ) {
-    CompactSftpIconButton(
-        onClick = {},
-        modifier = modifier,
-        checked = checked,
-        onCheckedChange = onCheckedChange,
-        content = content,
-    )
+    TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.testTag(testTag)) {
+        Icon(icon, null)
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(stringResource(label))
+    }
 }
+
+/** A listing's sort fields as one menu group, the field in use marked with its arrow. */
+@Composable
+private fun sortMenuGroup(fields: SortFields<FileSortField>) = MenuGroup(
+    R.string.sort,
+    fields.fields.map { field ->
+        val arrow = when (fields.arrowUp(field)) {
+            true -> " \u2191"
+            false -> " \u2193"
+            null -> ""
+        }
+        MenuAction(fields.label(field) + arrow, fields.tagOf(field), selected = fields.arrowUp(field) != null) {
+            fields.onChoose(fields.choice.pick(field))
+        }
+    },
+)
 
 
 @Composable
 fun SftpScreen(viewModel: AppViewModel) {
-    // Online hosts only, as the SFTP host bar lists: an offline selection is left for the first online host.
+    // Online hosts only, as the SFTP host bar lists: opened with an offline host selected, it shows the first online one.
     val srv = screenHost(viewModel, onlineOnly = true) {
         if (it != null) viewModel.ensureSftpLoadedForSelectedServer()
         // Only the SFTP subtab needs an online SSH host; Bookmarks/Shares/Transfers work without.
-        else if (viewModel.activeSftpTab == 1) viewModel.activeSftpTab = 0
+        else if (viewModel.activeSftpTab == 1) viewModel.redirectSubtab(Screen.SFTP, 0)
     }
 
     val typing = typingInLandscape()
@@ -137,19 +155,19 @@ fun SftpScreen(viewModel: AppViewModel) {
             enter = expandVertically(tween(OmniMotion.EXPAND_MS, easing = OmniMotion.Standard)),
             exit = shrinkVertically(tween(OmniMotion.EXPAND_MS, easing = OmniMotion.Standard)),
         ) {
-            ServerSelectorBar(viewModel, onlineOnly = true, onServerChange = {
+            ServerSelectorBar(viewModel, onlineOnly = true, alsoOffer = { it.id == srv?.id }, onServerChange = {
                 viewModel.activeSftpTab = 1
             })
         }
         // Subtab order puts the Bookmarks jump list first, then the two browsing surfaces
         // (SFTP host, then network Shares), and the Transfers activity log last.
-        if (!typing) SubtabRow(pages) {
-            Tab(selected = viewModel.activeSftpTab == 0, onClick = { viewModel.activeSftpTab = 0 }) { Text(stringResource(R.string.bookmarks), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
-            Tab(selected = viewModel.activeSftpTab == 1, enabled = srv != null, onClick = { viewModel.activeSftpTab = 1 }) { Text(stringResource(R.string.sftp), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
-            Tab(selected = viewModel.activeSftpTab == 2, onClick = { viewModel.activeSftpTab = 2 }) { Text(stringResource(R.string.shares), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
+        if (!typing) SubtabRow(pages, scrollableWhenOverflow = true, edgePadding = 0.dp) {
+            Tab(selected = viewModel.activeSftpTab == 0, onClick = { viewModel.activeSftpTab = 0 }) { Text(stringResource(R.string.bookmarks), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(horizontal = LocalSubtabLabelInset.current, vertical = 8.dp)) }
+            Tab(selected = viewModel.activeSftpTab == 1, enabled = srv != null, onClick = { viewModel.activeSftpTab = 1 }) { Text(stringResource(R.string.sftp), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(horizontal = LocalSubtabLabelInset.current, vertical = 8.dp)) }
+            Tab(selected = viewModel.activeSftpTab == 2, onClick = { viewModel.activeSftpTab = 2 }) { Text(stringResource(R.string.shares), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(horizontal = LocalSubtabLabelInset.current, vertical = 8.dp)) }
             Tab(selected = viewModel.activeSftpTab == 3, onClick = { viewModel.activeSftpTab = 3 }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.transfers), fontSize = OmniTextSize.Dense)
+                Row(Modifier.padding(horizontal = LocalSubtabLabelInset.current), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.transfers), fontSize = OmniTextSize.Dense, maxLines = 1)
                     if (viewModel.sftpTransfers.isNotEmpty()) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Box(modifier = Modifier.defaultMinSize(minWidth = 16.dp, minHeight = 16.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.primary).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
@@ -196,13 +214,12 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
     val scannedHostsByIp = viewModel.hostScanResults.associateBy { it.ip }
     val credentialProfiles by viewModel.profiles.collectAsStateWithLifecycle()
     val credentialProfilesById = credentialProfiles.associateBy { it.id }
-    val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
     var showScanDialog by remember { mutableStateOf(false) }
     // The share editor's visibility derives from the ViewModel draft (shareDialogDraft):
     // a rotation recomposes this tab around the same draft — password and save error
     // included — instead of stranding it invisibly behind a plain remember flag.
-    val protocols = listOf("SMB", "FTP", "SFTP", "NFS", "WEBDAV", "CUSTOM")
     val confirm = rememberConfirm()
+    val deleteScope = rememberSafeCoroutineScope("ShareDelete")
     ConfirmHost(confirm)
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -295,11 +312,17 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
                             viewModel.beginShareDialog(share)
                         },
                         onDelete = {
-                            confirm.ask(
-                                confirm.str(R.string.delete_3, share.name),
-                                confirm.str(R.string.removes_this_saved_share_profile_files),
-                                confirmLabel = confirm.str(R.string.delete),
-                            ) { viewModel.deleteNetworkShare(share) }
+                            deleteScope.launch {
+                                val bookmarks = viewModel.shareBookmarkCount(share.id)
+                                confirm.ask(
+                                    confirm.str(R.string.delete_3, share.name),
+                                    buildString {
+                                        append(confirm.str(R.string.removes_this_saved_share_profile_files))
+                                        if (bookmarks > 0) append("\n").append(confirm.str(R.string.share_delete_bookmarks, bookmarks))
+                                    },
+                                    confirmLabel = confirm.str(R.string.delete),
+                                ) { viewModel.deleteNetworkShare(share) }
+                            }
                         },
                     )
                 }
@@ -307,34 +330,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
         }
     }
 
-    // Open exactly while a draft exists: a rotation (or a save finishing mid-rotation)
-    // recomposes around the same draft and its error instead of losing the dialog.
-    viewModel.shareDialogDraft?.let { shareDraft ->
-        NetworkShareDialog(
-            initial = shareDraft.takeIf { it.editingId > 0 }?.toEntity(viewModel::defaultNetworkSharePort),
-            protocols = protocols,
-            credentialProfiles = credentialProfiles,
-            tunnels = savedTunnels,
-            defaultPort = { viewModel.defaultNetworkSharePort(it) },
-            onDismiss = {
-                // Dismissing forgets the ViewModel draft (password included); a rotation is
-                // not a dismiss and keeps it.
-                viewModel.dismissShareDialogDraft()
-            },
-            onSave = {
-                viewModel.saveNetworkShare(it)
-            },
-            draft = shareDraft,
-            onDraftChange = viewModel::updateShareDialogDraft,
-            saving = viewModel.shareDialogSaving,
-            saveError = viewModel.shareDialogSaveError,
-            onSaveRequest = {
-                // The dialog stays open until the persist answers: success clears the draft
-                // (and with it this dialog); failure leaves both in place.
-                viewModel.saveShareDialogDraft { }
-            },
-        )
-    }
+    ShareEditorDialog(viewModel)
 
     if (showScanDialog) {
         NetworkShareScanDialog(
@@ -529,8 +525,8 @@ internal fun NetworkShareCard(
                 Icon(Icons.Filled.FolderShared, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
-                    // The name has its line to itself (and the tunnel badge): beside the four buttons,
-                    // a status such as "Offline (tunnel down)" left it no room at all.
+                    // The name has its line to itself (and the tunnel badge): beside the action
+                    // buttons, a status such as "Offline (tunnel down)" left it no room at all.
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             share.name,
@@ -562,22 +558,32 @@ internal fun NetworkShareCard(
                     Text(hostLabel, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Row {
-                    IconButton(onClick = onBrowse, enabled = browsable) {
-                        Icon(
-                            Icons.Filled.FolderOpen,
-                            contentDescription = if (browsable) stringResource(R.string.browse_files) else stringResource(R.string.browsing_not_supported_for, share.protocol),
-                            tint = if (browsable) accent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                        )
+                    if (browsable) {
+                        IconButton(onClick = onBrowse) {
+                            Icon(
+                                Icons.Filled.FolderOpen,
+                                contentDescription = stringResource(R.string.browse_files),
+                                tint = accent,
+                            )
+                        }
                     }
-                    IconButton(onClick = onTest) {
-                        Icon(Icons.Filled.NetworkPing, contentDescription = stringResource(R.string.test_share))
-                    }
-                    IconButton(onClick = onEdit) {
-                        Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit_share))
-                    }
-                    IconButton(onClick = onDelete) {
-                        Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_share), tint = OmniTheme.status.error)
-                    }
+                    GroupedActionMenuButton(
+                        groups = listOf(
+                            MenuGroup(
+                                null,
+                                listOf(
+                                    MenuAction(stringResource(R.string.test_share), "share.test.${share.id}", onClick = onTest),
+                                    MenuAction(stringResource(R.string.edit_share), "share.edit.${share.id}", onClick = onEdit),
+                                ),
+                            ),
+                            MenuGroup(
+                                R.string.action_group_remove,
+                                listOf(MenuAction(stringResource(R.string.delete_share), "share.delete.${share.id}", destructive = true, onClick = onDelete)),
+                            ),
+                        ),
+                        testTag = "share.more.${share.id}",
+                        description = stringResource(R.string.more_actions_for, share.name),
+                    )
                 }
             }
             Text(
@@ -645,6 +651,7 @@ private fun shareAvailabilityUi(status: String, tunnelDown: Boolean): ShareAvail
 private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity) {
     val dismissKeyboard = rememberDismissKeyboard()
     val context = androidx.compose.ui.platform.LocalContext.current
+    val resources = LocalResources.current
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
 
@@ -748,12 +755,12 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
     }
 
     val atRoot = viewModel.sharePath.trim('/').isEmpty()
-    // Back peels off state one layer at a time: selection → search → up a folder → close browser.
+    // Back peels off state one layer at a time: selection → search → up the folders gone down → close browser.
     BackHandler {
         when {
             selectionMode -> viewModel.shareClearSelection()
             viewModel.shareSearchActive -> viewModel.shareSearchClear()
-            !atRoot -> viewModel.shareNavigateUp()
+            viewModel.shareBackGoesUp -> viewModel.shareNavigateUp()
             else -> viewModel.closeShareBrowser()
         }
     }
@@ -764,15 +771,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
     Column(modifier = Modifier.fillMaxSize()) {
         if (selectionMode) {
             // Selection toolbar: mirrors the SFTP Files tab (select-all, download, copy/cut, delete).
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { viewModel.shareClearSelection() }) {
-                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel_selection_2))
-                }
-                Text(
-                    stringResource(R.string.selected, viewModel.shareSelected.size),
-                    fontFamily = OmniFonts.mono, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                )
+            SelectionBar(stringResource(R.string.selected, viewModel.shareSelected.size), onClear = { viewModel.shareClearSelection() }) {
                 IconButton(onClick = { viewModel.shareSelectAll() }) {
                     Icon(Icons.Filled.SelectAll, contentDescription = stringResource(R.string.select_all_2))
                 }
@@ -786,23 +785,36 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                         }
                     },
                 ) { Icon(Icons.Filled.Download, contentDescription = stringResource(R.string.download_selected_files)) }
-                IconButton(onClick = { viewModel.shareClipSelection(move = false) }) {
-                    Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy))
-                }
-                IconButton(onClick = { viewModel.shareClipSelection(move = true) }) {
-                    Icon(Icons.Filled.ContentCut, contentDescription = stringResource(R.string.cut))
-                }
-                IconButton(
-                    enabled = !viewModel.shareOpRunning,
-                    onClick = {
-                        val count = viewModel.shareSelected.size
-                        confirm.ask(
-                            confirm.str(R.string.delete_item_s, count),
-                            confirm.str(R.string.delete_the_selected_items_from_the),
-                            confirmLabel = confirm.str(R.string.delete),
-                        ) { viewModel.shareDeleteSelected() }
-                    },
-                ) { Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete), tint = OmniTheme.status.error) }
+                GroupedActionMenuButton(
+                    groups = listOf(
+                        MenuGroup(
+                            R.string.action_group_clipboard,
+                            listOf(
+                                MenuAction(stringResource(R.string.copy), "share.selection.copy") { viewModel.shareClipSelection(move = false) },
+                                MenuAction(stringResource(R.string.cut), "share.selection.cut") { viewModel.shareClipSelection(move = true) },
+                            ),
+                        ),
+                        MenuGroup(
+                            R.string.action_group_remove,
+                            listOf(
+                                MenuAction(
+                                    stringResource(R.string.delete),
+                                    "share.selection.delete",
+                                    enabled = !viewModel.shareOpRunning,
+                                    destructive = true,
+                                ) {
+                                    val count = viewModel.shareSelected.size
+                                    confirm.ask(
+                                        confirm.str(R.string.delete_item_s, count),
+                                        confirm.str(R.string.delete_the_selected_items_from_the),
+                                        confirmLabel = confirm.str(R.string.delete),
+                                    ) { viewModel.shareDeleteSelected() }
+                                },
+                            ),
+                        ),
+                    ),
+                    testTag = "share.selection.more",
+                )
             }
         } else {
         // Header: back to the share list, identity, view/create/upload actions.
@@ -835,28 +847,40 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                     tint = if (viewModel.shareSearchActive) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            SortMenu(
-                fields = fileSortFields(viewModel.shareSortOption, "share.sort") { viewModel.chooseShareSortOption(it) },
-                contentDescription = stringResource(R.string.sort),
-                changed = viewModel.shareSortOption != SftpSortOption.NameAsc,
-                fontSize = 13.sp,
-            )
             IconButton(
                 onClick = { viewModel.loadShareDir(viewModel.sharePath.ifBlank { null }) },
                 enabled = !viewModel.shareLoading,
             ) { Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.refresh_2)) }
             IconButton(
-                enabled = viewModel.shareEntries.isNotEmpty(),
-                onClick = { viewModel.shareSelectAll() },
-            ) { Icon(Icons.Filled.SelectAll, contentDescription = stringResource(R.string.select_all_2)) }
-            IconButton(
-                onClick = { showCreateFolderDialog = true },
-                enabled = !viewModel.shareOpRunning && !viewModel.shareLoading,
-            ) { Icon(Icons.Filled.CreateNewFolder, contentDescription = stringResource(R.string.new_folder)) }
-            IconButton(
                 onClick = { uploadLauncher.launchOrTell(arrayOf("*/*"), context) },
                 enabled = !viewModel.shareTransferRunning,
             ) { Icon(Icons.Filled.UploadFile, contentDescription = stringResource(R.string.upload_files_from_device)) }
+            GroupedActionMenuButton(
+                groups = listOf(
+                    sortMenuGroup(fileSortFields(viewModel.shareSortOption, "share.sort") { viewModel.chooseShareSortOption(it) }),
+                    MenuGroup(
+                        R.string.create,
+                        listOf(
+                            MenuAction(
+                                stringResource(R.string.new_folder),
+                                "share.header.newFolder",
+                                enabled = !viewModel.shareOpRunning && !viewModel.shareLoading,
+                            ) { showCreateFolderDialog = true },
+                        ),
+                    ),
+                    MenuGroup(
+                        R.string.action_group_selection,
+                        listOf(
+                            MenuAction(
+                                stringResource(R.string.select_all_2),
+                                "share.header.selectAll",
+                                enabled = viewModel.shareEntries.isNotEmpty(),
+                            ) { viewModel.shareSelectAll() },
+                        ),
+                    ),
+                ),
+                testTag = "share.header.more",
+            )
         }
 
         // Search bar — non-recursive filters the listing live; recursive walks the tree.
@@ -932,8 +956,10 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
 
         // Path bar with Up navigation and the listing spinner.
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { viewModel.shareNavigateUp() }, enabled = !atRoot && !viewModel.shareLoading) {
-                Icon(Icons.Filled.ArrowUpward, contentDescription = stringResource(R.string.up_one_folder))
+            if (!atRoot) {
+                IconButton(onClick = { viewModel.shareNavigateUp() }, enabled = !viewModel.shareLoading) {
+                    Icon(Icons.Filled.ArrowUpward, contentDescription = stringResource(R.string.up_one_folder))
+                }
             }
             Text(
                 viewModel.sharePath.ifBlank { "/" },
@@ -954,7 +980,6 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                         confirmLabel = confirm.str(R.string.remove),
                     ) {
                         viewModel.removeShareBookmark(currentDir)
-                        viewModel.shareStatus = "Bookmark removed"
                     }
                 } else {
                     viewModel.addShareBookmark(currentDir)
@@ -1107,11 +1132,21 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                 }
             }
             showRecursiveResults -> {
-                Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text(
-                        stringResource(R.string.type_a_and_hit_search_to, if (viewModel.shareSearchWildcard) "pattern" else "name", currentDir),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp,
-                    )
+                val searchError = viewModel.shareSearchError
+                if (searchError != null) {
+                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(searchError, color = OmniTheme.status.error, fontSize = 13.sp)
+                            TextButton(onClick = { viewModel.runShareSearch() }) { Text(stringResource(R.string.retry)) }
+                        }
+                    }
+                } else {
+                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        Text(
+                            stringResource(R.string.type_a_and_hit_search_to, if (viewModel.shareSearchWildcard) "pattern" else "name", currentDir),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp,
+                        )
+                    }
                 }
             }
             viewModel.shareLoading && viewModel.shareEntries.isEmpty() -> {
@@ -1122,7 +1157,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
             viewModel.shareEntries.isEmpty() -> {
                 Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                     Text(
-                        if (viewModel.shareError != null) stringResource(R.string.could_not_open_this_folder) else stringResource(R.string.empty_folder),
+                        if (viewModel.shareListingFailed) stringResource(R.string.could_not_open_this_folder) else stringResource(R.string.empty_folder),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -1199,90 +1234,87 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                 IconButton(onClick = { menuForName = file.name }) {
                                     Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.actions_for, file.name))
                                 }
-                                OverflowDropdownMenu(
+                                ActionMenu(
                                     expanded = menuForName == file.name,
-                                    onDismissRequest = { menuForName = null },
-                                ) {
-                                    if (!file.isDirectory) {
-                                        if (viewModel.isImageFile(file.name)) {
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(R.string.view_image)) },
-                                                leadingIcon = { Icon(Icons.Filled.Image, null) },
-                                                onClick = { menuForName = null; viewModel.openShareImagePreview(file) },
-                                            )
-                                        }
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.open_with_device_app)) },
-                                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },
-                                            enabled = !viewModel.openWithBusy,
-                                            onClick = { menuForName = null; viewModel.openShareFileWithDevice(file, context) },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.edit_text_file)) },
-                                            leadingIcon = { Icon(Icons.Filled.EditNote, null) },
-                                            onClick = { menuForName = null; viewModel.openShareFileForEdit(file) },
-                                        )
-                                    }
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.copy)) },
-                                        leadingIcon = { Icon(Icons.Filled.ContentCopy, null) },
-                                        onClick = { menuForName = null; viewModel.shareClipFile(file, move = false) },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.cut)) },
-                                        leadingIcon = { Icon(Icons.Filled.ContentCut, null) },
-                                        onClick = { menuForName = null; viewModel.shareClipFile(file, move = true) },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.copy_path)) },
-                                        leadingIcon = { Icon(Icons.Filled.ContentCopy, null) },
-                                        onClick = {
-                                            menuForName = null
-                                            val full = (viewModel.sharePath.ifBlank { "" } + "/" + file.name).replace("//", "/")
-                                            copyToClipboard(full)
-                                            viewModel.shareStatus = "Path copied: $full"
-                                        },
-                                    )
-                                    if (!file.isDirectory) {
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.download_to_device)) },
-                                            leadingIcon = { Icon(Icons.Filled.Download, null) },
-                                            enabled = !viewModel.shareTransferRunning,
-                                            onClick = {
-                                                menuForName = null
-                                                pendingDownloadName = file.name
-                                                downloadLauncher.launchOrTell(file.name, context, R.string.no_app_saves_files)
+                                    groups = listOf(
+                                        MenuGroup(
+                                            null,
+                                            buildList {
+                                                if (!file.isDirectory) {
+                                                    if (viewModel.isImageFile(file.name)) {
+                                                        add(MenuAction(stringResource(R.string.view_image), "share.row.viewImage") {
+                                                            viewModel.openShareImagePreview(file)
+                                                        })
+                                                    }
+                                                    add(
+                                                        MenuAction(
+                                                            stringResource(R.string.open_with_device_app),
+                                                            "share.row.openWith",
+                                                            enabled = !viewModel.openWithBusy,
+                                                        ) { viewModel.openShareFileWithDevice(file, context) },
+                                                    )
+                                                    add(MenuAction(stringResource(R.string.edit_text_file), "share.row.edit") {
+                                                        viewModel.openShareFileForEdit(file)
+                                                    })
+                                                }
+                                                add(MenuAction(stringResource(R.string.copy), "share.row.copy") {
+                                                    viewModel.shareClipFile(file, move = false)
+                                                })
+                                                add(MenuAction(stringResource(R.string.cut), "share.row.cut") {
+                                                    viewModel.shareClipFile(file, move = true)
+                                                })
+                                                add(MenuAction(stringResource(R.string.copy_path), "share.row.copyPath") {
+                                                    val full = (viewModel.sharePath.ifBlank { "" } + "/" + file.name).replace("//", "/")
+                                                    copyToClipboard(full)
+                                                    viewModel.shareStatus = resources.getString(R.string.path_copied, full)
+                                                })
+                                                if (!file.isDirectory) {
+                                                    add(
+                                                        MenuAction(
+                                                            stringResource(R.string.download_to_device),
+                                                            "share.row.download",
+                                                            enabled = !viewModel.shareTransferRunning,
+                                                        ) {
+                                                            pendingDownloadName = file.name
+                                                            downloadLauncher.launchOrTell(file.name, context, R.string.no_app_saves_files)
+                                                        },
+                                                    )
+                                                }
+                                                add(
+                                                    MenuAction(
+                                                        stringResource(R.string.rename),
+                                                        "share.row.rename",
+                                                        enabled = !viewModel.shareOpRunning,
+                                                    ) {
+                                                        renameInput = file.name
+                                                        renameTargetName = file.name
+                                                    },
+                                                )
                                             },
-                                        )
-                                    }
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.rename)) },
-                                        leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, null) },
-                                        enabled = !viewModel.shareOpRunning,
-                                        onClick = {
-                                            menuForName = null
-                                            renameInput = file.name
-                                            renameTargetName = file.name
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.delete), color = OmniTheme.status.error) },
-                                        leadingIcon = { Icon(Icons.Filled.Delete, null, tint = OmniTheme.status.error) },
-                                        enabled = !viewModel.shareOpRunning,
-                                        onClick = {
-                                            menuForName = null
-                                            confirm.ask(
-                                                confirm.str(R.string.delete_4, file.name),
-                                                when {
-                                                    file.isSymbolicLink -> confirm.str(R.string.deletes_this_link_on_the_share)
-                                                    file.isDirectory -> confirm.str(R.string.deletes_this_folder_on_the_share)
-                                                    else -> confirm.str(R.string.deletes_this_file_on_the_share)
+                                        ),
+                                        MenuGroup(
+                                            R.string.action_group_remove,
+                                            listOf(
+                                                MenuAction(
+                                                    stringResource(R.string.delete),
+                                                    "share.row.delete",
+                                                    enabled = !viewModel.shareOpRunning,
+                                                    destructive = true,
+                                                ) {
+                                                    confirm.ask(
+                                                        confirm.str(R.string.delete_4, file.name),
+                                                        when {
+                                                            file.isSymbolicLink -> confirm.str(R.string.deletes_this_link_on_the_share)
+                                                            file.isDirectory -> confirm.str(R.string.deletes_this_folder_on_the_share)
+                                                            else -> confirm.str(R.string.deletes_this_file_on_the_share)
+                                                        },
+                                                        confirmLabel = confirm.str(R.string.delete),
+                                                    ) { viewModel.shareDelete(file) }
                                                 },
-                                                confirmLabel = confirm.str(R.string.delete),
-                                            ) { viewModel.shareDelete(file) }
-                                        },
-                                    )
-                                }
+                                            ),
+                                        ),
+                                    ),
+                                ) { menuForName = null }
                             }
                         }
                     }
@@ -1468,6 +1500,49 @@ private fun CrossClipboardBar(
     }
 }
 
+/** The share kinds the share editor offers. */
+internal val SHARE_PROTOCOLS = listOf("SMB", "FTP", "SFTP", "NFS", "WEBDAV", "CUSTOM")
+
+/**
+ * The share editor for the ViewModel's share draft ([AppViewModel.beginShareDialog]), wherever it
+ * was opened from: the Shares tab, or a "Used by" list naming the share.
+ */
+@Composable
+internal fun ShareEditorDialog(viewModel: AppViewModel) {
+    val credentialProfiles by viewModel.profiles.collectAsStateWithLifecycle()
+    val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
+    val accessHostnames by viewModel.accessHostnames.collectAsStateWithLifecycle()
+    // Open exactly while a draft exists: a rotation (or a save finishing mid-rotation)
+    // recomposes around the same draft and its error instead of losing the dialog.
+    viewModel.shareDialogDraft?.let { shareDraft ->
+        NetworkShareDialog(
+            initial = shareDraft.takeIf { it.editingId > 0 }?.toEntity(viewModel::defaultNetworkSharePort),
+            protocols = SHARE_PROTOCOLS,
+            credentialProfiles = credentialProfiles,
+            tunnels = savedTunnels,
+            accessHostnames = accessHostnames,
+            defaultPort = { viewModel.defaultNetworkSharePort(it) },
+            onDismiss = {
+                // Dismissing forgets the ViewModel draft (password included); a rotation is
+                // not a dismiss and keeps it.
+                viewModel.dismissShareDialogDraft()
+            },
+            onSave = {
+                viewModel.saveNetworkShare(it)
+            },
+            draft = shareDraft,
+            onDraftChange = viewModel::updateShareDialogDraft,
+            saving = viewModel.shareDialogSaving,
+            saveError = viewModel.shareDialogSaveError,
+            onSaveRequest = {
+                // The dialog stays open until the persist answers: success clears the draft
+                // (and with it this dialog); failure leaves both in place.
+                viewModel.saveShareDialogDraft { }
+            },
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun NetworkShareDialog(
@@ -1488,6 +1563,8 @@ internal fun NetworkShareDialog(
     saving: Boolean = false,
     saveError: String? = null,
     onSaveRequest: (() -> Unit)? = null,
+    // Each Cloudflare Access tunnel's hostnames, null until read (AppViewModel.accessHostnames).
+    accessHostnames: Map<Int, List<String>>? = null,
 ) {
     val seedProtocol = draft?.protocol ?: initial?.protocol ?: "SMB"
     var name by remember { mutableStateOf(draft?.name ?: initial?.name.orEmpty()) }
@@ -1539,6 +1616,8 @@ internal fun NetworkShareDialog(
     // Why the tunnel picked cannot carry this protocol (a Cloudflare Access tunnel and an SMB share).
     val tunnelProblem = tunnelId?.let { id -> tunnels.firstOrNull { it.id == id } }
         ?.let { ShareRoute.cannotCarry(protocol, it.kind, it.name) }
+    // The share must name one of an Access tunnel's hostnames; the tunnel picker shows them.
+    val accessUnchosen = accessProblem(accessHostnames?.get(tunnelId), address, tunnelHost, TunnelPickerText.SHARE)?.resolve()
 
     fun validateDraft(): String? {
         val normalizedProtocol = protocol.uppercase(Locale.ROOT)
@@ -1556,6 +1635,7 @@ internal fun NetworkShareDialog(
             !anonymous && authProfileId == null && username.isBlank() ->
                 "Username is required when anonymous login is off and no profile is selected."
             tunnelProblem != null -> tunnelProblem
+            accessUnchosen != null -> accessUnchosen
             else -> null
         }
     }
@@ -1575,7 +1655,7 @@ internal fun NetworkShareDialog(
     val fieldErrorShown = addressMissing || portInvalid || smbShareMissing || usernameMissing
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = { Text(if (initial == null) stringResource(R.string.add_network_share) else stringResource(R.string.edit_network_share)) },
         text = {
             Column(
@@ -1601,7 +1681,7 @@ internal fun NetworkShareDialog(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
                         scrollState = menuScroll,
-                        modifier = Modifier.scrollOverflowIndicators({ menuScroll.canScrollBackward }, { menuScroll.canScrollForward }),
+                        modifier = Modifier.scrollOverflowIndicators(menuScroll),
                     ) {
                         protocols.forEach { option ->
                             DropdownMenuItem(
@@ -1742,6 +1822,9 @@ internal fun NetworkShareDialog(
                     text = TunnelPickerText.SHARE,
                     tagPrefix = "share",
                     problem = tunnelProblem,
+                    accessHostnames = accessHostnames,
+                    ownAddress = address,
+                    onOwnAddress = { address = it },
                 )
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2, colors = omniTextFieldColors())
                 (errorText ?: saveError ?: draftError?.takeIf { !fieldErrorShown })?.let {
@@ -1787,7 +1870,7 @@ internal fun NetworkShareDialog(
                 )
             }) { Text(if (saving) "Saving…" else stringResource(R.string.save)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text(stringResource(R.string.cancel)) } },
     )
 }
 
@@ -1880,6 +1963,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     PasteConflictDialog(viewModel)
     val coroutineScope = rememberSafeCoroutineScope("SftpScreen")
     val context = androidx.compose.ui.platform.LocalContext.current
+    val resources = LocalResources.current
 
     // Auto-clear transient status banners (save confirmed, copied, moved…) after a few seconds.
     viewModel.sftpStatus?.let { msg ->
@@ -1927,8 +2011,8 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         pendingFolderDownloadNames = emptyList()
     }
 
-    // Back exits selection mode first, then closes the search bar, then navigates up the tree.
-    BackHandler(enabled = selectionMode || viewModel.sftpSearchActive || (viewModel.sftpPath.isNotEmpty() && viewModel.sftpPath != "/")) {
+    // Back exits selection mode first, then closes the search bar, then goes up the folders the user went down.
+    BackHandler(enabled = selectionMode || viewModel.sftpSearchActive || viewModel.sftpBackGoesUp) {
         when {
             selectionMode -> viewModel.sftpClearSelection()
             viewModel.sftpSearchActive -> viewModel.sftpSearchClear()
@@ -1940,6 +2024,11 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     var dualPaneFraction by remember { mutableStateOf(0.5f) }
     var columnHeightPx by remember { mutableStateOf(0f) }
     val density = androidx.compose.ui.platform.LocalDensity.current
+
+    val srvId = viewModel.selectedServerId
+    val hasHostTransfers = srvId != null && viewModel.sftpTransfers.any {
+        it.serverId == srvId && it.status == SftpTransferStatus.InProgress
+    }
 
     Column(
         modifier = Modifier.fillMaxSize()
@@ -1959,23 +2048,12 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 if (selectionMode) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        IconButton(onClick = { viewModel.sftpClearSelection() }) {
-                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel_selection_2))
-                        }
-                        Text(
-                            stringResource(R.string.selected_2, viewModel.sftpSelected.size),
-                            fontFamily = OmniFonts.mono,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Row {
+                    SelectionBar(stringResource(R.string.selected_2, viewModel.sftpSelected.size), onClear = { viewModel.sftpClearSelection() }) {
                         IconButton(onClick = { viewModel.sftpSelectAll() }) {
                             Icon(Icons.Filled.SelectAll, contentDescription = stringResource(R.string.select_all_2))
                         }
                         IconButton(
-                            enabled = selectedRemoteFileNames.isNotEmpty(),
+                            enabled = selectedRemoteFileNames.isNotEmpty() && !hasHostTransfers,
                             onClick = {
                                 pendingFolderDownloadNames = selectedRemoteFileNames
                                 if (selectedRemoteFileNames.size >= largeBatchFileThreshold || selectedRemoteBytes >= largeBatchBytesThreshold) {
@@ -1987,29 +2065,17 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                         ) {
                             Icon(Icons.Filled.Download, contentDescription = stringResource(R.string.download_selected_files))
                         }
-                        IconButton(enabled = !viewModel.sftpOpRunning, onClick = { viewModel.sftpClipSelection(move = false) }) {
-                            Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy))
-                        }
-                        IconButton(enabled = !viewModel.sftpOpRunning, onClick = { viewModel.sftpClipSelection(move = true) }) {
-                            Icon(Icons.Filled.ContentCut, contentDescription = stringResource(R.string.cut))
-                        }
-                        // Compress selection → archive (format chosen from a small menu).
-                        Box {
-                            var archiveMenu by remember { mutableStateOf(false) }
-                            IconButton(enabled = !viewModel.sftpOpRunning, onClick = { archiveMenu = true }) {
-                                Icon(Icons.Filled.Archive, contentDescription = stringResource(R.string.compress_to_archive))
-                            }
-                            OverflowDropdownMenu(expanded = archiveMenu, onDismissRequest = { archiveMenu = false }) {
-                                listOf(
-                                    "zip" to "ZIP (.zip)",
-                                    "tar.gz" to "Gzipped tar (.tar.gz)",
-                                    "tar" to "Tar (.tar)",
-                                    "7z" to "7-Zip (.7z, needs 7z on host)",
-                                ).forEach { (fmt, label) ->
-                                    DropdownMenuItem(
-                                        text = { Text(label, fontSize = 13.sp) },
-                                        onClick = {
-                                            archiveMenu = false
+                        GroupedActionMenuButton(
+                            groups = listOf(
+                                MenuGroup(
+                                    R.string.action_group_archive,
+                                    listOf(
+                                        "zip" to stringResource(R.string.archive_format_zip),
+                                        "tar.gz" to stringResource(R.string.archive_format_tar_gz),
+                                        "tar" to stringResource(R.string.archive_format_tar),
+                                        "7z" to stringResource(R.string.archive_format_7z),
+                                    ).map { (fmt, label) ->
+                                        MenuAction(label, "sftp.selection.archive.$fmt", enabled = !viewModel.sftpOpRunning) {
                                             // The archive name is derived, not picked, so an earlier
                                             // archive of the same selection is silently replaced.
                                             // Null = timestamped multi-item name, which can't collide.
@@ -2023,21 +2089,41 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                                     confirmLabel = confirm.str(R.string.replace),
                                                 ) { viewModel.sftpArchiveSelection(fmt) }
                                             }
+                                        }
+                                    },
+                                ),
+                                MenuGroup(
+                                    R.string.action_group_clipboard,
+                                    listOf(
+                                        MenuAction(stringResource(R.string.copy), "sftp.selection.copy", enabled = !viewModel.sftpOpRunning) {
+                                            viewModel.sftpClipSelection(move = false)
                                         },
-                                    )
-                                }
-                            }
-                        }
-                        IconButton(enabled = !viewModel.sftpOpRunning, onClick = {
-                            val count = viewModel.sftpSelected.size
-                            confirm.ask(
-                                confirm.str(R.string.delete_item_s_2, count),
-                                confirm.str(R.string.permanently_delete_the_selected_items_from),
-                                confirmLabel = confirm.str(R.string.delete),
-                            ) { viewModel.sftpDeleteSelected() }
-                        }) {
-                            Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete), tint = OmniTheme.status.error)
-                        }
+                                        MenuAction(stringResource(R.string.cut), "sftp.selection.cut", enabled = !viewModel.sftpOpRunning) {
+                                            viewModel.sftpClipSelection(move = true)
+                                        },
+                                    ),
+                                ),
+                                MenuGroup(
+                                    R.string.action_group_remove,
+                                    listOf(
+                                        MenuAction(
+                                            stringResource(R.string.delete),
+                                            "sftp.selection.delete",
+                                            enabled = !viewModel.sftpOpRunning,
+                                            destructive = true,
+                                        ) {
+                                            val count = viewModel.sftpSelected.size
+                                            confirm.ask(
+                                                confirm.str(R.string.delete_item_s_2, count),
+                                                confirm.str(R.string.permanently_delete_the_selected_items_from),
+                                                confirmLabel = confirm.str(R.string.delete),
+                                            ) { viewModel.sftpDeleteSelected() }
+                                        },
+                                    ),
+                                ),
+                            ),
+                            testTag = "sftp.selection.more",
+                        )
                     }
                 } else {
                   // Path gets its own full-width row (like an address box) above the action
@@ -2108,18 +2194,12 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                         }
                     }
 
-                    // Action buttons wrap only when the viewport is narrow, so the toolbar is not
-                    // unnecessarily scrollable on normal widths.
+                    // Frequent actions stay visible; the rest live in the grouped More menu.
                     if (!editingPath) Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScrollWithIndicators(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        // Toolbar grouped left→right: navigate · view · create/transfer · modes.
-
-                        // ── Navigate ──
                         CompactSftpIconButton(onClick = { viewModel.sftpHome() }) {
                             Icon(Icons.Filled.Home, contentDescription = stringResource(R.string.go_to_home_folder))
                         }
@@ -2128,113 +2208,112 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 Icon(Icons.Filled.ArrowUpward, contentDescription = stringResource(R.string.go_up))
                             }
                         }
-                        CompactSftpIconButton(onClick = { viewModel.loadSftp(viewModel.sftpPath.ifBlank { null }) }) {
+                        CompactSftpIconButton(
+                            enabled = !viewModel.sftpLoading,
+                            onClick = { viewModel.loadSftp(viewModel.sftpPath.ifBlank { null }) },
+                        ) {
                             Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reload))
                         }
-
-                        // ── View ──
-                        CompactSftpIconToggleButton(checked = viewModel.sftpSearchActive, onCheckedChange = {
-                            if (viewModel.sftpSearchActive) viewModel.sftpSearchClear()
-                            else viewModel.sftpSearchActive = true
-                        }) {
-                            Icon(
-                                Icons.Filled.Search,
-                                contentDescription = if (viewModel.sftpSearchActive) stringResource(R.string.close_search) else stringResource(R.string.search_this_directory),
-                                tint = if (viewModel.sftpSearchActive) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        SortMenu(
-                            fields = fileSortFields(viewModel.sftpSortOption, "sftp.sort") { viewModel.chooseSftpSortOption(it) },
-                            contentDescription = stringResource(R.string.sort_files),
-                            changed = viewModel.sftpSortOption != SftpSortOption.NameAsc,
-                            fontSize = 13.sp,
-                            button = { onClick, icon -> CompactSftpIconButton(onClick = onClick) { icon() } },
-                        )
-                        CompactSftpIconToggleButton(checked = viewModel.showSftpHidden, onCheckedChange = { viewModel.toggleSftpHidden() }) {
-                            Icon(
-                                if (viewModel.showSftpHidden) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
-                                contentDescription = stringResource(
-                                    if (viewModel.showSftpHidden) R.string.hide_dotfiles else R.string.show_dotfiles,
-                                ),
-                                tint = if (viewModel.showSftpHidden) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        CompactSftpIconToggleButton(checked = viewModel.showSftpFolderSizes, onCheckedChange = { viewModel.toggleSftpFolderSizes() }) {
-                            Icon(
-                                Icons.Filled.Straighten,
-                                contentDescription = if (viewModel.showSftpFolderSizes) stringResource(R.string.hide_folder_sizes) else stringResource(R.string.show_folder_sizes),
-                                tint = if (viewModel.showSftpFolderSizes) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-
-                        // ── Create / transfer ──
-                        CompactSftpIconButton(onClick = { showCreateFolderDialog = true }) {
-                            Icon(Icons.Filled.CreateNewFolder, contentDescription = stringResource(R.string.create_folder))
-                        }
-                        CompactSftpIconButton(enabled = viewModel.sftpFileCreation == null, onClick = { showNewFileDialog = true }) {
-                            Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = stringResource(R.string.new_file))
-                        }
-                        CompactSftpIconButton(onClick = { uploadLauncher.launchOrTell(arrayOf("*/*"), context) }) {
+                        CompactSftpIconButton(
+                            onClick = { uploadLauncher.launchOrTell(arrayOf("*/*"), context) },
+                        ) {
                             Icon(Icons.Filled.Upload, contentDescription = stringResource(R.string.upload_files))
                         }
-                        CompactSftpIconButton(
-                            enabled = viewModel.sftpVisibleEntries.isNotEmpty(),
-                            onClick = { viewModel.sftpSelectAll() },
-                        ) {
-                            Icon(Icons.Filled.SelectAll, contentDescription = stringResource(R.string.select_all_2))
-                        }
-
-                        // ── Modes ──
-                        CompactSftpIconToggleButton(checked = viewModel.dualPaneEnabled, onCheckedChange = { viewModel.toggleDualPane() }) {
-                            Icon(
-                                Icons.Filled.VerticalSplit,
-                                contentDescription = if (viewModel.dualPaneEnabled) stringResource(R.string.close_second_pane) else stringResource(R.string.open_second_pane),
-                                tint = if (viewModel.dualPaneEnabled) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        CompactSftpIconToggleButton(checked = viewModel.sftpSudo, onCheckedChange = {
-                            when {
-                                // Turning sudo OFF needs no auth.
-                                viewModel.sftpSudo -> viewModel.toggleSftpSudo()
-                                // Turning sudo ON: warning first (unless dismissed), then the sudo check.
-                                !viewModel.sftpSudoConfirmDismissed -> showSudoConfirmDialog = true
-                                else -> viewModel.toggleSftpSudo()
-                            }
-                        }) {
-                            Icon(
-                                Icons.Filled.AdminPanelSettings,
-                                contentDescription = if (viewModel.sftpSudo) stringResource(R.string.sudo_mode_on) else stringResource(R.string.sudo_mode_off),
-                                tint = if (viewModel.sftpSudo) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        run {
-                            val bookmarked = viewModel.sftpPath.isNotBlank() && viewModel.sftpPath in viewModel.sftpBookmarks
-                            CompactSftpIconButton(
-                                enabled = viewModel.sftpPath.isNotBlank(),
-                                onClick = {
-                                    if (bookmarked) {
-                                        val path = viewModel.sftpPath
-                                        confirm.ask(
-                                            confirm.str(R.string.remove_bookmark),
-                                            confirm.str(R.string.remove_the_bookmark_for_2, path),
-                                            confirmLabel = confirm.str(R.string.remove),
+                        GroupedActionMenuButton(
+                            groups = listOf(
+                                MenuGroup(
+                                    R.string.action_group_view,
+                                    listOf(
+                                        MenuAction(
+                                            stringResource(if (viewModel.sftpSearchActive) R.string.close_search else R.string.search_this_directory),
+                                            "sftp.toolbar.search",
                                         ) {
-                                            viewModel.removeSftpBookmark(path)
-                                            viewModel.sftpStatus = "Bookmark removed"
-                                        }
-                                    } else {
-                                        viewModel.addSftpBookmark(viewModel.sftpPath)
-                                        viewModel.sftpStatus = "Bookmarked ${viewModel.sftpPath}"
-                                    }
-                                },
-                            ) {
-                                Icon(
-                                    if (bookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                                    contentDescription = if (bookmarked) stringResource(R.string.remove_bookmark_2) else stringResource(R.string.bookmark_this_directory),
-                                    tint = if (bookmarked) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
+                                            if (viewModel.sftpSearchActive) viewModel.sftpSearchClear()
+                                            else viewModel.sftpSearchActive = true
+                                        },
+                                        MenuAction(
+                                            stringResource(if (viewModel.showSftpHidden) R.string.hide_dotfiles else R.string.show_dotfiles),
+                                            "sftp.toolbar.hidden",
+                                        ) { viewModel.toggleSftpHidden() },
+                                        MenuAction(
+                                            stringResource(if (viewModel.showSftpFolderSizes) R.string.hide_folder_sizes else R.string.show_folder_sizes),
+                                            "sftp.toolbar.folderSizes",
+                                        ) { viewModel.toggleSftpFolderSizes() },
+                                        MenuAction(
+                                            stringResource(if (viewModel.dualPaneEnabled) R.string.close_second_pane else R.string.open_second_pane),
+                                            "sftp.toolbar.dualPane",
+                                        ) { viewModel.toggleDualPane() },
+                                    ),
+                                ),
+                                sortMenuGroup(fileSortFields(viewModel.sftpSortOption, "sftp.sort") { viewModel.chooseSftpSortOption(it) }),
+                                MenuGroup(
+                                    R.string.create,
+                                    listOf(
+                                        MenuAction(
+                                            stringResource(R.string.create_folder),
+                                            "sftp.toolbar.newFolder",
+                                            enabled = !viewModel.sftpOpRunning && !viewModel.sftpLoading,
+                                        ) { showCreateFolderDialog = true },
+                                        MenuAction(
+                                            stringResource(R.string.new_file),
+                                            "sftp.toolbar.newFile",
+                                            enabled = viewModel.sftpFileCreation == null,
+                                        ) { showNewFileDialog = true },
+                                    ),
+                                ),
+                                MenuGroup(
+                                    R.string.action_group_selection,
+                                    listOf(
+                                        MenuAction(
+                                            stringResource(R.string.select_all_2),
+                                            "sftp.toolbar.selectAll",
+                                            enabled = viewModel.sftpVisibleEntries.isNotEmpty(),
+                                        ) { viewModel.sftpSelectAll() },
+                                    ),
+                                ),
+                                MenuGroup(
+                                    R.string.host,
+                                    buildList {
+                                        add(
+                                            MenuAction(
+                                                stringResource(if (viewModel.sftpSudo) R.string.sudo_mode_turn_off else R.string.sudo_mode_turn_on),
+                                                "sftp.toolbar.sudo",
+                                            ) {
+                                                when {
+                                                    // Turning sudo OFF needs no auth.
+                                                    viewModel.sftpSudo -> viewModel.toggleSftpSudo()
+                                                    // Turning sudo ON: warning first (unless dismissed), then the sudo check.
+                                                    !viewModel.sftpSudoConfirmDismissed -> showSudoConfirmDialog = true
+                                                    else -> viewModel.toggleSftpSudo()
+                                                }
+                                            },
+                                        )
+                                        val bookmarked = viewModel.sftpPath.isNotBlank() && viewModel.sftpPath in viewModel.sftpBookmarks
+                                        add(
+                                            MenuAction(
+                                                stringResource(if (bookmarked) R.string.remove_bookmark_2 else R.string.bookmark_this_directory),
+                                                "sftp.toolbar.bookmark",
+                                                enabled = viewModel.sftpPath.isNotBlank(),
+                                            ) {
+                                                if (bookmarked) {
+                                                    val path = viewModel.sftpPath
+                                                    confirm.ask(
+                                                        confirm.str(R.string.remove_bookmark),
+                                                        confirm.str(R.string.remove_the_bookmark_for_2, path),
+                                                        confirmLabel = confirm.str(R.string.remove),
+                                                    ) {
+                                                        viewModel.removeSftpBookmark(path)
+                                                    }
+                                                } else {
+                                                    viewModel.addSftpBookmark(viewModel.sftpPath)
+                                                }
+                                            },
+                                        )
+                                    },
+                                ),
+                            ),
+                            testTag = "sftp.toolbar.more",
+                        )
                     }
                   }
                 }
@@ -2422,10 +2501,6 @@ fun SftpFilesTab(viewModel: AppViewModel) {
 
         // Windows-style aggregate progress for transfers on this host (uploads/downloads) and any
         // running cross-endpoint paste. Full per-file history stays on the Transfers tab.
-        val srvId = viewModel.selectedServerId
-        val hasHostTransfers = srvId != null && viewModel.sftpTransfers.any {
-            it.serverId == srvId && it.status == SftpTransferStatus.InProgress
-        }
         if (hasHostTransfers || viewModel.crossPasteRunning) {
             Spacer(modifier = Modifier.height(8.dp))
             TransferAggregateBar(viewModel, endpointId = if (viewModel.crossPasteRunning) null else srvId)
@@ -2724,181 +2799,143 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                         modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        val isArchive = !file.isDirectory && viewModel.isArchiveFile(file.name)
+                        val isImage = !file.isDirectory && viewModel.isImageFile(file.name)
+                        val editFile: () -> Unit = {
+                            selectedFileForOption = null
+                            viewModel.openSftpFileForEdit(file)
+                        }
+                        if (isImage) {
+                            FileActionButton(R.string.view_image, Icons.Filled.Image, "sftp.file.viewImage") {
+                                selectedFileForOption = null
+                                viewModel.openSftpImagePreview(file)
+                            }
+                        }
                         if (!file.isDirectory) {
-                            if (viewModel.isImageFile(file.name)) {
-                                TextButton(
-                                    onClick = {
-                                        selectedFileForOption = null
-                                        viewModel.openSftpImagePreview(file)
-                                    }
-                                ) {
-                                    Icon(Icons.Filled.Image, null)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(stringResource(R.string.view_image_2))
-                                }
-                            }
-                            TextButton(
+                            FileActionButton(
+                                R.string.open_with_device_app,
+                                Icons.AutoMirrored.Filled.OpenInNew,
+                                "sftp.file.openWith",
                                 enabled = !viewModel.openWithBusy,
-                                onClick = {
-                                    selectedFileForOption = null
-                                    viewModel.openSftpFileWithDevice(file, openWithContext)
-                                }
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.OpenInNew, null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.open_with_device_app_2))
+                                selectedFileForOption = null
+                                viewModel.openSftpFileWithDevice(file, openWithContext)
                             }
-                            TextButton(
-                                onClick = {
-                                    pendingDownloadName = file.name
-                                    selectedFileForOption = null
-                                    downloadLauncher.launchOrTell(file.name, context, R.string.no_app_saves_files)
-                                }
-                            ) {
-                                Icon(Icons.Filled.Download, null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.download_to_device_2))
+                            FileActionButton(R.string.download_to_device, Icons.Filled.Download, "sftp.file.download", enabled = !hasHostTransfers) {
+                                pendingDownloadName = file.name
+                                selectedFileForOption = null
+                                downloadLauncher.launchOrTell(file.name, context, R.string.no_app_saves_files)
                             }
-                            TextButton(
-                                onClick = {
-                                    selectedFileForOption = null
-                                    viewModel.openSftpFileForEdit(file)
-                                }
-                            ) {
-                                Icon(Icons.Filled.EditNote, null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.edit_text_file_configuration))
-                            }
-                            if (viewModel.isArchiveFile(file.name)) {
-                                TextButton(
-                                    onClick = {
-                                        selectedFileForOption = null
-                                        // Extraction unpacks into a same-named subfolder of this
-                                        // folder (not into this folder itself), replacing only
-                                        // same-named files inside that subfolder; the ViewModel
-                                        // additionally lists the archive first and refuses unsafe
-                                        // entries before extracting anything.
-                                        confirm.ask(
-                                            confirm.str(R.string.extract_here_2),
-                                            confirm.str(R.string.unpacks_into_this_folder_existing_files, file.name),
-                                            confirmLabel = confirm.str(R.string.extract),
-                                        ) { viewModel.sftpExtractArchive(file) }
-                                    }
-                                ) {
-                                    Icon(Icons.Filled.Unarchive, null)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(stringResource(R.string.extract_here))
-                                }
-                            }
-                        } else {
-                            TextButton(
-                                onClick = {
-                                    selectedFileForOption = null
-                                    val fullPath = viewModel.sftpPath.ifBlank { "" } + "/" + file.name
-                                    viewModel.addSftpBookmark(fullPath.replace("//", "/"))
-                                    viewModel.sftpStatus = "Bookmarked ${file.name}"
-                                }
-                            ) {
-                                Icon(Icons.Filled.BookmarkAdd, null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.bookmark_directory))
-                            }
-                            // A listing shows a folder's index size, not what is inside it.
-                            TextButton(
-                                onClick = {
-                                    selectedFileForOption = null
-                                    viewModel.measureSftpFolderSize(file)
-                                }
-                            ) {
-                                Icon(Icons.Filled.Straighten, null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.measure_size))
+                            // Editing a config file is what a file is opened for most; a picture or an
+                            // archive has its own first action, so there it moves to the menu.
+                            if (!isImage && !isArchive) {
+                                FileActionButton(R.string.edit_text_file, Icons.Filled.EditNote, "sftp.file.edit", enabled = !viewModel.sftpOpRunning, onClick = editFile)
                             }
                         }
-                        TextButton(
-                            onClick = {
+                        if (isArchive) {
+                            FileActionButton(R.string.extract_here, Icons.Filled.Unarchive, "sftp.file.extract", enabled = !viewModel.sftpOpRunning) {
                                 selectedFileForOption = null
-                                renameInput = file.name
-                                renameTargetName = file.name
-                            }
-                        ) {
-                            Icon(Icons.Filled.DriveFileRenameOutline, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.rename_node))
-                        }
-                        TextButton(
-                            onClick = {
-                                selectedFileForOption = null
-                                // Single-file archives get a derived name (foo -> foo.tar.gz), so
-                                // compressing twice would silently replace the earlier archive.
-                                val target = viewModel.plannedArchiveName("tar.gz", only = file)
-                                if (target == null || viewModel.sftpEntries.none { it.name == target }) {
-                                    viewModel.sftpArchiveSelection("tar.gz", only = file)
-                                } else {
-                                    confirm.ask(
-                                        confirm.str(R.string.replace_3, target),
-                                        confirm.str(R.string.a_file_named_already_exists_in_2, target),
-                                        confirmLabel = confirm.str(R.string.replace),
-                                    ) { viewModel.sftpArchiveSelection("tar.gz", only = file) }
-                                }
-                            }
-                        ) {
-                            Icon(Icons.Filled.Archive, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.compress_to_tar_gz))
-                        }
-                        TextButton(
-                            onClick = {
-                                selectedFileForOption = null
-                                val fullPath = (viewModel.sftpPath.ifBlank { "" } + "/" + file.name).replace("//", "/")
-                                copyToClipboard(fullPath)
-                                viewModel.sftpStatus = "Path copied: $fullPath"
-                            }
-                        ) {
-                            Icon(Icons.Filled.ContentCopy, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.copy_path_2, if (file.isDirectory) "folder" else "file"))
-                        }
-                        TextButton(
-                            onClick = {
-                                selectedFileForOption = null
-                                viewModel.sftpSelected.clear()
-                                viewModel.sftpSelected.add(file.name)
-                                viewModel.sftpClipSelection(move = false)
-                            }
-                        ) {
-                            Icon(Icons.Filled.FileCopy, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.copy))
-                        }
-                        TextButton(
-                            onClick = {
-                                selectedFileForOption = null
-                                viewModel.sftpSelected.clear()
-                                viewModel.sftpSelected.add(file.name)
-                                viewModel.sftpClipSelection(move = true)
-                            }
-                        ) {
-                            Icon(Icons.Filled.ContentCut, null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.cut))
-                        }
-                        TextButton(
-                            onClick = {
-                                selectedFileForOption = null
+                                // Extraction unpacks into a same-named subfolder of this folder (not into this
+                                // folder itself), replacing only same-named files inside that subfolder; the
+                                // ViewModel additionally lists the archive first and refuses unsafe entries
+                                // before extracting anything.
                                 confirm.ask(
-                                    confirm.str(R.string.delete_5, file.name),
-                                    if (file.isDirectory)
-                                        confirm.str(R.string.permanently_delete_this_directory_and_its)
-                                    else
-                                        confirm.str(R.string.permanently_delete_this_file_from_the),
-                                    confirmLabel = confirm.str(R.string.delete),
-                                ) { viewModel.sftpDelete(file) }
+                                    confirm.str(R.string.extract_here_2),
+                                    confirm.str(R.string.unpacks_into_this_folder_existing_files, file.name),
+                                    confirmLabel = confirm.str(R.string.extract),
+                                ) { viewModel.sftpExtractArchive(file) }
                             }
-                        ) {
-                            Icon(Icons.Filled.Delete, null, tint = OmniTheme.status.error)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.delete_node), color = OmniTheme.status.error)
+                        }
+                        FileActionButton(R.string.rename_node, Icons.Filled.DriveFileRenameOutline, "sftp.file.rename", enabled = !viewModel.sftpOpRunning) {
+                            selectedFileForOption = null
+                            renameInput = file.name
+                            renameTargetName = file.name
+                        }
+                        Box {
+                            var moreOpen by remember { mutableStateOf(false) }
+                            TextButton(
+                                onClick = { moreOpen = true },
+                                modifier = Modifier.testTag("sftp.file.more"),
+                            ) {
+                                Icon(Icons.Filled.MoreVert, null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(stringResource(R.string.more_actions))
+                            }
+                            ActionMenu(
+                                expanded = moreOpen,
+                                groups = listOf(
+                                    MenuGroup(
+                                        null,
+                                        buildList {
+                                            if (!file.isDirectory) {
+                                                if (isImage || isArchive) {
+                                                    add(MenuAction(stringResource(R.string.edit_text_file), "sftp.file.edit", enabled = !viewModel.sftpOpRunning, onClick = editFile))
+                                                }
+                                            } else {
+                                                add(MenuAction(stringResource(R.string.bookmark_directory), "sftp.file.bookmark") {
+                                                    selectedFileForOption = null
+                                                    val fullPath = viewModel.sftpPath.ifBlank { "" } + "/" + file.name
+                                                    viewModel.addSftpBookmark(fullPath.replace("//", "/"), file.name)
+                                                })
+                                                // A listing shows a folder's index size, not what is inside it.
+                                                add(MenuAction(stringResource(R.string.measure_size), "sftp.file.measure", enabled = !viewModel.sftpOpRunning) {
+                                                    selectedFileForOption = null
+                                                    viewModel.measureSftpFolderSize(file)
+                                                })
+                                            }
+                                            add(MenuAction(stringResource(R.string.copy), "sftp.file.copy") {
+                                                selectedFileForOption = null
+                                                viewModel.sftpSelected.clear()
+                                                viewModel.sftpSelected.add(file.name)
+                                                viewModel.sftpClipSelection(move = false)
+                                            })
+                                            add(MenuAction(stringResource(R.string.cut), "sftp.file.cut") {
+                                                selectedFileForOption = null
+                                                viewModel.sftpSelected.clear()
+                                                viewModel.sftpSelected.add(file.name)
+                                                viewModel.sftpClipSelection(move = true)
+                                            })
+                                            add(MenuAction(stringResource(R.string.copy_path), "sftp.file.copyPath") {
+                                                selectedFileForOption = null
+                                                val fullPath = (viewModel.sftpPath.ifBlank { "" } + "/" + file.name).replace("//", "/")
+                                                copyToClipboard(fullPath)
+                                                viewModel.sftpStatus = resources.getString(R.string.path_copied, fullPath)
+                                            })
+                                            add(MenuAction(stringResource(R.string.compress_to_tar_gz), "sftp.file.compress", enabled = !viewModel.sftpOpRunning) {
+                                                selectedFileForOption = null
+                                                // Single-file archives get a derived name (foo -> foo.tar.gz), so
+                                                // compressing twice would silently replace the earlier archive.
+                                                val target = viewModel.plannedArchiveName("tar.gz", only = file)
+                                                if (target == null || viewModel.sftpEntries.none { it.name == target }) {
+                                                    viewModel.sftpArchiveSelection("tar.gz", only = file)
+                                                } else {
+                                                    confirm.ask(
+                                                        confirm.str(R.string.replace_3, target),
+                                                        confirm.str(R.string.a_file_named_already_exists_in_2, target),
+                                                        confirmLabel = confirm.str(R.string.replace),
+                                                    ) { viewModel.sftpArchiveSelection("tar.gz", only = file) }
+                                                }
+                                            })
+                                        },
+                                    ),
+                                    MenuGroup(
+                                        R.string.action_group_remove,
+                                        listOf(
+                                            MenuAction(stringResource(R.string.delete_node), "sftp.file.delete", destructive = true, enabled = !viewModel.sftpOpRunning) {
+                                                selectedFileForOption = null
+                                                confirm.ask(
+                                                    confirm.str(R.string.delete_5, file.name),
+                                                    if (file.isDirectory)
+                                                        confirm.str(R.string.permanently_delete_this_directory_and_its)
+                                                    else
+                                                        confirm.str(R.string.permanently_delete_this_file_from_the),
+                                                    confirmLabel = confirm.str(R.string.delete),
+                                                ) { viewModel.sftpDelete(file) }
+                                            },
+                                        ),
+                                    ),
+                                ),
+                            ) { moreOpen = false }
                         }
                     }
                 },
@@ -3107,7 +3144,7 @@ private fun SftpSecondPane(viewModel: AppViewModel, confirm: ConfirmController, 
                 CircularProgressIndicator()
             }
             viewModel.paneBEntries.isEmpty() -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.empty_folder), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                Text(stringResource(if (viewModel.paneBError != null) R.string.could_not_open_this_folder else R.string.empty_folder), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
             }
             else -> OverflowLazyColumn(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 uniqueItems(viewModel.paneBEntries, key = { it.name }) { file ->
@@ -3166,8 +3203,9 @@ fun TransferAggregateBar(viewModel: AppViewModel, endpointId: Int? = null, modif
         else if (agg.speedKbps > 0f) "%.0f KB/s".format(agg.speedKbps) else ""
     // Batches run one file at a time, so the in-flight count alone would always read "1 file".
     // When a batch is active, show the overall position instead: current index + done/pending.
-    val batchTotal = viewModel.transferBatchTotal
-    val batchDone = viewModel.transferBatchDone
+    val batch = viewModel.transferBatchOn(endpointId)
+    val batchTotal = batch?.total ?: 0
+    val batchDone = batch?.done ?: 0
     val title = if (batchTotal > 1) {
         val pending = (batchTotal - batchDone - 1).coerceAtLeast(0)
         "Transferring file ${(batchDone + 1).coerceAtMost(batchTotal)} of $batchTotal · $batchDone done, $pending pending"
@@ -3599,6 +3637,7 @@ fun SftpBookmarksTab(viewModel: AppViewModel) {
     // Bookmarks span every host and share; reload on entry so stars set elsewhere show up.
     SafeLaunchedEffect(Unit) { viewModel.loadAllBookmarks() }
     var editor by remember { mutableStateOf<BookmarkEditorState?>(null) }
+    var removalProblem by remember { mutableStateOf<String?>(null) }
 
     editor?.let { state ->
         BookmarkEditDialog(
@@ -3629,18 +3668,38 @@ fun SftpBookmarksTab(viewModel: AppViewModel) {
                 Text(stringResource(R.string.add))
             }
         }
+        removalProblem?.let { Text(it, fontSize = 13.sp, color = OmniTheme.status.error) }
 
-        if (viewModel.allBookmarks.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.no_bookmarks_yet_star_a_folder),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        when {
+            viewModel.allBookmarksLoading && viewModel.allBookmarks.isEmpty() -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
             }
-        } else OverflowLazyColumn(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(0.dp)
-        ) {
-            uniqueItems(viewModel.allBookmarks, key = { "${it.serverId}|${it.shareId}|${it.path}" }) { bmk ->
+            viewModel.allBookmarksError != null && viewModel.allBookmarks.isEmpty() -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            viewModel.allBookmarksError.orEmpty(),
+                            color = OmniTheme.status.error,
+                            fontSize = 13.sp,
+                        )
+                        TextButton(onClick = { viewModel.loadAllBookmarks() }) { Text(stringResource(R.string.retry)) }
+                    }
+                }
+            }
+            viewModel.allBookmarks.isEmpty() -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(stringResource(R.string.no_bookmarks_yet_star_a_folder),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            else -> OverflowLazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(0.dp)
+            ) {
+                uniqueItems(viewModel.allBookmarks, key = { "${it.serverId}|${it.shareId}|${it.path}" }) { bmk ->
                 val share = bmk.shareId?.let { id -> shares.firstOrNull { it.id == id } }
                 // A host must be probed online; a share is selectable unless its last test failed
                 // (an untested share is still worth attempting — browsing dials it anyway).
@@ -3663,10 +3722,12 @@ fun SftpBookmarksTab(viewModel: AppViewModel) {
                     onClone = { editor = BookmarkEditorState(prefill = bmk, replacing = null) },
                     onRemove = {
                         confirm.ask(confirm.str(R.string.remove_bookmark), confirm.str(R.string.remove_on, bmk.path, bmk.endpointName), confirmLabel = confirm.str(R.string.remove)) {
-                            viewModel.removeEndpointBookmark(bmk)
+                            removalProblem = null
+                            viewModel.removeEndpointBookmark(bmk) { removalProblem = it }
                         }
                     },
                 )
+                }
             }
         }
     }
@@ -3824,14 +3885,26 @@ fun PasteConflictDialog(viewModel: AppViewModel) {
                         color = OmniTheme.status.warn,
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(stringResource(R.string.apply_to_all), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    ConflictAction.entries.forEach { act ->
-                        TextButton(
-                            onClick = { viewModel.setAllPasteConflictActions(act) },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                        ) { Text(conflictActionLabel(act), fontSize = 11.sp) }
-                    }
+                Box {
+                    var applyAllOpen by remember { mutableStateOf(false) }
+                    TextButton(
+                        onClick = { applyAllOpen = true },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.testTag("paste.applyAll"),
+                    ) { Text(stringResource(R.string.apply_to_all_menu), fontSize = 11.sp) }
+                    ActionMenu(
+                        expanded = applyAllOpen,
+                        groups = listOf(
+                            MenuGroup(
+                                null,
+                                ConflictAction.entries.map { act ->
+                                    MenuAction(stringResource(conflictActionLabelRes(act)), "paste.applyAll.${act.name.lowercase()}") {
+                                        viewModel.setAllPasteConflictActions(act)
+                                    }
+                                },
+                            ),
+                        ),
+                    ) { applyAllOpen = false }
                 }
                 HorizontalDivider()
                 OverflowLazyColumn(
@@ -3843,7 +3916,7 @@ fun PasteConflictDialog(viewModel: AppViewModel) {
                             Text(c.name, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
                                 conflictDetail(c, viewModel.pasteConflictNestedOverwrites[c.name] ?: 0),
-                                fontSize = 10.sp,
+                                fontSize = 11.sp,
                                 color = when (c.verdict) {
                                     ConflictVerdict.IDENTICAL -> OmniTheme.status.ok
                                     ConflictVerdict.DIFFERENT -> OmniTheme.status.error
@@ -3856,7 +3929,8 @@ fun PasteConflictDialog(viewModel: AppViewModel) {
                                     FilterChip(
                                         selected = c.action == act,
                                         onClick = { viewModel.setPasteConflictAction(c.name, act) },
-                                        label = { Text(conflictActionLabel(act), fontSize = 10.sp) },
+                                        label = { Text(stringResource(conflictActionLabelRes(act)), fontSize = 11.sp) },
+                                        modifier = Modifier.testTag("paste.conflict.${c.name}.${act.name.lowercase()}"),
                                     )
                                 }
                             }
@@ -3874,27 +3948,28 @@ fun PasteConflictDialog(viewModel: AppViewModel) {
     )
 }
 
-private fun conflictActionLabel(action: ConflictAction): String = when (action) {
-    ConflictAction.OVERWRITE -> "Overwrite"
-    ConflictAction.SKIP -> "Skip"
-    ConflictAction.KEEP_BOTH -> "Keep both"
+@Composable
+private fun conflictActionLabelRes(action: ConflictAction) = when (action) {
+    ConflictAction.OVERWRITE -> R.string.overwrite
+    ConflictAction.SKIP -> R.string.conflict_action_skip
+    ConflictAction.KEEP_BOTH -> R.string.conflict_action_keep_both
 }
 
+@Composable
 private fun conflictDetail(c: TransferConflict, nestedOverwrites: Int = 0): String = when (c.verdict) {
     ConflictVerdict.DIRECTORY ->
-        "Folder — contents merge into the existing folder rather than replacing it" +
+        stringResource(R.string.conflict_folder_merge) +
             if (nestedOverwrites > 0) {
-                "; $nestedOverwrites file(s) inside already exist at the destination and will be overwritten"
+                "; " + stringResource(R.string.conflict_folder_nested_overwrites, nestedOverwrites)
             } else {
                 ""
             }
     ConflictVerdict.IDENTICAL ->
-        "Identical content (checksums match) — overwriting changes nothing"
+        stringResource(R.string.conflict_identical)
     ConflictVerdict.DIFFERENT ->
-        "Different content — ${formatBytes(c.sourceSize)} vs ${formatBytes(c.destSize)} at destination"
+        stringResource(R.string.conflict_different, formatBytes(c.sourceSize), formatBytes(c.destSize))
     ConflictVerdict.UNKNOWN ->
-        "Not verified — no checksum tool on this host; " +
-            "${formatBytes(c.sourceSize)} vs ${formatBytes(c.destSize)} at destination"
+        stringResource(R.string.conflict_unverified, formatBytes(c.sourceSize), formatBytes(c.destSize))
 }
 
 /**
@@ -3960,3 +4035,17 @@ private fun fileSortFields(current: SftpSortOption, tagPrefix: String, onChoose:
     onChoose = { onChoose(it.field.option(it.direction)) },
     tag = { "$tagPrefix.${it.name.lowercase()}" },
 )
+
+/** What is selected, and what can be done with it. The actions go under the count where both do not fit in one row. */
+@Composable
+internal fun SelectionBar(count: String, onClear: () -> Unit, actions: @Composable RowScope.() -> Unit) {
+    FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClear) {
+                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel_selection_2))
+            }
+            Text(count, fontFamily = OmniFonts.mono, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, content = actions)
+    }
+}

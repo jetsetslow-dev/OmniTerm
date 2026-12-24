@@ -5,10 +5,15 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
@@ -30,6 +35,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
@@ -42,7 +48,7 @@ import java.util.concurrent.Executors
 /**
  * The Compose Builder kept Deploy enabled, with no word about the host, after its host went
  * offline: it looked the host up once, so a status change never reached it. It follows the host
- * both ways, and the draft stays put.
+ * both ways, and the draft stays put. What is typed as raw YAML is part of that draft.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -55,7 +61,42 @@ class ComposeBuilderOfflineHostRobolectricTest {
     private val offlineNote = "Builder fixture is offline. Your changes stay here until it is back, even if you switch hosts."
 
     @Test
-    fun deployFollowsTheHostGoingOfflineAndComingBack() {
+    fun deployFollowsTheHostGoingOfflineAndComingBack() = withBuilder { _, repo, id, transport ->
+        val deploy = hasText("Deploy Stack") and hasClickAction()
+        composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodes(deploy).fetchSemanticsNodes().isNotEmpty() }
+        composeTestRule.onNode(deploy).assertIsEnabled()
+        composeTestRule.onNodeWithText(offlineNote).assertDoesNotExist()
+
+        transport.reachable = false
+        runBlocking { repo.updateReachability(id, "offline", 0) }
+        composeTestRule.waitUntil(10_000) {
+            composeTestRule.onAllNodesWithText(offlineNote).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNode(deploy).assertIsNotEnabled()
+
+        transport.reachable = true
+        runBlocking { repo.updateReachability(id, "online", 5) }
+        composeTestRule.waitUntil(10_000) {
+            composeTestRule.onAllNodesWithText(offlineNote).fetchSemanticsNodes().isEmpty()
+        }
+        composeTestRule.onNode(deploy).assertIsEnabled()
+    }
+
+    /** Leaving the tab or turning the phone brings back what the view model holds, so typed YAML must reach it. */
+    @Test
+    fun typedRawYamlReachesTheDraftThatSurvivesLeavingTheScreen() = withBuilder { model, _, _, _ ->
+        composeTestRule.onNodeWithText("Raw YAML").performScrollTo().performClick()
+        composeTestRule.waitUntil(10_000) { model.activeComposeRawMode }
+        composeTestRule.onNodeWithTag("code-editor-input").performTextInput("# typed by hand\n")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("code-editor-input").assertTextContains("# typed by hand", substring = true)
+        assertTrue(
+            "the typed line is on screen but not in the kept draft",
+            model.activeComposeRawText.orEmpty().contains("# typed by hand"),
+        )
+    }
+
+    private fun withBuilder(test: (AppViewModel, AppRepository, Int, SwitchableHost) -> Unit) {
         assumeFalse("Robolectric native runtime is not available on Linux aarch64 hosts.", isLinuxAarch64())
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
@@ -74,12 +115,13 @@ class ComposeBuilderOfflineHostRobolectricTest {
                 serverId = id
                 val model = withContext(main) { AppViewModel(application, transport) }
                 store.put("test", model)
-                waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id } }
+                // Waits for the model's launch reset, which marks every saved host offline.
+                repo.updateReachability(id, "online", 5)
+                waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id && it.status == "online" } }
                 withContext(main) { model.selectedServerId = id }
                 model
             }
             val id = checkNotNull(serverId)
-            val deploy = hasText("Deploy Stack") and hasClickAction()
 
             composeTestRule.setContent {
                 MyApplicationTheme {
@@ -91,23 +133,7 @@ class ComposeBuilderOfflineHostRobolectricTest {
                     }
                 }
             }
-            composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodes(deploy).fetchSemanticsNodes().isNotEmpty() }
-            composeTestRule.onNode(deploy).assertIsEnabled()
-            composeTestRule.onNodeWithText(offlineNote).assertDoesNotExist()
-
-            transport.reachable = false
-            runBlocking { repo.updateReachability(id, "offline", 0) }
-            composeTestRule.waitUntil(10_000) {
-                composeTestRule.onAllNodesWithText(offlineNote).fetchSemanticsNodes().isNotEmpty()
-            }
-            composeTestRule.onNode(deploy).assertIsNotEnabled()
-
-            transport.reachable = true
-            runBlocking { repo.updateReachability(id, "online", 5) }
-            composeTestRule.waitUntil(10_000) {
-                composeTestRule.onAllNodesWithText(offlineNote).fetchSemanticsNodes().isEmpty()
-            }
-            composeTestRule.onNode(deploy).assertIsEnabled()
+            test(model, repo, id, transport)
         } finally {
             runBlocking {
                 try {

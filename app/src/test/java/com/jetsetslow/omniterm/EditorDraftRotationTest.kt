@@ -19,6 +19,7 @@ import com.jetsetslow.omniterm.ui.SnmpDeviceDraft
 import com.jetsetslow.omniterm.ui.TailscaleEditDraft
 import com.jetsetslow.omniterm.ui.TunnelEditDraft
 import com.jetsetslow.omniterm.ui.VpnEditorDraft
+import com.jetsetslow.omniterm.ui.tunnelCheckPassed
 import com.jetsetslow.omniterm.ui.vpnEditorDraftKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -38,6 +39,18 @@ class EditorDraftRotationTest {
 
     private fun savedTunnel(kind: String = TunnelKinds.WIREGUARD) =
         TunnelEntity(id = 7, name = "home", kind = kind, config = "saved", directWifi = "home-wifi")
+
+    @Test
+    fun aTunnelIsSavedOnlyOnceItsPresentTextWasChecked() {
+        assertFalse("still being checked", tunnelCheckPassed("new", "old", null))
+        assertFalse("never checked", tunnelCheckPassed("new", null, null))
+    }
+
+    @Test
+    fun aCheckedTunnelIsSavedUnlessSomethingIsWrong() {
+        assertTrue(tunnelCheckPassed("new", "new", null))
+        assertFalse(tunnelCheckPassed("new", "new", "No peer"))
+    }
 
     @Test
     fun tunnelDraftKeepsTypedConfigAndBaselineAcrossRotation() {

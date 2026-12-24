@@ -4,6 +4,8 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performClick
@@ -80,7 +82,11 @@ class E2eFilesUiStressTest {
                 composeRule.onNodeWithText(share.name).assertExists()
 
                 // Create through the visible dialog, not by calling the mutation API directly.
-                composeRule.onNodeWithContentDescription("New folder").performClick()
+                composeRule.onNodeWithTag("share.header.more").performClick()
+                composeRule.waitUntil(10_000) {
+                    composeRule.onAllNodesWithTag("share.header.newFolder").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("share.header.newFolder").performClick()
                 composeRule.onNode(hasText("Folder name") and hasSetTextAction()).performTextInput(originalName)
                 composeRule.onNodeWithText("Create").performClick()
                 await("$protocol create", 30_000) {

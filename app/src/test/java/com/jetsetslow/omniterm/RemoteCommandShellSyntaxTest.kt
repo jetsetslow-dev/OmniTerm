@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import com.jetsetslow.omniterm.data.HostTool
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.RemoteParsers
+import com.jetsetslow.omniterm.data.SimDockerNetwork
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -50,12 +51,20 @@ class RemoteCommandShellSyntaxTest {
             "DOCKER_IMAGES" to RemoteCommands.DOCKER_IMAGES,
             "DOCKER_VOLUMES" to RemoteCommands.DOCKER_VOLUMES,
             "DOCKER_NETWORKS" to RemoteCommands.DOCKER_NETWORKS,
+            "dockerNetworkInspect" to RemoteCommands.dockerNetworkInspect(
+                listOf(
+                    SimDockerNetwork(id = "abc123456789", name = "bridge", driver = "bridge", runtime = "docker"),
+                    SimDockerNetwork(id = "def123456789", name = "it's a name", driver = "bridge", runtime = "podman"),
+                ),
+            ),
             "SERVICES" to RemoteCommands.SERVICES,
             "SERVICES_BSD" to RemoteCommands.SERVICES_BSD,
             "SERVICES_DARWIN" to RemoteCommands.SERVICES_DARWIN,
             "serviceAction(FreeBSD)" to RemoteCommands.serviceAction("sshd", "enable", "", "FreeBSD"),
             "serviceAction(Darwin)" to RemoteCommands.serviceAction("com.example.web", "stop", "", "Darwin"),
             "reboot(FreeBSD)" to RemoteCommands.reboot("", "FreeBSD"),
+            "powerOff(FreeBSD)" to RemoteCommands.powerOff("", "FreeBSD"),
+            "powerOff(Darwin)" to RemoteCommands.powerOff("", "Darwin"),
             "PROCESSES" to RemoteCommands.PROCESSES,
             "OS_PROBE" to RemoteCommands.OS_PROBE,
             "broadcastTmuxStart" to RemoteCommands.broadcastTmuxStart("run1"),
@@ -118,6 +127,9 @@ class RemoteCommandShellSyntaxTest {
             "DOCKER_IMAGES" to RemoteCommands.DOCKER_IMAGES,
             "DOCKER_VOLUMES" to RemoteCommands.DOCKER_VOLUMES,
             "DOCKER_NETWORKS" to RemoteCommands.DOCKER_NETWORKS,
+            "dockerNetworkInspect" to RemoteCommands.dockerNetworkInspect(
+                listOf(SimDockerNetwork(id = "abc123456789", name = "bridge", driver = "bridge", runtime = "docker")),
+            ),
             "SERVICES" to RemoteCommands.SERVICES,
             "SERVICES_BSD" to RemoteCommands.SERVICES_BSD,
             "journal(Linux)" to RemoteCommands.journal(200, "Linux"),

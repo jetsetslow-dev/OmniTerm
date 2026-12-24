@@ -1,7 +1,6 @@
 package com.jetsetslow.omniterm
 
 import androidx.compose.ui.test.hasAnyDescendant
-import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -73,8 +72,7 @@ class E2eBackupChecksTest {
             composeRule.onNodeWithContentDescription("Choose hosts").performClick()
             composeRule.onNodeWithText(HOST).performClick()
             composeRule.onNodeWithText("Done").performClick()
-            // The chip, not a rule card of that name behind the dialog.
-            composeRule.onNode(hasText(HostChecks.BACKUP_AGE) and hasClickAction()).performScrollTo().performClick()
+            composeRule.pickAlertMetric(HostChecks.BACKUP_AGE)
             composeRule.onNodeWithText("read on the host with the backup tool every 15 minutes", substring = true).performScrollTo()
             assertTrue("a fact that holds until fixed has no window", composeRule.onAllNodes(hasText("Trigger after breaching", substring = true)).fetchSemanticsNodes().isEmpty())
             composeRule.onNodeWithTag("alertRule.threshold").performScrollTo()

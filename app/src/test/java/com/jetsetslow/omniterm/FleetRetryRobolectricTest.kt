@@ -79,7 +79,7 @@ class FleetRetryRobolectricTest {
         compose.onNodeWithTag("fleet.output.$nasId.retry").performScrollTo().performClick()
         compose.onNodeWithTag("confirm.ok").performClick()
         awaitText("Attempt 2", model, main)
-        assertEquals(BroadcastStatus.Success, status(model, main, nasId))
+        await("nas's success", model, main) { status(model, main, nasId) == BroadcastStatus.Success }
         assertEquals("pi was not run again", BroadcastStatus.Failure, status(model, main, piId))
         awaitText("Retry all failed (1)", model, main)
 

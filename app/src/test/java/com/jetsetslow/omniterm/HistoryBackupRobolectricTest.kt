@@ -1,24 +1,27 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.net.Uri
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.ActiveAlertEntity
+import com.jetsetslow.omniterm.data.AlertHistoryEntity
 import com.jetsetslow.omniterm.data.AlertRuleEntity
+import com.jetsetslow.omniterm.data.AlertSubjects
+import com.jetsetslow.omniterm.data.AnsiblePlaybookEntity
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
-import com.jetsetslow.omniterm.data.AlertSubjects
-import com.jetsetslow.omniterm.data.AnsiblePlaybookEntity
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.CrashLog
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.data.FleetRunEntity
 import com.jetsetslow.omniterm.data.FleetRunHistory
-import com.jetsetslow.omniterm.data.McpCallEntity
 import com.jetsetslow.omniterm.data.KubeClusterEntity
+import com.jetsetslow.omniterm.data.McpCallEntity
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
 import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.OpenAlerts
@@ -31,6 +34,8 @@ import com.jetsetslow.omniterm.data.SshKeyEntity
 import com.jetsetslow.omniterm.data.StackRegistryEntity
 import com.jetsetslow.omniterm.data.TelnetHostEntity
 import com.jetsetslow.omniterm.data.TerraformConfigEntity
+import com.jetsetslow.omniterm.data.TunnelEntity
+import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.UseOutcome
 import com.jetsetslow.omniterm.data.WolTargetEntity
 import com.jetsetslow.omniterm.data.mcp.McpSettings
@@ -41,9 +46,11 @@ import com.jetsetslow.omniterm.ui.BackupHistory
 import com.jetsetslow.omniterm.ui.BackupSelection
 import com.jetsetslow.omniterm.ui.HostSort
 import com.jetsetslow.omniterm.ui.KEEP_ALIVE_PROMPT_SETTING
+import com.jetsetslow.omniterm.ui.MISSING_TUNNEL_ID
 import com.jetsetslow.omniterm.ui.TermSessionScope
 import com.jetsetslow.omniterm.ui.backupTooLargeToRestore
 import com.jetsetslow.omniterm.ui.hashPinForStorage
+import com.jetsetslow.omniterm.ui.widget.OmniTermWidgetReceiver
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -941,6 +948,56 @@ class HistoryBackupRobolectricTest {
         assertTrue(message, "proxy is incomplete" in message)
     }
 
+    @Test
+    fun aRestoreKeepsThisPhonesLongerHistoryLimitsWhenShorterOnesWouldDeleteHistory() = withModel { model, main, repo, db ->
+        val backup = backupWithShortHistoryLimits(model, main, repo, db)
+        val web = repo.insertServer(host("web")).toInt()
+        repo.insertSetting("metrics_retention", "30")
+        repo.insertSetting("alert_history_limit", "100")
+        val old = System.currentTimeMillis() - 20 * 86_400_000L
+        repo.insertMetric(sample(web, old, cpu = 10f))
+        repeat(15) { repo.insertAlertHistory(incident(web, old + it)) }
+
+        val message = restore(model, main, backup, BackupSelection())
+
+        assertEquals("30", repo.getSetting("metrics_retention"))
+        assertEquals("100", repo.getSetting("alert_history_limit"))
+        assertEquals("no incident was pruned", 15, repo.getAlertHistory().size)
+        assertTrue(message, "This phone still keeps 30 days of monitoring history, not the backup's 5" in message)
+        assertTrue(message, "This phone still keeps 100 alert history entries per host, not the backup's 10" in message)
+    }
+
+    @Test
+    fun aRestoreTakesShorterHistoryLimitsWhenNothingHereWouldBeDeleted() = withModel { model, main, repo, db ->
+        val backup = backupWithShortHistoryLimits(model, main, repo, db)
+
+        val message = restore(model, main, backup, BackupSelection())
+
+        assertEquals("5", repo.getSetting("metrics_retention"))
+        assertEquals("10", repo.getSetting("alert_history_limit"))
+        assertFalse(message, "This phone still keeps" in message)
+    }
+
+    /** A backup from a phone that keeps 5 days and 10 incidents; the phone is left empty. */
+    private suspend fun backupWithShortHistoryLimits(
+        model: AppViewModel,
+        main: CoroutineDispatcher,
+        repo: AppRepository,
+        db: AppDatabase,
+    ): String {
+        repo.insertServer(host("web"))
+        repo.insertSetting("metrics_retention", "5")
+        repo.insertSetting("alert_history_limit", "10")
+        val backup = export(model, main, BackupSelection())
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        return backup
+    }
+
+    private fun incident(serverId: Int, time: Long) = AlertHistoryEntity(
+        activeAlertId = time.toInt(), serverId = serverId, serverName = "web", metricName = "CPU Usage",
+        currentValue = 95f, thresholdValue = 90f, severity = "Warning", triggeredTime = time, historyTime = time, status = "Resolved",
+    )
+
     private suspend fun export(model: AppViewModel, main: CoroutineDispatcher, selection: BackupSelection): String {
         val uri = Uri.parse("content://backup-fixture/history-${System.nanoTime()}.json")
         val bytes = ByteArrayOutputStream()
@@ -1120,6 +1177,52 @@ class HistoryBackupRobolectricTest {
     }
 
     /**
+     * A Telnet connection and a Kubernetes cluster come back through the tunnel they were saved
+     * with, under that tunnel's id on this phone (OB-1).
+     */
+    @Test
+    fun telnetAndKubernetesComeBackThroughTheirTunnels() = withModel { model, main, repo, db ->
+        val tunnel = repo.insertTunnel(TunnelEntity(name = "home-wg", kind = TunnelKinds.WIREGUARD, config = "conf-home"))
+        repo.insertTelnetHost(TelnetHostEntity(name = "switch", host = "switch.lan", port = 23, tunnelId = tunnel))
+        repo.insertKubeCluster(KubeClusterEntity(name = "lab", server = "https://k8s.lan:6443", token = "t", tunnelId = tunnel))
+        val backup = export(model, main, BackupSelection())
+
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        restore(model, main, backup, BackupSelection())
+
+        val restored = repo.getAllTunnels().single { it.name == "home-wg" }.id
+        assertEquals(restored, repo.getAllTelnetHosts().single().tunnelId)
+        assertEquals(restored, repo.getAllKubeClusters().single().tunnelId)
+    }
+
+    /**
+     * A backup made before Telnet and Kubernetes had tunnels brings them back direct, as they were
+     * saved; one whose tunnel the backup does not carry points at a missing tunnel, so it fails
+     * closed instead of going direct.
+     */
+    @Test
+    fun telnetAndKubernetesFromAnOlderBackupComeBackAsSaved() = withModel { model, main, repo, db ->
+        val backup = JSONObject()
+            .put("format", "omniterm-backup").put("schema", 5)
+            .put(
+                "kubeClusters", JSONArray()
+                    .put(JSONObject().put("name", "old").put("server", "https://old.lan:6443").put("token", "t"))
+                    .put(JSONObject().put("name", "gone").put("server", "https://gone.lan:6443").put("token", "t").put("tunnelId", 42)),
+            )
+            .put(
+                "telnetHosts", JSONArray()
+                    .put(JSONObject().put("name", "old").put("host", "old.lan").put("port", 23))
+                    .put(JSONObject().put("name", "gone").put("host", "gone.lan").put("port", 23).put("tunnelId", 42)),
+            )
+            .toString()
+
+        restore(model, main, backup, BackupSelection())
+
+        assertEquals(mapOf("old" to null, "gone" to MISSING_TUNNEL_ID), repo.getAllTelnetHosts().associate { it.name to it.tunnelId })
+        assertEquals(mapOf("old" to null, "gone" to MISSING_TUNNEL_ID), repo.getAllKubeClusters().associate { it.name to it.tunnelId })
+    }
+
+    /**
      * A pin verified while a restore runs survives that restore's failure: compensation
      * merges (undoing only the restore's own import, keeping concurrent pins) instead of
      * replacing the whole store with the pre-restore snapshot.
@@ -1202,6 +1305,42 @@ class HistoryBackupRobolectricTest {
             model.backupRestoreKnownHostsGate = {}
             CrashLog.clear(application)
         }
+    }
+
+    /** "Hide details on widgets" goes into a backup and comes back, and the widgets are drawn again with it. */
+    @Test
+    fun hideDetailsOnWidgetsComesBackFromABackup() = withModel { model, main, repo, _ ->
+        val settings = BackupSelection.NONE.copy(settings = true)
+        repo.insertSetting("hide_widget_details", "true")
+        val backup = export(model, main, settings)
+        repo.insertSetting("hide_widget_details", "false")
+        waitWhileOnMain(main) { model.hideWidgetDetails }
+        val widgets = AppWidgetManager.getInstance(application)
+        shadowOf(widgets).setAllowedToBindAppWidgets(true)
+        assertTrue(widgets.bindAppWidgetIdIfAllowed(5, ComponentName(application, OmniTermWidgetReceiver::class.java)))
+
+        val (ok, message) = restoreResult(model, main, backup, settings)
+
+        assertTrue(message, ok)
+        assertEquals("true", repo.getSetting("hide_widget_details"))
+        waitWhileOnMain(main) { !model.hideWidgetDetails }
+        withTimeout(10_000) { while (shadowOf(widgets).getViewFor(5) == null) delay(20) }
+    }
+
+    /** A backup from before the switch leaves it off, also when it turns "Hide sensitive info" on. */
+    @Test
+    fun aBackupFromBeforeHideDetailsOnWidgetsLeavesItOff() = withModel { model, main, repo, _ ->
+        val backup = JSONObject()
+            .put("format", "omniterm-backup").put("schema", 5)
+            .put("settings", JSONObject().put("hide_sensitive_info", "true"))
+            .toString()
+
+        val (ok, message) = restoreResult(model, main, backup, BackupSelection.NONE.copy(settings = true), passphrase = "")
+
+        assertTrue(message, ok)
+        waitWhileOnMain(main) { !model.hideSensitiveInfo }
+        assertFalse(withContext(main) { model.hideWidgetDetails })
+        assertEquals(null, repo.getSetting("hide_widget_details"))
     }
 
     /**

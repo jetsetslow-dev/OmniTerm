@@ -1,5 +1,12 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.selection.selectableGroup
 import android.content.ClipData
 import android.content.res.Configuration
 import androidx.annotation.StringRes
@@ -7,6 +14,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
@@ -29,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +60,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -64,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import com.jetsetslow.omniterm.data.HostTags
@@ -340,9 +352,9 @@ fun UpdatedAgoText(
         color = color,
         fontFamily = OmniFonts.mono,
         fontSize = 11.sp,
-        // Short bars at font scale 2 truncated the cadence away: allow the soft wrap to
+        // Bars at font scale 2 truncated the cadence away: allow the soft wrap to
         // a second line there (semantics already carried the whole text either way).
-        maxLines = if (short && intervalMs != null) 2 else 1,
+        maxLines = if (intervalMs != null) 2 else 1,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier.semantics { contentDescription = text },
     )
@@ -889,7 +901,40 @@ fun FitNavLabel(
     )
 }
 
+/**
+ * The alerts button over a landscape terminal while the keyboard hides the app's bars. Only where it
+ * fits above the terminal's keys ([keysHeight], in pixels): on a low phone it lay on FN, which could
+ * then not be tapped. Closing the keyboard brings the rail's own alerts button back.
+ */
+@Composable
+internal fun TerminalAlertsButton(count: Int, keysHeight: () -> Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    FloatingActionButton(
+        onClick = onClick,
+        modifier = modifier
+            .layout { measurable, constraints ->
+                val button = measurable.measure(constraints)
+                val fits = button.height <= constraints.maxHeight - keysHeight()
+                layout(button.width, button.height) { if (fits) button.place(0, 0) }
+            }
+            .padding(8.dp)
+            .size(48.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        BadgedBox(badge = { if (count > 0) Badge { Text(count.coerceAtMost(99).toString()) } }) {
+            Icon(
+                Icons.Filled.Notifications,
+                contentDescription = stringResource(R.string.open_alerts_popup),
+                tint = if (count > 0) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 // ─── Landscape navigation rail ───────────────────────────────────────────────
+
+/** Whether the screen is lower than [dp] for the text on it, counted at normal text size: what stays above a list is then kept to one line. */
+@Composable
+internal fun screenIsLow(dp: Float = 480f): Boolean = LocalConfiguration.current.screenHeightDp / LocalDensity.current.fontScale < dp
 
 /**
  * True while the keyboard is open in landscape, where it leaves almost no height. The global bars,
@@ -1313,6 +1358,7 @@ private fun HostPickerRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
             .then(rowToggle)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1394,4 +1440,69 @@ internal fun hostMatchesSearch(server: ServerEntity, query: String): Boolean {
         server.host.contains(q, ignoreCase = true) ||
         server.groupName.orEmpty().contains(q, ignoreCase = true) ||
         HostTags.parse(server.tags).any { it.contains(q.removePrefix("#"), ignoreCase = true) }
+}
+
+/** One choice of [OmniSectionChips]: its [label] and test tag. */
+data class OmniSection(val label: String, val testTag: String)
+
+/**
+ * A screen's sections as chips that never break a word: narrow enough for four on a 360 dp phone,
+ * scrolled in one row so larger text sizes do not wrap them into a second row, with the selected
+ * chip kept in view.
+ */
+@Composable
+fun OmniSectionChips(sections: List<OmniSection>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val scroll = rememberScrollState()
+    val selectedRequester = remember { BringIntoViewRequester() }
+    // Again once the row is laid out (its extent is unknown before) and when the text size changes it.
+    SafeLaunchedEffect(selected, scroll.maxValue) { selectedRequester.bringIntoView() }
+    Row(
+        modifier.fillMaxWidth().selectableGroup().horizontalScrollWithIndicators(scroll, arrowStrip = true),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        sections.forEachIndexed { index, section ->
+            val isSelected = index == selected
+            Box(
+                Modifier.heightIn(min = 48.dp)
+                    .then(if (isSelected) Modifier.bringIntoViewRequester(selectedRequester) else Modifier)
+                    .selectable(selected = isSelected, role = Role.Tab, onClick = { onSelect(index) })
+                    .testTag(section.testTag),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                    contentColor = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    border = if (isSelected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Text(
+                        section.label, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** A one-line field that narrows the list under it as you type, with a clear button once it holds text. */
+@Composable
+fun OmniFilterField(value: String, onValueChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        placeholder = { Text(placeholder, fontSize = 13.sp) },
+        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+        trailingIcon = if (value.isEmpty()) null else {
+            {
+                IconButton(onClick = { onValueChange("") }) {
+                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.clear))
+                }
+            }
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(8.dp),
+        colors = omniTextFieldColors(),
+        modifier = modifier,
+    )
 }

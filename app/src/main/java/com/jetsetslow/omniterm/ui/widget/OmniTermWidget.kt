@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui.widget
 
+import com.jetsetslow.omniterm.data.UsageShare
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -64,6 +65,9 @@ internal suspend fun runWidgetRender(block: suspend () -> Unit): Throwable? =
         failure
     }
 
+/** The "Hide details on widgets" setting; off unless stored as "true". */
+internal const val HIDE_WIDGET_DETAILS_KEY = "hide_widget_details"
+
 /** One widget row: the host plus its freshest persisted telemetry (may be null/stale). */
 internal data class WidgetServerRow(
     val server: ServerEntity,
@@ -77,9 +81,10 @@ internal data class WidgetServerRow(
 internal const val WIDGET_STALE_AFTER_MS = 2 * 30 * 60 * 1000L
 
 /**
- * One launcher-visible row. With hide-sensitive-info on, the host name, health and metric values
- * are dropped here so they never reach RemoteViews; only the click id, status and sample time
- * remain.
+ * One launcher-visible row. It never carries an address, so "Hide sensitive info", which replaces
+ * addresses with host names, changes nothing here. With "Hide details on widgets" on
+ * ([HIDE_WIDGET_DETAILS_KEY]), the host name, health and metric values are dropped here so they
+ * never reach RemoteViews; only the click id, status and sample time remain.
  */
 internal data class WidgetRowModel(
     val serverId: Int,
@@ -94,15 +99,15 @@ internal data class WidgetRowModel(
 internal fun widgetRowModel(
     server: ServerEntity,
     metric: MetricHistoryEntity?,
-    hideSensitiveInfo: Boolean,
+    hideDetails: Boolean,
 ): WidgetRowModel = WidgetRowModel(
     serverId = server.id,
     serverStatus = server.status,
-    name = if (hideSensitiveInfo) null else server.name,
-    healthScore = if (hideSensitiveInfo) null else server.healthScore,
-    metric = if (hideSensitiveInfo) null else metric,
+    name = if (hideDetails) null else server.name,
+    healthScore = if (hideDetails) null else server.healthScore,
+    metric = if (hideDetails) null else metric,
     sampledAt = metric?.timestamp,
-    masked = hideSensitiveInfo,
+    masked = hideDetails,
 )
 
 /** What a row may claim; only [ONLINE] gets the green status dot. */
@@ -408,10 +413,10 @@ private fun widgetMetricsText(
     } ?: "—"
     return context.getString(
         R.string.widget_metrics,
-        metric.cpuUsage.toInt(),
-        metric.ramUsage.toInt(),
+        UsageShare.clamp(metric.cpuUsage).toInt(),
+        UsageShare.clamp(metric.ramUsage).toInt(),
         temperature,
-        metric.diskUsage.toInt(),
+        UsageShare.clamp(metric.diskUsage).toInt(),
     )
 }
 
@@ -472,12 +477,12 @@ private class OmniTermWidgetRowFactory(
                 val metrics = db.metricHistoryDao()
                     .getLatestMetricsForAllServers()
                     .associateBy { it.serverId }
-                val hideSensitiveInfo = db.appSettingDao()
-                    .getSetting("hide_sensitive_info")?.value
+                val hideDetails = db.appSettingDao()
+                    .getSetting(HIDE_WIDGET_DETAILS_KEY)?.value
                     ?.toBooleanStrictOrNull() ?: false
                 val loaded = db.serverDao().getAllServers()
                     .filter { selectedIds.isNullOrEmpty() || it.id in selectedIds }
-                    .map { widgetRowModel(it, metrics[it.id], hideSensitiveInfo) }
+                    .map { widgetRowModel(it, metrics[it.id], hideDetails) }
                 val system = MeasurementSystem.fromSetting(
                     db.appSettingDao().getSetting("measurement_system")?.value
                 )

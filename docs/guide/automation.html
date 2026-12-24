@@ -22,13 +22,13 @@
 <main id="main" class="prose">
 <h1>Automation and MCP</h1>
 
-<p>Both features are <strong>off until you turn them on</strong>, and turning them on asks for your App Lock PIN or fingerprint, or the phone's screen lock.</p>
+<p>Both features are <strong>off until you turn them on</strong>. Turning on AI assistants asks for your App Lock PIN or fingerprint, or the phone's screen lock; turning on Automation does not, but making a token or widening its scope asks.</p>
 <h2>Automation (Tasker and other apps)</h2>
 <p>Under <strong>Tools &rarr; Automation</strong>, make one token per job: it runs one saved script on the hosts you pick and nothing else. The token is shown once; OmniTerm keeps only a fingerprint. Revoke stops it at once.</p>
 <ul>
 <li>Only scripts safe to run unattended are accepted: destructive-looking scripts are refused and every <code>{{value}}</code> needs a default.</li>
 <li><strong>Tasker</strong>: add an action, choose Plugin, then OmniTerm, and paste the token. It sets <code>%output</code>, <code>%exit</code> and <code>%failed_hosts</code>.</li>
-<li><strong>Other apps or adb</strong>: broadcast <code>com.jetsetslow.omniterm.action.RUN_SCRIPT</code> to the package <code>com.jetsetslow.omniterm</code> with the token in <code>com.jetsetslow.omniterm.extra.TOKEN</code>. Add <code>REPLY_PACKAGE</code> and <code>REPLY_ACTION</code> extras to get the result back at your app only.</li>
+<li><strong>Other apps or adb</strong>: broadcast <code>com.jetsetslow.omniterm.action.RUN_SCRIPT</code> to the package <code>com.jetsetslow.omniterm.app</code> (<code>com.jetsetslow.omniterm.app.oss</code> for the open-source build) with the token in <code>com.jetsetslow.omniterm.extra.TOKEN</code>. Add <code>REPLY_PACKAGE</code> and <code>REPLY_ACTION</code> extras to get the result back at your app only.</li>
 <li>A token OmniTerm does not know gets no answer. Each run is kept in Fleet history, marked as an automation. Keep tokens private: anyone holding one can run its script.</li>
 </ul>
 <h2>AI assistants (MCP)</h2>
@@ -39,6 +39,13 @@
 <li>Every run waits for your approval on the phone, with the full command shown. Denied or unanswered for two minutes means it does not run.</li>
 <li>To reach it from a computer, pick one of your own hosts and OmniTerm keeps a reverse SSH tunnel open to it; the screen shows the command for Claude Code, Gemini CLI and Codex.</li>
 <li>Whatever an assistant reads goes to that assistant program and may reach the company behind it. Share only what you are comfortable with.</li>
+</ul>
+<h2>Ansible and Terraform</h2>
+<p>Under <strong>Infra &rarr; Ansible</strong> or <strong>Infra &rarr; Terraform</strong>, keep playbooks and Terraform configs and run them from a <strong>control host</strong>: one of your saved hosts that has <code>ansible-playbook</code> or <code>terraform</code> installed. OmniTerm copies the files there over SSH and runs them; it installs nothing itself, and a missing tool shows in the run's output.</p>
+<ul>
+<li><strong>Playbooks</strong> target a group of your saved hosts, or every Fleet host when the group is blank. Build tasks in the <strong>Visual</strong> editor (shell commands, files, services and packages) or write YAML in <strong>Raw</strong>; a playbook that uses more than the visual editor can show stays in Raw. <strong>Run tasks with become (sudo)</strong> runs them as the <strong>Become user</strong> you name, and <strong>Check mode (dry run)</strong> shows what would change; only a task that turns check mode off still changes something. Targets this phone reaches through a jump host or proxy are left out, because the control host has no such route, and the output says so.</li>
+<li>A run copies the target hosts' sign-in details to a temporary folder, readable only by you, on the control host and deletes it afterwards; OmniTerm says so before it runs.</li>
+<li><strong>Terraform configs</strong> hold a <code>main.tf</code> and its variables (a variable can be marked <strong>Sensitive</strong>). <strong>Plan</strong> shows the changes, and <strong>Apply</strong> makes them after you confirm; Apply applies exactly the plan the last Plan showed, so run Plan again after editing. State stays on the control host, so moving a config to another control host starts from empty state there; OmniTerm warns first. Deleting a config offers <strong>Destroy first</strong> (tear down what it made) or <strong>Keep state on host</strong>.</li>
 </ul>
 <h2>Links and sharing</h2>
 <p><code>ssh://</code> links and text or files shared from other apps only open a screen. Nothing connects, saves or uploads until you tap, and a password in a link is dropped.</p>

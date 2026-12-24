@@ -95,7 +95,7 @@ EOF
 chmod +x "$WORK/bin/adb" "$TREE/scripts/test-hosts.sh" "$TREE/gradlew" "$TREE/scripts/build-tunnel.sh"
 export CALLS="$LOG" OMNITERM_ADB="$WORK/bin/adb"
 ALL_UP="omniterm-test-runtime-docker omniterm-test-direct omniterm-test-runtime-podman omniterm-test-wireguard
-  omniterm-test-internal-a omniterm-test-cloudflare-access omniterm-test-shares"
+  omniterm-test-internal-a omniterm-test-bastion omniterm-test-cloudflare-access omniterm-test-shares"
 sweep() { (cd "$TREE" && UP="${UP:-$ALL_UP}" OMNITERM_GRADLEW= OMNITERM_TEST_HOSTS= ./scripts/device-sweep.sh "$@"); }
 
 # No serial: refused before any adb command.
@@ -147,9 +147,24 @@ grep -q '| app-surfaces | .* | passed |' <<<"$out" || fail "the suite after a hu
 : >"$LOG"
 rc=0; out="$(UP="omniterm-test-runtime-docker" ANDROID_SERIAL=emulator-5582 sweep --suite app-surfaces --suite vpn --no-build 2>&1)" || rc=$?
 [[ $rc -eq 2 ]] || fail "a suite left out must not pass the sweep (exit $rc)"
-grep -q '| vpn | .* | not run: fixture down: omniterm-test-wireguard omniterm-test-internal-a |' <<<"$out" ||
+grep -q '| vpn | .* | not run: fixture down: omniterm-test-wireguard omniterm-test-internal-a omniterm-test-bastion |' <<<"$out" ||
   fail "the fixture-down row: $out"
 grep -q '^suite E2eVpnTunnelTest' "$LOG" && fail "ran a suite whose fixture is down"
+
+# OC-U7-ci-tests-1: network-tools scans shares/direct/proxy ports and the terminal-network
+# suite drives the proxies and bastion, so neither may run while only runtime-docker is up.
+: >"$LOG"
+rc=0; out="$(UP="omniterm-test-runtime-docker" ANDROID_SERIAL=emulator-5582 sweep --suite network-tools --no-build 2>&1)" || rc=$?
+[[ $rc -eq 2 ]] || fail "network-tools ran while its fixtures were down (exit $rc): $out"
+grep -q '| network-tools | .* | not run: fixture down:.*omniterm-test-proxy.*omniterm-test-shares.*omniterm-test-direct.*|' <<<"$out" ||
+  fail "the network-tools fixture-down row: $out"
+grep -q '^suite E2eNetworkToolsTest' "$LOG" && fail "ran network-tools against a real host service"
+: >"$LOG"
+rc=0; out="$(UP="omniterm-test-runtime-docker" ANDROID_SERIAL=emulator-5582 sweep --suite terminal-network-recovery-stress --no-build 2>&1)" || rc=$?
+[[ $rc -eq 2 ]] || fail "terminal-network-recovery-stress ran while its fixtures were down (exit $rc): $out"
+grep -q '| terminal-network-recovery-stress | .* | not run: fixture down:.*omniterm-test-proxy.*omniterm-test-bastion.*omniterm-test-internal-a.*|' <<<"$out" ||
+  fail "the terminal-network-recovery-stress fixture-down row: $out"
+grep -q '^suite E2eTerminalNetworkRecoveryStressTest' "$LOG" && fail "ran terminal-network-recovery-stress against a real host service"
 
 # The Access fixture library: built for the device's ABI, its own install and lab host, last; then
 # the normal app is built again and checked for the seam.
@@ -282,6 +297,220 @@ grep -q 'device-sweep: renewing ts_key with ./scripts/test-hosts.sh tailnet-phon
 grep -q '| tailscale | .* | not run: fixture credentials expired — run ./scripts/test-hosts.sh tailnet-phone (ts_key valid until ' <<<"$out" ||
   fail "the failed-renewal row: $out"
 rm -rf "$TREE/scripts/test-hosts/.nebula" "$TREE/scripts/test-hosts/.env"
+
+# OC-U7-ci-tests-2: `test-hosts.sh up` must not report ready over a squatted proxy port or a
+# failed compose. A stub docker claims every fixture port except (in the first case) 1080,
+# where a listener the stub does not own is already answering.
+TH="$WORK/testhosts"
+mkdir -p "$TH/scripts/test-hosts" "$WORK/stubbin"
+cp "$ROOT/scripts/test-hosts.sh" "$TH/scripts/"
+cp "$ROOT/scripts/test-hosts/docker-compose.yml" "$TH/scripts/test-hosts/"
+cat >"$WORK/stubbin/docker" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  info) exit 0 ;;
+  ps)
+    echo "omniterm-test-direct 127.0.0.1:2201->2222/tcp 127.0.0.1:8080-8081->8080-8081/tcp"
+    echo "omniterm-test-keyauth 127.0.0.1:2202->2222/tcp omniterm-test-bastion 127.0.0.1:2203->2222/tcp"
+    echo "omniterm-test-keyauth-passphrase 127.0.0.1:2204->2222/tcp omniterm-test-runtime-docker 127.0.0.1:2205->2222/tcp"
+    echo "omniterm-test-runtime-podman 127.0.0.1:2206->2222/tcp omniterm-test-certauth 127.0.0.1:2207->2222/tcp"
+    echo "omniterm-test-demo 127.0.0.1:2299->2222/tcp omniterm-test-shares 127.0.0.1:21->21/tcp,127.0.0.1:445->445/tcp,127.0.0.1:8082->8080/tcp"
+    if [[ ${STUB_CLAIM_1080:-0} == 1 ]]; then
+      echo "omniterm-test-proxy 127.0.0.1:1080->1080/tcp,127.0.0.1:8888->8888/tcp"
+    else
+      echo "omniterm-test-proxy 127.0.0.1:8888->8888/tcp"
+    fi ;;
+  compose) echo "compose $*" >>"$CALLS"; exit "${STUB_COMPOSE_RC:-0}" ;;
+esac
+exit 0
+EOF
+chmod +x "$WORK/stubbin/docker"
+python3 -I -c 'import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("127.0.0.1",1080)); s.listen(1); time.sleep(600)' 2>/dev/null &
+squat_pid=$!
+trap 'kill "$squat_pid" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+# The listener starts in the background, so wait until the port answers: this shell can get here
+# first. It ends by itself when the port is taken, and then whoever holds the port answers.
+squat_deadline=$((SECONDS + 30))
+until bash -c 'echo >/dev/tcp/127.0.0.1/1080' 2>/dev/null; do
+  kill -0 "$squat_pid" 2>/dev/null && ((SECONDS < squat_deadline)) ||
+    fail "1080 is neither squatable nor already answering; cannot run the squatted-port case"
+  sleep 0.1
+done
+: >"$LOG"
+rc=0; out="$(cd "$TH" && PATH="$WORK/stubbin:$PATH" STUB_CLAIM_1080=0 CALLS="$LOG" ./scripts/test-hosts.sh up 2>&1)" || rc=$?
+[[ $rc -eq 1 && "$out" == *"port 1080 is already in use by something that is not a test host"* ]] ||
+  fail "a squatted proxy port was not refused (exit $rc): $out"
+grep -q '^compose' "$LOG" && fail "compose ran over a squatted proxy port"
+: >"$LOG"
+rc=0; out="$(cd "$TH" && PATH="$WORK/stubbin:$PATH" STUB_CLAIM_1080=1 STUB_COMPOSE_RC=3 CALLS="$LOG" ./scripts/test-hosts.sh up 2>&1)" || rc=$?
+[[ $rc -eq 1 && "$out" == *"compose up failed"* && "$out" != *"test fleet ready"* ]] ||
+  fail "a failed compose was not reported (exit $rc): $out"
+kill "$squat_pid" 2>/dev/null || true
+trap 'rm -rf "$WORK"' EXIT
+# wait_for_auth must fail, not sleep-and-pass, when sshpass is absent.
+grep -q 'sshpass is required' "$ROOT/scripts/test-hosts.sh" ||
+  fail "wait_for_auth passes without sshpass instead of failing"
+
+# OC-U7-ci-tests-24: a pre-existing loose .env (hand-made or copied loosely) is tightened to
+# 0600 when test-hosts.sh reads it, not only when it creates the file.
+cat >"$TH/scripts/test-hosts/.env" <<'EOF'
+OMNITERM_TEST_USER=omniterm
+OMNITERM_TEST_PASSWORD=test-value
+OMNITERM_TEST_KEY_PASSPHRASE=test-value
+OMNITERM_TEST_WG_CLIENT_KEY=test-value
+OMNITERM_TEST_BACKUP_PASSWORD=test-value
+OMNITERM_TEST_SNMP_COMMUNITY=test-value
+OMNITERM_TEST_SNMP_PASSWORD=test-value
+OMNITERM_TEST_PVE_TOKEN=test-value
+OMNITERM_TEST_PVE_AUDIT_TOKEN=test-value
+OMNITERM_TEST_ACCESS_ID=test-value
+OMNITERM_TEST_ACCESS_SECRET=test-value
+EOF
+chmod 644 "$TH/scripts/test-hosts/.env"
+(cd "$TH" && PATH="$WORK/stubbin:$PATH" ./scripts/test-hosts.sh status >/dev/null 2>&1) ||
+  fail "status with a complete loose .env failed"
+[[ $(stat -c %a "$TH/scripts/test-hosts/.env") == 600 ]] ||
+  fail "a pre-existing loose .env was not tightened to 0600 (mode $(stat -c %a "$TH/scripts/test-hosts/.env"))"
+# The same for os-lab's secret files: the extracted secret_file must tighten a loose file.
+mkdir -p "$WORK/oslab/lab"
+printf 'x\n' >"$WORK/oslab/lab/testpw.txt"
+chmod 644 "$WORK/oslab/lab/testpw.txt"
+{ echo "LAB=\"$WORK/oslab/lab\""; sed -n '/^secret_file() {/,/^}/p' "$ROOT/scripts/os-lab/os-lab.sh"; echo 'secret_file testpw >/dev/null'; } >"$WORK/oslab-test.sh"
+bash "$WORK/oslab-test.sh" || fail "os-lab secret_file extraction failed"
+[[ $(stat -c %a "$WORK/oslab/lab/testpw.txt") == 600 ]] ||
+  fail "a pre-existing loose os-lab secret was not tightened to 0600"
+
+# OC-U7-ci-tests-27: the k3s installer is fetched and checksum-verified on the host, never
+# piped from the network into sh inside the VM.
+grep -q 'K3S_INSTALLER_SHA256=' "$ROOT/scripts/os-lab/os-lab.sh" ||
+  fail "os-lab does not pin the k3s installer checksum"
+grep -qF 'fetch "https://raw.githubusercontent.com/k3s-io/k3s/2b723db54007ab1509fc86ee2712ecc93cc49843/install.sh"' \
+  "$ROOT/scripts/os-lab/os-lab.sh" || fail "os-lab does not fetch the k3s installer of a fixed commit on the host"
+grep -qE 'fetch +"?https://get\.k3s\.io' "$ROOT/scripts/os-lab/os-lab.sh" &&
+  fail "os-lab fetches the k3s installer from get.k3s.io, whose content changes"
+grep -q 'curl -sfL https://get.k3s.io |' "$ROOT/scripts/os-lab/os-lab.sh" &&
+  fail "os-lab pipes a network installer into sh inside the VM"
+
+# OC-U7-ci-tests-29: down/rebuild refuse while another owner holds the machine lock, and
+# print what they are about to remove either way.
+cat >"$WORK/stubbin/machine-lock" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in status) echo "${STUB_LOCK_LINE:-free}" ;; esac
+exit 0
+EOF
+chmod +x "$WORK/stubbin/machine-lock"
+: >"$LOG"
+rc=0; out="$(cd "$TH" && PATH="$WORK/stubbin:$PATH" CALLS="$LOG" OMNITERM_MACHINE_LOCK="$WORK/stubbin/machine-lock" \
+  OMNITERM_MACHINE_LOCK_OWNER=me STUB_LOCK_LINE='held by other-agent for 1h' ./scripts/test-hosts.sh down 2>&1)" || rc=$?
+[[ $rc -eq 1 && "$out" == *"refusing"* && "$out" == *"held by other-agent"* ]] ||
+  fail "down ran while another owner held the machine lock (exit $rc): $out"
+grep -q '^compose' "$LOG" && fail "down removed the shared fleet while another owner held the lock"
+rc=0; out="$(cd "$TH" && PATH="$WORK/stubbin:$PATH" CALLS="$LOG" OMNITERM_MACHINE_LOCK="$WORK/stubbin/machine-lock" \
+  OMNITERM_MACHINE_LOCK_OWNER=other-agent STUB_LOCK_LINE='held by other-agent for 1h' ./scripts/test-hosts.sh down 2>&1)" || rc=$?
+[[ $rc -eq 0 && "$out" == *"removing the test fleet"* ]] ||
+  fail "down under the caller's own lock did not proceed (exit $rc): $out"
+grep -q '^compose .* down ' "$LOG" || fail "down under the caller's own lock did not run compose down"
+
+# OC-U7-ci-tests-26: a reused PID or stale socket file is not a live VM/forward, and destroy
+# needs more than the marker this script plants in any folder it is pointed at.
+OSLAB="$WORK/oslab2"
+mkdir -p "$OSLAB/lab"
+sleeper="" qemu_pid="" sock_pid=""
+trap 'kill ${sleeper:+"$sleeper"} ${qemu_pid:+"$qemu_pid"} ${sock_pid:+"$sock_pid"} 2>/dev/null || true; rm -rf "$WORK"' EXIT
+sleep 60 & sleeper=$!
+printf '%s\n' "$sleeper" >"$OSLAB/lab/k3s.pid"
+{ echo "LAB=\"$OSLAB/lab\""; sed -n '/^running() {/,/^}/p' "$ROOT/scripts/os-lab/os-lab.sh"; echo 'running k3s'; } >"$WORK/oslab-running.sh"
+bash "$WORK/oslab-running.sh" && fail "running trusted a reused PID that never had this pidfile"
+python3 -I -c 'import time; time.sleep(60)' -pidfile "$OSLAB/lab/k3s.pid" & qemu_pid=$!
+printf '%s\n' "$qemu_pid" >"$OSLAB/lab/k3s.pid"
+for i in $(seq 1 50); do
+  tr '\0' ' ' <"/proc/$qemu_pid/cmdline" 2>/dev/null | grep -qF -- "-pidfile $OSLAB/lab/k3s.pid" && break
+  sleep 0.1
+done
+bash "$WORK/oslab-running.sh" || fail "running rejected a process started with this pidfile"
+kill "$qemu_pid" "$sleeper" 2>/dev/null || true
+qemu_pid="" sleeper=""
+mkdir -p "$WORK/stubbin2"
+cat >"$WORK/stubbin2/ssh" <<'EOF'
+#!/usr/bin/env bash
+echo "ssh $*" >>"$CALLS"
+case "$*" in *"-O check"*) exit 1 ;; esac
+exit 0
+EOF
+chmod +x "$WORK/stubbin2/ssh"
+python3 -I -c 'import socket,time,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); time.sleep(60)' "$OSLAB/lab/k3s-forward.sock" &
+sock_pid=$!
+for i in $(seq 1 50); do [ -S "$OSLAB/lab/k3s-forward.sock" ] && break; sleep 0.1; done
+{ echo "LAB=\"$OSLAB/lab\""; echo "KEY=\"$OSLAB/lab/lab_ed25519\""; echo "KNOWN_HOSTS=\"$OSLAB/lab/known_hosts\"";
+  echo "K3S_API_PORT=16443"; echo 'port_of() { echo 2225; }';
+  sed -n '/^forward_k3s() {/,/^}/p' "$ROOT/scripts/os-lab/os-lab.sh"; echo 'forward_k3s'; } >"$WORK/oslab-forward.sh"
+: >"$LOG"
+PATH="$WORK/stubbin2:$PATH" CALLS="$LOG" bash "$WORK/oslab-forward.sh" || fail "forward_k3s failed with a stub ssh"
+grep -q -- '-O check' "$LOG" || fail "forward_k3s trusted a stale socket file without probing it"
+grep -q -- '-M' "$LOG" || fail "forward_k3s did not start a fresh master behind a stale socket"
+kill "$sock_pid" 2>/dev/null || true
+sock_pid=""
+cp "$ROOT/scripts/os-lab/os-lab.sh" "$OSLAB/os-lab.sh"
+mkdir -p "$OSLAB/innocent/Documents" "$OSLAB/home"
+touch "$OSLAB/innocent/.omniterm-os-lab" "$OSLAB/innocent/lab_ed25519" "$OSLAB/innocent/Documents/report.txt"
+rc=0; out="$(OMNITERM_OS_LAB="$OSLAB/innocent" HOME="$OSLAB/home" bash "$OSLAB/os-lab.sh" destroy --yes 2>&1)" || rc=$?
+[[ $rc -eq 1 && "$out" == *"refusing to destroy"* && -f "$OSLAB/innocent/Documents/report.txt" ]] ||
+  fail "destroy deleted (or tried to delete) a folder containing unrelated files (exit $rc): $out"
+touch "$OSLAB/home/.omniterm-os-lab" "$OSLAB/home/lab_ed25519"
+rc=0; out="$(OMNITERM_OS_LAB="$OSLAB/home" HOME="$OSLAB/home" bash "$OSLAB/os-lab.sh" destroy --yes 2>&1)" || rc=$?
+[[ $rc -eq 1 && -d "$OSLAB/home" ]] || fail "destroy would delete \$HOME itself (exit $rc): $out"
+mkdir -p "$OSLAB/proper"
+touch "$OSLAB/proper/.omniterm-os-lab" "$OSLAB/proper/lab_ed25519" "$OSLAB/proper/lab_ed25519.pub" "$OSLAB/proper/freebsd.qcow2"
+rc=0; out="$(OMNITERM_OS_LAB="$OSLAB/proper" HOME="$OSLAB/home" bash "$OSLAB/os-lab.sh" destroy --yes 2>&1)" || rc=$?
+[[ $rc -eq 0 && ! -e "$OSLAB/proper" ]] || fail "destroy refused a lab this script built (exit $rc): $out"
+trap 'rm -rf "$WORK"' EXIT
+
+# OC-U7-ci-tests-22: fixture secrets never ride in argv (visible in ps). Statically: no
+# sshpass -p, no curl --user with the real password, no smbclient -U with it interpolated,
+# no ssh-keygen -P/-N with the passphrase. Behaviourally: a stubbed verify run logs every
+# stub invocation's argv, and the password (test-value in this tree's .env) appears in none.
+grep -q 'sshpass -p' "$ROOT/scripts/test-hosts.sh" && fail "test-hosts.sh still passes a password with sshpass -p (argv)"
+grep -qF -- '--user "$USER_NAME:$PASSWORD"' "$ROOT/scripts/test-hosts.sh" && fail "test-hosts.sh still passes a password with curl --user (argv)"
+grep -qF -- '-U "$USER_NAME%$PASSWORD"' "$ROOT/scripts/test-hosts.sh" && fail "test-hosts.sh still interpolates the SMB password into argv"
+grep -qF -- "'\$USER_NAME%\$PASSWORD'" "$ROOT/scripts/test-hosts.sh" && fail "test-hosts.sh still interpolates the SMB password into a remote string"
+grep -qE 'ssh-keygen .* -(P|N) "\$KEY_PASSPHRASE"' "$ROOT/scripts/test-hosts.sh" && fail "test-hosts.sh still passes the key passphrase in ssh-keygen argv"
+mkdir -p "$WORK/stubbin3"
+cat >"$WORK/stubbin3/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "docker $*" >>"$CALLS"
+case "${1:-}" in
+  info) exit 0 ;;
+  ps) echo "omniterm-test-shares 127.0.0.1:445->445/tcp" ;;
+  # Like docker, read stdin only for `exec -i`: otherwise an open terminal or socket never ends.
+  exec) if [[ ${2:-} == -i ]]; then cat >/dev/null 2>&1 || true; fi; echo probe-content ;;
+  run) echo probe-content ;;
+  compose) exit 0 ;;
+esac
+exit 0
+EOF
+cat >"$WORK/stubbin3/ssh" <<'EOF'
+#!/usr/bin/env bash
+echo "ssh $*" >>"$CALLS"
+echo Linux
+exit 0
+EOF
+cat >"$WORK/stubbin3/sshpass" <<'EOF'
+#!/usr/bin/env bash
+echo "sshpass ssHPASS=${SSHPASS:+set} $*" >>"$CALLS"
+while case "${1:-}" in -e) shift ;; -P) shift 2 ;; *) break ;; esac; do :; done
+exec "$@"
+EOF
+cat >"$WORK/stubbin3/curl" <<'EOF'
+#!/usr/bin/env bash
+echo "curl $*" >>"$CALLS"
+case "$*" in *"%{http_code}"*) echo 200 ;; *) echo probe-content ;; esac
+exit 0
+EOF
+chmod +x "$WORK/stubbin3/"*
+: >"$LOG"
+(cd "$TH" && PATH="$WORK/stubbin3:$PATH" CALLS="$LOG" ./scripts/test-hosts.sh verify >/dev/null 2>&1) || true
+grep -q '^sshpass' "$LOG" || fail "the stubbed verify run never reached sshpass; the argv check proves nothing"
+grep -q 'test-value' "$LOG" && fail "the fixture password reached a stubbed command's argv: $(grep 'test-value' "$LOG" | head -n 3)"
 
 # --list and --prepare need no table; --prepare still refuses an unpinned run.
 ANDROID_SERIAL=emulator-5582 sweep --area tunnels --list | grep -q '^access' || fail "--list"

@@ -5,9 +5,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -63,22 +61,7 @@ class HostCredentialLinesRobolectricTest {
         proxyPort = 22,
     )
 
-    private fun layouts(): List<TextLayoutResult> =
-        composeTestRule.onRoot().fetchSemanticsNode().let { root ->
-            val out = mutableListOf<TextLayoutResult>()
-            fun walk(n: androidx.compose.ui.semantics.SemanticsNode) {
-                n.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.let { action ->
-                    val l = mutableListOf<TextLayoutResult>()
-                    if (action(l)) out += l
-                }
-                n.children.forEach(::walk)
-            }
-            walk(root)
-            out
-        }
-
-    /** Text really cut: a line ends in an ellipsis, or the text runs past its height. (hasVisualOverflow alone also trips on a fitting middle-ellipsis chip.) */
-    private fun TextLayoutResult.isCut() = didOverflowHeight || (0 until lineCount).any { isLineEllipsized(it) }
+    private fun layouts(): List<TextLayoutResult> = composeTestRule.onRoot().fetchSemanticsNode().textLayouts()
 
     private fun render(server: ServerEntity, fontScale: Float, widthDp: Int = 340) {
         composeTestRule.setContent {
@@ -102,6 +85,17 @@ class HostCredentialLinesRobolectricTest {
     @Test fun longValuesWrapAtLargeScale() = assertNothingCut(longHost, 1.3f)
 
     @Test fun longValuesWrapAtLargestSystemScale() = assertNothingCut(longHost, 2.0f)
+
+    /** The address kept beside a link is not updated when the jump host is edited: the card names the host. */
+    @Test fun aLinkedJumpIsShownByItsHostsName() {
+        val bastion = longHost.copy(id = 7, name = "Fixture bastion", proxyType = "none")
+        composeTestRule.setContent {
+            MyApplicationTheme { HostCredentialLines(longHost.copy(jumpHostId = 7), null, jumpHost = bastion) }
+        }
+        composeTestRule.waitForIdle()
+        val texts = layouts().map { it.layoutInput.text.text }
+        assertTrue(texts.toString(), texts.any { "Fixture bastion" in it } && texts.none { "bastion-eu-west-1" in it })
+    }
 
     @Test fun ipv6EndpointIsBracketedAndNotCut() {
         val v6 = longHost.copy(host = "2001:0db8:85a3:0000:0000:8a2e:0370:7334", authType = "password", proxyType = "none")
@@ -246,8 +240,7 @@ class HostCredentialLinesRobolectricTest {
                             choice = com.jetsetslow.omniterm.ui.SortChoice(com.jetsetslow.omniterm.ui.HostSort.Name, com.jetsetslow.omniterm.ui.SortDirection.Natural),
                             naturalUp = { true }, label = { "x" }, onChoose = {}, tag = { "t" },
                         ),
-                        sorted = false, sortName = "Name", density = com.jetsetslow.omniterm.ui.HostListDensity.Compact,
-                        multiSelect = false, addEnabled = true, onFilter = {}, onAdd = {}, onDensity = {}, onMultiSelect = {},
+                        sorted = false, sortName = "Name", multiSelect = false, addEnabled = true, onFilter = {}, onAdd = {}, onMultiSelect = {},
                     )
                 }
             }

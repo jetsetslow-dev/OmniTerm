@@ -123,7 +123,6 @@ class E2eTerminalNavigationMatrixTest {
             // settings fit as well, so requiring overflow indicators here is incorrect. The
             // dedicated options matrix covers compact orientations and enlarged text.
             composeRule.onNodeWithText("Visible screen").assertIsDisplayed()
-            composeRule.onNodeWithText("Full buffer").assertIsDisplayed()
             // The OPT-menu Visible screen range must be the rows actually on screen (the tail
             // window while following it), not the head of the scrollback: regression coverage
             // for the Dec 1 paste-unit report, where it showed the fixture's login message

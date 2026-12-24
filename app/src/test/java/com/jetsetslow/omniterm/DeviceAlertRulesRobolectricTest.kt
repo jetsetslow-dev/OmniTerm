@@ -107,7 +107,7 @@ class DeviceAlertRulesRobolectricTest {
                 currentValue = 1f, thresholdValue = 0f, severity = "WARNING", triggeredTime = 1_000L))
         }
 
-        repo.keepOnlyServers(setOf(host))
+        repo.getAllServers().filter { it.id != host }.forEach { repo.deleteServerAndDependents(it.id) }
         assertEquals("the other host's rule went; the devices' stayed", setOf(AlertSubjects.snmp(switch), AlertSubjects.snmp(ups)),
             repo.getAllRules().map { it.serverId }.toSet())
 

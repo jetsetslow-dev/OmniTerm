@@ -1,7 +1,10 @@
 package com.jetsetslow.omniterm
 
 import android.accessibilityservice.AccessibilityService
+import android.app.Activity
+import android.app.Instrumentation
 import android.content.ClipboardManager
+import android.content.Intent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -32,6 +35,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Owner bugs, 2026-12: a typed line plus Enter from the keyboard is not a paste (no dialog), the
@@ -117,6 +121,100 @@ class E2eTerminalCopyLinksTest {
         }
     }
 
+    /**
+     * The same taps with the on-screen keyboard open: opening it shrinks the canvas and resizes
+     * the grid, moving the rows, and each tap must open exactly its own URL. The URLs point at
+     * this device's loopback discard port and the activity monitor answers the VIEW intent
+     * itself, so no browser opens and nothing leaves the machine. Links open externally
+     * (not a Custom Tab) so the monitor sees the plain VIEW intent.
+     */
+    @Test
+    fun urlTapsOpenExactlyThatUrlWithTheKeyboardUp() = runBlocking {
+        assumeTrue(E2eArgs.on("omniterm_e2e_copy_links"))
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val repository = AppRepository(AppDatabase.getDatabase(context))
+        val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
+        await("provisioned repository host") { vm.servers.value.any { it.name == HOST } }
+        val fixture = vm.servers.value.single { it.name == HOST }
+        val opened = CopyOnWriteArrayList<Intent>()
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                val data = intent.data
+                return if (intent.action == Intent.ACTION_VIEW && data?.scheme in setOf("http", "https")) {
+                    opened.add(intent)
+                    Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+                } else null
+            }
+        }
+        var originalLinkOpenInApp = true
+        try {
+            repository.updateServer(fixture.copy(persistentSession = false))
+            await("plain shell fixture published") { vm.servers.value.any { it.id == fixture.id && !it.persistentSession } }
+            composeRule.runOnUiThread {
+                TerminalSessionManager.clearAll()
+                vm.isAppLocked = false
+                vm.navigateTo(Screen.Shell)
+                vm.saveTmuxControlMode(false)
+                vm.selectedServerId = fixture.id
+                originalLinkOpenInApp = vm.linkOpenInApp
+                vm.saveLinkOpenInApp(false)
+                vm.connectTerminal()
+            }
+            await("SSH fixture", 40_000) {
+                if (vm.pendingHostKeyApproval != null) vm.approveHostKey(true)
+                if (vm.offlineConnectPromptServer != null) vm.connectTerminalConfirmedOffline()
+                !vm.isTerminalConnecting && vm.currentSession?.serverId == fixture.id && vm.currentSession?.isConnected == true
+            }
+            val shell = checkNotNull(vm.currentSession)
+            composeRule.runOnUiThread { vm.updateTerminalReadOnly(false) }
+            fence(vm, shell, "KBREADY")
+            instrumentation.addMonitor(monitor)
+
+            // A single-line loopback URL and one hard-wrapped over two rows, printed before the
+            // keyboard opens so the resize has to move them. The session starts 80 columns wide and
+            // takes the screen's width a moment later, so the width is read only once it has settled.
+            awaitSettledGrid(vm, shell, "opened", expectKeyboardUp = null)
+            val cols = shell.terminalScreen.cols
+            val single = "http://127.0.0.1:9/kb-single-2468"
+            val wrapped = ("http://127.0.0.1:9/kb-wrap/" + "a/".repeat(cols)).take(cols + 12)
+            composeRule.runOnUiThread {
+                vm.typeText("clear; printf '%s\\n%s\\n' '$single' '${wrapped.take(cols)}'; printf '%s\\n' '${wrapped.drop(cols)}'")
+                vm.sendKey(TermKey.ENTER)
+            }
+            fence(vm, shell, "KBURLS")
+
+            // A tap on blank canvas brings the keyboard up; it shrinks the canvas, resizes the
+            // grid and moves every row. Settle on the moved grid before aiming any tap.
+            canvas(shell).performTouchInput { click(center) }
+            awaitSettledGrid(vm, shell, "keyboard up", expectKeyboardUp = true)
+
+            tapRowAndExpectUrl(vm, shell, single, opened, 0, 3, single, "keyboard-up single-line URL")
+            tapRowAndExpectUrl(vm, shell, "http://127.0.0.1:9/kb-wrap/", opened, 0, 3, wrapped, "keyboard-up wrapped URL, first row")
+            tapRowAndExpectUrl(vm, shell, "http://127.0.0.1:9/kb-wrap/", opened, 1, 2, wrapped, "keyboard-up wrapped URL, second row")
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            composeRule.runOnUiThread {
+                vm.saveLinkOpenInApp(originalLinkOpenInApp)
+                TerminalSessionManager.clearAll()
+            }
+            repository.updateServer(fixture)
+        }
+    }
+
+    private suspend fun tapRowAndExpectUrl(
+        vm: AppViewModel, shell: ShellSession, prefix: String, opened: MutableList<Intent>,
+        below: Int, col: Int, expected: String, label: String,
+    ) {
+        awaitSettledGrid(vm, shell, label, expectKeyboardUp = true)
+        val (cellWidth, cellHeight) = terminalCellPx(composeRule.activity, vm)
+        val row = rowStartingWith(shell, prefix) + below
+        opened.clear()
+        canvas(shell).performTouchInput { click(Offset((col + 0.5f) * cellWidth, (row + 0.5f) * cellHeight)) }
+        await("$label: its URL opened", 10_000) { opened.isNotEmpty() }
+        assertEquals(label, expected, opened.first().data?.toString())
+    }
+
     private fun rowStartingWith(shell: ShellSession, prefix: String): Int {
         var row = -1
         composeRule.runOnUiThread {
@@ -127,11 +225,13 @@ class E2eTerminalCopyLinksTest {
     }
 
     /**
-     * Waits until the keyboard is down, the canvas has stopped changing size and the terminal grid
-     * has the rows that canvas holds. The app resizes the grid a moment after the canvas, on the
+     * Waits until the keyboard is in the expected state (null: either), the canvas has stopped
+     * changing size and the terminal grid has the rows that canvas holds. The app resizes the grid a moment after the canvas, on the
      * Compose clock, which this rule only moves when told to.
      */
-    private suspend fun awaitSettledGrid(vm: AppViewModel, shell: ShellSession, label: String) {
+    private suspend fun awaitSettledGrid(
+        vm: AppViewModel, shell: ShellSession, label: String, expectKeyboardUp: Boolean? = false,
+    ) {
         val cellHeight = terminalCellPx(composeRule.activity, vm).second
         var lastHeight = -1
         var steadyReads = 0
@@ -147,7 +247,7 @@ class E2eTerminalCopyLinksTest {
                     ?.isVisible(WindowInsetsCompat.Type.ime()) == true
             }
             seen = "canvas ${height}px, $rows rows of ${cellHeight}px, keyboard up $keyboardUp"
-            val settled = !keyboardUp && rows == (height / cellHeight).toInt() && height == lastHeight
+            val settled = (expectKeyboardUp == null || keyboardUp == expectKeyboardUp) && rows == (height / cellHeight).toInt() && height == lastHeight
             steadyReads = if (settled) steadyReads + 1 else 0
             lastHeight = height
             delay(100)

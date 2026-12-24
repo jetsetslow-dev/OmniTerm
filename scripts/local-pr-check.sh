@@ -43,6 +43,13 @@
 #     a release, or anyone who wants it; no longer needed for each push.
 set -euo pipefail
 
+# A signal ignored on entry cannot be trapped, so under nohup the SIGHUP trap below would never
+# run: stop here and say so instead.
+if [[ "$(trap -p HUP)" == "trap -- '' SIGHUP" ]]; then
+  echo "SIGHUP is ignored (nohup does that), so it cannot be trapped: run under setsid instead." >&2
+  exit 2
+fi
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
@@ -83,7 +90,7 @@ declare -A INPUTS=(
   [scripts]='scripts/** .github/** app/src/androidTest/** gradle/libs.versions.toml *.gradle.kts **/*.gradle.kts'
   [duplicates]='app/src/main/java/** app/src/playStore/java/** app/src/openSource/java/** benchmark/src/** scripts/check-duplicates.py scripts/duplicate-code-baseline.json'
   [tunnel]='tunnel/** scripts/test-tunnel.sh scripts/go-toolchain.sh scripts/retry-network.sh scripts/check-licenses.py .github/workflows/dependency-review.yml'
-  [device]="app/** !app/src/test/** tunnel/** !tunnel/tools/** scripts/build-tunnel.sh scripts/go-toolchain.sh scripts/check-tunnel-seam.py $BUILD_LOGIC"
+  [device]="app/** !app/src/test/** !app/src/testOpenSource/** !app/src/testPlayStore/** tunnel/** !tunnel/tools/** scripts/build-tunnel.sh scripts/go-toolchain.sh scripts/check-tunnel-seam.py $BUILD_LOGIC"
   [sboms]="$BUILD_LOGIC scripts/generate-release-sboms.sh scripts/verify-native-sbom-baselines.py"
 )
 
@@ -183,6 +190,7 @@ step_scripts() {
   ./scripts/test-retry-network.sh
   ./scripts/test-wait-for-rekor.sh
   ./scripts/test-gradle-offline-fallback.sh
+  ./scripts/test-generate-release-sboms.sh
   python3 -I -B ./scripts/test-check-tunnel-seam.py
   python3 -I -B ./scripts/test-verify-release-apks.py
   python3 -I -B ./scripts/test-verify-new-checksums.py

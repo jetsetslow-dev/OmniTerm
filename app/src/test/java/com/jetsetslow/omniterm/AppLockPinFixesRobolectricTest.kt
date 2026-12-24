@@ -27,6 +27,7 @@ import com.jetsetslow.omniterm.ui.verifyStoredPin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -53,6 +54,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The PIN fixes: changing a PIN needs the current one, the lockout runs on elapsed time (a wall
@@ -230,17 +232,41 @@ class AppLockPinFixesRobolectricTest {
         withTimeout(5_000) {
             while (repository.getSetting("pin_failed_attempts") != "3") delay(20)
         }
-        // A neighbouring setting written straight to the database (the stale-list shape the
-        // SettingWrites overlay guards against) must not resurrect the old count.
+        assertEquals("Incorrect PIN", withContext(main) { vm.verifyPinForSensitiveAction("0000") })
+        withTimeout(5_000) {
+            while (repository.getSetting("pin_failed_attempts") != "4") delay(20)
+        }
+        // Hold the locking failure's first throttle insert at the persist gate: the count and
+        // its lockout are recorded in memory and registered in the overlay, while every stored
+        // row still shows the fourth failure. A neighbouring setting written straight to the
+        // database then makes the collector apply that stale list in this window; wait until
+        // it has applied it (the retention day it carries), then let the persist land.
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val gateUsed = AtomicBoolean(false)
+        vm.settingPersistGate = { key ->
+            if (key == "pin_failed_attempts" && gateUsed.compareAndSet(false, true)) {
+                entered.complete(Unit)
+                release.await()
+            }
+        }
+        val fifth = CoroutineScope(main).async { vm.verifyPinForSensitiveAction("0000") }
+        withTimeout(10_000) { entered.await() }
         repository.insertSetting("metrics_retention", "9")
-        delay(300)
-        val fourth = withContext(main) { vm.verifyPinForSensitiveAction("0000") }
-        assertEquals("Incorrect PIN", fourth)
-        val fifth = withContext(main) { vm.verifyPinForSensitiveAction("0000") }
-        assertEquals("Too many attempts — wait 30 seconds", fifth)
+        waitWhileOnMain(main, 10_000) { vm.metricsRetentionDays != 9 }
+        // The stale list has been applied: the overlay must still hold the armed lockout.
+        assertTrue("the stale list must not lapse the lockout", withContext(main) { vm.pinThrottledForTest })
+        release.complete(Unit)
+        assertEquals("Too many attempts — wait 30 seconds", withTimeout(10_000) { fifth.await() })
         withTimeout(5_000) {
             while (repository.getSetting("pin_failed_attempts") != PIN_MAX_ATTEMPTS.toString()) delay(20)
         }
+        // And the lockout the stale list lacked is still in memory: the next attempt is
+        // refused before it can count another failure ("a moment", not "30 seconds").
+        assertEquals(
+            "Too many attempts — wait a moment",
+            withContext(main) { vm.verifyPinForSensitiveAction("0000") },
+        )
     }
 
     @Test
@@ -341,29 +367,39 @@ class AppLockPinFixesRobolectricTest {
         val repository = harness.repository
         corruptStoredPin()
         repository.insertSetting("biometrics_enabled", "true")
-        repository.insertSetting("pin_failed_attempts", "2")
         val vm = harness.open()
         assertTrue(vm.pinStorageUnreadable)
         assertFalse("biometrics stay off while the PIN is unreadable", vm.useBiometrics)
 
-        // Mirror the real restore's ordering: the settings transaction commits the restored
-        // PIN before the post-commit step engages the lock, so the collector's reseat (whenever
-        // its emission lands) agrees with the engaged state instead of reverting it to the
-        // corrupt row this fixture seeds.
+        // The list the collector has applied before the restore commits (the retention day
+        // proves it was applied): biometrics off and no stored count, so a reseat from this
+        // list supplies neither of what the restore commits below.
+        repository.insertSetting("biometrics_enabled", "false")
+        repository.insertSetting("metrics_retention", "11")
+        waitWhileOnMain(main, 10_000) { vm.metricsRetentionDays != 11 }
+
         val restoredPin = hashPinForStorage("2468")
-        repository.insertSetting("app_pin", restoredPin)
         withContext(main) {
+            // The restore's committed rows, then the lock engaged, in one main turn: no
+            // settings emission is applied in between. Biometrics is asserted on that turn
+            // too, since the collector's next emission would heal it right after and hide a
+            // reseat from the stale list.
+            runBlocking {
+                repository.insertSetting("app_pin", restoredPin)
+                repository.insertSetting("biometrics_enabled", "true")
+                repository.insertSetting("pin_failed_attempts", "2")
+            }
             vm.applyRestoredLock(
                 mapOf(
                     "app_pin" to restoredPin,
                     "app_lock_enabled" to "true",
                 ),
             )
+            assertFalse("the readable restored PIN clears the unreadable flag", vm.pinStorageUnreadable)
+            assertTrue("biometrics reseat from this phone's preference", vm.useBiometrics)
         }
-        assertFalse("the readable restored PIN clears the unreadable flag", vm.pinStorageUnreadable)
         assertTrue(vm.isAppLocked)
         assertTrue("and the restored PIN verifies", vm.verifyPin("2468"))
-        assertTrue("biometrics reseat from this phone's preference", vm.useBiometrics)
 
         // The throttle reseated to the stored 2: one more wrong attempt records 3, not 1.
         val refused = withContext(main) { vm.verifyPinForSensitiveAction("0000") }
@@ -514,14 +550,23 @@ class AppLockPinFixesRobolectricTest {
         repeat(3) { withContext(main) { vm.verifyPinForSensitiveAction("0000") } }
         assertEquals("3", repository.getSetting("pin_failed_attempts"))
 
-        val unlocking = withContext(main) { async { vm.biometricSuccessUnlock() } }
-        delay(150)
-        unlocking.cancel()
-        try {
-            unlocking.await()
-        } catch (e: CancellationException) {
-            // Expected: the caller was cancelled; its NonCancellable writes still landed.
+        // Hold the first throttle insert open at the persist gate, provably inside the
+        // NonCancellable writes, so the cancel below lands mid-write on any host speed.
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val gateUsed = AtomicBoolean(false)
+        vm.settingPersistGate = { key ->
+            if (key == "pin_failed_attempts" && gateUsed.compareAndSet(false, true)) {
+                entered.complete(Unit)
+                release.await()
+            }
         }
+        val unlocking = CoroutineScope(main).async { vm.biometricSuccessUnlock() }
+        withTimeout(10_000) { entered.await() }
+        unlocking.cancel()
+        release.complete(Unit)
+        // The caller was cancelled; its NonCancellable writes still land (bounded, never a hang).
+        withTimeout(10_000) { unlocking.join() }
         assertFalse(vm.isAppLocked)
         withTimeout(10_000) {
             while (repository.getSetting("pin_failed_attempts") != "0") delay(20)
@@ -537,14 +582,22 @@ class AppLockPinFixesRobolectricTest {
         val vm = harness.open()
         assertTrue(vm.pinStorageUnreadable)
 
-        val replacing = withContext(main) { async { vm.replaceUnreadablePin("9374") } }
-        delay(300)
-        replacing.cancel()
-        try {
-            replacing.await()
-        } catch (e: CancellationException) {
-            // Expected: see biometricSuccessUnlock.
+        // As above: cancel provably inside the awaited throttle writes, not after a delay
+        // whose phase depends on how long the PIN hash took on this host.
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val gateUsed = AtomicBoolean(false)
+        vm.settingPersistGate = { key ->
+            if (key == "pin_failed_attempts" && gateUsed.compareAndSet(false, true)) {
+                entered.complete(Unit)
+                release.await()
+            }
         }
+        val replacing = CoroutineScope(main).async { vm.replaceUnreadablePin("9374") }
+        withTimeout(10_000) { entered.await() }
+        replacing.cancel()
+        release.complete(Unit)
+        withTimeout(10_000) { replacing.join() }
         withTimeout(10_000) {
             while (repository.readAppPin() !is AppPinRead.Present) delay(20)
         }
