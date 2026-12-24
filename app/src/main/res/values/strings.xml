@@ -209,7 +209,10 @@
     <string name="automation_run_check">"Run check"</string>
     <string name="automation_plan">"Plan"</string>
     <string name="automation_apply">"Apply"</string>
-    <string name="automation_creds_warning">"Run copies sign-in credentials for %1$d target host(s) to %2$s in a temporary folder (0600) and deletes it afterwards."</string>
+    <plurals name="automation_creds_warning">
+        <item quantity="one">"Run copies sign-in credentials for %1$d target host to %2$s in a temporary folder (0600) and deletes it afterwards."</item>
+        <item quantity="other">"Run copies sign-in credentials for %1$d target hosts to %2$s in a temporary folder (0600) and deletes it afterwards."</item>
+    </plurals>
     <string name="automation_apply_warning">"Apply the saved plan on %1$s: only the changes the last Plan showed are applied. If this config changed since that plan, Apply asks you to run Plan again first. Continue?"</string>
     <string name="automation_delete_confirm">"Delete %1$s?"</string>
     <string name="automation_tf_delete_warning">"Deleting this config does not destroy the infrastructure it created: the real resources keep running, and the Terraform state stays on the control host. Destroy first to tear the resources down, or keep the state on the host and delete only this config."</string>
@@ -258,7 +261,10 @@
     <string name="automation_switch_task_module">"Switch %1$s to the %2$s module? Its current settings will be discarded."</string>
     <string name="automation_playbook_yaml">"Playbook YAML"</string>
     <string name="automation_main_tf_hint">"Terraform configuration, e.g. output \"x\" { value = var.region }."</string>
-    <string name="automation_tf_undefined_vars">"main.tf uses undeclared variable(s): %1$s. Add them on the Variables tab."</string>
+    <plurals name="automation_tf_undefined_vars">
+        <item quantity="one">"main.tf uses undeclared variable: %1$s. Add it on the Variables tab."</item>
+        <item quantity="other">"main.tf uses undeclared variables: %1$s. Add them on the Variables tab."</item>
+    </plurals>
     <plurals name="automation_problems_to_fix">
         <item quantity="one">"%1$d problem to fix before saving."</item>
         <item quantity="other">"%1$d problems to fix before saving."</item>
@@ -779,8 +785,14 @@
     <string name="new_name">"New name"</string>
     <string name="paste_here">"Paste here"</string>
     <string name="include_folders_copy_their_contents_recursively">"Include folders (copy their contents recursively)"</string>
-    <string name="cross_paste_skipped_unsafe_names">"Skipped name(s) that escape their folder: %1$s"</string>
-    <string name="cross_paste_unsafe_names_skipped">"%1$d item(s) skipped (name escapes its folder)"</string>
+    <plurals name="cross_paste_skipped_unsafe_names">
+        <item quantity="one">"Skipped name that escapes its folder: %1$s"</item>
+        <item quantity="other">"Skipped names that escape their folders: %1$s"</item>
+    </plurals>
+    <plurals name="cross_paste_unsafe_names_skipped">
+        <item quantity="one">"%1$d item skipped (name escapes its folder)"</item>
+        <item quantity="other">"%1$d items skipped (names escape their folders)"</item>
+    </plurals>
     <string name="custom_name">"Custom name"</string>
     <string name="protocol">"Protocol"</string>
     <string name="address">"Address"</string>
@@ -832,13 +844,19 @@
     <string name="saving_resumable_sessions_please_wait">"Saving resumable sessions… Please wait."</string>
     <string name="servers_selected">"%1$s selected"</string>
     <string name="online">"Online · %1$s"</string>
-    <string name="selected_server_s_will_be_moved">"%1$s selected server(s) will be moved to this group."</string>
+    <plurals name="selected_server_s_will_be_moved">
+        <item quantity="one">"%1$d selected server will be moved to this group."</item>
+        <item quantity="other">"%1$d selected servers will be moved to this group."</item>
+    </plurals>
     <string name="user">"User: %1$s"</string>
     <string name="runs_shells_inside_tmux_so_a">"Runs shells inside tmux so a dropped connection reconnects and long-running commands keep going. Requires tmux on the host — you'll be offered to install it on first connect."</string>
     <string name="lets_onward_ssh_hops_from_this">"Lets onward SSH hops from this host authenticate with the key you connect with, without copying it to the server. Only enable for hosts you trust."</string>
     <string name="saving_server">"Saving server…"</string>
     <string name="chars_of">"Chars %1$s–%2$s of %3$s"</string>
-    <string name="issue_s_before_deploy">"%1$s issue(s) before deploy"</string>
+    <plurals name="issue_s_before_deploy">
+        <item quantity="one">"%1$d issue before deploy"</item>
+        <item quantity="other">"%1$d issues before deploy"</item>
+    </plurals>
     <string name="runtime_owned_by_this_runtime_redeploys">"Runtime: %1$s (owned by this runtime; redeploys stay on it)"</string>
     <string name="services_list_is_virtualized_for_responsive">"%1$s services · list is virtualized for responsive editing"</string>
     <string name="avg_score">"Avg Score: %1$s"</string>
@@ -895,8 +913,14 @@
     <string name="virtual_memory_size_vms">"Virtual Memory Size (VMS): %1$s"</string>
     <string name="this_host_runs_neither_systemd_nor">"This host has no service manager OmniTerm can read (systemd, OpenRC, BSD rc.d, launchd or Windows services), so its services cannot be listed."</string>
     <string name="no_hosts_match">"No hosts match “%1$s”."</string>
-    <string name="you_selected_file_s_about_this">"You selected %1$s file(s), about %2$s. This meets your configured large-transfer warning threshold. It downloads file-by-file into a folder without zipping. For reliability on slow links, consider smaller batches."</string>
-    <string name="you_selected_file_s_they_will">"You selected %1$s file(s). They will upload one at a time so failures are isolated. This meets your configured large-transfer warning threshold. For very large batches, smaller groups are easier to retry."</string>
+    <plurals name="you_selected_file_s_about_this">
+        <item quantity="one">"You selected %1$d file, about %2$s. This meets your configured large-transfer warning threshold. It downloads file-by-file into a folder without zipping. For reliability on slow links, consider smaller batches."</item>
+        <item quantity="other">"You selected %1$d files, about %2$s. This meets your configured large-transfer warning threshold. It downloads file-by-file into a folder without zipping. For reliability on slow links, consider smaller batches."</item>
+    </plurals>
+    <plurals name="you_selected_file_s_they_will">
+        <item quantity="one">"You selected %1$d file. It will upload one at a time so failures are isolated. This meets your configured large-transfer warning threshold. For very large batches, smaller groups are easier to retry."</item>
+        <item quantity="other">"You selected %1$d files. They will upload one at a time so failures are isolated. This meets your configured large-transfer warning threshold. For very large batches, smaller groups are easier to retry."</item>
+    </plurals>
     <string name="selected">"%1$s selected"</string>
     <string name="showing_first_matches_narrow_the_pattern">"Showing first %1$s matches — narrow the pattern."</string>
     <string name="copying">"Copying: %1$s"</string>
@@ -904,18 +928,33 @@
     <string name="no_matches_under">"No matches under %1$s"</string>
     <string name="type_a_and_hit_search_to">"Type a %1$s and hit Search to scan under %2$s"</string>
     <string name="rename_2">"Rename \"%1$s\""</string>
-    <string name="item_s_ready_to">"%1$s item(s) ready to %2$s"</string>
+    <plurals name="item_s_ready_to">
+        <item quantity="one">"%1$d item ready to %2$s"</item>
+        <item quantity="other">"%1$d items ready to %2$s"</item>
+    </plurals>
     <string name="from">"from %1$s"</string>
     <string name="selected_2">"%1$s selected"</string>
     <string name="showing_first_matches_narrow_the_pattern_2">"Showing first %1$s matches — narrow the pattern for more precision."</string>
-    <string name="you_selected_file_s_about_this_2">"You selected %1$s file(s), about %2$s. This meets your configured large-transfer warning threshold. It downloads file-by-file into a folder without zipping. For reliability on slow links, consider smaller batches."</string>
-    <string name="you_selected_file_s_they_will_2">"You selected %1$s file(s). They will upload one at a time so failures are isolated. This meets your configured large-transfer warning threshold. For very large batches, smaller groups are easier to retry."</string>
-    <string name="item_s_ready_to_2">"%1$s item(s) ready to %2$s"</string>
+    <plurals name="you_selected_file_s_about_this_2">
+        <item quantity="one">"You selected %1$d file, about %2$s. This meets your configured large-transfer warning threshold. It downloads file-by-file into a folder without zipping. For reliability on slow links, consider smaller batches."</item>
+        <item quantity="other">"You selected %1$d files, about %2$s. This meets your configured large-transfer warning threshold. It downloads file-by-file into a folder without zipping. For reliability on slow links, consider smaller batches."</item>
+    </plurals>
+    <plurals name="you_selected_file_s_they_will_2">
+        <item quantity="one">"You selected %1$d file. It will upload one at a time so failures are isolated. This meets your configured large-transfer warning threshold. For very large batches, smaller groups are easier to retry."</item>
+        <item quantity="other">"You selected %1$d files. They will upload one at a time so failures are isolated. This meets your configured large-transfer warning threshold. For very large batches, smaller groups are easier to retry."</item>
+    </plurals>
+    <plurals name="item_s_ready_to_2">
+        <item quantity="one">"%1$d item ready to %2$s"</item>
+        <item quantity="other">"%1$d items ready to %2$s"</item>
+    </plurals>
     <string name="copying_2">"Copying: %1$s"</string>
     <string name="searching_2">"Searching %1$s…"</string>
     <string name="no_matches_under_2">"No matches under %1$s"</string>
     <string name="type_a_and_hit_search_to_2">"Type a %1$s and hit Search to scan under %2$s"</string>
-    <string name="item_s_already_exist">"%1$s item(s) already exist"</string>
+    <plurals name="item_s_already_exist">
+        <item quantity="one">"%1$d item already exists"</item>
+        <item quantity="other">"%1$d items already exist"</item>
+    </plurals>
     <string name="this_host_has_no_checksum_tool">"This host has no checksum tool (sha256sum/shasum/md5sum/cksum), so items marked \"Not verified\" could NOT be compared by content. They may or may not differ — matching sizes and dates do not prove files are the same."</string>
     <string name="quick_connect_don_t_save">"Quick connect (don't save)"</string>
     <string name="the_ssh_host_key_for_has">"The SSH host key for %1$s has changed since you last connected.\n\nThis may indicate a man-in-the-middle attack. Only proceed if you know the server's key was legitimately regenerated."</string>
@@ -1031,7 +1070,10 @@
     <string name="server">"Server: %1$s"</string>
     <string name="server_2">"Server: %1$s"</string>
     <string name="until">"Until %1$s"</string>
-    <string name="acknowledged_incident_s_hidden_until_recovery">"%1$s acknowledged incident(s) hidden until recovery."</string>
+    <plurals name="acknowledged_incident_s_hidden_until_recovery">
+        <item quantity="one">"%1$d acknowledged incident hidden until recovery."</item>
+        <item quantity="other">"%1$d acknowledged incidents hidden until recovery."</item>
+    </plurals>
     <string name="cpu_memory_disk_90_latency_250ms">"CPU/memory/disk 90%%, latency 250ms, temperature %1$s. Created as editable All Hosts rules."</string>
     <string name="threshold_for">"%1$s · Threshold &gt; %2$s for %3$s"</string>
     <string name="current_threshold_2">"Current %1$s · threshold %2$s · "</string>
@@ -1772,9 +1814,15 @@
     <string name="delete_3">"Delete \"%1$s\"?"</string>
     <string name="removes_this_saved_share_profile_files">"Removes this saved share profile. Files on the share are not touched."</string>
     <string name="browse_files">"Browse files"</string>
-    <string name="overwrite_existing_file_s">"Overwrite existing file(s)?"</string>
+    <plurals name="overwrite_existing_file_s">
+        <item quantity="one">"Overwrite existing file?"</item>
+        <item quantity="other">"Overwrite existing files?"</item>
+    </plurals>
     <string name="overwrite">"Overwrite"</string>
-    <string name="delete_item_s">"Delete %1$s item(s)?"</string>
+    <plurals name="delete_item_s">
+        <item quantity="one">"Delete %1$d item?"</item>
+        <item quantity="other">"Delete %1$d items?"</item>
+    </plurals>
     <string name="delete_the_selected_items_from_the">"Delete the selected items from the share? This cannot be undone."</string>
     <string name="close_search">"Close search"</string>
     <string name="could_not_remove_bookmark">"Could not remove the bookmark. %1$s"</string>
@@ -1788,10 +1836,16 @@
     <string name="deletes_this_link_on_the_share">"Deletes this symbolic link on the share (whatever it points to is not touched). This cannot be undone."</string>
     <string name="deletes_this_file_on_the_share">"Deletes this file on the share. This cannot be undone."</string>
     <string name="large_paste">"Large paste"</string>
-    <string name="overwrite_existing_item_s">"Overwrite existing item(s)?"</string>
+    <plurals name="overwrite_existing_item_s">
+        <item quantity="one">"Overwrite existing item?"</item>
+        <item quantity="other">"Overwrite existing items?"</item>
+    </plurals>
     <string name="replace_2">"Replace \"%1$s\"?"</string>
     <string name="a_file_named_already_exists_in">"A file named \"%1$s\" already exists in this folder and will be overwritten. This cannot be undone."</string>
-    <string name="delete_item_s_2">"Delete %1$s item(s)?"</string>
+    <plurals name="delete_item_s_2">
+        <item quantity="one">"Delete %1$d item?"</item>
+        <item quantity="other">"Delete %1$d items?"</item>
+    </plurals>
     <string name="permanently_delete_the_selected_items_from">"Permanently delete the selected items from the remote host? This cannot be undone."</string>
     <string name="search_this_directory">"Search this directory"</string>
     <string name="hide_folder_sizes">"Hide folder sizes"</string>
@@ -3051,7 +3105,10 @@
     <string name="conflict_action_skip">"Skip"</string>
     <string name="conflict_action_keep_both">"Keep both"</string>
     <string name="conflict_folder_merge">"Folder — contents merge into the existing folder rather than replacing it"</string>
-    <string name="conflict_folder_nested_overwrites">"%1$d file(s) inside already exist at the destination and will be overwritten"</string>
+    <plurals name="conflict_folder_nested_overwrites">
+        <item quantity="one">"%1$d file inside already exists at the destination and will be overwritten"</item>
+        <item quantity="other">"%1$d files inside already exist at the destination and will be overwritten"</item>
+    </plurals>
     <string name="conflict_identical">"Identical content (checksums match) — overwriting changes nothing"</string>
     <string name="conflict_different">"Different content — %1$s vs %2$s at destination"</string>
     <string name="conflict_unverified">"Not verified — no checksum tool on this host; %1$s vs %2$s at destination"</string>

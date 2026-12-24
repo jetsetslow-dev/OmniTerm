@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import java.util.UUID
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
 
@@ -2144,7 +2145,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text(stringResource(R.string.issue_s_before_deploy, validationIssues.size), fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
+                            Text(pluralStringResource(R.plurals.issue_s_before_deploy, validationIssues.size, validationIssues.size), fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
                             validationIssues.take(5).forEach {
                                 Text("• $it", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
                             }

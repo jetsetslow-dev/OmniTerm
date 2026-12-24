@@ -96,6 +96,7 @@ import com.jetsetslow.omniterm.data.SshConfigFile
 import com.jetsetslow.omniterm.data.SshConfigParser
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.ui.theme.OmniBlackPane
@@ -3427,7 +3428,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                 title = { Text(stringResource(R.string.assign_group)) },
                 text = {
                     OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(stringResource(R.string.selected_server_s_will_be_moved, viewModel.selectedServerIdsForBulk.size))
+                        Text(pluralStringResource(R.plurals.selected_server_s_will_be_moved, viewModel.selectedServerIdsForBulk.size, viewModel.selectedServerIdsForBulk.size))
                         Box {
                             OutlinedTextField(
                                 value = bulkGroupName,

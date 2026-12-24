@@ -437,8 +437,9 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                         )
                     }
                     Text(
-                        stringResource(
-                            R.string.automation_creds_warning,
+                        pluralStringResource(
+                            R.plurals.automation_creds_warning,
+                            targetCount,
                             targetCount,
                             control?.name ?: "?",
                         ),
@@ -1578,8 +1579,9 @@ private fun TerraformConfigEditorDialog(
                         }
                         if (undefinedVarNames.isNotEmpty()) {
                             Text(
-                                stringResource(
-                                    R.string.automation_tf_undefined_vars,
+                                pluralStringResource(
+                                    R.plurals.automation_tf_undefined_vars,
+                                    undefinedVarNames.size,
                                     undefinedVarNames.joinToString(", ") { "var.$it" },
                                 ),
                                 fontSize = 12.sp,

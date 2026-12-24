@@ -208,7 +208,7 @@ class SftpButtonAuditRobolectricTest {
         // Delete still asks before anything is deleted.
         compose.onNodeWithTag("sftp.selection.delete").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("Delete 1 item(s)?").assertExists()
+        compose.onNodeWithText("Delete 1 item?").assertExists()
     }
 
     @Test

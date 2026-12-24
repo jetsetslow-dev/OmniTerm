@@ -252,7 +252,7 @@ class E2eFileTransferLifecycleStressTest {
             vm.shareClipFile(requireNotNull(vm.shareEntries.find { it.name == crossName }), move = false)
             openShare(vm, smb, requireNotNull(roots[smb]))
             composeRule.onNodeWithText("Paste here").performClick()
-            composeRule.onNodeWithText("Overwrite existing item(s)?").assertExists()
+            composeRule.onNodeWithText("Overwrite existing item?").assertExists()
             composeRule.onNodeWithText("Overwrite").performClick()
             await("FTP to SMB overwrite", 45_000) { !vm.crossPasteRunning && vm.crossClipboard.isEmpty() }
             assertDigest(expected, smb, requireNotNull(roots[smb]), crossName)

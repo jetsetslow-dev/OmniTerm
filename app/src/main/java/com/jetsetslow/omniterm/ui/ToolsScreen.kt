@@ -1019,7 +1019,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                                 if (acknowledgedAlerts.isNotEmpty()) {
                                     item {
                                         Text(
-                                            stringResource(R.string.acknowledged_incident_s_hidden_until_recovery, acknowledgedAlerts.size),
+                                            pluralStringResource(R.plurals.acknowledged_incident_s_hidden_until_recovery, acknowledgedAlerts.size, acknowledgedAlerts.size),
                                             fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),

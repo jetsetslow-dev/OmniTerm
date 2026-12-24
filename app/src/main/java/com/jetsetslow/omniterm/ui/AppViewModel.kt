@@ -22638,8 +22638,8 @@ class AppViewModel @JvmOverloads constructor(
                     }
                 }
                 if (skippedUnsafeNames.isNotEmpty() && firstErr == null) {
-                    firstErr = getApplication<Application>().getString(
-                        R.string.cross_paste_skipped_unsafe_names,
+                    firstErr = getApplication<Application>().resources.getQuantityString(
+                        R.plurals.cross_paste_skipped_unsafe_names, skippedUnsafeNames.size,
                         skippedUnsafeNames.joinToString(", "),
                     )
                 }
@@ -22653,8 +22653,8 @@ class AppViewModel @JvmOverloads constructor(
                     if (skippedDirs > 0) append(" — $skippedDirs folder(s) skipped (enable \"Include folders\" to copy them)")
                     if (skippedUnsafeNames.isNotEmpty()) {
                         append(
-                            " — " + getApplication<Application>().getString(
-                                R.string.cross_paste_unsafe_names_skipped, skippedUnsafeNames.size,
+                            " — " + getApplication<Application>().resources.getQuantityString(
+                                R.plurals.cross_paste_unsafe_names_skipped, skippedUnsafeNames.size, skippedUnsafeNames.size,
                             ),
                         )
                     }

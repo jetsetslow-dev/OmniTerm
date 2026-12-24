@@ -35,6 +35,16 @@ class ToolsLabelsSourceTest {
         )
     }
 
+    /** No count shown to the user is spelled with "(s)": each is a plurals resource with a quantity. */
+    @Test
+    fun noCountIsSpelledWithAnSInBrackets() {
+        val values = Regex("""<(?:string|item)[^>]*>([^<]*)</(?:string|item)>""").findAll(strings)
+            .map { it.groupValues[1] }.toList()
+        assertTrue("no string or plural values were found", values.isNotEmpty())
+        val bad = values.filter { "(s)" in it }
+        assertTrue("a count is spelled with (s): $bad", bad.isEmpty())
+    }
+
     @Test
     fun theToolsHeaderStringsExist() {
         for (name in listOf(
