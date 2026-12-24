@@ -5,6 +5,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -259,7 +261,7 @@ class FleetActionMenusRobolectricTest {
         show { FleetSchedulesView(model, allHosts = emptyList()) }
         awaitTag("fleet.schedule.$id")
         compose.onNodeWithTag("fleet.schedule.$id.toggle").assertExists()
-        compose.onNodeWithTag("fleet.schedule.$id.run").assertIsEnabled()
+        awaitEnabled("fleet.schedule.$id.run")
         assertNotShown("fleet.schedule.$id.edit")
         assertNotShown("fleet.schedule.$id.delete")
 
@@ -285,7 +287,7 @@ class FleetActionMenusRobolectricTest {
         val script = addScript()
         val id = addSchedule(script.id)
         show { FleetSchedulesView(model, allHosts = emptyList()) }
-        awaitTag("fleet.schedule.$id")
+        awaitEnabled("fleet.schedule.$id.run")
         compose.onNodeWithTag("fleet.schedule.$id.run").performClick()
         awaitTag("fleet.schedule.$id.running")
         compose.onNodeWithTag("fleet.schedule.$id.notice").assertExists()
@@ -429,6 +431,13 @@ class FleetActionMenusRobolectricTest {
     private fun awaitTag(tag: String) {
         compose.waitUntil(10_000) {
             compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    /** For a button that waits for a second list: the schedules can be on screen before the scripts are read. */
+    private fun awaitEnabled(tag: String) {
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasTestTag(tag) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         }
     }
 

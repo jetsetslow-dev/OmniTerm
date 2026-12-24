@@ -4286,8 +4286,8 @@ class AppViewModel @JvmOverloads constructor(
     private var shareBookmarksShareId: Int? = null
     /** Bumped per loadAllBookmarks call; a slow earlier load must not overwrite a fresher list. */
     private var allBookmarksGeneration = 0
-    /** Serializes endpoint-bookmark read-modify-write cycles so rapid star/unstar cannot lose updates. */
-    private val bookmarkWritesMutex = Mutex()
+    /** Serializes endpoint-bookmark loads and read-modify-write cycles so rapid star/unstar cannot lose updates. */
+    private val bookmarksMutex = Mutex()
     var sftpLoading by mutableStateOf(false); private set
     /** True while an SFTP mutate/open/archive op runs, mirroring shareOpRunning, to gate re-entry. */
     var sftpOpRunning by mutableStateOf(false); private set
@@ -6893,7 +6893,8 @@ class AppViewModel @JvmOverloads constructor(
             // label may lead completion by seconds — the same approximation already made.
             withContext(Dispatchers.Main) { lastTelemetryStartMs = System.currentTimeMillis() }
             probeServer(srv, manual = true)
-            doneRechecking(listOf(serverId))
+            // Without a mark of its own, one that is there belongs to a refresh that began meanwhile.
+            if (markChecking) doneRechecking(listOf(serverId))
             val refreshed = repository.getServerById(serverId)
             val failure = when {
                 refreshed == null -> "Refresh failed: host was removed."
@@ -23711,10 +23712,13 @@ class AppViewModel @JvmOverloads constructor(
         sftpBookmarksServerId = srv.id
         sftpBookmarks.clear()
         safeScope.launch {
-            val saved = decodeBookmarkPaths(repository.getSetting("sftp_bookmarks_${srv.id}"))
-            if (sftpBookmarksServerId != srv.id) return@launch
-            sftpBookmarks.clear()
-            sftpBookmarks.addAll(saved)
+            // Under the edits' lock until it is shown: a list read before an edit must not replace it.
+            bookmarksMutex.withLock {
+                val saved = decodeBookmarkPaths(repository.getSetting("sftp_bookmarks_${srv.id}"))
+                if (sftpBookmarksServerId != srv.id) return@launch
+                sftpBookmarks.clear()
+                sftpBookmarks.addAll(saved)
+            }
         }
     }
 
@@ -23774,20 +23778,23 @@ class AppViewModel @JvmOverloads constructor(
         allBookmarksError = null
         safeScope.launch {
             try {
-                val result = mutableListOf<EndpointBookmark>()
-                for (srv in repository.getAllServers()) {
-                    val raw = repository.getSetting("sftp_bookmarks_${srv.id}") ?: continue
-                    decodeBookmarkPaths(raw)
-                        .forEach { result.add(EndpointBookmark(srv.id, null, srv.name, it)) }
+                // See loadSftpBookmarks.
+                bookmarksMutex.withLock {
+                    val result = mutableListOf<EndpointBookmark>()
+                    for (srv in repository.getAllServers()) {
+                        val raw = repository.getSetting("sftp_bookmarks_${srv.id}") ?: continue
+                        decodeBookmarkPaths(raw)
+                            .forEach { result.add(EndpointBookmark(srv.id, null, srv.name, it)) }
+                    }
+                    for (share in repository.getAllNetworkShares()) {
+                        val raw = repository.getSetting("share_bookmarks_${share.id}") ?: continue
+                        decodeBookmarkPaths(raw)
+                            .forEach { result.add(EndpointBookmark(null, share.id, shareEndpointLabel(share), it)) }
+                    }
+                    if (allBookmarksGeneration != generation) return@launch
+                    allBookmarks.clear()
+                    allBookmarks.addAll(result)
                 }
-                for (share in repository.getAllNetworkShares()) {
-                    val raw = repository.getSetting("share_bookmarks_${share.id}") ?: continue
-                    decodeBookmarkPaths(raw)
-                        .forEach { result.add(EndpointBookmark(null, share.id, shareEndpointLabel(share), it)) }
-                }
-                if (allBookmarksGeneration != generation) return@launch
-                allBookmarks.clear()
-                allBookmarks.addAll(result)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -23806,10 +23813,13 @@ class AppViewModel @JvmOverloads constructor(
         shareBookmarksShareId = shareId
         shareBookmarks.clear()
         safeScope.launch {
-            val raw = repository.getSetting("share_bookmarks_$shareId")
-            if (shareBookmarksShareId != shareId) return@launch
-            shareBookmarks.clear()
-            shareBookmarks.addAll(decodeBookmarkPaths(raw))
+            // See loadSftpBookmarks.
+            bookmarksMutex.withLock {
+                val raw = repository.getSetting("share_bookmarks_$shareId")
+                if (shareBookmarksShareId != shareId) return@launch
+                shareBookmarks.clear()
+                shareBookmarks.addAll(decodeBookmarkPaths(raw))
+            }
         }
     }
 
@@ -23817,12 +23827,12 @@ class AppViewModel @JvmOverloads constructor(
         val share = browsingShare ?: return
         val normalized = path.ifBlank { "/" }
         if (normalized in shareBookmarks) return
-        // Through bookmarkWritesMutex like every other bookmark write, recomputing from the
+        // Through bookmarksMutex like every other bookmark write, recomputing from the
         // stored row inside the lock: the snapshot computed here raced the mutex-guarded
         // writers (Bookmarks-tab add/remove, edits) and whichever landed last silently won.
         safeScope.launch {
             try {
-                bookmarkWritesMutex.withLock {
+                bookmarksMutex.withLock {
                     val key = "share_bookmarks_${share.id}"
                     val existing = decodeBookmarkPaths(repository.getSetting(key))
                     if (normalized !in existing) {
@@ -23874,7 +23884,7 @@ class AppViewModel @JvmOverloads constructor(
         getApplication<Application>().getString(R.string.could_not_remove_bookmark, e.message.orEmpty())
     }
 
-    private suspend fun removeSavedBookmark(bookmark: EndpointBookmark) = bookmarkWritesMutex.withLock {
+    private suspend fun removeSavedBookmark(bookmark: EndpointBookmark) = bookmarksMutex.withLock {
         val key = when {
             bookmark.serverId != null -> "sftp_bookmarks_${bookmark.serverId}"
             bookmark.shareId != null -> "share_bookmarks_${bookmark.shareId}"
@@ -23900,7 +23910,7 @@ class AppViewModel @JvmOverloads constructor(
 
     private suspend fun writeEndpointBookmark(serverId: Int?, shareId: Int?, path: String, replacing: EndpointBookmark?) {
         val normalized = path.trim().ifBlank { "/" }
-        bookmarkWritesMutex.withLock {
+        bookmarksMutex.withLock {
             replacing?.let { old ->
                 val oldKey = when {
                     old.serverId != null -> "sftp_bookmarks_${old.serverId}"

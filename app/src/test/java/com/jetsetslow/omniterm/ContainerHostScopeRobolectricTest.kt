@@ -1537,7 +1537,9 @@ class ContainerHostScopeRobolectricTest {
         val transport = HostTransport()
         try {
             val application = ApplicationProvider.getApplicationContext<Application>()
-            val repository = AppRepository(AppDatabase.getDatabase(application))
+            val database = AppDatabase.getDatabase(application)
+            withContext(Dispatchers.IO) { database.clearAllTables() } // Else every earlier test's hosts are probed too.
+            val repository = AppRepository(database)
             val a = repository.insertServer(ServerEntity(name = "a", host = "a.invalid", username = "fixture")).toInt()
             val b = repository.insertServer(ServerEntity(name = "b", host = "b.invalid", username = "fixture")).toInt()
             val model = withContext(executor) { AppViewModel(application, transport) }
