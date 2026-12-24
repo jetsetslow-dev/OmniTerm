@@ -116,7 +116,8 @@ class ButtonAuditRobolectricTest {
             }
         }
 
-        compose.onNodeWithTag("proxmox.guest.$serverId.100").performScrollTo().performClick()
+        awaitTag("proxmox.status.$serverId")
+        openGuest(serverId, 100)
         compose.onNodeWithTag("proxmox.power.shutdown").assertExists()
         compose.onNodeWithTag("proxmox.power.start").assertDoesNotExist()
         compose.onNodeWithTag("proxmox.power.reboot").assertExists()
@@ -129,17 +130,29 @@ class ButtonAuditRobolectricTest {
         compose.onNodeWithTag("confirm.cancel").performClick()
         compose.onNodeWithTag("proxmox.guest.close").performClick()
 
-        compose.onNodeWithTag("proxmox.guest.$serverId.101").performScrollTo().performClick()
+        openGuest(serverId, 101)
         compose.onNodeWithTag("proxmox.power.start").assertExists()
         compose.onNodeWithTag("proxmox.power.shutdown").assertDoesNotExist()
         compose.onNodeWithTag("proxmox.power.more").assertDoesNotExist()
         compose.onNodeWithTag("proxmox.guest.close").performClick()
 
-        compose.onNodeWithTag("proxmox.guest.$serverId.9000").performScrollTo().performClick()
+        openGuest(serverId, 9000)
         compose.onNodeWithTag("proxmox.power.start").assertDoesNotExist()
         compose.onNodeWithTag("proxmox.power.shutdown").assertDoesNotExist()
         compose.onNodeWithTag("proxmox.power.more").assertDoesNotExist()
     }
+
+    /**
+     * Opens a guest's dialog. The server and each dialog's snapshots are read as they open, fail
+     * here and show an error that moves what is on screen: a tap aimed before that misses.
+     */
+    private fun openGuest(serverId: Int, vmid: Int) {
+        compose.onNodeWithTag("proxmox.guest.$serverId.$vmid").performScrollTo().performClick()
+        awaitTag("proxmox.snap.error")
+    }
+
+    private fun awaitTag(tag: String) =
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
 
     private fun guest(vmid: Int, name: String, running: Boolean, template: Boolean = false) = Proxmox.Guest(
         node = "pve1",
