@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -71,8 +72,8 @@ class ComposeBuilderOfflineHostRobolectricTest {
     @Test
     fun deployFollowsTheHostGoingOfflineAndComingBack() = withBuilder { _, repo, id, transport ->
         val deploy = hasText("Deploy Stack") and hasClickAction()
-        composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodes(deploy).fetchSemanticsNodes().isNotEmpty() }
-        composeTestRule.onNode(deploy).assertIsEnabled()
+        // Every launch marks the saved hosts offline until they have been checked again.
+        composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodes(deploy and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         composeTestRule.onNodeWithText(offlineNote).assertDoesNotExist()
 
         transport.reachable = false

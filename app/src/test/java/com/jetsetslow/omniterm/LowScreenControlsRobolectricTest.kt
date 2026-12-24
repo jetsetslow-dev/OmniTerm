@@ -347,6 +347,8 @@ class LowScreenControlsRobolectricTest {
         RecordingShellTransport(),
         seed = { if (seed) it.insertPortForward(PortForwardEntity(name = "fixture-forward", serverId = it.getAllServers().first().id, bindPort = 18080, destPort = 80)) },
     ) {
+        // Every launch marks the saved hosts offline until they have been checked again, and an offline host's tabs show less.
+        waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == hostId && it.status == "online" } }
         withContext(main) { if (screen == Screen.Infra || screen == Screen.Shell) model.selectedServerId = hostId; model.navigateTo(screen); tab() }
         compose.waitForIdle()
         body()
