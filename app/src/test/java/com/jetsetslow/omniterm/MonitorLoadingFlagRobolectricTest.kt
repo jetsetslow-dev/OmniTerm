@@ -180,8 +180,10 @@ class MonitorLoadingFlagRobolectricTest {
         try {
             val model = startedModel(store, FixtureTransport("Linux\r\n"), monitorHost("Linux fixture", "linux.invalid"))
             coEvery { anyConstructed<JschSftp>().list(any()) } coAnswers {
-                entered.incrementAndGet()
-                withContext(Dispatchers.IO) { gate.await(15, TimeUnit.SECONDS) }
+                withContext(Dispatchers.IO) {
+                    entered.incrementAndGet()
+                    gate.await(15, TimeUnit.SECONDS)
+                }
                 emptyList<SftpFile>()
             }
 
@@ -221,8 +223,10 @@ class MonitorLoadingFlagRobolectricTest {
             val proxyId = runBlocking { repository.insertServer(incompleteProxyHost()).toInt() }
             idleMainUntil("the proxy host to load") { model.servers.value.any { it.id == proxyId } }
             coEvery { anyConstructed<JschSftp>().list(any()) } coAnswers {
-                entered.incrementAndGet()
-                withContext(Dispatchers.IO) { gate.await(15, TimeUnit.SECONDS) }
+                withContext(Dispatchers.IO) {
+                    entered.incrementAndGet()
+                    gate.await(15, TimeUnit.SECONDS)
+                }
                 emptyList<SftpFile>()
             }
 
@@ -407,10 +411,9 @@ class MonitorLoadingFlagRobolectricTest {
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
             if (command == RemoteCommands.OS_PROBE) return withContext(Dispatchers.IO) { "Linux\r\n" }
             if (command != RemoteCommands.PROCESSES) return withContext(Dispatchers.IO) { "" }
-            val call = entered.getAndIncrement()
-            val gate = gates.getOrNull(call) ?: return "SSH Error: fixture down"
+            // Counted inside the block: a load cancelled before it starts there never returns.
             withContext(Dispatchers.IO) {
-                gate.await(15, TimeUnit.SECONDS)
+                gates.getOrNull(entered.getAndIncrement())?.await(15, TimeUnit.SECONDS)
                 returned.incrementAndGet()
             }
             return "SSH Error: fixture down"
