@@ -243,7 +243,12 @@ func generateConfigs(dir, endpoint string) error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(dir, name+".json"), raw, 0600); err != nil {
+		path := filepath.Join(dir, name+".json")
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			return err
+		}
+		// WriteFile's perm applies only on creation; an existing loose file stays loose.
+		if err := os.Chmod(path, 0600); err != nil {
 			return err
 		}
 	}

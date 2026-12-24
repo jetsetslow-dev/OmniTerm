@@ -15,10 +15,21 @@ internal class EdgeSwipe(private val y: Float) {
     private var downAt = 0L
     private var x = 1f
 
+    /**
+     * Android holds a touch back until running window animations end (a popup still opening), but the
+     * touch keeps the time it was made at. The gesture then looks like a finger that rested on the edge
+     * too long, and Android drops it. A real finger never waits, so a touch that was held back is taken
+     * back and made again.
+     */
     fun down() {
-        downAt = SystemClock.uptimeMillis()
         x = 1f
-        inject(MotionEvent.ACTION_DOWN)
+        repeat(DOWN_TRIES) {
+            downAt = SystemClock.uptimeMillis()
+            inject(MotionEvent.ACTION_DOWN)
+            if (SystemClock.uptimeMillis() - downAt < DOWN_HELD_MS) return
+            inject(MotionEvent.ACTION_CANCEL)
+        }
+        error("every touch was held back for $DOWN_HELD_MS ms or more, so no swipe can start")
     }
 
     fun moveTo(targetX: Float, frames: Int) {
@@ -52,5 +63,11 @@ internal class EdgeSwipe(private val y: Float) {
         event.source = InputDevice.SOURCE_TOUCHSCREEN
         check(automation.injectInputEvent(event, true)) { "could not inject the swipe" }
         event.recycle()
+    }
+
+    private companion object {
+        /** From here on, a touch counts as held back; one sent at once takes a few ms. */
+        const val DOWN_HELD_MS = 100L
+        const val DOWN_TRIES = 10
     }
 }

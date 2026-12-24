@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import com.jetsetslow.omniterm.data.UsageShare
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.AutomationUseEntity
@@ -90,9 +91,9 @@ internal object BackupHistory {
                 byHost.getOrPut(serverId) { mutableListOf() } += MetricHistoryEntity(
                     serverId = serverId,
                     timestamp = time,
-                    cpuUsage = values[0].toFloat(),
-                    ramUsage = values[1].toFloat(),
-                    diskUsage = values[2].toFloat(),
+                    cpuUsage = UsageShare.clamp(values[0].toFloat()),
+                    ramUsage = UsageShare.clamp(values[1].toFloat()),
+                    diskUsage = UsageShare.clamp(values[2].toFloat()),
                     latency = values[3].toInt(),
                     networkIn = values[4].toFloat(),
                     networkOut = values[5].toFloat(),

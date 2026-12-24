@@ -113,13 +113,19 @@ object RemoteCommands {
         "if command -v docker >/dev/null 2>&1 && ot 10 docker ps >/dev/null 2>&1; then echo docker; fi; " +
         "if command -v podman >/dev/null 2>&1 && ot 10 podman ps >/dev/null 2>&1; then echo podman; fi"
 
+    /**
+     * A tab in the template of Docker's `inspect`. Every listing command turns a written `\t` into a
+     * tab, and so does Podman's inspect; Docker's inspect prints it as it stands.
+     */
+    private const val INSPECT_TAB = "{{\"\\t\"}}"
+
     // Per-container restart counts, keyed by container ID. Docker and Podman name the inspect ID
     // placeholder differently: Docker's template field is `.Id`, Podman's is `.ID` (its inspect
     // JSON prints "Id" but the Go-template struct field is `ID`, so `.Id` errors with
     // `can't evaluate field Id`). `.RestartCount` is identical on both. Branch like DOCKER_PS.
     const val DOCKER_RESTARTS =
         OT_HELPER +
-        "if command -v docker >/dev/null 2>&1 && ot 10 docker ps >/dev/null 2>&1; then ids=\$(docker ps -aq); [ -n \"\$ids\" ] && docker inspect --format 'docker\\t{{.Id}}\\t{{.RestartCount}}' \$ids 2>/dev/null || true; fi; " +
+        "if command -v docker >/dev/null 2>&1 && ot 10 docker ps >/dev/null 2>&1; then ids=\$(docker ps -aq); [ -n \"\$ids\" ] && docker inspect --format 'docker$INSPECT_TAB{{.Id}}$INSPECT_TAB{{.RestartCount}}' \$ids 2>/dev/null || true; fi; " +
         "if command -v podman >/dev/null 2>&1 && ot 10 podman ps >/dev/null 2>&1; then ids=\$(podman ps -aq); [ -n \"\$ids\" ] && podman inspect --format 'podman\\t{{.ID}}\\t{{.RestartCount}}' \$ids 2>/dev/null || true; fi"
 
     const val DOCKER_IMAGES =
@@ -162,6 +168,30 @@ object RemoteCommands {
         "if command -v docker >/dev/null 2>&1 && ot 10 docker ps >/dev/null 2>&1; then found=1; ot 15 docker network ls --format 'docker\\t{{.ID}}\\t{{.Name}}\\t{{.Driver}}' 2>/dev/null; fi; " +
         "if command -v podman >/dev/null 2>&1 && ot 10 podman ps >/dev/null 2>&1; then found=1; ot 15 podman network ls --format 'podman\\t{{.ID}}\\t{{.Name}}\\t{{.Driver}}' 2>/dev/null; fi; " +
         "if [ \"\$found\" = 0 ]; then if $CR --version | grep -qi podman; then $CR network ls --format 'podman\\t{{.ID}}\\t{{.Name}}\\t{{.Driver}}'; else $CR network ls --format 'docker\\t{{.ID}}\\t{{.Name}}\\t{{.Driver}}'; fi; fi"
+
+    /** The row [dockerNetworkInspect] prints, read back by [RemoteParsers.parseDockerNetworks]. */
+    const val NETWORK_INSPECT_ROW = "netinspect"
+
+    /**
+     * One bounded, read-only `network inspect` per runtime for [networks], each network named by
+     * its shell-quoted name (a name comes from the host). Docker keeps a network's addresses in
+     * `.IPAM.Config` and Podman in `.Subnets`, so each runtime gets its own template; each row is
+     * [NETWORK_INSPECT_ROW], the runtime, the name, the container count, then every subnet and
+     * gateway. A runtime that fails prints nothing and the list stays as it was.
+     */
+    fun dockerNetworkInspect(networks: List<SimDockerNetwork>): String {
+        if (networks.isEmpty()) return ""
+        return OT_HELPER + networks.groupBy { it.runtime }.entries.joinToString("; ") { (runtime, rows) ->
+            val names = rows.joinToString(" ") { shellQuote(it.name) }
+            val format = if (runtime == "podman") {
+                "$NETWORK_INSPECT_ROW\\tpodman\\t{{.Name}}\\t{{len .Containers}}\\t{{range .Subnets}}{{.Subnet}}\\t{{.Gateway}}\\t{{end}}"
+            } else {
+                "$NETWORK_INSPECT_ROW\\tdocker\\t{{.Name}}\\t{{len .Containers}}\\t{{range .IPAM.Config}}{{.Subnet}}\\t{{.Gateway}}\\t{{end}}"
+                    .replace("\\t", INSPECT_TAB)
+            }
+            "ot 15 ${runtimeCommand(runtime)} network inspect --format '$format' $names 2>/dev/null"
+        }
+    }
 
     // ── Remote OS detection ──
     // Cheap one-shot probe run once per host (result cached in AppViewModel), before anything
@@ -859,6 +889,8 @@ object RemoteCommands {
     /** Starts every section the process commands append after the list itself. */
     const val PROCESS_SECTION_PREFIX = "##OMNI-"
     const val PROCESS_SAMPLE_MARKER = "${PROCESS_SECTION_PREFIX}SAMPLE"
+    /** Then the host's core count on its own line: `ps` counts one core as 100%, so the parser divides by it. */
+    const val PROCESS_CORES_MARKER = "${PROCESS_SECTION_PREFIX}CORES"
     const val PROCESS_NVIDIA_MARKER = "${PROCESS_SECTION_PREFIX}NVIDIA"
     /**
      * NVIDIA's driver is loaded but nvidia-smi, the only source of its per-process use, is not
@@ -887,6 +919,7 @@ object RemoteCommands {
     const val PROCESSES =
         "P=\$(LANG=C ps -eo pid,user,%cpu,%mem,vsz,etime,stat,comm 2>/dev/null | sort -k3 -rn | head -n 80); " +
         "[ -n \"\$P\" ] || P=\$(LANG=C ps w 2>/dev/null | head -n 80); printf '%s\\n' \"\$P\"; " +
+        "echo '$PROCESS_CORES_MARKER'; { nproc || getconf _NPROCESSORS_ONLN; } 2>/dev/null; " +
         "D=''; for p in \$(printf '%s\\n' \"\$P\" | awk '{print \$1}'); do [ -d /proc/\$p ] && D=\"\$D /proc/\$p\"; done; " +
         "s(){ echo \"$PROCESS_SAMPLE_MARKER \$(date +%s%N 2>/dev/null)\"; [ -n \"\$D\" ] && " +
         "for d in \$D; do echo \$d/io; ls -d \$d/fdinfo/* 2>/dev/null; done | " +
@@ -897,7 +930,8 @@ object RemoteCommands {
 
     // FreeBSD/macOS BSD ps: same 8 columns via -axo (keywords differ slightly).
     const val PROCESSES_BSD =
-        "LANG=C ps -axo pid,user,pcpu,pmem,vsz,etime,state,comm 2>/dev/null | sort -k3 -rn | head -n 80"
+        "LANG=C ps -axo pid,user,pcpu,pmem,vsz,etime,state,comm 2>/dev/null | sort -k3 -rn | head -n 80; " +
+        "echo '$PROCESS_CORES_MARKER'; { sysctl -n hw.ncpu || getconf _NPROCESSORS_ONLN; } 2>/dev/null"
 
     // Windows: emulate the same 8 space-separated columns (pid user %cpu %mem vsz etime stat comm),
     // sorted by CPU. ProcessName has no spaces so the simple split holds.
@@ -914,6 +948,7 @@ object RemoteCommands {
             "Where-Object { \$_.IDProcess -ne 0 } | Sort-Object PercentProcessorTime -Descending | " +
             "Select-Object -First 80; \$p | ForEach-Object { \$_.IDProcess.ToString() + ' NA ' + " +
             "\$_.PercentProcessorTime + ' 0 ' + [int](\$_.WorkingSetPrivate/1024) + ' 00:00:00 R ' + \$_.Name }; " +
+            "'$PROCESS_CORES_MARKER'; \$env:NUMBER_OF_PROCESSORS; " +
             "'$PROCESS_RATES_MARKER'; \$p | ForEach-Object { \$_.IDProcess.ToString() + ' ' + " +
             "\$_.IOReadBytesPersec + ' ' + \$_.IOWriteBytesPersec }; " +
             "try { \$g = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction Stop; " +
@@ -994,12 +1029,22 @@ object RemoteCommands {
         else -> SERVICES
     }
 
+    /** How many of the newest log lines one Logs read asks for. */
+    const val JOURNAL_LINES = 300
+
     /**
      * Host logs. `journalctl` only exists on systemd hosts, so fall through the same way [SERVICES]
      * does rather than returning silently-empty output on Alpine/OpenWrt/BSD/macOS: syslog-style
      * files, then OpenWrt's `logread`, then a marker the UI turns into an explanation.
      */
-    fun journal(lines: Int = 300, os: String = "") = when (normaliseOs(os)) {
+    fun journal(lines: Int = JOURNAL_LINES, os: String = "", unit: String? = null): String = if (!unit.isNullOrBlank()) {
+        // One unit's entries: only journalctl can answer that (logread and a syslog file have no
+        // unit concept), so no whole-host source is consulted under a unit filter.
+        OT_HELPER +
+            "if command -v journalctl >/dev/null 2>&1; then " +
+            "ot 20 journalctl -u ${shellQuote(unit)} -n $lines --no-pager -o short-iso 2>/dev/null; " +
+            "else echo '---NOJOURNAL---'; fi"
+    } else when (normaliseOs(os)) {
         "Windows" -> journalWindows(lines)
         "Darwin" ->
             "log show --last 1h --style syslog 2>/dev/null | tail -n $lines || " +
@@ -1142,15 +1187,16 @@ object RemoteCommands {
      * Reboot the host: try sudo first, then the bare command (already root / NOPASSWD wrappers).
      * BSD and macOS use `shutdown -r now`, because their `reboot` skips the shutdown scripts.
      */
-    fun reboot(sudoPassword: String = "", os: String = ""): String {
-        if (normaliseOs(os) == "Windows") return "shutdown /r /t 0 2>&1"
-        val command = rebootCommand(os)
-        return "${sudoWrap(command, sudoPassword)} || $command 2>&1"
-    }
+    fun reboot(sudoPassword: String = "", os: String = ""): String = hostPower(HostPowerAction.Reboot, sudoPassword, os)
+
+    /** Shut the host down, in the same sudo-then-bare form as [reboot]. */
+    fun powerOff(sudoPassword: String = "", os: String = ""): String = hostPower(HostPowerAction.ShutDown, sudoPassword, os)
 
     /** What [reboot] runs, as the confirmation names it. */
-    fun rebootLabel(os: String): String =
-        if (normaliseOs(os) == "Windows") "shutdown /r /t 0" else "sudo ${rebootCommand(os)}"
+    fun rebootLabel(os: String): String = hostPowerLabel(HostPowerAction.Reboot, os)
+
+    /** What [powerOff] runs, as the confirmation names it. */
+    fun powerOffLabel(os: String): String = hostPowerLabel(HostPowerAction.ShutDown, os)
 
     fun rebootUsesSudo(os: String): Boolean = hasSudo(os)
 
@@ -1213,9 +1259,24 @@ object RemoteCommands {
     fun sudoPushMissingFolder(output: String): String? =
         output.lineSequence().firstOrNull { it.startsWith("$SUDO_PUSH_NO_FOLDER ") }?.removePrefix("$SUDO_PUSH_NO_FOLDER ")?.trim()
 
-    private fun rebootCommand(os: String) = when (normaliseOs(os)) {
-        "FreeBSD", "Darwin" -> "shutdown -r now"
-        else -> "reboot"
+    private enum class HostPowerAction { Reboot, ShutDown }
+
+    private fun hostPower(action: HostPowerAction, sudoPassword: String, os: String): String {
+        val command = hostPowerCommand(action, os)
+        if (normaliseOs(os) == "Windows") return "$command 2>&1"
+        return "${sudoWrap(command, sudoPassword)} || $command 2>&1"
+    }
+
+    private fun hostPowerLabel(action: HostPowerAction, os: String): String {
+        val command = hostPowerCommand(action, os)
+        return if (normaliseOs(os) == "Windows") command else "sudo $command"
+    }
+
+    private fun hostPowerCommand(action: HostPowerAction, os: String): String = when (normaliseOs(os)) {
+        "Windows" -> if (action == HostPowerAction.Reboot) "shutdown /r /t 0" else "shutdown /s /t 0"
+        "FreeBSD" -> if (action == HostPowerAction.Reboot) "shutdown -r now" else "shutdown -p now"
+        "Darwin" -> if (action == HostPowerAction.Reboot) "shutdown -r now" else "shutdown -h now"
+        else -> if (action == HostPowerAction.Reboot) "reboot" else "poweroff"
     }
 
     /**
@@ -1291,6 +1352,17 @@ object RemoteCommands {
         return rows.joinToString("; ") { "${runtimeCommand(it.runtime)} $verb ${shellQuote(dockerImageRemoveTarget(it))} 2>&1" }
     }
 
+    /**
+     * For each of [volumes], [IMAGE_LEFT_MARK] with its index, then each container that uses it, as
+     * `name (status)`; read by [RemoteParsers.parseImageUsers]. No mark: the runtime could not say.
+     * Status, not State: Docker before 20.10 has no State column and would answer nothing.
+     */
+    fun dockerVolumeUsers(volumes: List<SimDockerVolume>): String = volumes.mapIndexed { index, volume ->
+        "if ot_users=\$(${runtimeCommand(volume.runtime)} ps -a --filter ${shellQuote("volume=${volume.name}")} " +
+            "--format '{{.Names}} ({{.Status}})' 2>/dev/null); then " +
+            "printf '%s\\n' '$IMAGE_LEFT_MARK$index' \"\$ot_users\"; fi"
+    }.joinToString("; ")
+
     /** Marks each of [dockerImageUsers]'s rows still on the host; see [RemoteParsers.parseImageUsers]. */
     const val IMAGE_LEFT_MARK = "---OMNITERM-IMAGE-LEFT---"
 
@@ -1307,14 +1379,16 @@ object RemoteCommands {
             "$cr ps -a --filter \"ancestor=\${ot_id#sha256:}\" --format '{{.Names}} ({{.State}})' 2>/dev/null; fi"
     }.joinToString("; ")
 
-    fun dockerVolumeAction(name: String, action: String, runtime: String = ""): String {
-        val cr = runtimeCommand(runtime)
-        val verb = when (action) {
-            "remove" -> "volume rm -f"
-            else -> action
-        }
-        return "$cr $verb ${shellQuote(name)} 2>&1"
-    }
+    /**
+     * Removes the volume [name]. Never forced: `podman volume rm --force` first removes the containers
+     * that use the volume, while without it Docker and Podman both refuse a volume in use. A volume
+     * that is already gone is reported as that, not as an error of the runtime.
+     */
+    fun dockerVolumeRemove(name: String, runtime: String = ""): String =
+        "if ot_out=\$(${runtimeCommand(runtime)} volume rm ${shellQuote(name)} 2>&1); then printf '%s\\n' \"\$ot_out\"; " +
+            "else case \"\$ot_out\" in *[Nn]'o such volume'*) " +
+            "printf '%s\\n' ${shellQuote("Volume $name is already gone. Nothing was removed.")} ;; " +
+            "*) printf '%s\\n' \"\$ot_out\"; false ;; esac; fi"
 
     fun dockerNetworkAction(id: String, action: String, runtime: String = ""): String {
         val cr = runtimeCommand(runtime)
@@ -1355,7 +1429,10 @@ object RemoteCommands {
 
     fun dockerStats(id: String, runtime: String = ""): String =
         "${runtimeCommand(runtime)} stats --no-stream --format " +
-            "'{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}\\t{{.PIDs}}' ${shellQuote(id)} 2>&1"
+            "'{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}\\t{{.PIDs}}' ${shellQuote(id)} 2>&1; " +
+            // The runtime counts one core as 100%; the host's core count turns it into a machine share
+            // ([RemoteParsers.formatContainerStats]).
+            "echo '$PROCESS_CORES_MARKER'; { nproc || getconf _NPROCESSORS_ONLN; } 2>/dev/null"
 
     /**
      * The shell to start inside a container: bash where the image has it, sh where it does not.
@@ -2319,7 +2396,23 @@ object RemoteParsers {
     // Columns: pid user %cpu %mem vsz etime stat comm (Linux/BSD/macOS and the Windows emulation),
     // or BusyBox's plain `ps w` 4-column form (PID USER TIME COMMAND) from the fallback path.
     // The `ps` header line is skipped because its first column ("PID") isn't an integer.
-    fun parseProcesses(output: String): List<SimProcess> =
+    fun parseProcesses(output: String): List<SimProcess> = parseProcesses(output, parseProcessCores(output))
+
+    /** The core count the process command appended after the list (see [RemoteCommands.PROCESS_CORES_MARKER]). */
+    fun parseProcessCores(output: String): Int? =
+        if (!output.contains(RemoteCommands.PROCESS_CORES_MARKER)) null
+        else UsageShare.parseCores(
+            output.substringAfter(RemoteCommands.PROCESS_CORES_MARKER)
+                .substringBefore(RemoteCommands.PROCESS_SECTION_PREFIX),
+        )
+
+    /**
+     * The processes in [output] with CPU as a share of the whole machine. `ps` and Windows' counters
+     * count one core as 100%, so a process on four threads reads 350%: it is divided by [cores]
+     * (see [UsageShare.cpuShare]). With no core count the raw per-core figure stays, marked
+     * [SimProcess.cpuNormalised] = false.
+     */
+    fun parseProcesses(output: String, cores: Int?): List<SimProcess> =
         output.substringBefore(RemoteCommands.PROCESS_SECTION_PREFIX)
             .lineSequence()
             .map { it.trim() }
@@ -2328,22 +2421,25 @@ object RemoteParsers {
                 val t = line.split(Regex("\\s+"), limit = 8)
                 val pid = t.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
                 when {
-                    t.size >= 8 -> SimProcess(
+                    t.size >= 8 -> UsageShare.cpuShare(t[2].toFloatOrNull() ?: 0f, cores).let { share -> SimProcess(
                         pid = pid,
                         owner = t[1],
-                        cpu = t[2].toFloatOrNull() ?: 0f,
-                        mem = t[3].toFloatOrNull() ?: 0f,
+                        cpu = share.percent,
+                        cpuCores = share.cores,
+                        cpuNormalised = share.normalised,
+                        mem = UsageShare.clamp(t[3].toFloatOrNull() ?: 0f),
                         vms = humanBytes((t[4].toLongOrNull() ?: 0L) * 1024L),
                         uptime = t[5],
                         state = t[6].take(1),
                         name = t[7],
-                    )
+                    ) }
                     // BusyBox: no per-process cpu/mem/vsz; TIME stands in for uptime and the
-                    // command may itself contain spaces (re-join the split tail).
+                    // command may itself contain spaces (re-join the split tail). NaN, not 0:
+                    // the host reported no CPU, so the row shows "—" and sorts as unread.
                     t.size >= 4 -> SimProcess(
                         pid = pid,
                         owner = t[1],
-                        cpu = 0f,
+                        cpu = Float.NaN,
                         mem = 0f,
                         vms = "—",
                         uptime = t[2],
@@ -2354,6 +2450,34 @@ object RemoteParsers {
                 }
             }
             .toList()
+
+    /**
+     * `docker stats` / `podman stats` output ([RemoteCommands.dockerStats]) made readable, with CPU as a
+     * share of the whole machine like every other CPU figure. The runtime reports one core as 100%,
+     * so a container on three of four cores reads 300% there. Memory is held to 0-100. Anything that is
+     * not a stats line (an error from the runtime) is returned as it came, minus the core-count trailer.
+     */
+    fun formatContainerStats(output: String): String {
+        val cores = parseProcessCores(output)
+        val body = output.substringBefore(RemoteCommands.PROCESS_CORES_MARKER).trim()
+        val t = body.lineSequence().map { it.trim('\r') }.firstOrNull { it.count { c -> c == '\t' } >= 5 }?.split('\t')
+            ?: return body
+        fun percent(text: String) = text.trim().removeSuffix("%").toFloatOrNull()
+        val cpu = percent(t[0])?.let { UsageShare.cpuShare(it, cores) }
+        return buildString {
+            append("CPU: ")
+            when {
+                cpu == null -> append(t[0].trim())
+                cpu.normalised -> append("${UsageShare.formatTenths(cpu.percent)}% of the machine (${UsageShare.formatTenths(cpu.cores)} of $cores cores)")
+                else -> append("${UsageShare.formatTenths(cpu.percent)}% of one core")
+            }
+            append("\nMemory: ${t[1].trim()}")
+            percent(t[2])?.let { append(" (${UsageShare.formatTenths(UsageShare.clamp(it))}%)") }
+            append("\nNetwork I/O: ${t[3].trim()}")
+            append("\nBlock I/O: ${t[4].trim()}")
+            append("\nProcesses: ${t[5].trim()}")
+        }
+    }
 
     /** OpenRC `rc-status -a` line: "  sshd  [  started  ]" (runlevel headers don't match). */
     private val OPENRC_SERVICE_RE = Regex("""^(\S+)\s*\[\s*(\w+)\s*\]""")
@@ -2464,7 +2588,8 @@ object RemoteParsers {
     private val JOURNAL_WINDOWS_RE = Regex("""^(\S*T\S*)\s+([^:\s]+):\s?(.*)$""")
 
     /** True when the host exposes no readable log source, so the UI can explain rather than show empty. */
-    fun journalUnsupported(output: String): Boolean = output.contains("---NOLOGS---")
+    fun journalUnsupported(output: String): Boolean =
+        output.contains("---NOLOGS---") || output.contains("---NOJOURNAL---")
 
     /**
      * Parse [RemoteCommands.compareForConflicts] output.
@@ -2722,10 +2847,34 @@ object RemoteParsers {
             }
             .toList()
 
-    fun parseDockerNetworks(output: String): List<SimDockerNetwork> =
-        runtimeRows(output, fields = 3)
-            .map { (runtime, t) -> SimDockerNetwork(id = t[0].take(12), name = t[1], driver = t[2], runtime = runtime) }
+    fun parseDockerNetworks(output: String): List<SimDockerNetwork> {
+        // Detail rows come from the separate inspect, keyed by runtime and name: a network it
+        // does not name keeps the listing's own fields, and an inspect that failed printed none.
+        val details = output.lineSequence()
+            .map { it.trimEnd().split('\t') }
+            .filter { it.size > 3 && it[0] == RemoteCommands.NETWORK_INSPECT_ROW }
+            .associate { t ->
+                (t[1] to t[2]) to Triple(
+                    t.getOrElse(4) { "" }.trim(),
+                    t.getOrElse(5) { "" }.trim(),
+                    t[3].trim().toIntOrNull(),
+                )
+            }
+        return runtimeRows(output, fields = 3)
+            .map { (runtime, t) ->
+                val (subnet, gateway, containers) = details[runtime to t[1]] ?: Triple("", "", null)
+                SimDockerNetwork(
+                    id = t[0].take(12),
+                    name = t[1],
+                    driver = t[2],
+                    subnet = subnet,
+                    gateway = gateway,
+                    containerCount = containers,
+                    runtime = runtime,
+                )
+            }
             .toList()
+    }
 
     /** Dispatch host-metrics parsing by the detected remote OS (from the @OS section). */
     fun parseMetrics(output: String, host: String = ""): HostMetrics {
@@ -2834,7 +2983,7 @@ object RemoteParsers {
             ?.mapNotNull { it.trim().toLongOrNull() }
             ?.maxOrNull()
             ?.let { if (it > 1000) it / 1000f else it.toFloat() }
-            ?.takeIf { it > 0f && it != -100f }
+            ?.takeIf { it > 0f }
 
         val tcpConnections = sections["TCP"]?.trim()?.lines()?.lastOrNull()?.trim()?.toIntOrNull() ?: 0
 

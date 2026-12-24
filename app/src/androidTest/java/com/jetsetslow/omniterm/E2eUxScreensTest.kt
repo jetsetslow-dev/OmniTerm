@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import android.app.UiAutomation
+import android.content.res.Configuration
 import android.os.SystemClock
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsOff
@@ -105,9 +106,9 @@ class E2eUxScreensTest {
                 composeRule.runOnUiThread { vm.selectedServerId = host.id; vm.activeSftpTab = 1; vm.navigateTo(Screen.SFTP) }
                 composeRule.waitUntil(60_000) {
                     composeRule.runOnUiThread { if (vm.pendingHostKeyApproval != null) vm.approveHostKey(true) }
-                    runCatching { composeRule.onNodeWithContentDescription("Sort files").assertExists() }.isSuccess
+                    runCatching { composeRule.onNodeWithTag("sftp.toolbar.more").assertExists() }.isSuccess
                 }
-                composeRule.onNodeWithContentDescription("Sort files").performClick()
+                composeRule.onNodeWithTag("sftp.toolbar.more").performClick()
                 composeRule.waitUntil(5_000) { shows("sftp.sort.name.up") }
                 composeRule.saveScreen("ux-files-sort-$theme")
                 Espresso.pressBack()
@@ -119,9 +120,10 @@ class E2eUxScreensTest {
             }
 
             // The popups in landscape.
-            InstrumentationRegistry.getInstrumentation().uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_90)
-            composeRule.waitForIdle()
+            val ui = InstrumentationRegistry.getInstrumentation().uiAutomation
+            turnScreen(Configuration.ORIENTATION_LANDSCAPE) { ui.setRotation(UiAutomation.ROTATION_FREEZE_90) }
             popups(vm, host.id, ruleId, "land")
+            turnScreen(Configuration.ORIENTATION_PORTRAIT) { ui.setRotation(UiAutomation.ROTATION_FREEZE_0) }
         } finally {
             InstrumentationRegistry.getInstrumentation().uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_0)
             composeRule.runOnUiThread {

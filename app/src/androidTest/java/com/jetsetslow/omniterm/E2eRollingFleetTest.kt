@@ -220,10 +220,12 @@ class E2eRollingFleetTest {
                 listOf(com.jetsetslow.omniterm.data.FleetRunHistory.host(host.id, host.name, BroadcastStatus.Failure.name, "Exited with status 1.", "", truncated = false)),
             )
             val taskerRun = repository.fleetRunsFlow.first { runs -> runs.any { it.run.runKey == tasker } }.single { it.run.runKey == tasker }.run
-            composeRule.waitUntil(10_000) { runCatching { composeRule.onNodeWithTag("fleet.history.retry").assertExists() }.isSuccess }
-            composeRule.onNodeWithTag("fleet.history.retry").assertTextEquals("Retry all failed (1)")
+            // One failed host is one card, so the retry is that card's own, not a run-wide one.
+            val cardRetry = "fleet.history.output.${host.id}.retry"
+            composeRule.waitUntil(10_000) { runCatching { composeRule.onNodeWithTag(cardRetry).assertExists() }.isSuccess }
+            composeRule.onNodeWithTag(cardRetry).assertTextEquals("Retry")
             composeRule.saveScreen("fleet-retry-6-history-tasker-run")
-            composeRule.onNodeWithTag("fleet.history.retry").performClick()
+            composeRule.onNodeWithTag(cardRetry).performClick()
             composeRule.onNodeWithText("Run again on 1 host?").assertIsDisplayed()
             composeRule.saveScreen("fleet-retry-7-history-retry-confirmation")
             composeRule.onNodeWithText("Run").performClick()

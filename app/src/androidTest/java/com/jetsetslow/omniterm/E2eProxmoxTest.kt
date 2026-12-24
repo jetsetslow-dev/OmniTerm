@@ -4,7 +4,6 @@ import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyDescendant
-import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -149,6 +148,7 @@ class E2eProxmoxTest {
             composeRule.onNode(hasTestTag("proxmox.result") and hasText("Done."), useUnmergedTree = true).assertExists()
 
             // Stop asks first and names the guest; Cancel sends nothing.
+            composeRule.onNodeWithTag("proxmox.power.more").performClick()
             composeRule.onNodeWithTag("proxmox.power.stop").performClick()
             composeRule.onNodeWithText("Stop VM 101 (db)?").assertExists()
             composeRule.onNodeWithTag("confirm.cancel").performClick()
@@ -156,6 +156,7 @@ class E2eProxmoxTest {
             assertEquals(null, vm.proxmoxBusy)
             delay(2_000)
             assertTrue("still running after Cancel", api.overview().guests.single { it.vmid == 101 }.running)
+            composeRule.onNodeWithTag("proxmox.power.more").performClick()
             composeRule.onNodeWithTag("proxmox.power.stop").performClick()
             composeRule.onNodeWithText("Stop VM 101 (db)?").assertExists()
             composeRule.onNodeWithTag("confirm.ok").performClick()
@@ -168,11 +169,13 @@ class E2eProxmoxTest {
             composeRule.onNodeWithTag("proxmox.snap.description").performTextReplacement("from the device suite")
             composeRule.onNodeWithTag("proxmox.snap.take").performClick()
             await("snapshot listed", 30_000) { composeRule.onAllNodesWithTagCount("proxmox.snap.$SNAP") == 1 }
-            composeRule.onNodeWithTag("proxmox.snap.rollback.$SNAP").performScrollTo().performClick()
+            composeRule.onNodeWithTag("proxmox.snap.more.$SNAP").performScrollTo().performClick()
+            composeRule.onNodeWithTag("proxmox.snap.rollback.$SNAP").performClick()
             composeRule.onNodeWithText("Roll VM 101 (db) back to $SNAP?").assertExists()
             composeRule.onNodeWithTag("confirm.ok").performClick()
             await("rolled back", 30_000, { vm.proxmoxBusy }) { vm.proxmoxBusy == null && composeRule.resultIs("Done.") }
-            composeRule.onNodeWithTag("proxmox.snap.delete.$SNAP").performScrollTo().performClick()
+            composeRule.onNodeWithTag("proxmox.snap.more.$SNAP").performScrollTo().performClick()
+            composeRule.onNodeWithTag("proxmox.snap.delete.$SNAP").performClick()
             composeRule.onNodeWithText("Delete snapshot $SNAP of VM 101 (db)?").assertExists()
             composeRule.onNodeWithTag("confirm.ok").performClick()
             await("snapshot deleted", 30_000) { composeRule.onAllNodesWithTagCount("proxmox.snap.$SNAP") == 0 && vm.proxmoxBusy == null }
@@ -370,7 +373,7 @@ class E2eProxmoxTest {
             }
             composeRule.onNodeWithContentDescription("Add").performClick()
             await("the rule editor", 10_000) { composeRule.onAllNodes(hasText("Add Alert Rule Trigger")).fetchSemanticsNodes().isNotEmpty() }
-            composeRule.onNode(hasText(DeviceChecks.PROXMOX_GUEST_STOPPED) and hasClickAction()).performScrollTo().performClick()
+            composeRule.pickAlertMetric(DeviceChecks.PROXMOX_GUEST_STOPPED)
             composeRule.onNodeWithTag("alertRule.device.$subject").performScrollTo().performClick()
             await("its guests", 20_000) { composeRule.onAllNodes(hasTestTag("alertRule.item.101")).fetchSemanticsNodes().isNotEmpty() }
             assertTrue("a template is not a guest to run", composeRule.onAllNodes(hasTestTag("alertRule.item.9000")).fetchSemanticsNodes().isEmpty())

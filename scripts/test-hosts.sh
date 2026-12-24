@@ -104,6 +104,9 @@ ensure_env() {
       echo "added $name to $ENV_FILE"
     fi
   done
+  # A .env created by hand or copied loosely between worktrees stays world-readable under
+  # the creation umask alone; tighten it whenever this reads it.
+  chmod 600 "$ENV_FILE"
   # shellcheck disable=SC1090
   set -a; . "$ENV_FILE"; set +a
 }
@@ -141,6 +144,24 @@ APP=com.jetsetslow.omniterm.app.oss
 RUNNER=$APP.test/androidx.test.runner.AndroidJUnitRunner
 
 compose() { docker compose -f "$COMPOSE_FILE" "$@"; }
+
+# The fleet is shared by every worktree on this machine: refuse to remove or recreate it
+# while another owner holds the machine lock (the gate's protocol, via OMNITERM_MACHINE_LOCK;
+# its status's first line reads "held by <owner> for ...").
+refuse_if_locked_out() {
+  local lock="${OMNITERM_MACHINE_LOCK:-}" status holder
+  [ -n "$lock" ] || return 0
+  status="$("$lock" status 2>/dev/null | head -n 1)"
+  case "$status" in
+    "held by "*)
+      holder="${status#held by }"; holder="${holder%% *}"
+      if [ "$holder" != "${OMNITERM_MACHINE_LOCK_OWNER:-}" ]; then
+        echo "refusing to $1 while the machine lock is held by $holder" >&2
+        exit 1
+      fi
+      ;;
+  esac
+}
 ssh_opts=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10)
 
 require_docker() {
@@ -188,7 +209,9 @@ fixture_value() {
     pve_token) echo "${OMNITERM_TEST_PVE_TOKEN:-}" ;;
     pve_audit_token) echo "${OMNITERM_TEST_PVE_AUDIT_TOKEN:-}" ;;
     # The Proxmox fake's certificate, as `openssl x509 -fingerprint -sha256` prints it.
-    pve_fingerprint) openssl s_client -connect 127.0.0.1:8006 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 ;;
+    pve_fingerprint)
+      [ "$(docker inspect -f '{{.State.Running}}' omniterm-test-proxmox-api 2>/dev/null)" = true ] || return 1
+      openssl s_client -connect 127.0.0.1:8006 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 ;;
     pve_behind) docker inspect omniterm-test-proxmox-api --format '{{(index .NetworkSettings.Networks "omniterm-test-internal").IPAddress}}' 2>/dev/null ;;
     # The shares fixture on the internal network, which only the tunnels reach (E2eShareTunnelTest).
     shares_behind) docker inspect omniterm-test-shares --format '{{(index .NetworkSettings.Networks "omniterm-test-internal").IPAddress}}' 2>/dev/null ;;
@@ -212,14 +235,21 @@ fixture_file() {
 ensure_keys() {
   mkdir -p "$KEY_DIR"
   [ -f "$PLAIN_KEY" ] || ssh-keygen -q -t ed25519 -N "" -C omniterm-test -f "$PLAIN_KEY"
+  # The passphrase reaches ssh-keygen through an askpass child's environment, never its argv.
+  local askpass_dir; askpass_dir=$(mktemp -d)
+  printf '#!/bin/sh\nprintf "%%s\\n" "$KEY_PASSPHRASE"\n' >"$askpass_dir/askpass.sh"
+  chmod 700 "$askpass_dir/askpass.sh"
   # Presence is not enough for the passphrase key: deleting .env rotates the passphrase, which
   # leaves an existing key unopenable and surfaces as a confusing auth failure rather than a
   # regeneration. Prove the current passphrase still opens it, and rebuild the pair if it does not.
-  if [ -f "$PASS_KEY" ] && ! ssh-keygen -y -P "$KEY_PASSPHRASE" -f "$PASS_KEY" >/dev/null 2>&1; then
+  if [ -f "$PASS_KEY" ] && ! KEY_PASSPHRASE="$KEY_PASSPHRASE" SSH_ASKPASS="$askpass_dir/askpass.sh" \
+      SSH_ASKPASS_REQUIRE=force ssh-keygen -y -f "$PASS_KEY" >/dev/null 2>&1; then
     echo "passphrase key no longer matches .env; regenerating" >&2
     rm -f "$PASS_KEY" "$PASS_KEY.pub"
   fi
-  [ -f "$PASS_KEY" ] || ssh-keygen -q -t ed25519 -N "$KEY_PASSPHRASE" -C omniterm-test-passphrase -f "$PASS_KEY"
+  [ -f "$PASS_KEY" ] || KEY_PASSPHRASE="$KEY_PASSPHRASE" SSH_ASKPASS="$askpass_dir/askpass.sh" \
+    SSH_ASKPASS_REQUIRE=force ssh-keygen -q -t ed25519 -C omniterm-test-passphrase -f "$PASS_KEY"
+  rm -rf "$askpass_dir"
   # certauth's certificate authority, and a certificate for the plain key that it signed. Remade
   # when it is missing, from another CA, or within a week of expiring.
   [ -f "$CA_KEY" ] || ssh-keygen -q -t ed25519 -N "" -C omniterm-test-ca -f "$CA_KEY"
@@ -381,15 +411,44 @@ wait_for_port() {
 # later as a flaky test rather than a startup error. Wait for an actual successful login.
 wait_for_auth() {
   local port="$1" i
-  command -v sshpass >/dev/null || { sleep 20; return 0; }
+  command -v sshpass >/dev/null || { echo "sshpass is required to prove SSH auth; install it (without it, readiness is unproven)" >&2; return 1; }
   for i in $(seq 1 60); do
-    if sshpass -p "$PASSWORD" ssh "${ssh_opts[@]}" -p "$port" "$USER_NAME@127.0.0.1" true 2>/dev/null; then
+    if SSHPASS="$PASSWORD" sshpass -e ssh "${ssh_opts[@]}" -p "$port" "$USER_NAME@127.0.0.1" true 2>/dev/null; then
       return 0
     fi
     sleep 3
   done
   echo "timed out waiting for SSH auth on 127.0.0.1:$port" >&2
   return 1
+}
+
+# The lab-http fixture's own answer (fixtures/lab-http/nginx.conf): a port that merely
+# accepts TCP, or serves some other HTTP server, is not this fixture.
+wait_for_lab_http() {
+  local port="$1" i body
+  command -v curl >/dev/null || { echo "curl is required to prove the lab-http fixture on 127.0.0.1:$port" >&2; return 1; }
+  for i in $(seq 1 60); do
+    body=$(curl -s --max-time 2 "http://127.0.0.1:$port/" 2>/dev/null) &&
+      [ "$body" = "omniterm-test-http" ] && return 0
+    sleep 2
+  done
+  echo "timed out waiting for the lab-http fixture on 127.0.0.1:$port" >&2
+  return 1
+}
+
+# Refuse a fixture port a non-fixture service already owns, before compose tries to bind it
+# (and fails unchecked) or a bare TCP wait then succeeds against that service.
+check_port_free() {
+  # Captured first: under pipefail, a grep -q match closing the pipe would SIGPIPE docker
+  # and fail the pipeline despite the match.
+  local ports
+  if (echo >"/dev/tcp/127.0.0.1/$1") 2>/dev/null; then
+    ports=$(docker ps --format '{{.Ports}}')
+    if ! grep -q ":$1->" <<<"$ports"; then
+      echo "port $1 is already in use by something that is not a test host" >&2
+      exit 1
+    fi
+  fi
 }
 
 case "${1:-}" in
@@ -400,21 +459,20 @@ case "${1:-}" in
     # Fail loudly on a port owned by something else -- this machine may also run a real homelab.
     for entry in "${EDGE_HOSTS[@]}"; do
       p="${entry#*:}"; p="${p%%:*}"
-      if (echo >"/dev/tcp/127.0.0.1/$p") 2>/dev/null &&
-         ! docker ps --format '{{.Ports}}' | grep -q ":$p->"; then
-        echo "port $p is already in use by something that is not a test host" >&2
-        exit 1
-      fi
+      check_port_free "$p"
     done
+    for p in "${PROXY_PORTS[@]}"; do check_port_free "$p"; done
+    for p in "${SHARE_PORTS[@]}"; do check_port_free "$p"; done
     # --build: without it an existing image is reused as-is, so a fixture fixed in the repository
     # keeps failing on every machine that built it before. Cached layers make this cheap.
-    compose up -d --build
+    compose up -d --build || { echo "compose up failed; the test fleet is not ready" >&2; exit 1; }
     for entry in "${EDGE_HOSTS[@]}"; do
       p="${entry#*:}"; p="${p%%:*}"
       wait_for_port "$p" || exit 1
     done
     for p in "${PROXY_PORTS[@]}"; do wait_for_port "$p" || exit 1; done
     for p in "${SHARE_PORTS[@]}"; do wait_for_port "$p" || exit 1; done
+    for p in 8080 8081; do wait_for_lab_http "$p" || exit 1; done
     # Password hosts gate readiness; the key hosts come up with the same image and no package mod.
     wait_for_auth 2201 || exit 1
     wait_for_auth 2203 || exit 1
@@ -526,11 +584,17 @@ case "${1:-}" in
     # after its Dockerfile changed. Its host key changes, so trust it again in the app.
     require_docker
     [ -n "${2:-}" ] || { echo "usage: $0 rebuild <service>" >&2; exit 1; }
+    refuse_if_locked_out "rebuild $2"
+    echo "recreating fixture service $2 (its host key changes; trust it again in the app)"
     compose up -d --build --no-deps --force-recreate "$2"
     ;;
 
   down)
     require_docker
+    refuse_if_locked_out "remove the test fleet"
+    echo "removing the test fleet containers:"
+    docker ps -a --filter "name=omniterm-test" --format '  {{.Names}}'
+    echo "and its named volumes; --remove-orphans also drops containers this checkout does not know"
     compose --profile tailnet --profile registry --profile snmp --profile proxmox down -v --remove-orphans
     echo "test fleet removed"
     ;;
@@ -558,26 +622,33 @@ case "${1:-}" in
     # the round trip; a silent failure anywhere in the chain prints FAILED.
     probe_name() { printf 'verify-write-%s-%s.txt' "$1" "$$"; }
 
+    # Secrets ride in files (in the 0700 temp dir, or piped on stdin), never in argv.
+    printf 'user = "%s:%s"\n' "$USER_NAME" "$PASSWORD" >"$tmp_dir/curlrc"
+    chmod 600 "$tmp_dir/curlrc"
+    printf 'username = %s\npassword = %s\n' "$USER_NAME" "$PASSWORD" |
+      docker exec -i omniterm-test-shares sh -c 'umask 077; cat >/tmp/.smb-probe-auth'
+
     smb_write_probe() {
       local name; name=$(probe_name smb)
       docker exec omniterm-test-shares sh -c "
         set -e
+        trap 'rm -f /tmp/.smb-probe-auth' EXIT
         printf 'smb-write-probe\n' >/tmp/$name
-        smbclient //127.0.0.1/fixture -U '$USER_NAME%$PASSWORD' \
+        smbclient //127.0.0.1/fixture -A /tmp/.smb-probe-auth \
           -c 'put /tmp/$name $name' >/dev/null
-        smbclient //127.0.0.1/fixture -U '$USER_NAME%$PASSWORD' -c 'get $name -'
-        smbclient //127.0.0.1/fixture -U '$USER_NAME%$PASSWORD' -c 'rm $name' >/dev/null
+        smbclient //127.0.0.1/fixture -A /tmp/.smb-probe-auth -c 'get $name -'
+        smbclient //127.0.0.1/fixture -A /tmp/.smb-probe-auth -c 'rm $name' >/dev/null
       "
     }
 
     ftp_write_probe() {
       local name; name=$(probe_name ftp)
       printf 'ftp-write-probe\n' >"$tmp_dir/$name"
-      curl --silent --show-error --fail --user "$USER_NAME:$PASSWORD" \
+      curl --silent --show-error --fail -K "$tmp_dir/curlrc" \
         -T "$tmp_dir/$name" "ftp://127.0.0.1/$name" >/dev/null || return 1
-      curl --silent --show-error --fail --user "$USER_NAME:$PASSWORD" \
+      curl --silent --show-error --fail -K "$tmp_dir/curlrc" \
         "ftp://127.0.0.1/$name" || return 1
-      curl --silent --show-error --fail --user "$USER_NAME:$PASSWORD" \
+      curl --silent --show-error --fail -K "$tmp_dir/curlrc" \
         -Q "-DELE $name" "ftp://127.0.0.1/" >/dev/null
     }
 
@@ -585,30 +656,31 @@ case "${1:-}" in
       local name; name=$(probe_name webdav)
       local base=http://127.0.0.1:8082/fixture
       printf 'webdav-write-probe\n' >"$tmp_dir/$name"
-      curl --silent --show-error --fail --user "$USER_NAME:$PASSWORD" \
+      curl --silent --show-error --fail -K "$tmp_dir/curlrc" \
         -T "$tmp_dir/$name" "$base/$name" >/dev/null || return 1
-      curl --silent --show-error --fail --user "$USER_NAME:$PASSWORD" "$base/$name" || return 1
-      curl --silent --show-error --fail --user "$USER_NAME:$PASSWORD" \
+      curl --silent --show-error --fail -K "$tmp_dir/curlrc" "$base/$name" || return 1
+      curl --silent --show-error --fail -K "$tmp_dir/curlrc" \
         -X DELETE "$base/$name" >/dev/null
     }
 
     check "password auth      direct   :2201" \
-      sshpass -p "$PASSWORD" ssh "${ssh_opts[@]}" -p 2201 "$USER_NAME@127.0.0.1" 'uname -s'
+      env SSHPASS="$PASSWORD" sshpass -e ssh "${ssh_opts[@]}" -p 2201 "$USER_NAME@127.0.0.1" 'uname -s'
     check "password auth      bastion  :2203" \
-      sshpass -p "$PASSWORD" ssh "${ssh_opts[@]}" -p 2203 "$USER_NAME@127.0.0.1" 'uname -s'
+      env SSHPASS="$PASSWORD" sshpass -e ssh "${ssh_opts[@]}" -p 2203 "$USER_NAME@127.0.0.1" 'uname -s'
     check "key auth           keyauth  :2202" \
       ssh "${ssh_opts[@]}" -i "$PLAIN_KEY" -o IdentitiesOnly=yes -p 2202 "$USER_NAME@127.0.0.1" 'uname -s'
     check "key+passphrase     keyauth  :2204" \
-      sshpass -P assphrase -p "$KEY_PASSPHRASE" \
+      env SSHPASS="$KEY_PASSPHRASE" sshpass -e -P assphrase \
         ssh "${ssh_opts[@]}" -i "$PASS_KEY" -o IdentitiesOnly=yes -p 2204 "$USER_NAME@127.0.0.1" 'uname -s'
     # ssh offers <key>-cert.pub next to the key by itself; certauth has no authorized keys.
     check "certificate auth   certauth :2207" \
       ssh "${ssh_opts[@]}" -i "$PLAIN_KEY" -o CertificateFile="$PLAIN_CERT" -o IdentitiesOnly=yes \
         -p 2207 "$USER_NAME@127.0.0.1" 'uname -s'
-    # internal-a has no published port: reaching it at all proves the path under test.
+    # internal-a has no published port: reaching it at all proves the path under test. The
+    # inner password arrives on the bastion session's stdin, never in either argv.
     check "ssh jump           bastion -> internal-a" \
-      sshpass -p "$PASSWORD" ssh "${ssh_opts[@]}" -p 2203 "$USER_NAME@127.0.0.1" \
-        "sshpass -p $PASSWORD ssh ${ssh_opts[*]} omniterm@omniterm-test-internal-a hostname 2>/dev/null || getent hosts omniterm-test-internal-a"
+      env SSHPASS="$PASSWORD" sshpass -e ssh "${ssh_opts[@]}" -p 2203 "$USER_NAME@127.0.0.1" \
+        "SSHPASS=\$(cat); export SSHPASS; sshpass -e ssh ${ssh_opts[*]} ${USER_NAME}@omniterm-test-internal-a hostname 2>/dev/null || getent hosts omniterm-test-internal-a" <<<"$PASSWORD"
     check "socks5 proxy       :1080 -> internal-a" \
       docker run --rm --network omniterm-test-internal alpine/socat -T3 - TCP:omniterm-test-internal-a:2222,connect-timeout=5
     check "http proxy reachable :8888" \
@@ -617,12 +689,12 @@ case "${1:-}" in
       bash -c 'exec 3<>/dev/tcp/127.0.0.1/1080 && echo reachable'
     check "SMB auth + read      :445/fixture" \
       docker exec omniterm-test-shares smbclient //127.0.0.1/fixture \
-        -U "$USER_NAME%$PASSWORD" -c 'get fixture.txt -'
+        -A /tmp/.smb-probe-auth -c 'get fixture.txt -'
     check "FTP auth + read      :21" \
-      curl --silent --show-error --fail --user "$USER_NAME:$PASSWORD" \
+      curl --silent --show-error --fail -K "$tmp_dir/curlrc" \
         ftp://127.0.0.1/fixture.txt
     check "WebDAV auth + list   :8082/fixture" \
-      curl --silent --show-error --fail --user "$USER_NAME:$PASSWORD" \
+      curl --silent --show-error --fail -K "$tmp_dir/curlrc" \
         -X PROPFIND -H 'Depth: 1' -o /dev/null -w '%{http_code}' \
         http://127.0.0.1:8082/fixture/
     # The share takes its login from the environment, not a flag: if rclone ever stopped reading
@@ -636,16 +708,16 @@ case "${1:-}" in
     check "FTP write round trip  :21" ftp_write_probe
     check "WebDAV write round trip :8082/fixture" webdav_write_probe
     check "isolated Docker host :2205" \
-      sshpass -p "$PASSWORD" ssh "${ssh_opts[@]}" -p 2205 "$USER_NAME@127.0.0.1" \
+      env SSHPASS="$PASSWORD" sshpass -e ssh "${ssh_opts[@]}" -p 2205 "$USER_NAME@127.0.0.1" \
         'docker info --format "{{.ServerVersion}} {{.Driver}}"'
     check "isolated Podman host :2206" \
-      sshpass -p "$PASSWORD" ssh "${ssh_opts[@]}" -p 2206 "$USER_NAME@127.0.0.1" \
+      env SSHPASS="$PASSWORD" sshpass -e ssh "${ssh_opts[@]}" -p 2206 "$USER_NAME@127.0.0.1" \
         'podman info --format "{{.Version.Version}} {{.Store.GraphDriverName}}"'
     check "Docker Compose smoke :2205" \
-      sshpass -p "$PASSWORD" ssh "${ssh_opts[@]}" -p 2205 "$USER_NAME@127.0.0.1" \
+      env SSHPASS="$PASSWORD" sshpass -e ssh "${ssh_opts[@]}" -p 2205 "$USER_NAME@127.0.0.1" \
         'set -e; cd "$HOME/omniterm-e2e/runtime"; trap "docker compose -p omniterm-e2e-docker down -v >/dev/null 2>&1 || true" EXIT; docker compose -p omniterm-e2e-docker up -d >/dev/null; docker compose -p omniterm-e2e-docker ps --services --status running'
     check "Podman Compose smoke :2206" \
-      sshpass -p "$PASSWORD" ssh "${ssh_opts[@]}" -p 2206 "$USER_NAME@127.0.0.1" \
+      env SSHPASS="$PASSWORD" sshpass -e ssh "${ssh_opts[@]}" -p 2206 "$USER_NAME@127.0.0.1" \
         'set -e; cd "$HOME/omniterm-e2e/runtime"; trap "podman-compose -p omniterm-e2e-podman down -v >/dev/null 2>&1 || true" EXIT; podman-compose -p omniterm-e2e-podman up -d >/dev/null; podman ps --filter label=com.jetsetslow.omniterm.fixture=runtime-smoke --format "{{.Names}}"'
     exit "$rc"
     ;;

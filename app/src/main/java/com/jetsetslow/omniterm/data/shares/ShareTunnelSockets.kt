@@ -3,7 +3,6 @@ package com.jetsetslow.omniterm.data.shares
 import com.hierynomus.smbj.SmbConfig
 import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.data.tunnel.HostRoute
-import com.jetsetslow.omniterm.data.tunnel.TunnelDns
 import com.jetsetslow.omniterm.data.tunnel.TunnelHttpSocketFactory
 import com.jetsetslow.omniterm.data.tunnel.TunnelSocketFactory
 import java.io.IOException
@@ -31,10 +30,8 @@ internal object ShareTunnelSockets {
     }
 
     /** OkHttp for a WebDAV share at [host]: through [route]'s tunnel when it has one, and no lookup on the phone. */
-    fun http(builder: OkHttpClient.Builder, host: String, route: ShareRoute): OkHttpClient.Builder {
-        val tunnelId = route.tunnelId ?: return builder
-        return builder.socketFactory(factory(tunnelId, HostRoute.rename(host.trim(), route.tunnelHost), route)).dns(TunnelDns)
-    }
+    fun http(builder: OkHttpClient.Builder, host: String, route: ShareRoute): OkHttpClient.Builder =
+        HostRoute.http(builder, route.tunnelId, host, route.tunnelHost, route.connectTimeoutMs, route.owner)
 
     /**
      * Connects [client] to the FTP share at [host]:[port], through [route]'s tunnel when it has
@@ -57,14 +54,16 @@ internal object ShareTunnelSockets {
     }
 
     /**
-     * Opens and closes one connection to [host]:[port] through [route]'s tunnel, for a [protocol]
-     * share: null when it answered, else why not. Throws
-     * [com.jetsetslow.omniterm.data.tunnel.TunnelCannotCarry] when the tunnel cannot carry it.
+     * Opens and closes one connection to the share at [host]:[port] (its own address) through
+     * [route]'s tunnel, at its tunnel address there, for a [protocol] share: null when it answered,
+     * else why not. Throws [com.jetsetslow.omniterm.data.tunnel.TunnelCannotCarry] when the tunnel
+     * cannot carry it.
      */
     fun reach(route: ShareRoute, protocol: String, host: String, port: Int, timeoutMs: Int): String? {
         val tunnelId = route.tunnelId ?: error("reach is for a share with a tunnel")
         val use = ShareRoute.use(protocol)
-        val (_, why) = EndpointChecks.connect(host, port, timeoutMs) { TunnelSocketFactory.javaSocket(tunnelId, use, route.owner) }
+        val own = host.trim()
+        val (_, why) = EndpointChecks.connect(own, port, timeoutMs) { TunnelSocketFactory.javaSocket(tunnelId, use, route.owner, route.address(own)) }
         return why
     }
 

@@ -26,7 +26,7 @@ def run(files):
             (root / path).write_text(text)
         subprocess.run(["git", "init", "-q", str(root)], check=True)
         subprocess.run(["git", "-C", str(root), "add", "."], check=True)
-        found = check.problems(check.dockerfiles(root), root)
+        found = check.problems(check.checked_files(root), root)
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             code = check.main(["check", str(root)])
         return code, found
@@ -61,5 +61,18 @@ code, found = run({"one/Dockerfile": f"FROM alpine:3.22{A}\n", "two/Dockerfile":
 expect(code, 1, "one image and tag pinned to two digests")
 expect(len(found), 1, "only the image with two digests")
 expect(found[0].startswith("alpine:3.22 is pinned to 2 different digests"), True, "names the image")
+
+code, found = run({"docker-compose.yml": "services:\n  proxy:\n    image: example/proxy:latest\n"})
+expect(code, 1, "a compose image pinned by tag only")
+expect(any("docker-compose.yml:3: example/proxy:latest is not pinned by digest" in p for p in found), True,
+       "the compose image line")
+
+code, found = run({"docker-compose.yml": f"services:\n  proxy:\n    image: example/proxy:latest{A}\n"
+                                          "  app:\n    image: omniterm-test-app:local\n"})
+expect((code, found), (0, []), "a pinned compose image and a locally built one")
+
+code, found = run({"docker-compose.yml": f"services:\n  proxy:\n    image: example/proxy:latest{B}\n",
+                    "Dockerfile": f"FROM example/proxy:latest{A}\n"})
+expect(code, 1, "one image pinned two ways across compose and Dockerfile")
 
 print("check-pinned-images tests passed.")

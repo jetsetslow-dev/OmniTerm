@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.ImageUpdates
 import com.jetsetslow.omniterm.data.KubeDeployment
 import com.jetsetslow.omniterm.data.KubeNode
 import com.jetsetslow.omniterm.data.KubePod
@@ -22,6 +23,8 @@ import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ComposeStackDraft
+import com.jetsetslow.omniterm.ui.INFRA_TAB_IMAGES
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +39,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -72,6 +76,51 @@ class ContainerHostScopeRobolectricTest {
         assertTrue("the lists are refetched, not kept", model.dockerVolumes.isEmpty())
     }
 
+    /** One list the host could not give is that list's error: it says so, and the others are kept. */
+    @Test
+    fun aFailedImagesCommandIsAnErrorOnImagesAlone() = withHosts { model, transport, _, b ->
+        transport.psOutput = "docker\tc0ffee000001\tweb-1\tnginx\tUp 1 minute\t—\tweb\tweb\t/srv/web\tdocker-compose.yml\t2026-12-12"
+        transport.volumes = "docker\tdata\tlocal\t/var/lib/docker/volumes/data\t1.2GB\t0"
+        transport.imagesOutput = "SSH Error: connection lost before the command finished"
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { model.dockerLoading || model.dockerVolumes.isEmpty() }
+        withContext(main) {
+            assertEquals(mapOf(INFRA_TAB_IMAGES to transport.imagesOutput), model.dockerListErrors)
+            assertNull("the containers are shown", model.dockerError)
+            assertEquals(listOf("web-1"), model.dockerContainers.map { it.name })
+        }
+
+        withContext(main) { model.selectedServerId = b }
+        assertTrue("another host does not show it", withContext(main) { model.dockerListErrors.isEmpty() })
+    }
+
+    /** What an image check found does not outlive an update of the stack that uses the image. */
+    @Test
+    fun anUpdateClearsTheMarkOfItsOwnImagesOnly() = withHosts { model, transport, a, _ ->
+        transport.psOutput = listOf("web" to "nginx", "db" to "redis").joinToString("\n") { (stack, image) ->
+            "docker\tc0ffee00000${stack.length}\t$stack-1\t$image\tUp 1 minute\t—\t$stack\t$stack\t/srv/$stack\tdocker-compose.yml\t2026-12-12"
+        }
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main) { model.dockerLoading || model.dockerContainers.size < 2 }
+        fun update(image: String) = ImageUpdates.Status("docker", image, "$image:latest", ImageUpdates.State.UPDATE)
+        withContext(main) {
+            // memcached has no container any more: an earlier update replaced it.
+            model.imageUpdateReports[a] = ImageUpdates.Report(1L, listOf(update("nginx"), update("redis"), update("memcached")))
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "restart", runtime = "docker", expectedServerId = a)
+        }
+        waitWhileOnMain(main) { transport.streamed.isEmpty() || model.actionStreamRunning || model.stackProfilesResolving }
+        withContext(main) {
+            assertEquals("a restart fetches nothing", 3, model.imageUpdateReports.getValue(a).updates.size)
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "update", runtime = "docker", expectedServerId = a)
+        }
+        waitWhileOnMain(main) { !model.imageUpdateReports.getValue(a).outdated }
+        withContext(main) {
+            val report = model.imageUpdateReports.getValue(a)
+            assertEquals(listOf("redis:latest"), ImageUpdates.names(report))
+            assertEquals("an update or a pull ran since the last check", report.statusOf("docker", "nginx:latest")?.reason)
+        }
+    }
+
     @Test
     fun picksAndOpenStacksStayWithTheirHost() = withHosts { model, _, a, b ->
         withContext(main) {
@@ -106,6 +155,7 @@ class ContainerHostScopeRobolectricTest {
     @Test
     fun aBulkRemovalIsOneCommandOnTheHostItWasConfirmedFor() = withHosts { model, transport, a, b ->
         val hostA = model.servers.value.single { it.id == a }
+        transport.imageUsers = "${RemoteCommands.IMAGE_LEFT_MARK}0\n\n${RemoteCommands.IMAGE_LEFT_MARK}1\n"
         withContext(main) {
             model.volumeSelection.toggleSelecting(a)
             model.volumeSelection.toggle(a, "docker:data")
@@ -117,10 +167,149 @@ class ContainerHostScopeRobolectricTest {
 
         // One action per volume cancelled each other; all but the last could be dropped unrun.
         assertEquals(
-            listOf("a.invalid" to "docker volume rm -f 'data' 2>&1; podman volume rm -f 'db' 2>&1"),
+            listOf("a.invalid" to "${RemoteCommands.dockerVolumeRemove("data", "docker")}; ${RemoteCommands.dockerVolumeRemove("db", "podman")}"),
             transport.streamed.toList(),
         )
         assertFalse("a's batch has run, so its multi-select ends", model.volumeSelection.isSelecting(a))
+    }
+
+    /** `podman volume rm --force` removes the containers that use the volume, then the volume. */
+    @Test
+    fun noVolumeRemovalIsForced() = withHosts { model, transport, a, _ ->
+        val hostA = model.servers.value.single { it.id == a }
+        transport.imageUsers = "${RemoteCommands.IMAGE_LEFT_MARK}0\n\n${RemoteCommands.IMAGE_LEFT_MARK}1\n"
+        withContext(main) { model.removeDockerVolumes(listOf(dataVolume, dataVolume.copy(name = "db", runtime = "podman")), hostA) }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        val sent = transport.streamed.single().second
+        assertTrue(sent, "docker volume rm 'data'" in sent && "podman volume rm 'db'" in sent)
+        assertFalse(sent, "-f" in sent)
+    }
+
+    /** Cancel used to close the dialog over a running destroy, and its failure was then never shown. */
+    @Test
+    fun aDestroyThatFailsAfterItsDialogWasClosedStillSaysSo() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        val id = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "t", controlHostId = a, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
+        val config = checkNotNull(repository.getTerraformConfig(id))
+        transport.pwdHome = "/home/fixture"
+        transport.destroyOutput = "Error: fixture refused\nOMNITERM_RC=1\n"
+        val gate = CompletableDeferred<Unit>()
+        transport.streamGate = gate
+        withContext(main) {
+            model.beginTerraformDelete(config)
+            model.confirmTerraformDestroy()
+        }
+        withTimeout(10_000) { transport.streamStarted.await() }
+        withContext(main) { model.cancelTerraformDelete() }
+        gate.complete(Unit)
+        waitWhileOnMain(main, 10_000) { model.automationBusy }
+
+        assertTrue("the config is kept", repository.getTerraformConfig(id) != null)
+        assertTrue("the failure is shown", clearsOnMainWithin(main, 5_000) { model.terraformDeleteError == null })
+        assertTrue(model.terraformDeleteError, "fixture refused" in model.terraformDeleteError.orEmpty())
+        assertEquals("the dialog is open again with the reason", id, model.pendingTerraformDelete?.id)
+        withContext(main) { model.cancelTerraformDelete() }
+        assertEquals(null, model.pendingTerraformDelete)
+    }
+
+    /** A destroy can take minutes: it must not hold up the deletion of any other config. */
+    @Test
+    fun anotherConfigCanBeDeletedWhileOneIsBeingDestroyed() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        val (slow, other) = listOf("slow", "other").map { name ->
+            val id = repository.insertTerraformConfig(TerraformConfigEntity(name = name, controlHostId = a, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1)).toInt()
+            checkNotNull(repository.getTerraformConfig(id))
+        }
+        transport.pwdHome = "/home/fixture"
+        transport.destroyOutput = "Destroy complete!\nOMNITERM_RC=0\n"
+        val gate = CompletableDeferred<Unit>()
+        transport.streamGate = gate
+        withContext(main) {
+            model.beginTerraformDelete(slow)
+            model.confirmTerraformDestroy()
+        }
+        withTimeout(10_000) { transport.streamStarted.await() }
+        withContext(main) {
+            model.cancelTerraformDelete()
+            model.beginTerraformDelete(other)
+            model.confirmTerraformDelete()
+        }
+        withTimeout(5_000) { while (repository.getTerraformConfig(other.id) != null) delay(10) }
+        assertEquals("the first is still being destroyed", slow.id, withContext(main) { model.destroyingTerraformId })
+        gate.complete(Unit)
+        withTimeout(10_000) { while (repository.getTerraformConfig(slow.id) != null) delay(10) }
+    }
+
+    /** A failed Forget used to hide the row, which came back at the next refresh. */
+    @Test
+    fun aStackThatCouldNotBeForgottenStaysListedAndSaysWhy() = withHosts { model, transport, a, _ ->
+        val db = AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>())
+        val repository = AppRepository(db)
+        transport.psOutput = "docker\tc0ffee000001\tweb-1\tnginx\tUp 1 minute\t—\tweb\tweb\t/srv/web\tdocker-compose.yml\t2026-12-12"
+        repository.upsertStacks(
+            listOf(StackRegistryEntity(serverId = a, runtime = "docker", project = "gone", workingDir = "/srv/gone", configFiles = "docker-compose.yml", lastSeenAt = 1L)),
+        )
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { model.dockerLoading || model.downedStacks.none { it.project == "gone" } }
+        val stack = withContext(main) { model.downedStacks.single { it.project == "gone" } }
+        withContext(Dispatchers.IO) {
+            db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_forget BEFORE DELETE ON stack_registry BEGIN SELECT RAISE(ABORT, 'fixture disk full'); END")
+        }
+        try {
+            withContext(main) { model.forgetDownedStack(stack) }
+            waitWhileOnMain(main) { model.downedStacks.any { it.id == stack.id } && "fixture disk full" !in model.actionStreamOutput }
+            assertTrue("still in the database, so still listed", withContext(main) { model.downedStacks.any { it.id == stack.id } })
+        } finally {
+            withContext(Dispatchers.IO) { db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS reject_forget") }
+        }
+        withContext(main) { model.forgetDownedStack(stack) }
+        waitWhileOnMain(main) { model.downedStacks.any { it.id == stack.id } }
+    }
+
+    @Test
+    fun aVolumeAContainerUsesIsKeptAndNamesItsContainers() = withHosts { model, transport, a, _ ->
+        val hostA = model.servers.value.single { it.id == a }
+        val db = dataVolume.copy(name = "db", runtime = "podman")
+        transport.imageUsers = "${RemoteCommands.IMAGE_LEFT_MARK}0\n\n${RemoteCommands.IMAGE_LEFT_MARK}1\npostgres (Exited (0) 2 days ago)\nbackup (Up 3 hours)\n"
+        withContext(main) { model.removeDockerVolumes(listOf(dataVolume, db), hostA) }
+        waitWhileOnMain(main) { model.volumesInUse == null }
+
+        assertEquals(listOf("db" to listOf("postgres (Exited (0) 2 days ago)", "backup (Up 3 hours)")), model.volumesInUse?.users)
+        assertEquals(a, model.volumesInUse?.server?.id)
+        assertTrue("nothing was removed: ${transport.streamed}", transport.streamed.isEmpty())
+    }
+
+    /** Listed as in use, but the host names no container: still not removed, and the list is read again. */
+    @Test
+    fun aVolumeListedAsInUseIsNeverRemoved() = withHosts { model, transport, a, _ ->
+        val hostA = model.servers.value.single { it.id == a }
+        transport.imageUsers = "${RemoteCommands.IMAGE_LEFT_MARK}0\n\n"
+        withContext(main) { model.removeDockerVolumes(listOf(dataVolume.copy(inUse = true)), hostA, knownInUse = true) }
+        waitWhileOnMain(main) { model.volumesInUse == null }
+
+        assertEquals(null, model.volumesInUse?.users)
+        assertTrue("nothing was removed: ${transport.streamed}", transport.streamed.isEmpty())
+        withTimeout(5_000) { while (RemoteCommands.DOCKER_VOLUMES !in transport.execs) delay(10) }
+    }
+
+    /** A host that cannot say who uses a volume must not make every clean-up impossible: the runtime refuses for itself. */
+    @Test
+    fun anUnusedVolumeCanBeRemovedWhenTheHostCannotNameUsers() = withHosts { model, transport, a, _ ->
+        val hostA = model.servers.value.single { it.id == a }
+        transport.imageUsers = ""
+        withContext(main) {
+            model.removeDockerVolumes(listOf(dataVolume), hostA)
+            // A second tap before the host answered must not start a second removal over the first.
+            model.removeDockerVolumes(listOf(dataVolume), hostA)
+            assertTrue("the Remove buttons wait for the answer", model.volumeUsersAsked)
+        }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        assertFalse(model.volumeUsersAsked)
+        waitWhileOnMain(main) { model.actionStreamRunning }
+        assertEquals(listOf(RemoteCommands.dockerVolumeRemove("data", "docker")), transport.streamed.map { it.second })
+        assertEquals(null, model.volumesInUse)
     }
 
     @Test
@@ -273,6 +462,99 @@ class ContainerHostScopeRobolectricTest {
     }
 
     /**
+     * IN-5: a container's Stats runs one sample in the action panel, and closing the panel stops
+     * the command on the host instead of leaving it running.
+     */
+    @Test
+    fun closingThePanelStopsTheContainerStatsCommand() = withHosts { model, transport, a, _ ->
+        val gate = CompletableDeferred<Unit>()
+        transport.streamGate = gate
+        withContext(main) { model.dockerContainerStats("c0ffee000001", "web", "docker", expectedServerId = a) }
+        withTimeout(5_000) { while (!transport.streamStarted.isCompleted) delay(10) }
+        assertTrue(model.actionStreamRunning)
+        val command = transport.streamed.single().second
+        assertTrue(command, command.startsWith("docker stats --no-stream"))
+        withContext(main) { model.closeActionStream() }
+        withTimeout(5_000) { transport.streamCancelled.await() }
+        assertFalse("the panel is closed", model.actionStreamRunning)
+        assertEquals("", model.actionStreamOutput)
+    }
+
+    /** IN-6: the network rows show at once, their inspect fills them, and a failed inspect leaves the plain list. */
+    @Test
+    fun networkRowsShowBeforeTheirInspectAndSurviveItsFailure() = withHosts { model, transport, _, _ ->
+        transport.networks = "docker\tnet1234567890\tbridge\tbridge\n"
+        transport.networkInspect = "netinspect\tdocker\tbridge\t1\t172.17.0.0/16\t172.17.0.1\n"
+        val gate = CompletableDeferred<Unit>()
+        transport.networkInspectGate = gate
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { transport.networkInspects.get() == 0 }
+        withContext(main) {
+            assertEquals("listed while the inspect still runs", listOf("bridge"), model.dockerNetworks.map { it.name })
+            assertEquals("", model.dockerNetworks.single().subnet)
+            assertNull("not known yet, so not zero", model.dockerNetworks.single().containerCount)
+            assertFalse("the inspect does not hold the spinner", model.dockerLoading)
+        }
+        gate.complete(Unit)
+        waitWhileOnMain(main, 10_000) { model.dockerNetworks.single().subnet != "172.17.0.0/16" }
+        withContext(main) {
+            assertEquals("172.17.0.1", model.dockerNetworks.single().gateway)
+            assertEquals(1, model.dockerNetworks.single().containerCount)
+        }
+
+        // The next inspect fails: what the last one said is dropped, the network stays listed.
+        transport.networkInspect = "SSH Error: connection lost"
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { model.dockerNetworks.singleOrNull()?.subnet != "" }
+        withContext(main) {
+            assertEquals(listOf("bridge"), model.dockerNetworks.map { it.name })
+            assertNull(model.dockerNetworks.single().containerCount)
+        }
+    }
+
+    /** An inspect still running when the host is switched, or the lists are read again, writes nothing. */
+    @Test
+    fun anOldNetworkInspectWritesNothing() = withHosts { model, transport, a, b ->
+        transport.networks = "docker\tnet1234567890\tbridge\tbridge\n"
+        transport.networkInspect = "netinspect\tdocker\tbridge\t1\t10.1.0.0/16\t10.1.0.1\n"
+        val old = CompletableDeferred<Unit>()
+        transport.networkInspectGate = old
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { transport.networkInspects.get() == 0 }
+
+        // Read again: the first inspect is stopped, and only the second one's answer is shown.
+        transport.networkInspectGate = null
+        transport.networkInspect = "netinspect\tdocker\tbridge\t2\t10.2.0.0/16\t10.2.0.1\n"
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { model.dockerNetworks.singleOrNull()?.subnet != "10.2.0.0/16" }
+        waitWhileOnMain(main, 10_000) { transport.networkInspectsStopped.get() < 1 }
+
+        // Switch away during an inspect: it is stopped and the new host's list stays empty.
+        val away = CompletableDeferred<Unit>()
+        transport.networkInspectGate = away
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { transport.networkInspects.get() < 3 }
+        withContext(main) { model.selectedServerId = b }
+        waitWhileOnMain(main, 10_000) { transport.networkInspectsStopped.get() < 2 }
+        old.complete(Unit)
+        away.complete(Unit)
+        withContext(main) { assertEquals(emptyList<Any>(), model.dockerNetworks) }
+        withContext(main) { model.selectedServerId = a }
+        withContext(main) { assertEquals("nor when the first host is opened again", emptyList<Any>(), model.dockerNetworks) }
+    }
+
+    /** No network listed, or a listing that failed: there is nothing to inspect, so nothing is asked. */
+    @Test
+    fun withoutAListedNetworkNothingIsInspected() = withHosts { model, transport, _, _ ->
+        for (answer in listOf("", "SSH Error: connection lost")) {
+            transport.networks = answer
+            withContext(main) { model.loadDocker() }
+            waitWhileOnMain(main, 10_000) { model.dockerLoading }
+        }
+        assertEquals(0, transport.networkInspects.get())
+    }
+
+    /**
      * Every mutating container action carries the host its list belongs to: after a switch to b,
      * an action confirmed for a's list must refuse — with the panel's skipped message — and stream
      * nothing to either host. The same prune aimed at the selected host still runs there.
@@ -281,7 +563,6 @@ class ContainerHostScopeRobolectricTest {
     fun mutatingActionsRefuseAfterAHostSwitch() = withHosts { model, transport, a, b ->
         withContext(main) {
             model.selectedServerId = b
-            model.dockerVolumeAction("data", "remove", "docker", expectedServerId = a)
             model.dockerNetworkAction("net1", "remove", "docker", expectedServerId = a)
             model.dockerPruneImages(expectedServerId = a)
             model.dockerPruneVolumes(expectedServerId = a)
@@ -1289,6 +1570,15 @@ class ContainerHostScopeRobolectricTest {
         @Volatile var planFilePresent = false
         /** What `DOCKER_PS` answers, for the deploy read-back. */
         @Volatile var psOutput = ""
+        /** What `DOCKER_NETWORKS` answers, and what the network inspect that follows answers. */
+        @Volatile var networks = ""
+        @Volatile var networkInspect = ""
+        val networkInspects = java.util.concurrent.atomic.AtomicInteger(0)
+        /** Gate that can hold an inspect open, and how many were cancelled while held. */
+        @Volatile var networkInspectGate: CompletableDeferred<Unit>? = null
+        val networkInspectsStopped = java.util.concurrent.atomic.AtomicInteger(0)
+        /** What `DOCKER_IMAGES` answers; an SSH error when the listing cannot be read. */
+        @Volatile var imagesOutput = ""
         /** What the deploy script answers (its command carries the success sentinel's name). */
         @Volatile var deployOutput = ""
         /** What a compose-file read (`cat …`) answers, and the gate that can hold it open. */
@@ -1301,6 +1591,8 @@ class ContainerHostScopeRobolectricTest {
         /** When set, a streamed action waits on it (and signals [streamStarted]) before finishing. */
         @Volatile var streamGate: CompletableDeferred<Unit>? = null
         val streamStarted = CompletableDeferred<Unit>()
+        /** Completed when a streamed action was cancelled while held on [streamGate]. */
+        val streamCancelled = CompletableDeferred<Unit>()
         /** What `compose config --profiles` answers, and how often it was asked. */
         @Volatile var profilesOutput = ""
         val profileExecs = java.util.concurrent.atomic.AtomicInteger(0)
@@ -1322,6 +1614,19 @@ class ContainerHostScopeRobolectricTest {
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
             execs.add(command)
             if (command == RemoteCommands.DOCKER_VOLUMES) return volumes
+            if (command == RemoteCommands.DOCKER_NETWORKS) return networks
+            if ("network inspect" in command) {
+                val answer = networkInspect
+                networkInspects.incrementAndGet()
+                try {
+                    networkInspectGate?.await()
+                } catch (e: CancellationException) {
+                    networkInspectsStopped.incrementAndGet()
+                    throw e
+                }
+                return answer
+            }
+            if (command == RemoteCommands.DOCKER_IMAGES) return imagesOutput
             if (command == RemoteCommands.DOCKER_PS) {
                 psStarted.complete(Unit)
                 psGate?.await()
@@ -1357,7 +1662,12 @@ class ContainerHostScopeRobolectricTest {
                 terraformInitStarted.complete(Unit)
                 terraformInitGate?.await()
             }
-            streamGate?.await()
+            try {
+                streamGate?.await()
+            } catch (e: CancellationException) {
+                streamCancelled.complete(Unit)
+                throw e
+            }
             if ("terraform destroy" in command) {
                 onChunk(destroyOutput)
                 return destroyOutput

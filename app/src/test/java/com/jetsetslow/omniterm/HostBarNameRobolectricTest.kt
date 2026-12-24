@@ -52,8 +52,8 @@ import java.util.concurrent.Executors
  * (360 dp) at 130% text (owner, 2026-12-14, v0.9.320: "the bar at the top which shows the server
  * name with tunnel is truncated making it difficult to see which server we're on esp on monitor
  * mode"). The name had to share one line with the tunnel badge, user@host and Monitor's controls,
- * and got what they left. Now it has the first line to itself; only a name too long for that line
- * is cut, in the middle.
+ * and got what they left. Now it has the first line to itself and wraps onto the next lines rather
+ * than being cut.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -84,11 +84,19 @@ class HostBarNameRobolectricTest {
         assertFalse("the name is cut", layout.isLineEllipsized(0))
     }
 
-    /** A name too long for its own line is cut, and only then; a screen reader still hears all of it. */
+    /** A name too long for one line wraps instead of being cut; a screen reader still hears all of it. */
     @Test
-    fun onlyANameTooLongForItsLineIsCut() = withScreen(LONG_NAME, terminal = false) { layout ->
-        assertTrue(layout.isLineEllipsized(0))
+    fun aNameTooLongForItsLineWrapsInsteadOfBeingCut() = withScreen(LONG_NAME, terminal = false) { layout ->
+        assertTrue(layout.lineCount > 1)
+        assertFalse((0 until layout.lineCount).any { layout.isLineEllipsized(it) })
         assertEquals(LONG_NAME, layout.layoutInput.text.text)
+    }
+
+    /** Names have no length limit, so the bar stops at three lines and says the rest is cut. */
+    @Test
+    fun aVeryLongNameStopsAtThreeLines() = withScreen(LONG_NAME.repeat(6), terminal = false) { layout ->
+        assertEquals(3, layout.lineCount)
+        assertTrue(layout.isLineEllipsized(2))
     }
 
     private fun withScreen(name: String, terminal: Boolean, check: (TextLayoutResult) -> Unit) = runBlocking {

@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.data.mcp
 
+import com.jetsetslow.omniterm.data.UsageShare
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
@@ -112,9 +113,9 @@ class McpTools(private val backend: McpBackend) {
                         val m = backend.latestMetric(srv.id)
                         if (m == null) put("metrics", null as String?) else putJsonObject("metrics") {
                             put("measured_at_ms", m.timestamp)
-                            put("cpu_percent", m.cpuUsage)
-                            put("memory_percent", m.ramUsage)
-                            put("disk_percent", m.diskUsage)
+                            put("cpu_percent", UsageShare.clamp(m.cpuUsage))
+                            put("memory_percent", UsageShare.clamp(m.ramUsage))
+                            put("disk_percent", UsageShare.clamp(m.diskUsage))
                             put("cpu_temperature_c", m.cpuTemperatureC)
                             put("network_in_kbps", m.networkIn)
                             put("network_out_kbps", m.networkOut)

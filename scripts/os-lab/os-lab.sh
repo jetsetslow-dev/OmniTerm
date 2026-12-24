@@ -34,6 +34,10 @@ DEBIAN_BUILD="20261026-2643"
 DEBIAN_URL="https://cloud.debian.org/images/cloud/trixie/$DEBIAN_BUILD/debian-13-genericcloud-amd64-$DEBIAN_BUILD.qcow2"
 DEBIAN_SHA512="3ace18e33bdd036edb49d1f79342bd01d2ab980e35194edb0b410435cd543538d286a0bd13bbb0835f7862306e3d385ce2f6a70d8ecf0bd961111166adbc1b8e"
 K3S_VERSION="v1.36.5+k3s1"
+# The k3s installer script of one fixed commit (get.k3s.io serves a moving one), fetched and
+# verified on the host (up_k3s), then embedded in the VM's cloud-init: the VM never pipes a
+# network script into sh.
+K3S_INSTALLER_SHA256="c2a2643dd7c259121a876d16538844c60928de3d38ae98f22f7b95a7ffcfab9d"
 K3S_API_PORT=16443
 
 die() { echo "os-lab: $*" >&2; exit 1; }
@@ -72,6 +76,7 @@ secret_file() {
       *) python3 -I -c 'import secrets,string; a=string.ascii_letters+string.digits; print("".join(secrets.choice(a) for _ in range(20)))' ;;
     esac >"$file"
   fi
+  chmod 600 "$file"
   echo "$file"
 }
 
@@ -86,7 +91,14 @@ fetch() {
   mv "$file.part" "$file"
 }
 
-running() { [ -f "$LAB/$1.pid" ] && kill -0 "$(cat "$LAB/$1.pid")" 2>/dev/null; }
+running() {
+  local pidfile="$LAB/$1.pid" pid
+  [ -f "$pidfile" ] || return 1
+  pid="$(cat "$pidfile")"
+  kill -0 "$pid" 2>/dev/null || return 1
+  # A reused PID is not this VM: QEMU was started with -pidfile naming this very file.
+  tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "-pidfile $pidfile"
+}
 
 monitor() {
   python3 -I -c 'import socket,sys,time
@@ -311,6 +323,7 @@ EOF
 
 up_k3s() {
   fetch "$DEBIAN_URL" "debian-13-genericcloud-amd64-$DEBIAN_BUILD.qcow2" sha512 "$DEBIAN_SHA512"
+  fetch "https://raw.githubusercontent.com/k3s-io/k3s/2b723db54007ab1509fc86ee2712ecc93cc49843/install.sh" "k3s-installer.sh" sha256 "$K3S_INSTALLER_SHA256"
   if [ ! -f "$LAB/k3s.qcow2" ]; then
     forget_host k3s
     "$QEMU_IMG" create -q -f qcow2 -b "$LAB/debian-13-genericcloud-amd64-$DEBIAN_BUILD.qcow2" -F qcow2 "$LAB/k3s.qcow2" 20G
@@ -334,9 +347,25 @@ write_files:
     content: |
       tls-san:
         - 10.0.2.2
+  - path: /usr/local/bin/k3s-install.sh
+    permissions: "0755"
+    encoding: base64
+    content: |
+      __OMNITERM_K3S_INSTALLER__
 runcmd:
-  - [sh, -c, "curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION='$K3S_VERSION' sh - > /var/log/k3s-install.log 2>&1; echo K3S_RC=\$? >> /var/log/k3s-install.log"]
+  - [sh, -c, "INSTALL_K3S_VERSION='$K3S_VERSION' sh /usr/local/bin/k3s-install.sh > /var/log/k3s-install.log 2>&1; echo K3S_RC=\$? >> /var/log/k3s-install.log"]
 EOF
+  python3 -I - "$LAB/k3s-seed/user-data" "$LAB/k3s-installer.sh" <<'PYEOF'
+import base64, pathlib, sys, textwrap
+user_data = pathlib.Path(sys.argv[1])
+encoded = base64.b64encode(pathlib.Path(sys.argv[2]).read_bytes()).decode()
+indented = "\n".join("      " + line for line in textwrap.wrap(encoded, 76))
+text = user_data.read_text()
+marker = "      __OMNITERM_K3S_INSTALLER__"
+if marker not in text:
+    raise SystemExit("k3s installer placeholder missing from user-data")
+user_data.write_text(text.replace(marker, indented))
+PYEOF
   boot k3s -drive "file=$LAB/k3s.qcow2,if=virtio,format=qcow2" \
     -drive "$(seed_drive "$LAB/k3s-seed" virtio CIDATA)" -device virtio-net-pci,netdev=n0
   wait_for_ssh k3s 900
@@ -385,9 +414,15 @@ EOF
 }
 
 forward_k3s() {
-  [ -S "$LAB/k3s-forward.sock" ] && return 0
+  local sock="$LAB/k3s-forward.sock"
+  # A socket file alone proves nothing (a killed master leaves it): probe it, and only a
+  # live master's answer counts as forwarded.
+  if [ -S "$sock" ] && ssh -S "$sock" -O check omnik8s@127.0.0.1 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$sock"
   ssh -i "$KEY" -o UserKnownHostsFile="$KNOWN_HOSTS" -o BatchMode=yes -o ExitOnForwardFailure=yes \
-    -f -N -M -S "$LAB/k3s-forward.sock" -L "127.0.0.1:$K3S_API_PORT:127.0.0.1:6443" -p "$(port_of k3s)" omnik8s@127.0.0.1
+    -f -N -M -S "$sock" -L "127.0.0.1:$K3S_API_PORT:127.0.0.1:6443" -p "$(port_of k3s)" omnik8s@127.0.0.1
   echo "k3s API on 127.0.0.1:$K3S_API_PORT (https://10.0.2.2:$K3S_API_PORT from the emulator)"
 }
 
@@ -455,7 +490,20 @@ EOF
     ;;
   destroy)
     [ "${2:-}" = --yes ] || die "destroy deletes $LAB entirely; run it with --yes"
+    if [ "$LAB" = "$HOME" ] || [ "$LAB" = "/" ]; then
+      die "refusing to destroy $LAB itself"
+    fi
     [ -f "$LAB/$MARKER" ] || die "$LAB is not an OS lab folder; not deleting it"
+    [ -f "$KEY" ] || die "$LAB has no lab key (lab_ed25519); not deleting it — destroy only removes a lab this script built"
+    unknown_entries=()
+    while IFS= read -r entry; do unknown_entries+=("$entry"); done < <(find "$LAB" -mindepth 1 -maxdepth 1 \
+      ! -name ".omniterm-os-lab" ! -name "lab_ed25519*" ! -name "known_hosts" ! -name "*.pid" \
+      ! -name "*-monitor.sock" ! -name "*-serial.log" ! -name "*.qcow2*" ! -name "*.part" \
+      ! -name "*.iso" ! -name "*-seed" ! -name "*.provisioned" ! -name "*.installed" \
+      ! -name "*.txt" ! -name "k3s-forward.sock" ! -name "k3s-installer.sh" \
+      ! -name "k3s-kubeconfig.yaml" -print)
+    [ "${#unknown_entries[@]}" -eq 0 ] ||
+      die "refusing to destroy $LAB: it contains files this script did not make (${unknown_entries[*]}); move them out, or delete the folder by hand"
     for vm in freebsd windows k3s; do down_vm "$vm"; done
     rm -rf -- "$LAB"
     echo "deleted $LAB"

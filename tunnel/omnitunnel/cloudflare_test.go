@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -20,8 +21,8 @@ import (
 	"github.com/jetsetslow-dev/omniterm/tunnel/internal/accessfake"
 )
 
-func accessText(host string) string {
-	b, _ := json.Marshal(accessConfig{Hostname: host, ClientID: "fixture-id", ClientSecret: "fixture-secret"})
+func accessText(host string, more ...string) string {
+	b, _ := json.Marshal(accessConfig{Hostname: host, More: more, ClientID: "fixture-id", ClientSecret: "fixture-secret"})
 	return string(b)
 }
 
@@ -34,11 +35,22 @@ func accessServer(t *testing.T, handler http.HandlerFunc, trust bool) (*Tunnel, 
 // accessServerFor is accessServer for an Access application at host.
 func accessServerFor(t *testing.T, host string, handler http.HandlerFunc, trust bool) (*Tunnel, *atomic.Int32) {
 	t.Helper()
+	return accessServerWith(t, host, handler, trust, func(address string) {
+		if address != host+":443" {
+			t.Errorf("unexpected dial target %s", address)
+		}
+	})
+}
+
+// accessServerWith is accessServer for a tunnel saved with host and the more hostnames, handing
+// each address the tunnel connects to to dialled.
+func accessServerWith(t *testing.T, host string, handler http.HandlerFunc, trust bool, dialled func(string), more ...string) (*Tunnel, *atomic.Int32) {
+	t.Helper()
 	s := httptest.NewUnstartedServer(handler)
 	s.EnableHTTP2 = true
 	s.StartTLS()
 	t.Cleanup(s.Close)
-	tunnel, err := StartCloudflareAccess(accessText(host))
+	tunnel, err := StartCloudflareAccess(accessText(host, more...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,9 +66,7 @@ func accessServerFor(t *testing.T, host string, handler http.HandlerFunc, trust 
 	calls := &atomic.Int32{}
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		calls.Add(1)
-		if address != host+":443" {
-			t.Errorf("unexpected dial target %s", address)
-		}
+		dialled(address)
 		return (&net.Dialer{}).DialContext(ctx, network, s.Listener.Addr().String())
 	}
 	return tunnel, calls
@@ -137,14 +147,14 @@ func TestAccessRejections(t *testing.T) {
 	}{
 		{"forbidden", 403, "", "rejected the service token"},
 		{"unauthorized", 401, "", "rejected the service token"},
-		{"login", 302, "https://team.cloudflareaccess.com/cdn-cgi/access/login/example.com?token=fixture-secret", "interactive login"},
-		{"ordinary redirect", 302, "https://elsewhere.example/", "did not accept an Access TCP"},
-		{"web page", 200, "", "did not accept an Access TCP"},
-		{"missing", 404, "", "did not accept an Access TCP"},
+		{"login", 302, "https://team.cloudflareaccess.com/cdn-cgi/access/login/example.com?token=fixture-secret", "browser sign-in at example.com"},
+		{"ordinary redirect", 302, "https://elsewhere.example/", "not as an SSH service"},
+		{"web page", 200, "", "not as an SSH service"},
+		{"missing", 404, "", "not as an SSH service"},
 		// Cloudflare itself answered these, so they must not blame the phone's connection.
-		{"origin unavailable", 502, "", "answered but could not reach this host"},
+		{"origin unavailable", 502, "", "could not reach the service behind example.com"},
 		{"tunnel not running", 530, "", "Cloudflare Tunnel (cloudflared) is running"},
-		{"rate limited", 429, "", "limiting connections"},
+		{"rate limited", 429, "", "limiting connections to example.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tunnel, calls := accessServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -163,11 +173,16 @@ func TestAccessRejections(t *testing.T) {
 	}
 }
 
-func TestAccessNeverDirectOrAnotherDestination(t *testing.T) {
-	tunnel, calls := accessServer(t, func(http.ResponseWriter, *http.Request) { t.Error("must not connect") }, true)
-	for _, host := range []string{"127.0.0.1", "other.example.com", "example.com:443", "https://example.com", "example.com/path"} {
-		if _, err := tunnel.DialFd(host, 22, 100); err == nil || !strings.Contains(err.Error(), "only its saved hostname") {
-			t.Fatalf("unexpected error %v", err)
+// The token goes to the hostnames the user saved and to nothing else: not to a host's own address,
+// a typo, a parent or sub-domain, or whatever hostname an imported host names.
+func TestAccessTokenGoesOnlyToSavedHostnames(t *testing.T) {
+	tunnel, calls := accessServerWith(t, "example.com", func(http.ResponseWriter, *http.Request) { t.Error("must not connect") }, true, func(string) {}, "ssh.example.com")
+	for _, host := range []string{
+		"other.example.com", "example.org", "exampel.com", "a.ssh.example.com", "example.com.evil.example", "example.com.",
+		"127.0.0.1", "::1", "localhost", "", "example.com:443", "https://example.com", "example.com/path", "a..example",
+	} {
+		if _, err := tunnel.DialFd(host, 22, 1000); err == nil || !strings.Contains(err.Error(), "only the hostnames saved in it") {
+			t.Errorf("%q: unexpected error %v", host, err)
 		}
 	}
 	if calls.Load() != 0 {
@@ -175,14 +190,53 @@ func TestAccessNeverDirectOrAnotherDestination(t *testing.T) {
 	}
 }
 
+// One service token, several Access applications: each saved hostname is reached over verified TLS.
+func TestAccessOneTokenManyHostnames(t *testing.T) {
+	var targets []string
+	var mu sync.Mutex
+	tunnel, _ := accessServerWith(t, "a.example.com", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("CF-Access-Client-Id") != "fixture-id" {
+			t.Error("token missing")
+		}
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		c.Close(websocket.StatusNormalClosure, "")
+	}, true, func(address string) {
+		mu.Lock()
+		targets = append(targets, address)
+		mu.Unlock()
+	}, " B.example.com ", "a.example.com")
+	if got := tunnel.Addresses(); got != "a.example.com, b.example.com" {
+		t.Errorf("addresses %q", got)
+	}
+	for _, host := range []string{"a.example.com", "B.Example.com"} {
+		fd, err := tunnel.DialFd(host, 22, 3000)
+		if err != nil {
+			t.Fatalf("%s: %v", host, err)
+		}
+		syscall.Close(fd)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(targets, ",") != "a.example.com:443,b.example.com:443" {
+		t.Fatalf("dialled %v", targets)
+	}
+}
+
 func TestAccessRejectsUntrustedTLSBeforeSendingToken(t *testing.T) {
 	tunnel, _ := accessServer(t, func(http.ResponseWriter, *http.Request) { t.Error("token sent before TLS verified") }, false)
-	if _, err := tunnel.DialFd("example.com", 22, 3000); err == nil || !strings.Contains(err.Error(), "public TLS") {
+	if _, err := tunnel.DialFd("example.com", 22, 3000); err == nil || !strings.Contains(err.Error(), "did not show a valid certificate") {
 		t.Fatalf("untrusted TLS accepted: %v", err)
 	}
 }
 
 func TestAccessSettingsGuard(t *testing.T) {
+	// What a version before several hostnames saved.
+	if got := CheckCloudflareAccess(`{"hostname":"example.com","clientId":"fixture-id","clientSecret":"fixture-secret"}`); got != "" {
+		t.Error(got)
+	}
 	for _, host := range []string{"", "localhost", "127.0.0.1", "::1", "https://example.com", "example.com:443", "example.com/a", "example.com?query", "a..example", "-a.example", "a_.example", "a.example\r\n"} {
 		// Leading/trailing whitespace is deliberately normalized.
 		if host == "a.example\r\n" {
@@ -190,6 +244,9 @@ func TestAccessSettingsGuard(t *testing.T) {
 		}
 		if CheckCloudflareAccess(accessText(host)) == "" {
 			t.Errorf("accepted invalid hostname %q", host)
+		}
+		if CheckCloudflareAccess(accessText("example.com", host)) == "" {
+			t.Errorf("accepted invalid further hostname %q", host)
 		}
 	}
 	for _, v := range []string{"", "a\r\nX-Evil: y", "a b", strings.Repeat("a", 4097)} {
@@ -210,7 +267,21 @@ func TestAccessUnreachableAndCanceled(t *testing.T) {
 	}
 	defer tunnel.Close()
 	tunnel.carrier.(*cloudflareAccess).client.Transport.(*http.Transport).DialContext = func(context.Context, string, string) (net.Conn, error) { return nil, syscall.ECONNREFUSED }
-	if _, err := tunnel.DialFd("example.com", 22, 50); err == nil || !strings.Contains(err.Error(), "could not be reached") {
+	if _, err := tunnel.DialFd("example.com", 22, 50); err == nil || !strings.Contains(err.Error(), "could not be reached at example.com") {
+		t.Fatal(err)
+	}
+	// A misspelt name says so, and repeats nothing of the resolver's own error.
+	tunnel.carrier.(*cloudflareAccess).client.Transport.(*http.Transport).DialContext = func(context.Context, string, string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Err: &net.DNSError{Err: "fixture-secret", Name: "example.com", IsNotFound: true}}
+	}
+	if _, err := tunnel.DialFd("example.com", 22, 1000); err == nil || !strings.Contains(err.Error(), "name example.com could not be found") || strings.Contains(err.Error(), "fixture-secret") {
+		t.Fatal(err)
+	}
+	tunnel.carrier.(*cloudflareAccess).client.Transport.(*http.Transport).DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if _, err := tunnel.DialFd("example.com", 22, 50); err == nil || !strings.Contains(err.Error(), "did not answer in time") {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -223,8 +294,8 @@ func TestAccessUnreachableAndCanceled(t *testing.T) {
 func TestAccessRejectsWrongTLSHostname(t *testing.T) {
 	tunnel, _ := accessServer(t, func(http.ResponseWriter, *http.Request) { t.Error("sent token with wrong certificate hostname") }, true)
 	tunnel.carrier.(*cloudflareAccess).client.Transport.(*http.Transport).TLSClientConfig.ServerName = "not-on-cert.invalid"
-	if _, err := tunnel.DialFd("example.com", 22, 3000); err == nil {
-		t.Fatal("TLS hostname was not verified")
+	if _, err := tunnel.DialFd("example.com", 22, 3000); err == nil || !strings.Contains(err.Error(), "did not show a valid certificate") {
+		t.Fatalf("TLS hostname was not verified: %v", err)
 	}
 }
 
@@ -250,9 +321,9 @@ func TestAccessNoDirectFallbackWhenCloudflareFails(t *testing.T) {
 	}
 	defer tunnel.Close()
 	a := tunnel.carrier.(*cloudflareAccess)
-	a.config.Hostname = "127.0.0.1"
 	a.client.Transport.(*http.Transport).DialContext = func(context.Context, string, string) (net.Conn, error) { return nil, syscall.ECONNREFUSED }
 	port := listener.Addr().(*net.TCPAddr).Port
+	a.config.hosts = []string{"127.0.0.1"}
 	fd, err := tunnel.DialFd("127.0.0.1", port, 500)
 	if err == nil {
 		syscall.Close(fd)

@@ -57,7 +57,12 @@ def main(argv: list[str]) -> int:
     failed = False
     for path in files:
         try:
-            found = list(seams(path.read_bytes(), path.name))
+            if path.is_dir():
+                # An .xcframework bundle: every file in every slice is searched as-is.
+                found = [str(p.relative_to(path)) for p in sorted(path.rglob("*"))
+                         if p.is_file() and any(marker in p.read_bytes() for marker in MARKERS)]
+            else:
+                found = list(seams(path.read_bytes(), path.name))
         except (OSError, zipfile.BadZipFile) as error:
             print(f"check-tunnel-seam: cannot read {path}: {error}", file=sys.stderr)
             failed = True

@@ -12,12 +12,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.ViewModelStore
-import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.SftpFile
-import com.jetsetslow.omniterm.data.tunnel.TunnelManager
 import com.jetsetslow.omniterm.ui.AppLockAwayRecord
 import com.jetsetslow.omniterm.ui.AppLockAwayStore
 import com.jetsetslow.omniterm.ui.AppLockClock
@@ -314,16 +312,7 @@ class AppLockWindowRobolectricTest {
         Dispatchers.setMain(main)
         val store = ViewModelStore()
         val application = ApplicationProvider.getApplicationContext<Application>()
-        val sharedDatabase = AppDatabase.getDatabase(application)
-        val writes = Executors.newSingleThreadExecutor()
-        val instant = if (!instantDatabase) null else {
-            Room.inMemoryDatabaseBuilder(application, AppDatabase::class.java)
-                .setQueryExecutor { it.run() }
-                .setTransactionExecutor(writes)
-                .allowMainThreadQueries()
-                .build()
-                .also(AppDatabase::replaceForTests)
-        }
+        val instant = if (instantDatabase) InstantDatabase(application) else null
         val repository = AppRepository(AppDatabase.getDatabase(application))
         try {
             repository.insertSetting("app_pin", hashPinForStorage("4826"))
@@ -338,13 +327,7 @@ class AppLockWindowRobolectricTest {
                 for (key in listOf("app_pin", "app_lock_enabled", "biometrics_enabled", "app_lock_grace_ms")) {
                     repository.deleteSetting(key)
                 }
-                if (instant != null) {
-                    AppDatabase.replaceForTests(sharedDatabase)
-                    // Each ViewModel points the tunnel lookup at its own repository.
-                    TunnelManager.attach(AppRepository(sharedDatabase))
-                    instant.close()
-                }
-                writes.shutdown()
+                instant?.close()
                 Dispatchers.resetMain()
                 executor.shutdown()
             }

@@ -280,15 +280,12 @@ class C13LogicDataFixesTest {
 
     // ── P2-11 + P1-1(c): generated scripts under a real sh ─────────────────────────────────
 
-    private fun shAvailable(): Boolean = runCatching {
-        ProcessBuilder("sh", "-c", "command -v find >/dev/null && command -v python3 >/dev/null")
-            .redirectErrorStream(true).start().waitFor() == 0
-    }.getOrDefault(false)
+    private fun shAvailable(): Boolean = TestShell.sh != null &&
+        TestShell.run("command -v find >/dev/null && command -v python3 >/dev/null").exit == 0
 
     private fun runSh(script: String, dir: File, env: Map<String, String> = emptyMap()): Pair<Int, String> {
         // Absolute sh: a child PATH override (the missing-python3 test) must not hide the shell.
-        val sh = if (File("/bin/sh").exists()) "/bin/sh" else "sh"
-        val pb = ProcessBuilder(sh, "-c", script).directory(dir).redirectErrorStream(true)
+        val pb = ProcessBuilder(TestShell.sh!!.absolutePath, "-c", script).directory(dir).redirectErrorStream(true)
         pb.environment().putAll(env)
         val process = pb.start()
         val out = process.inputStream.readBytes().toString(Charsets.UTF_8)
@@ -328,7 +325,7 @@ class C13LogicDataFixesTest {
 
     @Test
     fun findSearchScriptRefusesLoudlyWithoutPython3() {
-        assumeTrue("needs sh", runCatching { ProcessBuilder("sh", "-c", "true").start().waitFor() == 0 }.getOrDefault(false))
+        assumeTrue("needs sh", TestShell.sh != null)
         val base = Files.createTempDirectory("findsearch").toFile()
         val emptyBin = Files.createTempDirectory("emptybin").toFile()
         val script = sftpFindSearchScript(base.absolutePath, "*.txt")
@@ -339,7 +336,7 @@ class C13LogicDataFixesTest {
 
     @Test
     fun archiveListCommandRefusesWhenTheLinkScanToolFails() {
-        assumeTrue("needs sh", runCatching { ProcessBuilder("sh", "-c", "true").start().waitFor() == 0 }.getOrDefault(false))
+        assumeTrue("needs sh", TestShell.sh != null)
         val dir = Files.createTempDirectory("archivegate").toFile()
         File(dir, "x.zip").writeBytes(byteArrayOf(1, 2, 3))
         val bin = Files.createTempDirectory("archivestubs").toFile()

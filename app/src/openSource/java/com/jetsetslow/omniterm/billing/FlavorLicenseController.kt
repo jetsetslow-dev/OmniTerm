@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 
 class FlavorLicenseController(context: Context) : LicenseController {
     override val state: StateFlow<LicenseState> = MutableStateFlow(
-        LicenseState(enabled = false, loading = false, unlocked = true, adsRemoved = true)
+        LicenseState(enabled = false, loading = false, unlock = UnlockState.PURCHASED, adsRemoved = true)
     )
 
     override fun start() = Unit

@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.automirrored.filled.EventNote
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.KubeConfigFile
 import com.jetsetslow.omniterm.data.KubeContextConfig
 import com.jetsetslow.omniterm.data.Kube
@@ -66,6 +68,7 @@ import com.jetsetslow.omniterm.data.KubeService
 import com.jetsetslow.omniterm.data.KubeSnapshot
 import com.jetsetslow.omniterm.data.KubeView
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 
@@ -96,7 +99,7 @@ internal fun KubernetesTab(viewModel: AppViewModel, srv: ServerEntity) {
     }
 }
 
-/** Which cluster the tab shows: the host's kubectl or a saved one; also imports and removes saved ones. */
+/** Which cluster the tab shows: the host's kubectl or a saved one; also imports, edits and removes saved ones. */
 @Composable
 private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
     val clusters by viewModel.kubeClusters.collectAsStateWithLifecycle()
@@ -104,6 +107,7 @@ private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
     val confirm = rememberVmConfirm(viewModel, "kube.source")
     ConfirmHost(confirm)
     var open by remember { mutableStateOf(false) }
+    var editingId by rememberSaveable { mutableStateOf<Int?>(null) }
     // The parsed contexts and a parse error live in the view model (memory only — they carry
     // client keys and tokens, so never saved-instance-state; after process death the file is
     // picked again). Holding them there, rather than in a plain remember here, is what lets the
@@ -162,6 +166,15 @@ private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
             )
             if (cluster != null) {
                 DropdownMenuItem(
+                    text = { Text(stringResource(R.string.kube_edit_cluster, cluster.name), fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                    onClick = {
+                        open = false
+                        editingId = cluster.id
+                    },
+                    modifier = Modifier.testTag("kube.source.edit"),
+                )
+                DropdownMenuItem(
                     text = { Text(stringResource(R.string.kube_remove_cluster, cluster.name), color = OmniTheme.status.error, fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = OmniTheme.status.error) },
                     onClick = {
@@ -177,10 +190,13 @@ private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
             }
         }
     }
+    clusters.firstOrNull { it.id == editingId }?.let { saved ->
+        KubeClusterEditDialog(viewModel, saved) { editingId = null }
+    }
     importing?.let { contexts ->
-        KubeImportDialog(contexts, onDismiss = { viewModel.clearKubeImport(srv.id) }) { picked ->
+        KubeImportDialog(viewModel, contexts, onDismiss = { viewModel.clearKubeImport(srv.id) }) { picked, tunnelId ->
             viewModel.clearKubeImport(srv.id)
-            viewModel.saveKubeClusters(srv.id, picked)
+            viewModel.saveKubeClusters(srv.id, picked, tunnelId)
         }
     }
     importError?.let { message ->
@@ -194,11 +210,51 @@ private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
 }
 
 /**
- * Picks which of a kubeconfig's contexts to save, with each one's address editable: a kubeconfig
- * written on the cluster's own machine often names 127.0.0.1, which the phone cannot reach.
+ * Edits a saved cluster: its name, its API server's address and the VPN tunnel it goes through.
+ * Its credentials and namespace stay as imported.
  */
 @Composable
-private fun KubeImportDialog(contexts: List<KubeContextConfig>, onDismiss: () -> Unit, onSave: (List<KubeContextConfig>) -> Unit) {
+internal fun KubeClusterEditDialog(viewModel: AppViewModel, start: KubeClusterEntity, onDone: () -> Unit) {
+    var name by rememberSaveable(start.id) { mutableStateOf(start.name) }
+    var server by rememberSaveable(start.id) { mutableStateOf(start.server) }
+    var tunnelId by rememberSaveable(start.id) { mutableStateOf(start.tunnelId) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    fun save() {
+        saving = true
+        viewModel.updateKubeCluster(start, name, server, tunnelId) { why ->
+            saving = false
+            if (why == null) onDone() else error = why
+        }
+    }
+    fun hasChanges() = name != start.name || server != start.server || tunnelId != start.tunnelId
+    DeviceFormDialog(stringResource(R.string.kube_edit_title), "kube.edit", error, saving, ::hasChanges, ::save, onDone) {
+        OutlinedTextField(
+            name, { name = it; error = null }, label = { Text(stringResource(R.string.snmp_name)) }, singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("kube.edit.field.name"),
+        )
+        OutlinedTextField(
+            server, { server = it.trim(); error = null }, label = { Text(stringResource(R.string.kube_address)) }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            modifier = Modifier.fillMaxWidth().testTag("kube.edit.field.server"),
+        )
+        TunnelChoice(viewModel, tunnelId, { tunnelId = it }, stringResource(R.string.tunnel_only_note), "kube.edit", use = TunnelUse.OTHER)
+    }
+}
+
+/**
+ * Picks which of a kubeconfig's contexts to save, with each one's address editable: a kubeconfig
+ * written on the cluster's own machine often names 127.0.0.1, which the phone cannot reach. The
+ * VPN tunnel picked here is saved with them; no cluster is contacted before that.
+ */
+@Composable
+internal fun KubeImportDialog(
+    viewModel: AppViewModel,
+    contexts: List<KubeContextConfig>,
+    onDismiss: () -> Unit,
+    onSave: (List<KubeContextConfig>, tunnelId: Int?) -> Unit,
+) {
+    var tunnelId by rememberSaveable(contexts) { mutableStateOf<Int?>(null) }
     // Saveable so rotating (or process death) with the dialog open keeps the picks and the edited
     // addresses: both are plain strings. The contexts themselves stay out of saved state (above).
     var chosen by rememberSaveable(
@@ -254,11 +310,15 @@ private fun KubeImportDialog(contexts: List<KubeContextConfig>, onDismiss: () ->
                         )
                     }
                 }
+                if (contexts.any { it.unsupported == null }) {
+                    Spacer(Modifier.height(8.dp))
+                    TunnelChoice(viewModel, tunnelId, { tunnelId = it }, stringResource(R.string.tunnel_only_note), "kube.import", use = TunnelUse.OTHER)
+                }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onSave(contexts.filter { it.name in chosen }.map { it.copy(server = addresses[it.name].orEmpty().trim().trimEnd('/')) }) },
+                onClick = { onSave(contexts.filter { it.name in chosen }.map { it.copy(server = addresses[it.name].orEmpty().trim().trimEnd('/')) }, tunnelId) },
                 enabled = chosen.isNotEmpty() && chosen.all(::validAddress),
                 modifier = Modifier.testTag("kube.import.save"),
             ) { Text(stringResource(R.string.save)) }
@@ -373,12 +433,10 @@ private fun KubeCluster(viewModel: AppViewModel, serverId: Int, snapshot: KubeSn
             }
             if (loading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
         }
-        OutlinedTextField(
+        OmniFilterField(
             value = search,
             onValueChange = { search = it },
-            placeholder = { Text(stringResource(R.string.search), fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            singleLine = true,
+            placeholder = stringResource(R.string.search),
             modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp).testTag("k8s.search"),
         )
         val viewError = snapshot.errors[scope.view]
@@ -498,7 +556,8 @@ private fun PodList(viewModel: AppViewModel, serverId: Int, pods: List<KubePod>,
         if (pods.isEmpty()) item { EmptyList(stringResource(R.string.kube_no_pods)) }
         uniqueItems(pods, key = { "${it.namespace}/${it.name}" }) { pod ->
             val color = healthColor(pod.health)
-            OmniCard(modifier = Modifier.fillMaxWidth().testTag("kube.pod.${pod.namespace}.${pod.name}"), ) {
+            val tag = "kube.pod.${pod.namespace}.${pod.name}"
+            OmniCard(modifier = Modifier.fillMaxWidth().testTag(tag), ) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
                     KubeCardHeader(
                         name = pod.name,
@@ -508,32 +567,46 @@ private fun PodList(viewModel: AppViewModel, serverId: Int, pods: List<KubePod>,
                     )
                     KubeLine(stringResource(R.string.kube_pod_line, pod.ready, pod.total, pod.restarts, Kube.age(pod.startedAt, now)))
                     KubeActions {
-                        OmniActionButton(stringResource(R.string.logs), onClick = { viewModel.kubePodLogs(serverId, pod) }, small = true, enabled = !streaming)
-                        OmniActionButton(stringResource(R.string.follow), onClick = { viewModel.kubePodLogs(serverId, pod, follow = true) }, small = true, enabled = !streaming)
-                        if (pod.restarts > 0) {
-                            OmniActionButton(stringResource(R.string.kube_previous_logs), onClick = { viewModel.kubePodLogs(serverId, pod, previous = true) }, containerColor = OmniTheme.status.warn, small = true, enabled = !streaming)
-                        }
-                        PodShellButton(enabled = pod.status == "Running", containers = pod.containers) { container ->
+                        OmniActionButton(stringResource(R.string.logs), onClick = { viewModel.kubePodLogs(serverId, pod) }, small = true, enabled = !streaming, modifier = Modifier.testTag("$tag.logs"))
+                        PodShellButton(tag = tag, enabled = pod.status == "Running", containers = pod.containers) { container ->
                             viewModel.kubeExec(serverId, pod, container)
                         }
-                        OmniActionButton(stringResource(R.string.kube_describe), onClick = { viewModel.kubeDescribe(serverId, "pod", pod.namespace, pod.name) }, small = true, enabled = !streaming)
-                        OmniActionButton(
-                            stringResource(R.string.delete),
-                            onClick = {
-                                // Bound to this host+cluster at open, as Scale is (U4-9): a
-                                // source switch meanwhile refuses instead of deleting a
-                                // same-named pod on the new source's cluster.
-                                val boundKey = viewModel.kubeKey(serverId)
-                                confirm.ask(
-                                    confirm.str(R.string.kube_delete_pod_title),
-                                    confirm.str(R.string.kube_delete_pod_message, pod.name, pod.namespace),
-                                    confirmLabel = confirm.str(R.string.delete),
-                                ) { viewModel.kubeDeletePod(serverId, pod, expectedServerId = serverId, expectedKubeKey = boundKey) }
-                            },
-                            containerColor = OmniTheme.status.error,
-                            small = true,
-                            enabled = !streaming,
-                        )
+                        OmniActionButton(stringResource(R.string.kube_describe), onClick = { viewModel.kubeDescribe(serverId, "pod", pod.namespace, pod.name) }, small = true, enabled = !streaming, modifier = Modifier.testTag("$tag.describe"))
+                        var open by remember { mutableStateOf(false) }
+                        Box {
+                            MoreIconButton("$tag.more", stringResource(R.string.more_actions_for, pod.name)) { open = true }
+                            ActionMenu(
+                                expanded = open,
+                                groups = listOf(
+                                    MenuGroup(
+                                        R.string.action_group_view,
+                                        buildList {
+                                            add(MenuAction(stringResource(R.string.follow), "$tag.follow", enabled = !streaming) { viewModel.kubePodLogs(serverId, pod, follow = true) })
+                                            if (pod.restarts > 0) {
+                                                add(MenuAction(stringResource(R.string.kube_previous_logs), "$tag.previous", enabled = !streaming) { viewModel.kubePodLogs(serverId, pod, previous = true) })
+                                            }
+                                        },
+                                    ),
+                                    MenuGroup(
+                                        R.string.action_group_remove,
+                                        listOf(
+                                            MenuAction(stringResource(R.string.delete), "$tag.delete", enabled = !streaming, destructive = true) {
+                                                // Bound to this host+cluster at open, as Scale is (U4-9): a
+                                                // source switch meanwhile refuses instead of deleting a
+                                                // same-named pod on the new source's cluster.
+                                                val boundKey = viewModel.kubeKey(serverId)
+                                                confirm.ask(
+                                                    confirm.str(R.string.kube_delete_pod_title),
+                                                    confirm.str(R.string.kube_delete_pod_message, pod.name, pod.namespace),
+                                                    confirmLabel = confirm.str(R.string.delete),
+                                                ) { viewModel.kubeDeletePod(serverId, pod, expectedServerId = serverId, expectedKubeKey = boundKey) }
+                                            },
+                                        ),
+                                    ),
+                                ),
+                                onDismiss = { open = false },
+                            )
+                        }
                     }
                 }
             }
@@ -543,7 +616,7 @@ private fun PodList(viewModel: AppViewModel, serverId: Int, pods: List<KubePod>,
 
 /** Opens a shell in a pod; with several containers it asks which first. */
 @Composable
-private fun PodShellButton(enabled: Boolean, containers: List<String>, onOpen: (String?) -> Unit) {
+private fun PodShellButton(tag: String, enabled: Boolean, containers: List<String>, onOpen: (String?) -> Unit) {
     var choosing by remember { mutableStateOf(false) }
     Box {
         OmniActionButton(
@@ -552,6 +625,7 @@ private fun PodShellButton(enabled: Boolean, containers: List<String>, onOpen: (
             containerColor = OmniTheme.status.ok,
             small = true,
             enabled = enabled,
+            modifier = Modifier.testTag("$tag.shell"),
         )
         OverflowDropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
             Text(
@@ -589,7 +663,8 @@ private fun DeploymentList(viewModel: AppViewModel, serverId: Int, deployments: 
         if (deployments.isEmpty()) item { EmptyList(stringResource(R.string.kube_no_deployments)) }
         uniqueItems(deployments, key = { "${it.namespace}/${it.name}" }) { deployment ->
             val color = healthColor(deployment.health)
-            OmniCard(modifier = Modifier.fillMaxWidth().testTag("kube.deployment.${deployment.namespace}.${deployment.name}"), ) {
+            val tag = "kube.deployment.${deployment.namespace}.${deployment.name}"
+            OmniCard(modifier = Modifier.fillMaxWidth().testTag(tag), ) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
                     KubeCardHeader(
                         name = deployment.name,
@@ -617,28 +692,41 @@ private fun DeploymentList(viewModel: AppViewModel, serverId: Int, deployments: 
                         )
                     }
                     KubeActions {
-                        OmniActionButton(stringResource(R.string.logs), onClick = { viewModel.kubeDeploymentLogs(serverId, deployment) }, small = true, enabled = !streaming)
+                        OmniActionButton(stringResource(R.string.logs), onClick = { viewModel.kubeDeploymentLogs(serverId, deployment) }, small = true, enabled = !streaming, modifier = Modifier.testTag("$tag.logs"))
                         OmniActionButton(
                             stringResource(R.string.scale),
                             onClick = { viewModel.beginKubeScale(deployment, serverId) },
                             containerColor = OmniTheme.status.ok, small = true, enabled = !streaming,
+                            modifier = Modifier.testTag("$tag.scale"),
                         )
-                        OmniActionButton(
-                            stringResource(R.string.restart),
-                            onClick = {
-                                val boundKey = viewModel.kubeKey(serverId)
-                                confirm.ask(
-                                    confirm.str(R.string.kube_restart_title),
-                                    confirm.str(R.string.kube_restart_message, deployment.name),
-                                    confirmLabel = confirm.str(R.string.restart),
-                                    destructive = false,
-                                ) { viewModel.kubeRestart(serverId, deployment, expectedServerId = serverId, expectedKubeKey = boundKey) }
-                            },
-                            containerColor = OmniTheme.status.warn,
-                            small = true,
-                            enabled = !streaming,
-                        )
-                        OmniActionButton(stringResource(R.string.kube_describe), onClick = { viewModel.kubeDescribe(serverId, "deployment", deployment.namespace, deployment.name) }, small = true, enabled = !streaming)
+                        var open by remember { mutableStateOf(false) }
+                        Box {
+                            MoreIconButton("$tag.more", stringResource(R.string.more_actions_for, deployment.name)) { open = true }
+                            ActionMenu(
+                                expanded = open,
+                                groups = listOf(
+                                    MenuGroup(
+                                        R.string.action_group_view,
+                                        listOf(MenuAction(stringResource(R.string.kube_describe), "$tag.describe", enabled = !streaming) { viewModel.kubeDescribe(serverId, "deployment", deployment.namespace, deployment.name) }),
+                                    ),
+                                    MenuGroup(
+                                        R.string.action_group_run,
+                                        listOf(
+                                            MenuAction(stringResource(R.string.restart), "$tag.restart", enabled = !streaming) {
+                                                val boundKey = viewModel.kubeKey(serverId)
+                                                confirm.ask(
+                                                    confirm.str(R.string.kube_restart_title),
+                                                    confirm.str(R.string.kube_restart_message, deployment.name),
+                                                    confirmLabel = confirm.str(R.string.restart),
+                                                    destructive = false,
+                                                ) { viewModel.kubeRestart(serverId, deployment, expectedServerId = serverId, expectedKubeKey = boundKey) }
+                                            },
+                                        ),
+                                    ),
+                                ),
+                                onDismiss = { open = false },
+                            )
+                        }
                     }
                 }
             }

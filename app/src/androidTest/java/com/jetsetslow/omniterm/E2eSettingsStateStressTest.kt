@@ -1,10 +1,11 @@
 package com.jetsetslow.omniterm
 
 import android.net.Uri
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.assertIsNotSelected
-import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -64,15 +65,10 @@ class E2eSettingsStateStressTest {
             }
             composeRule.runOnUiThread { vm.navigateTo(Screen.Settings) }
             // navigateTo only flips VM state; the Settings tree still has to compose. Without this
-            // the text-size chips are queried before they exist and performScrollTo() throws.
-            composeRule.waitUntil(10_000) {
-                composeRule.onAllNodesWithText("Small").fetchSemanticsNodes().isNotEmpty()
-            }
-            composeRule.onNodeWithText("Small")
-                .performScrollTo()
-                .assertIsNotSelected()
-                .performClick()
-                .assertIsSelected()
+            // the text-size choice is queried before it exists and performScrollTo() throws.
+            composeRule.waitUntil(10_000) { composeRule.showsNode(hasTestTag("settings.textScale")) }
+            composeRule.onNodeWithTag("settings.textScale").performScrollTo().assertTextEquals("Default")
+            composeRule.pickChoice("settings.textScale", "Small")
             await("settings draft dirty", 5_000) { vm.settingsDirty }
 
             composeRule.activityRule.scenario.recreate()

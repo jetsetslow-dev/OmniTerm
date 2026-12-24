@@ -95,6 +95,12 @@ data class ServerEntity(
     val proxyPassword: String = "",
     // Saved SSH key alias for jump-host auth (proxyType == "ssh"); null = password only.
     val proxyKeyAlias: String? = null,
+    // The saved host (servers.id) this host jumps through when proxyType == "ssh"; null = the manual
+    // proxy fields above. A linked jump is resolved at connect time by HostCredentials from that
+    // host's current address, port, user and sign-in, so editing the jump host reaches every host
+    // that uses it. While linked, proxyHost/proxyPort/proxyUser keep the address it had when picked
+    // (shown if it goes missing) and proxyPassword/proxyKeyAlias stay empty: its secrets are never copied.
+    val jumpHostId: Int? = null,
     // Forward the SSH auth agent to this host (ssh -A) so onward hops can use our key.
     val agentForwarding: Boolean = false,
     val healthScore: Int = HEALTH_SCORE_UNKNOWN,
@@ -220,6 +226,22 @@ data class MetricHistoryEntity(
     val networkOut: Float, // KB/s
     // Null when the host exposes no readable thermal sensor.
     val cpuTemperatureC: Float? = null,
+)
+
+/** [this] reading as one stored history row for [serverId], the shape the charts, the widget and Monitor read. */
+fun HostMetrics.historyRow(serverId: Int, timestamp: Long, latency: Int): MetricHistoryEntity = MetricHistoryEntity(
+    serverId = serverId,
+    timestamp = timestamp,
+    cpuUsage = UsageShare.clamp(cpuPercent),
+    ramUsage = UsageShare.clamp(memPercent),
+    diskUsage = UsageShare.clamp(diskPercent),
+    latency = latency,
+    // The columns are KB/s and the interface rates are bytes/s. These were written as 0f on every
+    // sample, so the retained history could only ever draw a flat network chart -- for data the
+    // poller had already computed one line earlier.
+    networkIn = netInterfaces.sumOf { it.rxPerSec } / 1024f,
+    networkOut = netInterfaces.sumOf { it.txPerSec } / 1024f,
+    cpuTemperatureC = cpuTempC,
 )
 
 @Entity(tableName = "ssh_keys")
@@ -407,18 +429,25 @@ data class ServerLastSample(val serverId: Int, val lastAt: Long)
 /** The first and last time a host's metrics were recorded, null with none; a query result. */
 data class MetricHistorySpan(val firstAt: Long?, val lastAt: Long?)
 
-/** A saved Telnet connection: network gear and other hosts reached by Telnet rather than SSH. */
+/**
+ * A saved Telnet connection: network gear and other hosts reached by Telnet rather than SSH.
+ * [tunnelId] works as a host's does: through the tunnel only, never directly, except on a Wi-Fi
+ * the tunnel is not needed on.
+ */
 @Entity(tableName = "telnet_hosts")
 data class TelnetHostEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val name: String,
     val host: String,
     val port: Int = 23,
+    val tunnelId: Int? = null,
 )
 
 /**
  * A Kubernetes cluster reached from the phone itself, saved from one context of an imported
- * kubeconfig. [clientKeyPem] and [token] are encrypted at the repository boundary.
+ * kubeconfig. [clientKeyPem] and [token] are encrypted at the repository boundary. [tunnelId]
+ * works as a host's does: the API is reached through the tunnel only, never directly, except on a
+ * Wi-Fi the tunnel is not needed on.
  */
 @Entity(tableName = "kube_clusters")
 data class KubeClusterEntity(
@@ -430,6 +459,7 @@ data class KubeClusterEntity(
     val clientKeyPem: String = "",
     val token: String = "",
     val namespace: String = "",
+    val tunnelId: Int? = null,
 )
 
 /**
@@ -741,7 +771,10 @@ data class TunnelEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val directWifi: String = "",
     val nodeState: String = "",
-)
+) {
+    /** Never [config] or [nodeState]: they hold private keys and tokens, and this may end up in a log. */
+    override fun toString(): String = "TunnelEntity(id=$id, name=$name, kind=$kind)"
+}
 
 object TunnelKinds {
     const val WIREGUARD = "wireguard"

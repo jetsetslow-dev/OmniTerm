@@ -31,7 +31,7 @@ For an explicit version use `./scripts/release.sh --tag vMAJOR.MINOR.PATCH[-SUFF
 A release, in this project's day-to-day sense, is the automatic `main` prerelease: a pull request is gated, merged, and its `main` commit becomes the prerelease (step 1 above). While that pull request is being shipped:
 
 - New requests go to the next pull request. Two exceptions: a security fix (which ships as its own pull request, ahead of everything), or when a maintainer says "in this PR".
-- The release re-confirms; it is not where testing starts. Each unit and each dependency update already ran its own device and fixture suites (`scripts/device-sweep.sh`, see [AGENTS.md](../AGENTS.md#test-at-the-source)). The release runs the push gate on the final head and, where its units' areas meet, the sweep for those areas once more.
+- The release re-confirms; it is not where testing starts. Each unit and each dependency update already ran its own device and fixture suites (`scripts/device-sweep.sh`, see [AGENTS.md](../AGENTS.md#pull-request-lanes)). The release runs the push gate on the final head and, where its units' areas meet, the sweep for those areas once more.
 - A stable (production) tag (step 3 above, `./scripts/release.sh`) is made only when a maintainer says "prod release".
 
 ## What a release publishes

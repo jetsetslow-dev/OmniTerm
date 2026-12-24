@@ -83,7 +83,11 @@ class AlertMountSaveRobolectricTest {
             0,
             composeTestRule.onAllNodesWithTag("alertRule.mount").fetchSemanticsNodes().size,
         )
-        composeTestRule.onNodeWithText("Disk Usage").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("alertRule.metric").performScrollTo().performClick()
+        composeTestRule.waitUntil(10_000) {
+            composeTestRule.onAllNodesWithTag("alertRule.metric.option.Disk Usage").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("alertRule.metric.option.Disk Usage").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("alertRule.mount").performScrollTo().assertTextContains("/")
         composeTestRule.onNodeWithTag("alertRule.mount.pick", useUnmergedTree = true).performClick()
         composeTestRule.onNodeWithText("/srv").performClick()

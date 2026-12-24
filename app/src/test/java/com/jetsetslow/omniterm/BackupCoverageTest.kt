@@ -126,7 +126,7 @@ class BackupCoverageTest {
         // The scan finds the settings: a few the backup must carry, the fix round's among them.
         assertTrue(
             "settings found: $keys",
-            keys.containsAll(listOf("host_sort", "host_sort_direction", "term_session_scope", "ping_count_tools", "ping_count_host", "host_scan_pings", "host_scan_ports", "background_keep_alive_prompt", "tmux_control_mode")),
+            keys.containsAll(listOf("host_sort", "host_sort_direction", "term_session_scope", "ping_count_tools", "ping_count_host", "host_scan_pings", "host_scan_ports", "background_keep_alive_prompt", "tmux_control_mode", "host_density", "background_checks")),
         )
         val problems = mutableListOf<String>()
         for (key in keys.sorted()) {
@@ -154,16 +154,26 @@ class BackupCoverageTest {
 
     /** The keys the app's code saves or reads as settings, by literal or by a constant's value. */
     private fun settingKeys(): Set<String> {
-        val sources = code.walkTopDown().filter { it.extension == "kt" }.map { it.readText() }.toList()
-        val constants = sources.flatMap { Regex("""const val (\w+)\s*=\s*"([\w.]+)"""").findAll(it).map { m -> m.groupValues[1] to m.groupValues[2] } }
-            .groupBy({ it.first }, { it.second })
+        val sources = code.walkTopDown().filter { it.extension == "kt" }.associate { it.nameWithoutExtension to it.readText() }
+        // Name to (the file it is in, its value): two owners may use one name, `HostListDensity.SETTING_KEY`
+        // and `BackgroundChecks.SETTING_KEY`, so such a constant is looked up in its owner's file.
+        val constants = sources.flatMap { (file, text) ->
+            Regex("""const val (\w+)\s*=\s*"([\w.]+)"""").findAll(text).map { m -> m.groupValues[1] to (file to m.groupValues[2]) }
+        }.groupBy({ it.first }, { it.second })
+        fun valueOf(arg: String, file: String): String? {
+            val found = constants[arg.substringAfterLast('.')].orEmpty()
+            found.map { it.second }.distinct().let { if (it.size <= 1) return it.singleOrNull() }
+            val owner = arg.substringBeforeLast('.', file).substringAfterLast('.')
+            return found.singleOrNull { it.first == owner }?.second
+                ?: error("$arg in $file.kt names several constants: $found")
+        }
         val uses = Regex("""(?:insertSetting|getSetting|saveSetting|persistSettingNow)\(\s*([\w."]+)\s*[,)]|\bit\.key == ([\w."]+)""")
-        return sources.flatMap { text ->
+        return sources.flatMap { (file, text) ->
             uses.findAll(text).mapNotNull { m ->
                 val arg = m.groupValues[1].ifEmpty { m.groupValues[2] }
                 when {
                     arg.startsWith("\"") -> arg.trim('"')
-                    else -> constants[arg.substringAfterLast('.')]?.singleOrNull()
+                    else -> valueOf(arg, file)
                 }
             }
         }.toSet()
@@ -227,7 +237,9 @@ class BackupCoverageTest {
             "pin_lockout_boot_count" to "the boot this phone's lockout deadline belongs to",
             "alert_runbook_cooldowns" to "when this phone last ran each alert runbook; a restored phone starts its own cooldown",
             "alert_forward_pending" to "this phone's in-flight alert-forwarding retry; a restored phone does not resume another phone's delivery",
+            "hosts_shut_down_here" to "the hosts just shut down from this phone, by this phone's ids; it only holds this phone's alerts and reconnects until they are back",
             "automation_enabled" to AUTOMATION,
+            "background_checks" to "uses this phone's battery in the background, confirmed on each phone; a restore never turns it on without the warning",
             "mcp_enabled" to AUTOMATION,
             "mcp_token_hash" to AUTOMATION,
             "mcp_hosts" to AUTOMATION,

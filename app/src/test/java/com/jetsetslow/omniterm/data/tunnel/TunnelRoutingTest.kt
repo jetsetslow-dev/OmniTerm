@@ -5,17 +5,26 @@ import com.google.common.truth.Truth.assertWithMessage
 import com.jcraft.jsch.JSchException
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.EndpointChecks
+import com.jetsetslow.omniterm.data.KubeApi
+import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.PingEngine
+import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.shares.ShareRoute
 import com.jetsetslow.omniterm.data.shares.ShareTunnelSockets
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.socketFactoryFor
+import com.jetsetslow.omniterm.data.telnet.TelnetSession
+import com.jetsetslow.omniterm.ui.BulkHostEdit
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertThrows
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
@@ -26,7 +35,12 @@ import java.net.SocketException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
-/** Which way a host is dialled, and the tunnels' lifecycle, with a stand-in for the Go library. */
+/**
+ * Which way a host is dialled, and the tunnels' lifecycle, with a stand-in for the Go library.
+ * Robolectric for Android's JSON: an Access tunnel's hostnames are read from it at each start.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class TunnelRoutingTest {
     /** A TCP echo on loopback: "inside the tunnel" for the fake engine, or the host's direct address. */
     private class Echo : AutoCloseable {
@@ -152,17 +166,88 @@ class TunnelRoutingTest {
     @Test
     fun aNebulaHostNeverUsesItsDirectAddress() = assertTunnelOnly(TunnelKinds.NEBULA)
 
-    @Test fun anAccessHostNeverUsesItsDirectAddress() = assertTunnelOnly(TunnelKinds.CLOUDFLARE_ACCESS)
-    @Test fun anAccessCarrierUsesTheSharedIdleLifecycle() = assertLifecycle(TunnelKinds.CLOUDFLARE_ACCESS)
+    @Test fun anAccessHostNeverUsesItsDirectAddress() = assertTunnelOnly(TunnelKinds.CLOUDFLARE_ACCESS, tunnelHost = "ssh.example.com")
+    @Test fun anAccessCarrierUsesTheSharedIdleLifecycle() = assertLifecycle(
+        TunnelKinds.CLOUDFLARE_ACCESS, "ssh.example.com", accessConfig("ssh.example.com"), accessConfig("ssh.example.com", "nas.example.com"),
+    )
 
-    private fun assertTunnelOnly(kind: String) {
-        tunnels[1] = tunnels.getValue(1).copy(kind = kind)
+    /**
+     * One Access tunnel (one service token), several hosts: each is dialled at the hostname of the
+     * tunnel it picked, and a jump host or host address that is not one of them gets no connection.
+     */
+    @Test
+    fun anAccessHostIsDialledAtAHostnameOfItsTunnelOnly() {
+        accessTunnel("ssh.example.com", "nas.example.com")
+        val nas = SshCredentials("nas.lan", 2222, "u", tunnelId = 1, tunnelHost = " nas.example.com ")
+        socketFactoryFor(nas).createSocket("NAS.lan", 2222).close()
+        // A jump host at an Access hostname, which worked before a tunnel could have several.
+        socketFactoryFor(nas).createSocket("ssh.example.com", 22).close()
+        assertThat(engine.dials.map { it.substringBefore('/') }).containsExactly("nas.example.com:2222", "ssh.example.com:22").inOrder()
+
+        fun refused(creds: SshCredentials, host: String) = assertThrows(JSchException::class.java) { socketFactoryFor(creds).createSocket(host, 22) }.message
+        assertThat(refused(nas, "bastion.example")).contains("\"bastion.example\" is not one of them")
+        assertThat(refused(nas.copy(tunnelHost = "evil.example.org"), "nas.lan")).contains("\"evil.example.org\" is not one of the Access hostnames")
+        assertThat(refused(nas.copy(tunnelHost = ""), "nas.lan")).contains("No Access hostname of tunnel \"Edge\" is chosen for \"nas.lan\"")
+        assertWithMessage("nothing was dialled for them").that(engine.dials).hasSize(2)
+        assertWithMessage("and the refused ones do not hold the tunnel open").that(TunnelManager.statuses.value.getValue(1).connections).isEqualTo(0)
+    }
+
+    /**
+     * A linked jump host on the same tunnel is dialled at its own address through it. The session asks
+     * for the jump host's own address, which its host key is checked under, and only the dial is renamed.
+     */
+    @Test
+    fun aLinkedJumpHostIsDialledAtItsOwnAddressThroughTheTunnel() {
+        accessTunnel("ssh.example.com", "nas.example.com")
+        val inner = SshCredentials(
+            "inner.lan", 22, "u", tunnelId = 1, tunnelHost = "nas.example.com",
+            proxyType = "ssh", proxyHost = "bastion.lan", proxyPort = 2203, jumpTunnelHost = "ssh.example.com",
+        )
+        fun dial(creds: SshCredentials) = socketFactoryFor(creds).createSocket(creds.proxyHost, creds.proxyPort).close()
+        dial(inner)
+        assertThat(engine.dials.map { it.substringBefore('/') }).containsExactly("ssh.example.com:2203")
+
+        // Not on this tunnel: its own address, which the token must not go to. Neither may a
+        // hostname the tunnel does not list, nor the host's own choice for a typed jump host.
+        fun refused(creds: SshCredentials) = assertThrows(JSchException::class.java) { dial(creds) }.message
+        assertThat(refused(inner.copy(jumpTunnelHost = ""))).contains("jump host \"bastion.lan\" is not one of them")
+        assertThat(refused(inner.copy(jumpTunnelHost = "evil.example.org"))).contains("jump host \"evil.example.org\" is not one of them")
+        assertThat(refused(inner.copy(jumpTunnelHost = null))).contains("jump host \"bastion.lan\" is not one of them")
+        assertWithMessage("nothing was dialled for them").that(engine.dials).hasSize(1)
+    }
+
+    /**
+     * A tunnel with one Access hostname put on two hosts at once: that hostname is one server, so
+     * neither may be sent to it for want of a choice, where one host's login and commands would reach
+     * the other's machine.
+     */
+    @Test
+    fun aBulkEditCannotSendTwoHostsToOneAccessHostname() {
+        accessTunnel("ssh.example.com")
+        for (name in listOf("nas.lan", "pi.lan")) {
+            val host = ServerEntity(name = name, host = name, username = "u", authType = "password")
+            val edited = BulkHostEdit(tunnelTouched = true, tunnelId = 1).applyTo(host)
+            val creds = SshCredentials(edited.host, edited.port, "u", tunnelId = edited.tunnelId, tunnelHost = edited.tunnelHost)
+            val outcome = runCatching { socketFactoryFor(creds).createSocket(creds.host, creds.port).close() }
+            assertWithMessage("dialled for $name").that(engine.dials).isEmpty()
+            assertThat(outcome.exceptionOrNull()).hasMessageThat().contains("is chosen for \"$name\", so nothing was sent")
+        }
+    }
+
+    private fun accessTunnel(vararg hostnames: String) {
+        tunnels[1] = tunnels.getValue(1).copy(name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = accessConfig(*hostnames))
+    }
+
+    private fun accessConfig(vararg hostnames: String) = CloudflareAccessSettings(hostnames.toList(), "fixture-id", "fixture-secret").toConfig()
+
+    private fun assertTunnelOnly(kind: String, tunnelHost: String = "") {
+        if (kind == TunnelKinds.CLOUDFLARE_ACCESS) accessTunnel(tunnelHost) else tunnels[1] = tunnels.getValue(1).copy(kind = kind)
         Echo().use { direct ->
-            val creds = SshCredentials("127.0.0.1", direct.port, "u", tunnelId = 1)
+            val creds = SshCredentials("127.0.0.1", direct.port, "u", tunnelId = 1, tunnelHost = tunnelHost)
             val socket = socketFactoryFor(creds).createSocket(creds.host, creds.port)
             assertThat(roundTrip(socket)).isEqualTo("ping")
             socket.close()
-            assertThat(engine.dials).containsExactly("127.0.0.1:${direct.port}/${TunnelSocket.DEFAULT_TIMEOUT_MS}")
+            assertThat(engine.dials).containsExactly("${tunnelHost.ifEmpty { "127.0.0.1" }}:${direct.port}/${TunnelSocket.DEFAULT_TIMEOUT_MS}")
             assertWithMessage("nothing reached the direct address").that(direct.acceptedSoFar()).isEqualTo(0)
         }
     }
@@ -302,11 +387,11 @@ class TunnelRoutingTest {
     @Test
     fun aNebulaTunnelStartsOnUseAndStopsWhenIdle() = assertLifecycle(TunnelKinds.NEBULA)
 
-    private fun assertLifecycle(kind: String) {
-        tunnels[1] = tunnels.getValue(1).copy(kind = kind)
-        val link = TunnelManager.dial(1, "10.0.0.5", 22, 1_000, TunnelUse.SSH)
-        TunnelManager.dial(1, "10.0.0.5", 22, 1_000, TunnelUse.SSH).close()
-        assertThat(engine.starts).containsExactly("conf-1")
+    private fun assertLifecycle(kind: String, host: String = "10.0.0.5", first: String = "conf-1", changed: String = "conf-2") {
+        tunnels[1] = tunnels.getValue(1).copy(kind = kind, config = first)
+        val link = TunnelManager.dial(1, host, 22, 1_000, TunnelUse.SSH)
+        TunnelManager.dial(1, host, 22, 1_000, TunnelUse.SSH).close()
+        assertThat(engine.starts).containsExactly(first)
         TunnelManager.refresh()
         assertThat(TunnelManager.statuses.value[1]?.connections).isEqualTo(1)
 
@@ -319,10 +404,10 @@ class TunnelRoutingTest {
         assertWithMessage("idle for long enough").that(TunnelManager.statuses.value).doesNotContainKey(1)
         assertThat(engine.closed).isEqualTo(1)
 
-        TunnelManager.dial(1, "10.0.0.5", 22, 1_000, TunnelUse.SSH).close()
-        tunnels[1] = tunnels[1]!!.copy(config = "conf-2")
-        TunnelManager.dial(1, "10.0.0.5", 22, 1_000, TunnelUse.SSH).close()
-        assertThat(engine.starts).containsExactly("conf-1", "conf-1", "conf-2").inOrder()
+        TunnelManager.dial(1, host, 22, 1_000, TunnelUse.SSH).close()
+        tunnels[1] = tunnels[1]!!.copy(config = changed)
+        TunnelManager.dial(1, host, 22, 1_000, TunnelUse.SSH).close()
+        assertThat(engine.starts).containsExactly(first, first, changed).inOrder()
         assertThat(engine.closed).isEqualTo(2)
         now += TunnelManager.IDLE_STOP_MS - 1
         TunnelManager.stopIdle()
@@ -446,7 +531,7 @@ class TunnelRoutingTest {
 
     @Test
     fun anAccessTunnelCarriesOnlyTheHostsSshSession() {
-        tunnels[1] = tunnels.getValue(1).copy(name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS)
+        accessTunnel("ssh.example.com")
         fun rule(metric: String, target: String) =
             AlertRuleEntity(serverId = 1, metricName = metric, thresholdValue = 1f, severity = "WARNING", target = target)
         val viaTunnel = { TunnelSocketFactory.javaSocket(1, TunnelUse.OTHER) }
@@ -461,7 +546,8 @@ class TunnelRoutingTest {
             val result = EndpointChecks.run(check, "nas.lan", tunnel = viaTunnel, tunnelHost = "ssh.example.com")
             assertWithMessage(check.metricName).that(result.value).isNull()
             assertThat(result.summary).isEqualTo(
-                "Not checked: Tunnel \"Edge\" is Cloudflare Access: it reaches only the SSH service its hostname publishes, so this cannot go through it.",
+                "Not checked: \"Edge\" is a Cloudflare Access tunnel: it carries SSH only, so this connection cannot go through it. " +
+                    "Pick another tunnel, or None (direct).",
             )
         }
         // Nor does a web client, such as Proxmox VE's, get a connection.
@@ -472,6 +558,69 @@ class TunnelRoutingTest {
         tunnels[1] = tunnels.getValue(1).copy(kind = TunnelKinds.WIREGUARD)
         val open = EndpointChecks.run(rule(EndpointChecks.TCP_PORT, "8080"), "nas.lan", tunnel = viaTunnel, tunnelHost = "10.9.0.7")
         assertWithMessage(open.summary).that(open.value!!).isAtLeast(0f)
+    }
+
+    /**
+     * A saved Telnet host with a tunnel is reached only through it, like an SSH host (OB-1: it used
+     * a plain Socket and always went direct); with none, directly, as before.
+     */
+    @Test
+    fun aTelnetHostWithATunnelIsDialledOnlyThroughIt() = runBlocking<Unit> {
+        Echo().use { direct ->
+            val session = TelnetSession.open("telnet.lan", direct.port, cols = 80, rows = 24, tunnelId = 1)
+            session.close()
+            assertThat(engine.dials).containsExactly("telnet.lan:${direct.port}/${HostRoute.TUNNEL_CONNECT_MS}")
+            assertWithMessage("nothing reached the direct address").that(direct.acceptedSoFar()).isEqualTo(0)
+
+            TelnetSession.open("127.0.0.1", direct.port, cols = 80, rows = 24).close()
+            assertWithMessage("with no tunnel it goes direct").that(direct.acceptedOnce(1)).isEqualTo(1)
+            assertThat(engine.dials).hasSize(1)
+        }
+    }
+
+    /** A tunnel that is down fails the Telnet connection; it never falls back to the direct address. */
+    @Test
+    fun aTelnetHostsTunnelThatIsDownNeverFallsBackToDirect() = runBlocking<Unit> {
+        Echo().use { direct ->
+            engine.failStart = "The peer's Endpoint vpn.example could not be found."
+            assertThrows(IOException::class.java) { runBlocking { TelnetSession.open("127.0.0.1", direct.port, 80, 24, tunnelId = 1) } }
+            assertWithMessage("a selected tunnel never goes direct").that(direct.acceptedSoFar()).isEqualTo(0)
+        }
+    }
+
+    /**
+     * A saved Kubernetes cluster with a tunnel is asked only through it (OB-1: its client was a
+     * plain OkHttpClient() and always went direct), and the phone looks its name up nowhere.
+     */
+    @Test
+    fun aKubernetesClusterWithATunnelIsAskedOnlyThroughIt() = runBlocking<Unit> {
+        Echo().use { direct ->
+            val cluster = KubeClusterEntity(name = "lab", server = "https://kube.lan:${direct.port}", token = "t")
+            // The echo is no Kubernetes API, so the request fails after the connection opened.
+            assertThrows(Exception::class.java) { runBlocking { KubeApi(cluster, tunnelId = 1).namespaces() } }
+            assertThat(engine.dials).isNotEmpty()
+            assertThat(engine.dials.map { it.substringBefore('/') }.toSet()).containsExactly("kube.lan:${direct.port}")
+            assertWithMessage("nothing reached the direct address").that(direct.acceptedSoFar()).isEqualTo(0)
+
+            val directCluster = cluster.copy(server = "https://127.0.0.1:${direct.port}")
+            assertThrows(Exception::class.java) { runBlocking { KubeApi(directCluster, tunnelId = null).namespaces() } }
+            assertWithMessage("with no tunnel it goes direct").that(direct.acceptedOnce(1)).isAtLeast(1)
+            assertThat(engine.dials.map { it.substringBefore('/') }.toSet()).containsExactly("kube.lan:${direct.port}")
+        }
+    }
+
+    /** Cloudflare Access reaches one published SSH service, so neither a Telnet host nor a cluster goes through it. */
+    @Test
+    fun anAccessTunnelCarriesNoTelnetOrKubernetesConnection() = runBlocking<Unit> {
+        tunnels[1] = tunnels.getValue(1).copy(name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS)
+        Echo().use { direct ->
+            assertThrows(TunnelCannotCarry::class.java) { runBlocking { TelnetSession.open("telnet.lan", direct.port, 80, 24, tunnelId = 1) } }
+            val cluster = KubeClusterEntity(name = "lab", server = "https://kube.lan:${direct.port}", token = "t")
+            val refused = assertThrows(Exception::class.java) { runBlocking { KubeApi(cluster, tunnelId = 1).namespaces() } }
+            assertThat(generateSequence<Throwable>(refused) { it.cause }.any { it is TunnelCannotCarry }).isTrue()
+            assertThat(engine.dials).isEmpty()
+            assertWithMessage("nothing reached the direct address").that(direct.acceptedSoFar()).isEqualTo(0)
+        }
     }
 
     /**
@@ -488,21 +637,24 @@ class TunnelRoutingTest {
         assertThat(found).containsExactly(
             // Endpoint checks of a tunnelled host: TCP port and certificate.
             "ui/AppViewModel.kt: javaSocket(id, com.jetsetslow.omniterm.data.tunnel.TunnelUse.OTHER) } },",
-            // Proxmox VE's API.
-            "data/ProxmoxOkHttp.kt: TunnelHttpSocketFactory(tunnelId, HostRoute.rename(server.host.trim(), server.tunnelHost)))",
             // Network shares: smbj, commons-net (control and passive data) and OkHttp for WebDAV, as
             // plain TCP, which Cloudflare Access refuses; and the share list's check, which says per
             // protocol (an SFTP share's is SSH). SFTP itself is the SSH session's, below.
             "data/shares/ShareTunnelSockets.kt: TunnelHttpSocketFactory(tunnelId, rename, route.connectTimeoutMs, route.owner)",
-            "data/shares/ShareTunnelSockets.kt: javaSocket(tunnelId, use, route.owner) }",
+            "data/shares/ShareTunnelSockets.kt: javaSocket(tunnelId, use, route.owner, route.address(own)) }",
             // The SSH session, SFTP, jump hosts and proxies, through JSch.
-            "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(it, rename(host, tunnelHost), owner = owner) }",
+            "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(it, TunnelAddress(host, tunnelHost), owner = owner, jumpHost = jumpHost) }",
             "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(",
-            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId, TunnelUse.SSH, owner)",
-            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId: Int, use: TunnelUse, owner: TunnelOwner = TunnelOwner.HOST): Socket =",
-            "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, host, port, timeout, use, owner) }",
+            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId, TunnelUse.SSH, owner, address, jumpHost)",
+            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId: Int, use: TunnelUse, owner: TunnelOwner = TunnelOwner.HOST, address: TunnelAddress? = null, jumpHost: Boolean = false): Socket =",
+            "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, host, port, timeout, use, owner, address ?: TunnelAddress(host, \"\"), jumpHost) }",
             "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, rename(host), port, timeout, TunnelUse.OTHER, owner) }",
             "data/tunnel/TunnelSocketFactory.kt: TunnelHttpSocketFactory(",
+            // HostRoute.http: every OkHttp client that takes a tunnel (Proxmox VE, WebDAV shares,
+            // Kubernetes), as plain TCP, which Cloudflare Access refuses.
+            "data/tunnel/TunnelSocketFactory.kt: TunnelHttpSocketFactory(tunnelId, rename(host.trim(), tunnelHost), timeoutMs, owner)).dns(TunnelDns)",
+            // HostRoute.connect: a plain TCP connection (Telnet), which Cloudflare Access refuses.
+            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId, TunnelUse.OTHER, owner) else Socket()",
             // A Nebula configuration's Test, through the tunnel already running it.
             "data/tunnel/TunnelProbe.kt: TunnelManager.dial(id, host.trim(), port, TIMEOUT_MS, TunnelUse.OTHER).close()",
             // The editors' Test buttons, which start their own test tunnel.
@@ -605,8 +757,8 @@ class TunnelRoutingTest {
         val pool = com.jetsetslow.omniterm.data.ssh.SshSessionPool(connectTimeoutMs = 1_000)
         val direct = SshCredentials("nas.lan", 22, "u")
         val viaHome = direct.copy(tunnelId = 1)
-        val keys = listOf(direct, viaHome, direct.copy(tunnelId = 2), viaHome.copy(tunnelHost = "10.9.0.7")).map(pool::key)
-        assertWithMessage("a direct session, and each tunnel and address inside it, are separate").that(keys.toSet()).hasSize(4)
+        val keys = listOf(direct, viaHome, direct.copy(tunnelId = 2), viaHome.copy(tunnelHost = "10.9.0.7"), viaHome.copy(jumpTunnelHost = "10.9.0.7")).map(pool::key)
+        assertWithMessage("a direct session, and each tunnel and address inside it, are separate").that(keys.toSet()).hasSize(5)
         assertThat(pool.key(viaHome.copy())).isEqualTo(pool.key(viaHome))
     }
 

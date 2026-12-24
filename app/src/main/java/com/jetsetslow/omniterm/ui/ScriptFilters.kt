@@ -13,7 +13,39 @@ val quickScriptSystemOptions = listOf(
 )
 
 fun quickScriptMatchesHost(script: QuickScriptEntity, metrics: HostMetrics?): Boolean =
-    script.availableForQuick && scriptTargetsHost(script, metrics)
+    script.availableForQuick && scriptTargetsHost(script, metrics) &&
+        !(isUnixOnlyPreset(script) && metrics?.os.equals("Windows", ignoreCase = true))
+
+/**
+ * The built-in scripts Windows cannot run at all: sh scripts, or commands only a Proxmox VE or
+ * CasaOS host has. No target OS can say "every OS but Windows". The Home Assistant and Docker ones
+ * whose fallback is a plain docker or podman command are not here.
+ */
+private val unixOnlyPresetKeys = setOf(
+    "homelab.pve_vms", "homelab.pve_containers", "homelab.pve_cluster", "homelab.pve_storage",
+    "homelab.pve_start_vm", "homelab.pve_stop_vm",
+    "homelab.casaos_status", "homelab.casaos_restart", "homelab.casaos_version",
+    "homelab.ha_supervisor_logs", "homelab.temperature", "homelab.updates", "homelab.reboot_required",
+    "homelab.top_cpu", "homelab.disk_usage",
+)
+
+/** Whether [script] is one of them as built in: the user's own script, or a preset with a rewritten command, never is. */
+private fun isUnixOnlyPreset(script: QuickScriptEntity): Boolean =
+    script.presetKey in unixOnlyPresetKeys &&
+        homelabPresetScripts.any { it.presetKey == script.presetKey && it.command == script.command }
+
+/**
+ * [metrics] as the quick-script list reads them: the live reading, or else the OS the last probe
+ * knew ([knownOs]), so a host between probes keeps the scripts that fit it.
+ */
+fun quickScriptFilterMetrics(metrics: HostMetrics?, knownOs: String): HostMetrics? =
+    metrics ?: knownOs.takeIf { it.isNotBlank() }?.let { HostMetrics.EMPTY.copy(os = it) }
+
+/** True when an OS-targeted quick script of [scripts] cannot show because the host's OS is unknown. */
+fun quickScriptsHiddenByUnknownOs(scripts: List<QuickScriptEntity>, knownOs: String): Boolean =
+    knownOs.isBlank() && scripts.any {
+        it.availableForQuick && !it.targetOs.isBlank() && !it.targetOs.equals("Any", ignoreCase = true)
+    }
 
 /** True when [script] has no target OS or system at all, so it suits every host. */
 fun scriptTargetsAnyHost(script: QuickScriptEntity): Boolean =

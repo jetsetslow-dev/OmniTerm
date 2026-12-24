@@ -7,8 +7,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
-import androidx.test.runner.lifecycle.Stage
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.MultiSshLayout
 import com.jetsetslow.omniterm.ui.Screen
@@ -162,6 +160,7 @@ class E2eTerminalLifecycleStressTest {
         TerminalSessionManager.clearAll()
         var scenario = ActivityScenario.launch(MainActivity::class.java)
         var scenarioClosed = false
+        var firstFailure: Throwable? = null
         var resumedAfterSwipe: MainActivity? = null
         var vm = scenario.viewModel()
         // Background keep-alive is what posts the per-session notifications this test resumes
@@ -268,7 +267,17 @@ class E2eTerminalLifecycleStressTest {
             val (displayWidth, displayHeight) = physicalDisplaySize()
             instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_APP_SWITCH").close()
             delay(1_000)
-            assertTrue("OmniTerm card missing before Recents swipe", recentsContainsOmniTermCard())
+            // Overview can still be settling after that second, and its cards are not readable until it
+            // has: wait for the card itself, not for a guessed time.
+            // On a new device the launcher first shows its own tip there, and hides the cards from
+            // accessibility until someone taps it away. While the tip closes the card can already be
+            // read, but a swipe does not reach it: wait for the tip to be gone as well.
+            var tipTapped = false
+            await("OmniTerm card in Recents before the swipe", 10_000) {
+                val shown = recentsContainsOmniTermCard()
+                if (!shown && !tipTapped) tipTapped = device.tapTextStartingWith(RECENTS_TIP)
+                shown && !device.hasText(RECENTS_TIP, contains = true)
+            }
             instrumentation.uiAutomation.executeShellCommand(
                 "input swipe ${displayWidth / 2} ${(displayHeight * 2) / 3} " +
                     "${displayWidth / 2} ${displayHeight / 12} 200",
@@ -313,11 +322,17 @@ class E2eTerminalLifecycleStressTest {
             await("normal usable after Recents swipe", 10_000) {
                 vm.terminalBufferTextFor(direct, full = true).contains("NORMAL-AFTER-RECENTS-SWIPE")
             }
+        } catch (failure: Throwable) {
+            firstFailure = failure
+            throw failure
         } finally {
             TerminalSessionManager.activeSessions.toList().forEach { vm.disconnectSession(it.id) }
             await("terminal cleanup", 20_000) { TerminalSessionManager.activeSessions.isEmpty() }
             runCatching { vm.saveBackgroundKeepAliveToggle(previousKeepAlive) }
-            if (!scenarioClosed) scenario.close()
+            // With Recents still on top the scenario cannot close; that must not hide what went wrong.
+            if (!scenarioClosed) runCatching { scenario.close() }.onFailure { closing ->
+                firstFailure?.addSuppressed(closing) ?: throw closing
+            }
             resumedAfterSwipe?.let { activity ->
                 instrumentation.runOnMainSync { activity.finishAndRemoveTask() }
             }
@@ -334,19 +349,6 @@ class E2eTerminalLifecycleStressTest {
     private fun ActivityScenario<MainActivity>.viewModel(): AppViewModel {
         val result = AtomicReference<AppViewModel>()
         onActivity { result.set(ViewModelProvider(it)[AppViewModel::class.java]) }
-        return result.get()
-    }
-
-    private fun resumedMainActivity(): MainActivity? {
-        val result = AtomicReference<MainActivity?>()
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            result.set(
-                ActivityLifecycleMonitorRegistry.getInstance()
-                    .getActivitiesInStage(Stage.RESUMED)
-                    .filterIsInstance<MainActivity>()
-                    .firstOrNull(),
-            )
-        }
         return result.get()
     }
 
@@ -384,5 +386,6 @@ class E2eTerminalLifecycleStressTest {
     private companion object {
         const val DIRECT = "E2E Foreground Demo"
         const val PERSISTENT = "E2E Split Persistent"
+        const val RECENTS_TIP = "Select text and images"
     }
 }

@@ -48,8 +48,16 @@ interface ServerDao {
     @Delete
     suspend fun deleteServer(server: ServerEntity)
 
-    @Query("DELETE FROM servers WHERE id NOT IN (:keepIds)")
-    suspend fun deleteServersExcept(keepIds: List<Int>)
+    /** Links [id] to jump host [jumpHostId], dropping its copied jump key (the jump host's own is used). */
+    @Query("UPDATE servers SET jumpHostId = :jumpHostId, proxyKeyAlias = NULL WHERE id = :id")
+    suspend fun linkJumpHost(id: Int, jumpHostId: Int)
+
+    /** Replaces [id]'s jump host link with a manual jump to those fields; touches no secret column. */
+    @Query(
+        "UPDATE servers SET jumpHostId = NULL, proxyHost = :host, proxyPort = :port, proxyUser = :user, " +
+            "proxyKeyAlias = :keyAlias WHERE id = :id",
+    )
+    suspend fun detachJumpHost(id: Int, host: String, port: Int, user: String, keyAlias: String?)
 
     @Query("DELETE FROM servers WHERE id = :serverId")
     suspend fun deleteById(serverId: Int)
@@ -157,11 +165,11 @@ interface MetricHistoryDao {
     @Query("SELECT MIN(timestamp) AS firstAt, MAX(timestamp) AS lastAt FROM metric_history WHERE serverId = :serverId")
     suspend fun historySpan(serverId: Int): MetricHistorySpan
 
+    @Query("SELECT EXISTS(SELECT 1 FROM metric_history WHERE timestamp < :cutoffTimestamp)")
+    suspend fun hasMetricsBefore(cutoffTimestamp: Long): Boolean
+
     @Query("DELETE FROM metric_history WHERE timestamp < :cutoffTimestamp")
     suspend fun pruneMetrics(cutoffTimestamp: Long)
-
-    @Query("DELETE FROM metric_history WHERE serverId NOT IN (:keepServerIds)")
-    suspend fun deleteExceptServers(keepServerIds: List<Int>)
 
     @Query("DELETE FROM metric_history WHERE serverId = :serverId")
     suspend fun deleteForServer(serverId: Int)
@@ -223,9 +231,6 @@ interface AlertRuleDao {
     @Delete
     suspend fun deleteRule(rule: AlertRuleEntity)
 
-    @Query("DELETE FROM alert_rules WHERE serverId > 0 AND serverId NOT IN (:keepServerIds)")
-    suspend fun deleteExceptServers(keepServerIds: List<Int>)
-
     @Query("DELETE FROM alert_rules WHERE serverId = :serverId")
     suspend fun deleteForServer(serverId: Int)
 
@@ -272,15 +277,16 @@ interface ActiveAlertDao {
     @Query("UPDATE active_alerts SET resumedAt = :now WHERE id = :id")
     suspend fun resume(id: Int, now: Long)
 
-    @Query("DELETE FROM active_alerts WHERE serverId > 0 AND serverId NOT IN (:keepServerIds)")
-    suspend fun deleteExceptServers(keepServerIds: List<Int>)
-
     @Query("DELETE FROM active_alerts WHERE serverId = :serverId")
     suspend fun deleteForServer(serverId: Int)
 }
 
 @Dao
 interface AlertHistoryDao {
+    /** Whether some host has more than [limit] alert history rows. */
+    @Query("SELECT EXISTS(SELECT 1 FROM alert_history GROUP BY serverId HAVING COUNT(*) > :limit)")
+    suspend fun hasMoreThanPerServer(limit: Int): Boolean
+
     @Query("SELECT * FROM alert_history ORDER BY historyTime DESC")
     fun getAlertHistoryFlow(): Flow<List<AlertHistoryEntity>>
 
@@ -324,9 +330,6 @@ interface AlertHistoryDao {
     @Query("DELETE FROM alert_history")
     suspend fun clearHistory()
 
-    @Query("DELETE FROM alert_history WHERE serverId > 0 AND serverId NOT IN (:keepServerIds)")
-    suspend fun deleteExceptServers(keepServerIds: List<Int>)
-
     @Query("DELETE FROM alert_history WHERE serverId = :serverId")
     suspend fun deleteForServer(serverId: Int)
 }
@@ -365,9 +368,6 @@ interface AnsiblePlaybookDao {
 
     @Query("DELETE FROM ansible_playbooks WHERE controlHostId = :serverId")
     suspend fun deleteForControlHost(serverId: Int)
-
-    @Query("DELETE FROM ansible_playbooks WHERE controlHostId NOT IN (:ids)")
-    suspend fun deleteExceptControlHosts(ids: List<Int>)
 }
 
 @Dao
@@ -389,9 +389,6 @@ interface TerraformConfigDao {
 
     @Query("DELETE FROM terraform_configs WHERE controlHostId = :serverId")
     suspend fun deleteForControlHost(serverId: Int)
-
-    @Query("DELETE FROM terraform_configs WHERE controlHostId NOT IN (:ids)")
-    suspend fun deleteExceptControlHosts(ids: List<Int>)
 }
 
 @Dao
@@ -413,9 +410,6 @@ interface PortForwardDao {
 
     @Query("DELETE FROM port_forwards WHERE serverId = :serverId")
     suspend fun deleteForServer(serverId: Int)
-
-    @Query("DELETE FROM port_forwards WHERE serverId NOT IN (:keepServerIds)")
-    suspend fun deleteExceptServers(keepServerIds: List<Int>)
 }
 
 @Dao
@@ -438,9 +432,6 @@ interface StackRegistryDao {
 
     @Query("DELETE FROM stack_registry WHERE serverId = :serverId")
     suspend fun deleteForServer(serverId: Int)
-
-    @Query("DELETE FROM stack_registry WHERE serverId NOT IN (:keepServerIds)")
-    suspend fun deleteExceptServers(keepServerIds: List<Int>)
 }
 
 @Dao
@@ -452,7 +443,7 @@ interface WolTargetDao {
     suspend fun getAllWolTargets(): List<WolTargetEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertWolTarget(target: WolTargetEntity)
+    suspend fun insertWolTarget(target: WolTargetEntity): Long
 
     @Query("UPDATE wol_targets SET lastWokenTime = :time WHERE id = :id")
     suspend fun updateLastWoken(id: Int, time: Long)
@@ -561,9 +552,6 @@ interface AppSettingDao {
 
     @Query("DELETE FROM app_settings WHERE `key` = :key")
     suspend fun deleteSetting(key: String)
-
-    @Query("DELETE FROM app_settings WHERE `key` LIKE 'sftp_bookmarks_%' AND `key` NOT IN (:keepKeys)")
-    suspend fun deleteSftpBookmarksExcept(keepKeys: List<String>)
 }
 
 @Dao
@@ -590,9 +578,6 @@ interface PersistentSessionDao {
     /** Re-keys one saved session after its tmux session was renamed on the host. */
     @Query("UPDATE persistent_sessions SET tmuxName = :newName WHERE serverId = :serverId AND tmuxName = :oldName")
     suspend fun rename(serverId: Int, oldName: String, newName: String)
-
-    @Query("DELETE FROM persistent_sessions WHERE serverId NOT IN (:keepServerIds)")
-    suspend fun deleteExceptServers(keepServerIds: List<Int>)
 }
 
 @Dao
@@ -793,17 +778,36 @@ interface TunnelDao {
     @Query("DELETE FROM tunnels WHERE id = :id")
     suspend fun delete(id: Int)
 
-    /**
-     * The hosts, SNMP devices, Proxmox servers and network shares that go through tunnel [id]: while
-     * there are any, it cannot be deleted.
-     */
+    /** The hosts through tunnel [id], each with its linked jump host's address as it is now. */
     @Query(
-        "SELECT name FROM servers WHERE tunnelId = :id UNION ALL SELECT name FROM snmp_devices WHERE tunnelId = :id " +
-            "UNION ALL SELECT name FROM proxmox_servers WHERE tunnelId = :id " +
-            "UNION ALL SELECT name FROM network_shares WHERE tunnelId = :id ORDER BY name COLLATE NOCASE"
+        "SELECT s.id, s.name, s.host AS address, s.tunnelHost, s.proxyType, s.proxyHost, s.jumpHostId, " +
+            "j.host AS jumpAddress, j.tunnelId AS jumpTunnelId, j.tunnelHost AS jumpTunnelHost " +
+            "FROM servers s LEFT JOIN servers j ON j.id = s.jumpHostId WHERE s.tunnelId = :id ORDER BY s.name COLLATE NOCASE",
     )
-    suspend fun hostsUsing(id: Int): List<String>
+    suspend fun serversThrough(id: Int): List<TunnelHostRow>
+
+    @Query("SELECT id, name, address, tunnelHost FROM network_shares WHERE tunnelId = :id ORDER BY name COLLATE NOCASE")
+    suspend fun sharesThrough(id: Int): List<TunnelUserRow>
+
+    @Query("UPDATE servers SET tunnelHost = :tunnelHost WHERE id = :id")
+    suspend fun setServerTunnelHost(id: Int, tunnelHost: String)
+
+    @Query("UPDATE servers SET proxyHost = :proxyHost WHERE id = :id")
+    suspend fun setServerProxyHost(id: Int, proxyHost: String)
+
+    @Query("UPDATE network_shares SET tunnelHost = :tunnelHost WHERE id = :id")
+    suspend fun setShareTunnelHost(id: Int, tunnelHost: String)
 }
+
+/** A host that goes through a tunnel, with what its connection starts at: its proxy or jump host, or itself. */
+data class TunnelHostRow(
+    val id: Int, val name: String, val address: String, val tunnelHost: String,
+    val proxyType: String, val proxyHost: String, val jumpHostId: Int?,
+    val jumpAddress: String?, val jumpTunnelId: Int?, val jumpTunnelHost: String?,
+)
+
+/** A network share that goes through a tunnel: its own [address] and the one through the tunnel. */
+data class TunnelUserRow(val id: Int, val name: String, val address: String, val tunnelHost: String)
 
 @Dao
 interface FleetScheduleDao {
@@ -847,7 +851,6 @@ interface FleetScheduleDao {
             "WHERE id = :id AND (lastOutcome IS NULL OR lastOutcome != 'running')",
     )
     suspend fun recordRunIfNotRunning(id: Int, at: Long, outcome: String, detail: String, runKey: String?): Int
-
 
     @Query("UPDATE fleet_schedules SET enabled = :enabled WHERE id = :id")
     suspend fun setEnabled(id: Int, enabled: Boolean)

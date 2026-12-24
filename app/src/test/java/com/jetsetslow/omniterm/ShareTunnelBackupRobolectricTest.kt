@@ -106,7 +106,7 @@ class ShareTunnelBackupRobolectricTest {
             assertEquals("a missing tunnel stays missing, never direct", MISSING_TUNNEL_ID, shares.getValue("stranded").tunnelId)
 
             // A tunnel a share goes through cannot be deleted.
-            assertEquals(listOf("media"), repo.deleteTunnel(restoredHome.id))
+            assertEquals(listOf("media"), repo.deleteTunnel(restoredHome.id).map { it.name })
             assertTrue(repo.getTunnel(restoredHome.id) != null)
         } finally {
             try {

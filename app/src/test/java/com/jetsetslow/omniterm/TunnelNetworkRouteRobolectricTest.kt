@@ -60,8 +60,12 @@ class TunnelNetworkRouteRobolectricTest {
     private fun assertWifiRoute(kind: String) = withTunnels { repository ->
         val home = repository.insertTunnel(TunnelEntity(name = "Home", kind = kind, config = CONF, directWifi = TunnelNetworks.stored(listOf("Home", "Office"))))
         val nas = host("nas", tunnelId = home, tunnelHost = "10.9.0.7")
+        val inner = behind(repository.insertServer(nas).toInt(), home)
 
         at("Home")
+        HostCredentials.build(repository, inner, posixShell = true).run {
+            assertEquals("its jump host is dialled directly too, at its own address", listOf(null, "nas.lan", ""), listOf(tunnelId, proxyHost, jumpTunnelHost))
+        }
         val direct = HostCredentials.build(repository, nas, posixShell = true)
         assertNull("on the home Wi-Fi the tunnel is not used", direct.tunnelId)
         assertEquals("nor the address inside it", "", direct.tunnelHost)
@@ -74,6 +78,9 @@ class TunnelNetworkRouteRobolectricTest {
             assertEquals("on $elsewhere the host goes through its tunnel", home, tunnelled.tunnelId)
             assertEquals("10.9.0.7", tunnelled.tunnelHost)
             assertEquals(home, HostRoute.tunnelNow(repository, home))
+            HostCredentials.build(repository, inner, posixShell = true).run {
+                assertEquals("on $elsewhere its jump host is dialled inside the tunnel", listOf(home, "nas.lan", "10.9.0.7"), listOf(tunnelId, proxyHost, jumpTunnelHost))
+            }
         }
     }
 
@@ -113,21 +120,26 @@ class TunnelNetworkRouteRobolectricTest {
             val home = repository.insertTunnel(TunnelEntity(name = "Home", config = CONF, directWifi = "Home"))
             val always = repository.insertTunnel(TunnelEntity(name = "Always", config = CONF))
             val nas = repository.insertServer(host("nas", tunnelId = home, tunnelHost = "10.9.0.7")).toInt()
+            repository.insertServer(behind(nas, home))
             repository.insertServer(host("pi", tunnelId = always))
             val model = withContext(main) { AppViewModel(application, transport) }
             store.put("route", model)
             waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == nas } }
 
-            // Home: the tunnel is not needed, so what nas kept through it goes. pi's tunnel names no Wi-Fi.
+            // Each kept connection is found by its whole route, a linked jump host's address included.
+            fun forgotten() = transport.forgotten.map { listOf(it.host, it.tunnelId, it.tunnelHost, it.jumpTunnelHost) }.toSet()
+
+            // Home: the tunnel is not needed, so what nas and the host behind it kept through it goes.
+            // pi's tunnel names no Wi-Fi.
             CurrentWifi.set(CurrentWifi.State(onWifi = true, name = "Home"))
-            withTimeout(10_000) { while (transport.forgotten.isEmpty()) delay(20) }
-            assertEquals(listOf(Triple("nas.lan", home, "10.9.0.7")), transport.forgotten.map { Triple(it.host, it.tunnelId, it.tunnelHost) })
+            withTimeout(10_000) { while (transport.forgotten.size < 2) delay(20) }
+            assertEquals(setOf(listOf("nas.lan", home, "10.9.0.7", null), listOf("inner.lan", home, "", "10.9.0.7")), forgotten())
 
             // Out again: what it kept directly goes, and it is back on its tunnel.
             transport.forgotten.clear()
             CurrentWifi.set(CurrentWifi.State(onWifi = true, name = "Cafe"))
-            withTimeout(10_000) { while (transport.forgotten.isEmpty()) delay(20) }
-            assertEquals(listOf(Triple("nas.lan", null, "")), transport.forgotten.map { Triple(it.host, it.tunnelId, it.tunnelHost) })
+            withTimeout(10_000) { while (transport.forgotten.size < 2) delay(20) }
+            assertEquals(setOf(listOf("nas.lan", null, "", null), listOf("inner.lan", null, "", "")), forgotten())
 
             // From one network no tunnel names to another: nothing moves.
             transport.forgotten.clear()
@@ -172,6 +184,10 @@ class TunnelNetworkRouteRobolectricTest {
         name = name, host = "$name.lan", port = 22, username = "admin", authType = "password",
         authPassword = "pw-$name", tunnelId = tunnelId, tunnelHost = tunnelHost,
     )
+
+    /** A host on [tunnelId] whose linked jump host is saved host [jumpHostId], "nas". */
+    private fun behind(jumpHostId: Int, tunnelId: Int) =
+        host("inner", tunnelId).copy(proxyType = "ssh", proxyHost = "nas.lan", proxyPort = 22, proxyUser = "admin", jumpHostId = jumpHostId)
 
     private fun withTunnels(block: suspend (AppRepository) -> Unit) = runBlocking {
         val db = AppDatabase.getDatabase(application)

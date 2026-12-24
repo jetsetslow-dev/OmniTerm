@@ -164,6 +164,32 @@ class HostDeleteCascadeRobolectricTest {
     }
 
     @Test
+    fun aJumpHostsDeleteDialogNamesTheHostsBehindItAndWarnsAboutItsTunnelAddress() = withHosts { model, repository, _, _ ->
+        val confirm = ConfirmController().apply { resources = ApplicationProvider.getApplicationContext<Application>().resources }
+        suspend fun messageFor(vararg dependents: String): String {
+            val host = "bastion-${dependents.size}.invalid"
+            val jump = repository.insertServer(ServerEntity(name = "Bastion ${dependents.size}", host = host, username = "fixture")).toInt()
+            dependents.forEach { name ->
+                repository.insertServer(
+                    ServerEntity(
+                        name = name, host = "$name.invalid", username = "fixture",
+                        proxyType = "ssh", proxyHost = host, proxyPort = 22, jumpHostId = jump,
+                    ),
+                )
+            }
+            return hostDeleteMessage(confirm, "Lead.", model.hostDeletionCounts(setOf(jump)))
+        }
+
+        val four = messageFor("alpha", "bravo", "charlie", "delta")
+        assertTrue(four, "alpha, bravo, charlie and 1 more" in four)
+        assertTrue(four, "VPN tunnel address" in four)
+        val one = messageFor("solo")
+        assertTrue(one, "1 other host goes through it as its jump host: solo." in one)
+        val two = messageFor("one", "two")
+        assertTrue(two, "2 other hosts go through it as their jump host: one and two." in two)
+    }
+
+    @Test
     fun aMetricsBatchStoredAfterItsHostIsDeletedKeepsOnlyLiveHosts() = withHosts { _, repository, kept, doomed ->
         // A flush can snapshot its batch before the delete and store it after it commits.
         repository.deleteServerAndDependents(doomed)

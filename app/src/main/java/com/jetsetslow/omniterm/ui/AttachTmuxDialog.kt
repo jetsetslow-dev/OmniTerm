@@ -95,7 +95,7 @@ fun AttachTmuxDialog(viewModel: AppViewModel) {
                         onClick = viewModel::refreshAttachTmux,
                         enabled = !listing.loading,
                         modifier = Modifier.testTag("tmux.attach.refresh"),
-                    ) { Text(stringResource(R.string.retry)) }
+                    ) { Text(stringResource(R.string.refresh_2)) }
                     TextButton(onClick = viewModel::dismissAttachTmux, modifier = Modifier.testTag("tmux.attach.close")) {
                         Text(stringResource(R.string.close))
                     }

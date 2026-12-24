@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
+	"tailscale.com/client/local"
 	"tailscale.com/derp/derpserver"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/store/mem"
+	"tailscale.com/net/netmon"
 	"tailscale.com/net/netns"
 	"tailscale.com/net/stun/stuntest"
 	"tailscale.com/tailcfg"
@@ -466,6 +468,28 @@ func TestClosingATailscaleTunnelEndsItsConnections(t *testing.T) {
 	}
 }
 
+func TestClosingATailscaleTunnelCancelsCounterReads(t *testing.T) {
+	control := startTestControl(t, func(c *testcontrol.Server) { c.RequireAuthKey = testKey })
+	tun, err := StartTailscale(tsConf(control, testKey), t.TempDir(), &memoryStore{}, 60_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := tun.carrier.(*tailscale)
+	ts.lc = &local.Client{Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	ts.mu.Lock()
+	ts.readAt = time.Time{}
+	ts.mu.Unlock()
+	tun.Close()
+	started := time.Now()
+	tun.BytesIn()
+	if elapsed := time.Since(started); elapsed >= time.Second {
+		t.Fatalf("counter read after close took %v", elapsed)
+	}
+}
+
 func TestTailscaleSettingsAreChecked(t *testing.T) {
 	for conf, want := range map[string]string{
 		`{}`: "",
@@ -647,7 +671,7 @@ func TestASavedStateThatCannotBeReadSignsInAgainAndSaysWhy(t *testing.T) {
 
 func TestATunnelStartsWhereThePhoneOffersNoPlaceForLogs(t *testing.T) {
 	// As on Android: no home, no cache directory, no usable temporary directory, and "/" as the
-	// working directory. The library still asks where its logs would go.
+	// working directory. The omit-logtail build must not look for another place to keep logs.
 	control := startTestControl(t, func(c *testcontrol.Server) { c.RequireAuthKey = testKey })
 	dir := t.TempDir()
 	t.Setenv("TS_LOGS_DIR", "")
@@ -662,5 +686,61 @@ func TestATunnelStartsWhereThePhoneOffersNoPlaceForLogs(t *testing.T) {
 	defer tun.Close()
 	if tun.State() != StateRunning {
 		t.Fatalf("state %q", tun.State())
+	}
+}
+
+func TestConcurrentTailscaleStartsLeaveTheProcessLogDirectoryAlone(t *testing.T) {
+	control := startTestControl(t, func(c *testcontrol.Server) { c.RequireAuthKey = testKey })
+	t.Setenv("TS_LOGS_DIR", "")
+	const starts = 4
+	dirs := make([]string, starts)
+	for i := range dirs {
+		dirs[i] = t.TempDir()
+	}
+	tunnels := make([]*Tunnel, starts)
+	errs := make([]error, starts)
+	var wg sync.WaitGroup
+	for i := 0; i < starts; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			tunnels[i], errs[i] = StartTailscale(tsConf(control, testKey), dirs[i], &memoryStore{}, 60_000)
+		}(i)
+	}
+	wg.Wait()
+	for i := 0; i < starts; i++ {
+		if errs[i] != nil {
+			t.Fatal(errs[i])
+		}
+		defer tunnels[i].Close()
+	}
+	if got := os.Getenv("TS_LOGS_DIR"); got != "" {
+		t.Fatalf("Tailscale starts changed the process log directory to %q", got)
+	}
+}
+
+type staticNetwork string
+
+func (n staticNetwork) Interfaces() string { return string(n) }
+
+func TestTheNetworkInterfaceGetterIsRegisteredOnlyOnce(t *testing.T) {
+	t.Cleanup(func() { netmon.RegisterInterfaceGetter(nil) })
+	SetNetwork(staticNetwork("first 1 1500 u -"))
+	const starts = 8
+	var wg sync.WaitGroup
+	for i := 0; i < starts; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			SetNetwork(staticNetwork("later 2 1500 u -"))
+		}()
+	}
+	wg.Wait()
+	got, err := netmon.GetInterfaceList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name != "first" {
+		t.Fatalf("a later call replaced the first interface getter: %+v", got)
 	}
 }

@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.LanNetwork
 
 /**
@@ -15,32 +16,40 @@ import com.jetsetslow.omniterm.data.LanNetwork
  */
 
 /** TCP/UDP port. Rejects 0, which is "any port" to the kernel and never what a user means here. */
-fun portError(input: String): String? {
+fun portError(input: String): UiText? {
     val trimmed = input.trim()
-    if (trimmed.isEmpty()) return "Required"
-    val value = trimmed.toIntOrNull() ?: return "Must be a whole number"
-    return if (value !in 1..65535) "Must be 1-65535" else null
+    if (trimmed.isEmpty()) return UiText.Res(R.string.field_required_label)
+    val value = trimmed.toIntOrNull() ?: return UiText.Res(R.string.validation_whole_number)
+    return if (value !in 1..65535) UiText.Res(R.string.validation_range, listOf(1, 65535)) else null
 }
 
 /** A count that must be at least [min] (retries, replicas, and similar). */
-fun countError(input: String, min: Int = 1, max: Int = 9_999): String? {
+fun countError(input: String, min: Int = 1, max: Int = 9_999): UiText? {
     val trimmed = input.trim()
-    if (trimmed.isEmpty()) return "Required"
-    val value = trimmed.toIntOrNull() ?: return "Must be a whole number"
-    return if (value !in min..max) "Must be $min-$max" else null
+    if (trimmed.isEmpty()) return UiText.Res(R.string.field_required_label)
+    val value = trimmed.toIntOrNull() ?: return UiText.Res(R.string.validation_whole_number)
+    return if (value !in min..max) UiText.Res(R.string.validation_range, listOf(min, max)) else null
 }
 
 /** A 0-100 percentage, used for health-score thresholds. */
-fun percentError(input: String): String? {
+fun percentError(input: String): UiText? {
     val trimmed = input.trim()
-    if (trimmed.isEmpty()) return "Required"
-    val value = trimmed.toFloatOrNull() ?: return "Must be a number"
-    if (!value.isFinite()) return "Must be a number"
+    if (trimmed.isEmpty()) return UiText.Res(R.string.field_required_label)
+    val value = trimmed.toFloatOrNull() ?: return UiText.Res(R.string.validation_number)
+    if (!value.isFinite()) return UiText.Res(R.string.validation_number)
     return when {
-        value < 0f -> "Must be 0 or more"
-        value > 100f -> "Must be 100 or less"
+        value < 0f -> UiText.Res(R.string.validation_zero_or_more)
+        value > 100f -> UiText.Res(R.string.validation_hundred_or_less)
         else -> null
     }
+}
+
+/** True when [host] binds only the listening side. Blank is saved and started as 127.0.0.1. */
+internal fun isLoopbackBind(host: String): Boolean {
+    val h = host.trim()
+    if (h.isEmpty() || h.equals("localhost", ignoreCase = true)) return true
+    if (LanNetwork.isIpv4Address(h)) return h.substringBefore('.').toInt() == 127
+    return LanNetwork.ipv6Groups(h) == listOf(0, 0, 0, 0, 0, 0, 0, 1)
 }
 
 /**
@@ -57,18 +66,18 @@ fun percentError(input: String): String? {
  * A hostname is refused (it could resolve anywhere, or nowhere, at send time). Both literal
  * judgements are [LanNetwork]'s, shared with the LAN sweep.
  */
-fun broadcastIpError(input: String): String? {
+fun broadcastIpError(input: String): UiText? {
     val trimmed = input.trim()
-    if (trimmed.isEmpty()) return "Required"
-    val unusable = "Use a broadcast IPv4 address like 192.168.1.255, or the host's IPv6 address"
+    if (trimmed.isEmpty()) return UiText.Res(R.string.field_required_label)
+    val unusable = UiText.Res(R.string.validation_broadcast_target)
     if (LanNetwork.isIpv4Address(trimmed)) {
         val firstOctet = trimmed.substringBefore('.').toInt()
-        return if (firstOctet == 127 || trimmed == "0.0.0.0") "That address is loopback or unspecified, not a Wake-on-LAN target" else null
+        return if (firstOctet == 127 || trimmed == "0.0.0.0") UiText.Res(R.string.validation_loopback_or_unspecified) else null
     }
     LanNetwork.ipv6Groups(trimmed)?.let { groups ->
         val loopback = groups == listOf(0, 0, 0, 0, 0, 0, 0, 1)
         val unspecified = groups.all { it == 0 }
-        return if (loopback || unspecified) "That address is loopback or unspecified, not a Wake-on-LAN target" else null
+        return if (loopback || unspecified) UiText.Res(R.string.validation_loopback_or_unspecified) else null
     }
     return unusable
 }
@@ -78,23 +87,23 @@ fun broadcastIpError(input: String): String? {
  * normalized first, so a mixed form such as `AA:BB-CC:DD-EE:FF` is accepted here and — because the
  * view model validates with this same function — everywhere else too.
  */
-fun macAddressError(input: String): String? {
+fun macAddressError(input: String): UiText? {
     val trimmed = input.trim()
-    if (trimmed.isEmpty()) return "Required"
+    if (trimmed.isEmpty()) return UiText.Res(R.string.field_required_label)
     val normalized = trimmed.replace('-', ':')
     val octets = normalized.split(':')
     if (octets.size != 6 || octets.any { it.length != 2 || it.toIntOrNull(radix = 16) == null }) {
-        return "Use the form AA:BB:CC:DD:EE:FF"
+        return UiText.Res(R.string.validation_mac_form)
     }
     return null
 }
 
 /** A SecureOn password is optional: blank is no password, anything else must be 6 bytes. */
-fun secureOnError(input: String): String? {
+fun secureOnError(input: String): UiText? {
     val trimmed = input.trim()
     if (trimmed.isEmpty()) return null
     return if (WakeOnLan.secureOnBytes(trimmed) != null) null
-    else "Use 6 bytes: 12 hex digits, like A1B2C3D4E5F6"
+    else UiText.Res(R.string.validation_secure_on)
 }
 
 /**
@@ -102,11 +111,11 @@ fun secureOnError(input: String): String? {
  * model returns this to its caller instead of dropping the save, so the editor stays open and
  * shows the reason rather than dismissing as if the target had been saved.
  */
-fun wolTargetError(name: String, mac: String, broadcast: String, port: Int, secureOnPassword: String): String? = when {
-    name.isBlank() -> "Enter a name for this target."
-    macAddressError(mac) != null -> "Use the form AA:BB:CC:DD:EE:FF for the MAC address."
-    broadcastIpError(broadcast) != null -> "Use an IPv4 broadcast address like 192.168.1.255, or the host's IPv6 address."
-    port !in 1..65535 -> "UDP port must be 1-65535."
-    secureOnError(secureOnPassword) != null -> "SecureOn password must be 6 bytes (12 hex digits), or blank."
+fun wolTargetError(name: String, mac: String, broadcast: String, port: Int, secureOnPassword: String): UiText? = when {
+    name.isBlank() -> UiText.Res(R.string.validation_wol_name)
+    macAddressError(mac) != null -> UiText.Res(R.string.validation_wol_mac)
+    broadcastIpError(broadcast) != null -> UiText.Res(R.string.validation_wol_broadcast)
+    port !in 1..65535 -> UiText.Res(R.string.validation_wol_port)
+    secureOnError(secureOnPassword) != null -> UiText.Res(R.string.validation_wol_secure_on)
     else -> null
 }

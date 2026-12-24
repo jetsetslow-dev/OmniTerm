@@ -4,7 +4,9 @@ import android.app.Application
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -54,8 +56,8 @@ class ProcessesFirstReadRobolectricTest {
 
     @get:Rule val composeTestRule = createComposeRule()
 
-    @Test
-    fun theSortChipsAppearOnceAndAllTogether() {
+    /** Opens Processes on a stored host whose process read waits for [GatedProcesses.answer]; cleans up after [check]. */
+    private fun withProcesses(check: (AppRepository, GatedProcesses) -> Unit) {
         assumeFalse("Robolectric native runtime is not available on Linux aarch64 hosts.", isLinuxAarch64())
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
@@ -78,6 +80,23 @@ class ProcessesFirstReadRobolectricTest {
             }
 
             composeTestRule.setContent { MyApplicationTheme { ProcessesTab(model, server) } }
+            check(repo, transport)
+        } finally {
+            runBlocking {
+                try {
+                    clearViewModelsAndAwaitTerminalJobs(store, main)
+                    repository?.let { repo -> serverId?.let { repo.getServerById(it)?.let { row -> repo.deleteServer(row) } } }
+                } finally {
+                    Dispatchers.resetMain()
+                    main.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun theSortChipsAppearOnceAndAllTogether() {
+        withProcesses { repo, transport ->
             composeTestRule.waitUntil(10_000) {
                 composeTestRule.onAllNodesWithText("Reading the process list…").fetchSemanticsNodes().isNotEmpty()
             }
@@ -110,16 +129,30 @@ class ProcessesFirstReadRobolectricTest {
             composeTestRule.waitUntil(5_000) {
                 composeTestRule.onAllNodes(hasTestTag("processes.sort.disk.down"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
-        } finally {
-            runBlocking {
-                try {
-                    clearViewModelsAndAwaitTerminalJobs(store, main)
-                    repository?.let { repo -> serverId?.let { repo.getServerById(it)?.let { row -> repo.deleteServer(row) } } }
-                } finally {
-                    Dispatchers.resetMain()
-                    main.close()
-                }
+        }
+    }
+
+    @Test
+    fun anIdleProcessLeavesOutTheCoresPartAndBusyBoxShowsNoCpuReading() {
+        withProcesses { _, transport ->
+            transport.answer.complete(PROCESSES_WITHOUT_CPU_USE)
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodesWithText("idle").fetchSemanticsNodes().isNotEmpty()
             }
+
+            // No cores' worth to name: the label is "CPU", not "CPU · 0 core".
+            composeTestRule.onAllNodesWithText("CPU · 0 core").assertCountEquals(0)
+
+            // Each card's text in composition order: the CPU figure sits right before its label.
+            fun cpuOf(name: String): Pair<String, String> {
+                val texts = composeTestRule.onNode(hasText(name)).fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text }
+                val label = texts.indexOfFirst { it.startsWith("CPU") }
+                return texts[label - 1] to texts[label]
+            }
+            // An idle process still shows its real 0%; a small use keeps its cores; BusyBox's missing reading is a dash.
+            assertEquals("0%" to "CPU", cpuOf("idle"))
+            assertEquals("7.5%" to "CPU · 0.3 core", cpuOf("light"))
+            assertEquals("—" to "CPU", cpuOf("busybox-ps"))
         }
     }
 
@@ -128,6 +161,15 @@ class ProcessesFirstReadRobolectricTest {
             System.getProperty("os.arch").equals("aarch64", ignoreCase = true)
 
     private companion object {
+        val PROCESSES_WITHOUT_CPU_USE = """
+            PID USER %CPU %MEM VSZ ELAPSED STAT COMMAND
+            101 root 0.0 1.5 2048 01:00 S idle
+            102 root 30.0 1.5 2048 01:00 S light
+            103 root 00:00:05 busybox-ps
+            ${RemoteCommands.PROCESS_CORES_MARKER}
+            4
+        """.trimIndent()
+
         val PROCESSES_WITH_DISK_USE = """
             PID USER %CPU %MEM VSZ ELAPSED STAT COMMAND
             101 root 12.0 1.5 2048 01:00 S rsync

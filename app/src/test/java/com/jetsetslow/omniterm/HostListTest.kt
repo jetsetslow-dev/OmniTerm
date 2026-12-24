@@ -2,6 +2,8 @@ package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.HostMetrics
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.TunnelEntity
+import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.WolTargetEntity
 import com.jetsetslow.omniterm.ui.BulkHostEdit
 import com.jetsetslow.omniterm.ui.DEVICE_LOCAL_SETTINGS
@@ -10,6 +12,10 @@ import com.jetsetslow.omniterm.ui.filterHosts
 import com.jetsetslow.omniterm.ui.SortDirection
 import com.jetsetslow.omniterm.ui.sortHosts
 import com.jetsetslow.omniterm.ui.sshCommandFor
+import com.jetsetslow.omniterm.ui.HostWolMenuAction
+import com.jetsetslow.omniterm.ui.hostWolMenuAction
+import com.jetsetslow.omniterm.ui.cutOffHosts
+import com.jetsetslow.omniterm.ui.tunnelsNotForAll
 import com.jetsetslow.omniterm.ui.wolTargetFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -311,6 +317,91 @@ class HostListTest {
         assertEquals("", direct.tunnelHost)
     }
 
+    // A bulk edit picks no hostname, and each Access hostname is one server.
+    @Test
+    fun `bulk edit offers an Access tunnel only to hosts whose address is one of its hostnames`() {
+        val edge = TunnelEntity(id = 1, name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = "")
+        val home = TunnelEntity(id = 2, name = "Home", kind = TunnelKinds.WIREGUARD, config = "")
+        val names = mapOf(1 to listOf("ssh.example.com", "nas.example.com"))
+        val ssh = host(1, "ssh").copy(host = "SSH.example.com")
+        val nas = host(2, "nas").copy(host = "nas.example.com")
+        val lan = host(3, "lan").copy(host = "nas.lan")
+        fun withheld(vararg hosts: ServerEntity, known: Map<Int, List<String>>? = names) =
+            tunnelsNotForAll(listOf(edge, home), known, hosts.toList(), hosts.toList())
+        assertEquals(emptyList<TunnelEntity>(), withheld(ssh, nas))
+        assertEquals(listOf(edge), withheld(ssh, lan))
+        assertEquals(listOf(edge), withheld(lan, known = mapOf(1 to listOf("ssh.example.com"))))
+        // The hostname this host picked is cleared by the edit, so it does not count.
+        assertEquals(listOf(edge), withheld(lan.copy(tunnelId = 1, tunnelHost = "nas.example.com")))
+        // What goes through the tunnel is the jump host's address, not the host's own.
+        assertEquals(listOf(edge), withheld(ssh.copy(proxyType = "ssh", proxyHost = "bastion.lan")))
+        assertEquals(emptyList<TunnelEntity>(), withheld(lan.copy(proxyType = "ssh", proxyHost = "ssh.example.com")))
+        assertEquals("nothing is offered before the hostnames are read", listOf(edge), withheld(ssh, known = null))
+    }
+
+    // A linked host keeps the address its jump host had when it was picked; the jump host's address now is dialled.
+    @Test
+    fun `bulk edit judges a linked host by the current address of its jump host`() {
+        val edge = TunnelEntity(id = 1, name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = "")
+        fun withheld(kept: String, now: String): List<TunnelEntity> {
+            val jump = host(1, "bastion").copy(host = now)
+            val linked = host(2, "nas").copy(host = "nas.lan", proxyType = "ssh", proxyHost = kept, jumpHostId = 1)
+            return tunnelsNotForAll(listOf(edge), mapOf(1 to listOf("ssh.example.com")), listOf(linked), listOf(jump, linked))
+        }
+        assertEquals("moved to an Access hostname", emptyList<TunnelEntity>(), withheld(kept = "bastion.lan", now = "ssh.example.com"))
+        assertEquals("moved away from one", listOf(edge), withheld(kept = "ssh.example.com", now = "bastion.lan"))
+    }
+
+    // Editing a jump host can leave the hosts behind it unable to reach it through their Access tunnel.
+    @Test
+    fun `cut off hosts are the ones that reached their jump host before and cannot after`() {
+        val names = mapOf(1 to listOf("ssh.example.com", "nas.example.com"))
+        val jump = host(1, "bastion").copy(tunnelId = 1, tunnelHost = "ssh.example.com")
+        val inner = host(2, "inner").copy(
+            host = "inner.lan", proxyType = "ssh", proxyHost = "bastion.lan", jumpHostId = 1, tunnelId = 1,
+        )
+        val servers = listOf(jump, inner)
+        fun cut(edited: ServerEntity, access: Map<Int, List<String>> = names): List<String> =
+            cutOffHosts(listOf(edited), servers, access).map { it.name }
+
+        assertEquals("the jump host leaves the tunnel", listOf("inner"), cut(jump.copy(tunnelId = null, tunnelHost = "")))
+        assertEquals("its Access address changes", listOf("inner"), cut(jump.copy(tunnelHost = "gone.example.com")))
+        assertEquals("it moves to another Access hostname", emptyList<String>(), cut(jump.copy(tunnelHost = "nas.example.com")))
+        assertEquals("only its name changes", emptyList<String>(), cut(jump.copy(name = "renamed")))
+        assertEquals("another kind of tunnel cannot be judged", emptyList<String>(), cut(jump.copy(tunnelId = null, tunnelHost = ""), access = emptyMap()))
+        assertEquals("it could not connect before either", emptyList<String>(), cut(jump.copy(tunnelId = null, tunnelHost = ""), access = mapOf(1 to listOf("other.example.com"))))
+    }
+
+    // A bulk edit can move the hosts behind a jump host along with it.
+    @Test
+    fun `hosts that leave the tunnel together with their jump host are not cut off`() {
+        val names = mapOf(1 to listOf("ssh.example.com"))
+        val jump = host(1, "bastion").copy(tunnelId = 1, tunnelHost = "ssh.example.com")
+        fun behind(id: Int, name: String) = host(id, name).copy(
+            host = "$name.lan", proxyType = "ssh", proxyHost = "bastion.lan", jumpHostId = 1, tunnelId = 1,
+        )
+        val servers = listOf(jump, behind(2, "moved"), behind(3, "left"))
+        fun direct(host: ServerEntity) = host.copy(tunnelId = null, tunnelHost = "")
+        assertEquals(listOf("left"), cutOffHosts(listOf(direct(servers[0]), direct(servers[1])), servers, names).map { it.name })
+        assertEquals(emptyList<String>(), cutOffHosts(servers.map(::direct), servers, names).map { it.name })
+    }
+
+    // Already on that tunnel, the jump host is dialled at the hostname it names there.
+    @Test
+    fun `bulk edit counts the hostname a jump host names on the same tunnel`() {
+        val edge = TunnelEntity(id = 1, name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = "")
+        val linked = host(2, "nas").copy(host = "nas.lan", proxyType = "ssh", proxyHost = "bastion.lan", jumpHostId = 1)
+        fun withheld(jumpTunnel: Int?, alsoTheJumpHost: Boolean = false): List<TunnelEntity> {
+            val jump = host(1, "bastion").copy(host = "bastion.lan", tunnelId = jumpTunnel, tunnelHost = "ssh.example.com")
+            val picked = if (alsoTheJumpHost) listOf(jump, linked) else listOf(linked)
+            return tunnelsNotForAll(listOf(edge), mapOf(1 to listOf("ssh.example.com")), picked, listOf(jump, linked))
+        }
+        assertEquals("on the same tunnel", emptyList<TunnelEntity>(), withheld(jumpTunnel = 1))
+        assertEquals("on another tunnel", listOf(edge), withheld(jumpTunnel = 2))
+        assertEquals("on none", listOf(edge), withheld(jumpTunnel = null))
+        assertEquals("the edit clears the hostname the jump host names", listOf(edge), withheld(jumpTunnel = 1, alsoTheJumpHost = true))
+    }
+
     @Test
     fun `bulk credential switch clears the host password, leaving credentials alone keeps it`() {
         val srv = host(1, "alpha").copy(authType = "password", authPassword = "fixturepass123")
@@ -348,5 +439,20 @@ class HostListTest {
         assertEquals(2, wolTargetFor(host(1, "desk", host = "192.168.1.20"), targets)?.id)
         // A target without an address never matches, even by name.
         assertNull(wolTargetFor(host(1, "nas", host = "nas.lan"), targets))
+    }
+
+    @Test
+    fun `a host's wake menu wakes its linked target or offers set-up at any status`() {
+        val target = WolTargetEntity(id = 2, name = "desk", macAddress = "00:11:22:33:44:66", ipAddress = "192.168.1.20")
+        for (status in listOf("online", "offline", "connecting", "paused")) {
+            assertEquals(
+                HostWolMenuAction.Wake(target),
+                hostWolMenuAction(host(1, "desk", status = status, host = "192.168.1.20"), listOf(target)),
+            )
+            assertEquals(
+                HostWolMenuAction.SetUp,
+                hostWolMenuAction(host(1, "nas", status = status, host = "nas.lan"), listOf(target)),
+            )
+        }
     }
 }

@@ -168,7 +168,7 @@ class E2ePingCountsTest {
             composeRule.onNodeWithContentDescription("Choose hosts").performClick()
             composeRule.onNodeWithText(HOST).performClick()
             composeRule.onNodeWithText("Done").performClick()
-            composeRule.onNodeWithText(EndpointChecks.PING).performScrollTo().performClick()
+            composeRule.pickAlertMetric(EndpointChecks.PING)
             composeRule.onNodeWithTag("alertRule.target").performScrollTo().performTextReplacement(LOOPBACK)
             composeRule.waitUntil(5_000) { has("alertRule.pingCount") }
             composeRule.onNodeWithTag("alertRule.pingCount").performScrollTo().performTextReplacement("0")

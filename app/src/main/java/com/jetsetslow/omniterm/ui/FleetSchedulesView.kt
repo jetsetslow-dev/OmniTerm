@@ -1,6 +1,8 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -27,11 +29,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -40,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.automation.FleetSchedules
 import com.jetsetslow.omniterm.data.FleetScheduleEntity
 import com.jetsetslow.omniterm.data.commandDangerHits
 import com.jetsetslow.omniterm.data.HostTags
@@ -64,7 +69,7 @@ internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEn
     // The delete confirm is VM-held (pendingFleetScheduleDelete): rotation rebuilds this
     // view around it instead of losing it.
     // Each card's own Run now outcome, said on the card it belongs to (not one notice at
-    // the list top). The notices are the ViewModel's (fleetScheduleRunNowNotices), so a
+    // the list top). They are the ViewModel's (fleetScheduleRunNowOutcomes), so a
     // rotation cannot vanish one from its card.
 
     OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize().testTag("fleet.schedules")) {
@@ -91,7 +96,7 @@ internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEn
             FleetScheduleCard(
                 viewModel, schedule, scripts.firstOrNull { it.id == schedule.scriptId }, allHosts,
                 runNowBusy = viewModel.fleetScheduleRunNowBusy[schedule.id] == true,
-                runNowNotice = viewModel.fleetScheduleRunNowNotices[schedule.id],
+                runNowOutcome = viewModel.fleetScheduleRunNowOutcomes[schedule.id],
                 onRunNow = { viewModel.runFleetScheduleNow(schedule.id) },
                 onEdit = { viewModel.openFleetScheduleEditor(schedule) },
                 onDelete = { viewModel.beginFleetScheduleDelete(schedule) },
@@ -129,7 +134,7 @@ private fun FleetScheduleCard(
     script: QuickScriptEntity?,
     allHosts: List<ServerEntity>,
     runNowBusy: Boolean,
-    runNowNotice: String?,
+    runNowOutcome: FleetSchedules.RunNowOutcome?,
     onRunNow: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -167,15 +172,39 @@ private fun FleetScheduleCard(
                 modifier = Modifier.testTag("$tag.toggle").semantics { contentDescription = toggleLabel },
             )
         }
-        Row {
-            TextButton(onClick = onRunNow, enabled = !runNowBusy, modifier = Modifier.testTag("$tag.run")) { Text(stringResource(R.string.fleet_schedule_run_now)) }
-            TextButton(onClick = onEdit, modifier = Modifier.testTag("$tag.edit")) { Text(stringResource(R.string.edit)) }
-            TextButton(onClick = onDelete, modifier = Modifier.testTag("$tag.delete")) { Text(stringResource(R.string.delete)) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(
+                onClick = onRunNow,
+                enabled = !runNowBusy && script != null,
+                modifier = Modifier.testTag("$tag.run"),
+            ) { Text(stringResource(R.string.fleet_schedule_run_now)) }
+            GroupedActionMenuButton(
+                groups = listOf(
+                    MenuGroup(
+                        null,
+                        listOf(MenuAction(stringResource(R.string.edit), "$tag.edit", onClick = onEdit)),
+                    ),
+                    MenuGroup(
+                        R.string.action_group_remove,
+                        listOf(
+                            MenuAction(stringResource(R.string.delete), "$tag.delete", destructive = true, onClick = onDelete),
+                        ),
+                    ),
+                ),
+                testTag = "$tag.more",
+                description = stringResource(R.string.more_actions_for, schedule.name),
+            )
         }
         if (runNowBusy) {
             Text(stringResource(R.string.fleet_schedule_running), fontSize = 12.sp, color = OmniTheme.status.info, modifier = Modifier.testTag("$tag.running"))
-        } else if (runNowNotice != null) {
-            Text(runNowNotice, fontSize = 12.sp, color = OmniTheme.status.info, modifier = Modifier.testTag("$tag.notice"))
+        }
+        runNowOutcome?.let { outcome ->
+            val (text, color) = when (outcome) {
+                FleetSchedules.RunNowOutcome.STARTED -> R.string.fleet_schedule_started to OmniTheme.status.info
+                FleetSchedules.RunNowOutcome.ALREADY_RUNNING -> R.string.fleet_schedule_already_running to OmniTheme.status.warn
+                FleetSchedules.RunNowOutcome.REFUSED -> R.string.fleet_schedule_not_started to OmniTheme.status.error
+            }
+            Text(stringResource(text), fontSize = 12.sp, color = color, modifier = Modifier.testTag("$tag.notice"))
         }
         val lastAt = schedule.lastRunAt
         val lastOutcome = schedule.lastOutcome
@@ -245,6 +274,8 @@ private fun FleetScheduleEditor(
     var timeText by draft.timeTextState
     var dayOfWeek by draft.dayOfWeekState
     var notify by draft.notifyState
+    // Nothing picked yet: the hosts are the next thing to choose, so the picker is already open.
+    var targetsExpanded by rememberSaveable { mutableStateOf(targets.isEmpty) }
     // The script picker is VM-held (fleetScheduleScriptPickerOpen): rotation with it open
     // rebuilds this editor around it instead of dropping back to the form.
     val confirm = rememberVmConfirm(viewModel, "fleet.schedule.editor")
@@ -301,12 +332,27 @@ private fun FleetScheduleEditor(
                 Text(stringResource(R.string.fleet_schedules_unattended), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 Text(stringResource(R.string.fleet_schedule_hosts), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                Text(
+                val targetsSummary =
                     if (targets.isEmpty) stringResource(R.string.fleet_schedule_no_targets)
-                    else pluralStringResource(R.plurals.fleet_schedule_hosts_now, hostsNow, savedTargetsSummary(targets, allHosts), hostsNow),
-                    fontSize = 12.sp,
-                    modifier = Modifier.testTag("fleet.schedule.targets"),
-                )
+                    else pluralStringResource(R.plurals.fleet_schedule_hosts_now, hostsNow, savedTargetsSummary(targets, allHosts), hostsNow)
+                val targetsToggleLabel =
+                    stringResource(if (targetsExpanded) R.string.fleet_schedule_targets_hide else R.string.fleet_schedule_targets_change)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("fleet.schedule.targets")
+                        .clickable(role = Role.Button, onClickLabel = targetsToggleLabel) { targetsExpanded = !targetsExpanded },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(targetsSummary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Text(
+                        targetsToggleLabel,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 if (zeroHosts == FleetScheduleZeroHosts.BLOCK_EXPLICIT) {
                     Text(
                         stringResource(R.string.fleet_schedule_no_hosts_blocked),
@@ -322,38 +368,40 @@ private fun FleetScheduleEditor(
                         modifier = Modifier.testTag("fleet.schedule.zero.warn"),
                     )
                 }
-                // The same picker Broadcast uses, driven by this editor's own state: picking
-                // hosts for a schedule must not mean leaving for Broadcast and coming back
-                // (owner, 2026-12-12). Every fleet host is pickable here — the pick is
-                // resolved when the schedule runs, not now.
-                FleetTargetPicker(
-                    targets = targets,
-                    onTargetsChange = { targets = it },
-                    srvList = allHosts,
-                    profiles = profiles,
-                    groups = targetGroups,
-                    tags = targetTags,
-                    offlinePicks = emptyList(),
-                    pickable = { true },
-                    onlineHosts = viewModel::allOnlineHosts,
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val broadcast = viewModel.broadcastTargets
-                    AssistChip(
-                        onClick = { targets = broadcast },
-                        enabled = !broadcast.isEmpty,
-                        label = { Text(stringResource(R.string.fleet_schedule_use_broadcast), fontSize = 12.sp) },
-                        modifier = Modifier.testTag("fleet.schedule.targets.broadcast"),
+                if (targetsExpanded) {
+                    // The same picker Broadcast uses, driven by this editor's own state: picking
+                    // hosts for a schedule must not mean leaving for Broadcast and coming back
+                    // (owner, 2026-12-12). Every fleet host is pickable here — the pick is
+                    // resolved when the schedule runs, not now.
+                    FleetTargetPicker(
+                        targets = targets,
+                        onTargetsChange = { targets = it },
+                        srvList = allHosts,
+                        profiles = profiles,
+                        groups = targetGroups,
+                        tags = targetTags,
+                        offlinePicks = emptyList(),
+                        pickable = { true },
+                        onlineHosts = viewModel::allOnlineHosts,
                     )
-                    sets.forEach { set ->
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val broadcast = viewModel.broadcastTargets
                         AssistChip(
-                            onClick = { targets = FleetTargets.of(set) },
-                            label = { Text(set.name, fontSize = 12.sp) },
-                            modifier = Modifier.testTag("fleet.schedule.targets.set.${set.id}"),
+                            onClick = { targets = broadcast },
+                            enabled = !broadcast.isEmpty,
+                            label = { Text(stringResource(R.string.fleet_schedule_use_broadcast), fontSize = 12.sp) },
+                            modifier = Modifier.testTag("fleet.schedule.targets.broadcast"),
                         )
+                        sets.forEach { set ->
+                            AssistChip(
+                                onClick = { targets = FleetTargets.of(set) },
+                                label = { Text(set.name, fontSize = 12.sp) },
+                                modifier = Modifier.testTag("fleet.schedule.targets.set.${set.id}"),
+                            )
+                        }
                     }
+                    Text(stringResource(R.string.fleet_schedule_hosts_help), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Text(stringResource(R.string.fleet_schedule_hosts_help), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 Text(stringResource(R.string.fleet_schedule_repeat), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

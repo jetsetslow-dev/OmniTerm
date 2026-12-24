@@ -135,7 +135,9 @@ class HostCredentialsRobolectricTest {
             name = "Profile key fixture", host = "profilekey.invalid", username = "",
             authType = "profile", authProfileId = profile.id,
         )
-        runBlocking { repository.deleteKey(key) }
+        // The repository refuses to delete a key a profile uses, so the dangling state only comes
+        // from data saved before that (or a partial restore): made here under the repository.
+        runBlocking { AppDatabase.getDatabase(application).sshKeyDao().deleteKey(key) }
 
         val message = buildError(host)
         assertTrue(message, message.contains("Fixture profile"))

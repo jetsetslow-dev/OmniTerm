@@ -222,9 +222,12 @@ func (c *nebulaConfig) routes(a netip.Addr) bool {
 
 // staticHosts is static_host_map with each host name looked up with the phone's own DNS
 // (resolver), as WireGuard's Endpoint is, an IPv4 address first: Nebula never looks a name up
-// itself, nor through a tunnel. A name that cannot be found now is left out; only when no
-// endpoint is left at all does it fail.
-func (c *nebulaConfig) staticHosts(resolver Resolver) (map[string][]string, error) {
+// itself, nor through a tunnel. Each start or network-change pass shares WireGuard's 15-second
+// budget across its lookups. A name that cannot be found now is left out; only when no endpoint is
+// left at all does it fail. tun, once it runs, is stopped if a lookup panics.
+func (c *nebulaConfig) staticHosts(resolver Resolver, tun *Tunnel) (map[string][]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), wireGuardResolveTimeout)
+	defer cancel()
 	out := make(map[string][]string, len(c.input.StaticHostMap))
 	found := 0
 	for address, endpoints := range c.input.StaticHostMap {
@@ -232,7 +235,7 @@ func (c *nebulaConfig) staticHosts(resolver Resolver) (map[string][]string, erro
 		for _, endpoint := range endpoints {
 			host, port, _ := net.SplitHostPort(endpoint)
 			number, _ := strconv.ParseUint(port, 10, 16)
-			a, err := resolveOne(host, resolver)
+			a, err := resolveOneCtx(ctx, host, resolver, tun)
 			// A name some DNS filters answer with 0.0.0.0 is as good as not found.
 			if err != nil || a.IsUnspecified() || a.IsMulticast() {
 				continue
@@ -295,6 +298,7 @@ type nebulaControl interface {
 }
 
 type nebula struct {
+	tunnelRef
 	svc     *service.Service
 	control nebulaControl
 	config  *nebulaConfig
@@ -332,7 +336,7 @@ func StartNebula(text string, resolver Resolver) (*Tunnel, error) {
 	if err != nil {
 		return nil, err
 	}
-	hosts, err := c.staticHosts(resolver)
+	hosts, err := c.staticHosts(resolver, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -350,8 +354,9 @@ func StartNebula(text string, resolver Resolver) (*Tunnel, error) {
 		return nil, errors.New("Nebula could not open its private network inside the app.")
 	}
 	n := &nebula{svc: svc, control: control, config: c, resolver: resolver, settings: runtime, hosts: hosts}
+	tun := newTunnel(n)
 	nebulaNodes.Store(n, struct{}{})
-	return newTunnel(n), nil
+	return tun, nil
 }
 
 func (n *nebula) dial(ctx context.Context, host string, port int, _ time.Time) (net.Conn, error) {
@@ -414,7 +419,7 @@ func nebulaNetworkChanged() {
 		n := key.(*nebula)
 		n.control.RebindUDPServer()
 		if n.config != nil && n.config.named {
-			go n.resolveAgain()
+			goRecovered(n.resolveAgain, n.tunnel.fail)
 		}
 		return true
 	})
@@ -426,7 +431,7 @@ func nebulaNetworkChanged() {
 // a network whose DNS is not ready, the last endpoints stay.
 func (n *nebula) resolveAgain() {
 	lookup := n.lookups.Add(1)
-	hosts, err := n.config.staticHosts(n.resolver)
+	hosts, err := n.config.staticHosts(n.resolver, n.tunnel)
 	if err != nil {
 		return
 	}

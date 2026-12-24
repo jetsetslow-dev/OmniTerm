@@ -71,6 +71,22 @@ object HostChecks {
     private val STOPPED_EXIT_CODES = setOf(0, 130, 137, 143)
 
     /**
+     * Shell text that sets `rb` to `yes` or `no`: whether a reboot is pending. It stays empty where
+     * the host cannot tell. Debian family: the reboot-required flag, or a newer installed kernel of
+     * the running flavour (plain Debian and Proxmox never write the flag); the Red Hat family:
+     * needs-restarting exits 1 (0 is no, anything else is a failed check); Arch: the running
+     * kernel's modules are gone; FreeBSD: installed != running kernel. [limit] is put in front of
+     * needs-restarting, which can be slow.
+     */
+    fun rebootCheck(limit: String = ""): String =
+        "rb=; if [ -f /etc/debian_version ]; then rb=no; r=\$(uname -r); f=\$(printf '%s' \"\$r\" | sed 's/^[0-9.]*-[0-9]*//'); " +
+            "k=\$(ls /boot/vmlinuz-*\"\$f\" 2>/dev/null | sed 's#.*/vmlinuz-##' | sort -V 2>/dev/null | tail -n 1); " +
+            "if [ -f /var/run/reboot-required ] || { [ -n \"\$k\" ] && [ \"\$k\" != \"\$r\" ]; }; then rb=yes; fi; " +
+            "elif command -v needs-restarting >/dev/null 2>&1; then ${limit}needs-restarting -r >/dev/null 2>&1; case \$? in 0) rb=no;; 1) rb=yes;; esac; " +
+            "elif [ -f /etc/arch-release ] && [ -d /usr/lib/modules ]; then if [ -d \"/usr/lib/modules/\$(uname -r)\" ]; then rb=no; else rb=yes; fi; " +
+            "elif command -v freebsd-version >/dev/null 2>&1; then if [ \"\$(freebsd-version -k)\" = \"\$(freebsd-version -r)\" ]; then rb=no; else rb=yes; fi; fi; "
+
+    /**
      * One round trip for every probed check. Each section prints `!OK` only when its tool ran, so
      * a host without systemd, ZFS or NUT says nothing about them instead of reporting "none".
      * POSIX sh with the [RemoteCommands.OT_HELPER] time limits, so one wedged tool cannot hang it.
@@ -92,17 +108,7 @@ object HostChecks {
         append("echo '@UPS'; if command -v upsc >/dev/null 2>&1; then echo '!OK'; ")
         append("for u in \$(ot 5 upsc -l 2>/dev/null); do s=\$(ot 5 upsc \"\$u\" ups.status 2>/dev/null) && printf '%s\\t%s\\n' \"\$u\" \"\$s\"; done; fi; ")
         // Only where the host can tell, so other systems stay unknown rather than "no reboot needed".
-        // Debian family: the reboot-required flag, or a newer installed kernel of the running flavour
-        // (plain Debian and Proxmox never write the flag); the Red Hat family: needs-restarting exits
-        // 1; Arch: the running kernel's modules are gone; FreeBSD: installed != running kernel.
-        append("echo '@REBOOT'; ")
-        append("if [ -f /etc/debian_version ]; then echo '!OK'; r=\$(uname -r); f=\$(printf '%s' \"\$r\" | sed 's/^[0-9.]*-[0-9]*//'); ")
-        append("k=\$(ls /boot/vmlinuz-*\"\$f\" 2>/dev/null | sed 's#.*/vmlinuz-##' | sort -V 2>/dev/null | tail -n 1); ")
-        append("if [ -f /var/run/reboot-required ] || { [ -n \"\$k\" ] && [ \"\$k\" != \"\$r\" ]; }; then echo yes; fi; ")
-        append("elif command -v needs-restarting >/dev/null 2>&1; then echo '!OK'; ot 30 needs-restarting -r >/dev/null 2>&1; [ \$? -eq 1 ] && echo yes; ")
-        append("elif [ -f /etc/arch-release ] && [ -d /usr/lib/modules ]; then echo '!OK'; [ -d \"/usr/lib/modules/\$(uname -r)\" ] || echo yes; ")
-        append("elif command -v freebsd-version >/dev/null 2>&1; then echo '!OK'; [ \"\$(freebsd-version -k)\" != \"\$(freebsd-version -r)\" ] && echo yes; ")
-        append("fi; true")
+        append("echo '@REBOOT'; ${rebootCheck("ot 30 ")}[ -z \"\$rb\" ] || echo '!OK'; [ \"\$rb\" != yes ] || echo yes; true")
     }
 
     /** What [PROBE] found; a null field is a check the host could not answer. */
@@ -147,14 +153,15 @@ object HostChecks {
 
     /** Containers that are unhealthy, restarting, or exited with an error (not a stop). */
     fun containerProblems(dockerPs: String): List<String> =
-        RemoteParsers.parseDockerPs(dockerPs).mapNotNull { c ->
-            when {
-                c.health == "unhealthy" -> "${c.name} (unhealthy)"
-                c.status == "restarting" -> "${c.name} (restarting)"
-                c.status == "exited" && c.exitCode != null && c.exitCode !in STOPPED_EXIT_CODES -> "${c.name} (exited ${c.exitCode})"
-                else -> null
-            }
-        }
+        RemoteParsers.parseDockerPs(dockerPs).mapNotNull { c -> containerProblem(c)?.let { "${c.name} ($it)" } }
+
+    /** What is wrong with [c], or null when nothing is. The Containers tab marks the same ones. */
+    fun containerProblem(c: SimContainer): String? = when {
+        c.health == "unhealthy" -> "unhealthy"
+        c.status == "restarting" -> "restarting"
+        c.status == "exited" && c.exitCode != null && c.exitCode !in STOPPED_EXIT_CODES -> "exited ${c.exitCode}"
+        else -> null
+    }
 
     /** md arrays with a missing member (`[U_]`) or not running, from /proc/mdstat. */
     fun mdArrayProblems(lines: List<String>): List<String> {

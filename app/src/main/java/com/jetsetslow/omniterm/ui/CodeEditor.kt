@@ -92,6 +92,9 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+/** How opaque the gutter's line numbers are over the editor surface: dimmer than the text, still readable. */
+internal const val CODE_GUTTER_ALPHA = 0.85f
+
 /**
  * Reusable monospace code editor with a line-number gutter and a collapsible find / find-and-replace
  * bar (next/prev with match count, replace, replace all, case-sensitive + regex toggles, and go to
@@ -250,17 +253,18 @@ fun CodeEditor(
     }
 
     Column(modifier = modifier) {
-        EditorToolbar(
-            showFind = showFind,
-            onToggleFind = { showFind = !showFind },
-            wrap = wrap,
-            onToggleWrap = { wrap = !wrap },
-            onGoToLine = { line ->
-                field = goToLine(field, value, line)
-                scrollToCursorTrigger++
-            },
-            enabled = enabled,
-        )
+        if (!showFind) {
+            EditorToolbar(
+                onOpenFind = { showFind = true },
+                wrap = wrap,
+                onToggleWrap = { wrap = !wrap },
+                onGoToLine = { line ->
+                    field = goToLine(field, value, line)
+                    scrollToCursorTrigger++
+                },
+                enabled = enabled,
+            )
+        }
         if (showFind) {
             FindReplaceBar(
                 query = query, onQuery = { query = it },
@@ -638,8 +642,7 @@ fun FullScreenCodeEditor(
 
 @Composable
 private fun EditorToolbar(
-    showFind: Boolean,
-    onToggleFind: () -> Unit,
+    onOpenFind: () -> Unit,
     wrap: Boolean,
     onToggleWrap: () -> Unit,
     onGoToLine: (Int) -> Unit,
@@ -653,11 +656,11 @@ private fun EditorToolbar(
             .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onToggleFind, enabled = enabled) {
+        IconButton(onClick = onOpenFind, enabled = enabled) {
             Icon(
-                if (showFind) Icons.Filled.Close else Icons.Filled.Search,
-                contentDescription = if (showFind) stringResource(R.string.hide_find) else stringResource(R.string.find_replace),
-                tint = if (showFind) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
+                Icons.Filled.Search,
+                contentDescription = stringResource(R.string.find_replace),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         IconButton(onClick = onToggleWrap, enabled = enabled) {
@@ -717,7 +720,7 @@ private fun FindReplaceBar(
     ) {
         FindFieldRow(query, onQuery, matchCount, currentIndex, onPrev = onPrev, onNext = onNext, onClose = onClose, searching = searching)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            FindBarInput(replacement, onReplacement, "Replace with", Modifier.weight(1f))
+            FindBarInput(replacement, onReplacement, stringResource(R.string.replace_with), Modifier.weight(1f))
             Spacer(Modifier.width(6.dp))
             // Shown in a read-only editor too, but disabled there: these do nothing when the text
             // cannot change, and an enabled button that does nothing reads as broken. Disabled
@@ -837,7 +840,7 @@ private fun EditorBody(
         val numberStyle = TextStyle(
             fontFamily = OmniFonts.mono,
             fontSize = fontSize,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = CODE_GUTTER_ALPHA),
         )
         val measurer = androidx.compose.ui.text.rememberTextMeasurer(cacheSize = 256)
         val digits = lineCount.toString().length

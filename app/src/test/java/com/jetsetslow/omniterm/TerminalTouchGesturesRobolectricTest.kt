@@ -193,6 +193,31 @@ class TerminalTouchGesturesRobolectricTest {
     }
 
     /**
+     * BT-14: the quick row's leave/background, split-layout and read-only descriptions are string
+     * resources, and Disconnect no longer comes first: it follows the harmless actions, behind a
+     * divider.
+     */
+    @Test
+    fun theQuickRowPutsDisconnectLastBehindADividerAndUsesResources() = withTerminal(mouseApp = false) { main, _, _, _ ->
+        withContext(main) { model.enterMultiSsh() }
+        compose.waitForIdle()
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        compose.onNodeWithContentDescription(app.getString(R.string.send_current_session_to_background), useUnmergedTree = true).assertExists()
+        compose.onNodeWithContentDescription(app.getString(R.string.stack_split_panes), useUnmergedTree = true).assertExists()
+        compose.onNodeWithContentDescription(app.getString(R.string.enable_read_only_terminal_mode), useUnmergedTree = true).assertExists()
+
+        val leave = compose.onNodeWithTag("term.quick.leave").getUnclippedBoundsInRoot()
+        val split = compose.onNodeWithTag("term.quick.split").getUnclippedBoundsInRoot()
+        val readonly = compose.onNodeWithTag("term.quick.readonly").getUnclippedBoundsInRoot()
+        val divider = compose.onNodeWithTag("term.quick.divider", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val disconnect = compose.onNodeWithTag("term.disconnect.quick").getUnclippedBoundsInRoot()
+        assertTrue("Disconnect comes after Leave", disconnect.left >= leave.right)
+        assertTrue("Disconnect comes after the split action", disconnect.left >= split.right)
+        assertTrue("Disconnect comes after Read-only", disconnect.left >= readonly.right)
+        assertTrue("a divider comes before Disconnect", divider.left >= readonly.right && disconnect.left >= divider.right)
+    }
+
+    /**
      * Holding an extra key repeats it only after 400 ms, so a slow tap on ↓ in a TUI list (Claude
      * Code's options) still moves one row; held past the delay it repeats, and stops on release.
      */

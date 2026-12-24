@@ -13,7 +13,7 @@ import org.junit.runner.RunWith
 class AppDatabaseMigrationTest {
     private companion object {
         /** Keep in step with AppDatabase's @Database(version = …). */
-        const val CURRENT_VERSION = 37
+        const val CURRENT_VERSION = 39
     }
 
     @get:Rule
@@ -881,6 +881,153 @@ class AppDatabaseMigrationTest {
             db.query("SELECT inFleet FROM servers WHERE name = 'nas'").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals(0, cursor.getInt(0))
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
+
+    /**
+     * Database 38: a manual SSH jump that names exactly one saved host by address, port and user
+     * (and has no jump password of its own) is linked to it; an ambiguous, partial or
+     * password-carrying one stays manual, its fields untouched.
+     */
+    @Test
+    fun migrationToThirtyEightLinksOnlyExactUniqueJumpHosts() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-37-jump-links"
+        context.deleteDatabase(databaseName)
+        fun insert(db: androidx.sqlite.db.SupportSQLiteDatabase, id: Int, name: String, host: String, port: Int, user: String, jump: String = "none", jumpHost: String = "", jumpPort: Int = 0, jumpUser: String = "", jumpPassword: String = "", more: String = "") {
+            db.execSQL(
+                "INSERT INTO servers (id, name, host, port, username, serverColor, authType, sudoPassword, notes, keepAlive, " +
+                    "sshCompression, persistentSession, proxyCommand, proxyType, proxyHost, proxyPort, proxyUser, proxyPassword, " +
+                    "agentForwarding, healthScore, lastLatency, status, authStatus, tunnelHost, tags, autoRefresh, inFleet) VALUES " +
+                    "(?, ?, ?, ?, ?, 'Default', 'password', '', '', 30, 0, 0, '', ?, ?, ?, ?, ?, 0, -1, 0, 'offline', 'unknown', '', '', 1, 1)",
+                arrayOf<Any>(id, name, host, port, user, jump, jumpHost, jumpPort, jumpUser, jumpPassword),
+            )
+            if (more.isNotEmpty()) db.execSQL("UPDATE servers SET $more WHERE id = $id")
+        }
+        helper.createDatabase(databaseName, 37).use { db ->
+            insert(db, 1, "bastion", "bastion.lan", 2203, "jump")
+            insert(db, 2, "exact", "a.lan", 22, "u", "ssh", "Bastion.lan", 2203, "jump")
+            insert(db, 3, "own password", "b.lan", 22, "u", "ssh", "bastion.lan", 2203, "jump", "stored-ciphertext")
+            insert(db, 4, "twin one", "twin.lan", 22, "t")
+            insert(db, 5, "twin two", "twin.lan", 22, "t")
+            insert(db, 6, "ambiguous", "c.lan", 22, "u", "ssh", "twin.lan", 22, "t")
+            insert(db, 7, "partial", "d.lan", 22, "u", "ssh", "bastion.lan", 2203, "other")
+            insert(db, 8, "socks", "e.lan", 22, "u", "socks5", "bastion.lan", 2203, "jump")
+            db.execSQL("INSERT INTO ssh_keys (id, alias, keyType, privateKey, publicKey, fingerprint, certificate) VALUES (1, 'k1', 'ED25519', 'p', 'p', 'f', '')")
+            db.execSQL("INSERT INTO credential_profiles (id, profileName, username, authType, password, keyAlias, groupName) VALUES (3, 'P', 'from-profile', 'password', 'c', NULL, '')")
+            insert(db, 10, "key bastion", "key.lan", 22, "k", more = "authType = 'key', authKeyAlias = 'k1'")
+            insert(db, 11, "same key", "f.lan", 22, "u", "ssh", "key.lan", 22, "k", more = "proxyKeyAlias = 'k1'")
+            insert(db, 12, "other key", "g.lan", 22, "u", "ssh", "key.lan", 22, "k", more = "proxyKeyAlias = 'k2'")
+            insert(db, 13, "profile bastion", "prof.lan", 22, "", more = "authType = 'profile', authProfileId = 3")
+            insert(db, 14, "profile user", "h.lan", 22, "u", "ssh", "prof.lan", 22, "from-profile")
+            insert(db, 15, "bastion without its key", "gone.lan", 22, "x", more = "authType = 'key', authKeyAlias = 'deleted'")
+            insert(db, 16, "typed", "i.lan", 22, "u", "ssh", "gone.lan", 22, "x")
+            // The same private address behind a VPN tunnel can be another machine.
+            insert(db, 17, "behind a tunnel", "j.lan", 22, "u", "ssh", "bastion.lan", 2203, "jump", more = "tunnelId = 5")
+            // Typed jumps through each other: only one can be a link.
+            insert(db, 18, "ring a", "ra.lan", 22, "r", "ssh", "rb.lan", 22, "r")
+            insert(db, 19, "ring b", "rb.lan", 22, "r", "ssh", "ra.lan", 22, "r")
+            // No jump user: the host's own is used, as when connecting.
+            insert(db, 20, "blank user", "l.lan", 22, "jump", "ssh", "bastion.lan", 2203, "")
+        }
+        helper.runMigrationsAndValidate(databaseName, 38, true, *AppDatabase.ALL_MIGRATIONS).use { db ->
+            val links = mutableMapOf<Int, Int?>()
+            db.query("SELECT id, jumpHostId FROM servers ORDER BY id").use { c ->
+                while (c.moveToNext()) links[c.getInt(0)] = if (c.isNull(1)) null else c.getInt(1)
+            }
+            assertEquals(
+                mapOf(
+                    1 to null, 2 to 1, 3 to null, 4 to null, 5 to null, 6 to null, 7 to null, 8 to null, 10 to null, 11 to 10, 12 to null,
+                    13 to null, 14 to 13, 15 to null, 16 to null, 17 to null, 18 to 19, 19 to null, 20 to 1,
+                ),
+                links,
+            )
+            db.query("SELECT proxyKeyAlias FROM servers WHERE id = 12").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("a jump key of its own stays", "k2", c.getString(0))
+            }
+            // Every host still names the jump it had, linked or not.
+            db.query("SELECT COUNT(*) FROM servers WHERE proxyType = 'ssh' AND (proxyHost = '' OR proxyPort = 0)").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("no jump address is lost", 0, c.getInt(0))
+            }
+            db.query("SELECT proxyHost, proxyPort, proxyUser, proxyPassword FROM servers WHERE id = 3").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("a manual jump keeps its fields", listOf("bastion.lan", "2203", "jump", "stored-ciphertext"), listOf(c.getString(0), c.getInt(1).toString(), c.getString(2), c.getString(3)))
+            }
+            db.query("SELECT proxyHost, proxyPort, proxyUser FROM servers WHERE id = 2").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("the linked host keeps its copy beside the link", listOf("Bastion.lan", "2203", "jump"), listOf(c.getString(0), c.getInt(1).toString(), c.getString(2)))
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
+
+    /**
+     * The whole chain with real rows: hosts saved by the oldest supported database (8), with typed
+     * jump details, arrive at the current one with every detail kept, and the exact match linked.
+     */
+    @Test
+    fun typedJumpHostsFromDatabaseEightSurviveTheWholeChain() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-8-jump-hosts"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 8).use { db ->
+            fun insert(id: Int, name: String, host: String, port: Int, user: String, type: String, jump: String, jumpPort: Int, jumpUser: String, jumpPassword: String) = db.execSQL(
+                "INSERT INTO servers (id, name, host, port, username, serverColor, authType, authPassword, sudoPassword, notes, keepAlive, " +
+                    "sshCompression, proxyCommand, proxyType, proxyHost, proxyPort, proxyUser, proxyPassword, healthScore, lastLatency, " +
+                    "status, authStatus) VALUES (?, ?, ?, ?, ?, 'Default', 'password', 'own-cipher', '', '', 30, 0, '', ?, ?, ?, ?, ?, -1, 0, 'offline', 'unknown')",
+                arrayOf<Any>(id, name, host, port, user, type, jump, jumpPort, jumpUser, jumpPassword),
+            )
+            insert(1, "bastion", "bastion.lan", 2203, "jump", "none", "", 0, "", "")
+            insert(2, "exact", "a.lan", 22, "u", "ssh", "bastion.lan", 2203, "jump", "")
+            insert(3, "own password", "b.lan", 2222, "u", "ssh", "bastion.lan", 2203, "jump", "jump-cipher")
+            insert(4, "unsaved jump", "c.lan", 22, "u", "ssh", "elsewhere.lan", 2200, "other", "jump-cipher-2")
+        }
+        helper.runMigrationsAndValidate(databaseName, CURRENT_VERSION, true, *AppDatabase.ALL_MIGRATIONS).use { db ->
+            val rows = mutableListOf<String>()
+            db.query("SELECT id, name, host, port, authPassword, proxyType, proxyHost, proxyPort, proxyUser, proxyPassword, jumpHostId FROM servers ORDER BY id").use { c ->
+                while (c.moveToNext()) rows += (0 until c.columnCount).joinToString("|") { c.getString(it) ?: "null" }
+            }
+            assertEquals(
+                listOf(
+                    "1|bastion|bastion.lan|2203|own-cipher|none||0|||null",
+                    "2|exact|a.lan|22|own-cipher|ssh|bastion.lan|2203|jump||1",
+                    "3|own password|b.lan|2222|own-cipher|ssh|bastion.lan|2203|jump|jump-cipher|null",
+                    "4|unsaved jump|c.lan|22|own-cipher|ssh|elsewhere.lan|2200|other|jump-cipher-2|null",
+                ),
+                rows,
+            )
+        }
+        context.deleteDatabase(databaseName)
+    }
+
+    @Test
+    fun migrationToThirtyNineLeavesEveryClusterAndTelnetHostDirect() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-38-kube-telnet"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 38).use { db ->
+            db.execSQL("INSERT INTO telnet_hosts (name, host, port) VALUES ('switch', '192.0.2.10', 23)")
+            db.execSQL(
+                "INSERT INTO kube_clusters (name, server, caPem, clientCertPem, clientKeyPem, token, namespace) " +
+                    "VALUES ('lab', 'https://192.0.2.20:6443', '', '', '', '', 'default')"
+            )
+        }
+        helper.runMigrationsAndValidate(databaseName, 39, true, *AppDatabase.ALL_MIGRATIONS).use { db ->
+            db.query("SELECT host, port, tunnelId FROM telnet_hosts WHERE name = 'switch'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("192.0.2.10", cursor.getString(0))
+                assertEquals(23, cursor.getInt(1))
+                assertTrue("a Telnet host saved before goes direct", cursor.isNull(2))
+            }
+            db.query("SELECT server, namespace, tunnelId FROM kube_clusters WHERE name = 'lab'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("https://192.0.2.20:6443", cursor.getString(0))
+                assertEquals("default", cursor.getString(1))
+                assertTrue("a cluster saved before goes direct", cursor.isNull(2))
             }
         }
         context.deleteDatabase(databaseName)

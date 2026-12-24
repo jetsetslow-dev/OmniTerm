@@ -19,6 +19,7 @@ import androidx.compose.ui.test.performTextInput
 import com.jetsetslow.omniterm.ui.ComposeServiceDraft
 import com.jetsetslow.omniterm.ui.ComposeStackDraft
 import com.jetsetslow.omniterm.ui.VisualEditor
+import com.jetsetslow.omniterm.ui.rememberConfirm
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -44,11 +45,14 @@ class ComposeBuilderStateSyncTest {
                 }
                 latest = draft
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                    VisualEditor(draft) { draft = it }
+                    VisualEditor(draft, rememberConfirm()) { draft = it }
                 }
             }
         }
 
+        composeTestRule.onNodeWithTag("compose-list-Ports (host:container)-header")
+            .performScrollTo()
+            .performClick()
         composeTestRule.onNodeWithContentDescription("Add Ports (host:container)")
             .performScrollTo()
             .assertIsDisplayed()
@@ -60,6 +64,9 @@ class ComposeBuilderStateSyncTest {
             assertEquals(listOf("8080:80"), latest.services.single().ports)
         }
 
+        composeTestRule.onNodeWithTag("compose-list-Environment (KEY=VALUE)-header")
+            .performScrollTo()
+            .performClick()
         composeTestRule.onNodeWithContentDescription("Add Environment (KEY=VALUE)")
             .performScrollTo()
             .assertIsDisplayed()

@@ -231,13 +231,14 @@ class TelemetryReliabilityRobolectricTest {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val repository = AppRepository(AppDatabase.getDatabase(application))
+        var id = -1
         harnessStore = store
         harnessMain = main
         try {
             TerminalSessionManager.clearAll()
-            val application = ApplicationProvider.getApplicationContext<Application>()
-            val repository = AppRepository(AppDatabase.getDatabase(application))
-            val id = repository.insertServer(ServerEntity(
+            id = repository.insertServer(ServerEntity(
                 name = "Telemetry reliability fixture", host = "telemetry-fixture.invalid", username = "fixture",
                 // The fake SSH route is authoritative; this test must not open a real TCP socket.
                 // A complete proxy (host and port), so credential building accepts the fixture.
@@ -259,9 +260,29 @@ class TelemetryReliabilityRobolectricTest {
             try {
                 clearViewModelsAndAwaitTerminalJobs(store, main)
             } finally {
+                // The fork's database is shared: a fixture left behind is probed by the next
+                // test's model under the same hostname, moving its per-host counters.
+                if (id >= 0) repository.getServerById(id)?.let { repository.deleteServer(it) }
+                if (telemetryIntervalSeconds != null) repository.deleteSetting("telemetry_interval")
                 Dispatchers.resetMain()
                 main.close()
             }
+        }
+    }
+
+    @Test
+    fun theFixtureServerAndIntervalSettingAreRemovedAfterEachCheck() {
+        var fixtureId = -1
+        checkTelemetry(initialReply = validMetrics, telemetryIntervalSeconds = 5) { _, repo, id, _ ->
+            fixtureId = id
+            assertTrue(repo.getServerById(id) != null)
+            assertEquals("5", repo.getSetting("telemetry_interval"))
+        }
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        runBlocking {
+            val repository = AppRepository(AppDatabase.getDatabase(application))
+            assertNull("the harness must not leave its fixture server for later tests", repository.getServerById(fixtureId))
+            assertNull("nor the interval it set", repository.getSetting("telemetry_interval"))
         }
     }
 

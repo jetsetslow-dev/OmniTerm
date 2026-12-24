@@ -5,15 +5,19 @@ import com.jetsetslow.omniterm.data.HealthScoringConfig
 import com.jetsetslow.omniterm.data.MetricTiers
 import com.jetsetslow.omniterm.ui.AlertHealthTiers
 import com.jetsetslow.omniterm.ui.MeasurementSystem
+import com.jetsetslow.omniterm.ui.UiText
 import com.jetsetslow.omniterm.ui.alertHealthTiers
 import com.jetsetslow.omniterm.ui.alertPingCountError
 import com.jetsetslow.omniterm.ui.alertTargetError
 import com.jetsetslow.omniterm.ui.alertThresholdError
+import com.jetsetslow.omniterm.ui.bindHostLanWarningRes
 import com.jetsetslow.omniterm.ui.broadcastIpError
 import com.jetsetslow.omniterm.ui.countError
+import com.jetsetslow.omniterm.ui.isLoopbackBind
 import com.jetsetslow.omniterm.ui.macAddressError
 import com.jetsetslow.omniterm.ui.percentError
 import com.jetsetslow.omniterm.ui.portError
+import com.jetsetslow.omniterm.ui.secureOnError
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -27,11 +31,11 @@ class InputValidationTest {
 
     @Test
     fun `blank input is rejected rather than defaulted`() {
-        assertNotNull(portError(""))
-        assertNotNull(portError("   "))
-        assertNotNull(countError(""))
-        assertNotNull(percentError(""))
-        assertNotNull(macAddressError(""))
+        assertEquals(UiText.Res(R.string.field_required_label), portError(""))
+        assertEquals(UiText.Res(R.string.field_required_label), portError("   "))
+        assertEquals(UiText.Res(R.string.field_required_label), countError(""))
+        assertEquals(UiText.Res(R.string.field_required_label), percentError(""))
+        assertEquals(UiText.Res(R.string.field_required_label), macAddressError(""))
     }
 
     @Test
@@ -41,20 +45,49 @@ class InputValidationTest {
         assertNull(portError("65535"))
         assertNull(portError(" 8080 "))
         // 0 means "any port" to the kernel, never a user's intent here.
-        assertNotNull(portError("0"))
-        assertNotNull(portError("65536"))
-        assertNotNull(portError("-1"))
-        assertNotNull(portError("22.5"))
-        assertNotNull(portError("abc"))
+        assertEquals(UiText.Res(R.string.validation_range, listOf(1, 65535)), portError("0"))
+        assertEquals(UiText.Res(R.string.validation_range, listOf(1, 65535)), portError("65536"))
+        assertEquals(UiText.Res(R.string.validation_range, listOf(1, 65535)), portError("-1"))
+        assertEquals(UiText.Res(R.string.validation_whole_number), portError("22.5"))
+        assertEquals(UiText.Res(R.string.validation_whole_number), portError("abc"))
+    }
+
+    @Test
+    fun `loopback bind accepts blank and loopback addresses only`() {
+        val cases = listOf(
+            "" to true,
+            "  localhost  " to true,
+            "127.0.0.0" to true,
+            "127.0.0.2" to true,
+            "127.255.255.255" to true,
+            "::1" to true,
+            "[::1]" to true,
+            "0:0:0:0:0:0:0:1" to true,
+            "0.0.0.0" to false,
+            "192.168.1.20" to false,
+            "example.com" to false,
+            "::" to false,
+            "2001:db8::1" to false,
+        )
+        for ((host, expected) in cases) {
+            assertEquals(host, expected, isLoopbackBind(host))
+        }
+    }
+
+    @Test
+    fun `bind warning matches the forward kind`() {
+        assertEquals(R.string.bind_host_lan_warning, bindHostLanWarningRes("local"))
+        assertEquals(R.string.bind_host_lan_warning, bindHostLanWarningRes("dynamic"))
+        assertEquals(R.string.bind_host_lan_warning_remote, bindHostLanWarningRes("remote"))
     }
 
     @Test
     fun `count respects its bounds`() {
         assertNull(countError("1"))
         assertNull(countError("4"))
-        assertNotNull(countError("0"))
+        assertEquals(UiText.Res(R.string.validation_range, listOf(1, 9_999)), countError("0"))
         assertNull(countError("0", min = 0))
-        assertNotNull(countError("10", max = 9))
+        assertEquals(UiText.Res(R.string.validation_range, listOf(1, 9)), countError("10", max = 9))
     }
 
     @Test
@@ -62,8 +95,15 @@ class InputValidationTest {
         assertNull(percentError("0"))
         assertNull(percentError("100"))
         assertNull(percentError("99.5"))
-        assertNotNull(percentError("101"))
-        assertNotNull(percentError("-1"))
+        assertEquals(UiText.Res(R.string.validation_hundred_or_less), percentError("101"))
+        assertEquals(UiText.Res(R.string.validation_zero_or_more), percentError("-1"))
+    }
+
+    @Test
+    fun `percent rejects non numeric and non finite input`() {
+        assertEquals(UiText.Res(R.string.validation_number), percentError("abc"))
+        assertEquals(UiText.Res(R.string.validation_number), percentError("NaN"))
+        assertEquals(UiText.Res(R.string.validation_number), percentError("Infinity"))
     }
 
     @Test
@@ -73,10 +113,17 @@ class InputValidationTest {
         // Mixed separators normalize to one form, so the editor and the view model agree.
         assertNull(macAddressError("AA:BB-CC:DD-EE:FF"))
         assertNull(macAddressError(" 00:11:22:33:44:55 "))
-        assertNotNull(macAddressError("AA:BB:CC:DD:EE"))
-        assertNotNull(macAddressError("AA:BB:CC:DD:EE:GG"))
-        assertNotNull(macAddressError("AABBCCDDEEFF"))
-        assertNotNull(macAddressError("zz"))
+        assertEquals(UiText.Res(R.string.validation_mac_form), macAddressError("AA:BB:CC:DD:EE"))
+        assertEquals(UiText.Res(R.string.validation_mac_form), macAddressError("AA:BB:CC:DD:EE:GG"))
+        assertEquals(UiText.Res(R.string.validation_mac_form), macAddressError("AABBCCDDEEFF"))
+        assertEquals(UiText.Res(R.string.validation_mac_form), macAddressError("zz"))
+    }
+
+    @Test
+    fun `secure on accepts blank or six bytes and rejects other lengths`() {
+        assertNull(secureOnError(""))
+        assertNull(secureOnError("a1b2c3d4e5f6"))
+        assertEquals(UiText.Res(R.string.validation_secure_on), secureOnError("a1b2"))
     }
 
     @Test
@@ -91,18 +138,18 @@ class InputValidationTest {
         assertNull(broadcastIpError("2001:db8::1"))
         assertNull(broadcastIpError("fe80::1"))
         assertNull(broadcastIpError("[fd00::42]"))
-        assertNotNull(broadcastIpError(""))
-        assertNotNull(broadcastIpError("nas.lan"))
-        assertNotNull(broadcastIpError("192.168.1.300"))
-        assertNotNull(broadcastIpError("192.168.1"))
+        assertEquals(UiText.Res(R.string.field_required_label), broadcastIpError(""))
+        assertEquals(UiText.Res(R.string.validation_broadcast_target), broadcastIpError("nas.lan"))
+        assertEquals(UiText.Res(R.string.validation_broadcast_target), broadcastIpError("192.168.1.300"))
+        assertEquals(UiText.Res(R.string.validation_broadcast_target), broadcastIpError("192.168.1"))
         // Loopback and unspecified can never be woken from another machine.
-        assertNotNull(broadcastIpError("127.0.0.1"))
-        assertNotNull(broadcastIpError("127.5.0.9"))
-        assertNotNull(broadcastIpError("0.0.0.0"))
-        assertNotNull(broadcastIpError("::1"))
-        assertNotNull(broadcastIpError("::"))
-        assertNotNull(broadcastIpError("2001:db8::1::2"))
-        assertNotNull(broadcastIpError("12345::1"))
+        assertEquals(UiText.Res(R.string.validation_loopback_or_unspecified), broadcastIpError("127.0.0.1"))
+        assertEquals(UiText.Res(R.string.validation_loopback_or_unspecified), broadcastIpError("127.5.0.9"))
+        assertEquals(UiText.Res(R.string.validation_loopback_or_unspecified), broadcastIpError("0.0.0.0"))
+        assertEquals(UiText.Res(R.string.validation_loopback_or_unspecified), broadcastIpError("::1"))
+        assertEquals(UiText.Res(R.string.validation_loopback_or_unspecified), broadcastIpError("::"))
+        assertEquals(UiText.Res(R.string.validation_broadcast_target), broadcastIpError("2001:db8::1::2"))
+        assertEquals(UiText.Res(R.string.validation_broadcast_target), broadcastIpError("12345::1"))
     }
 
     @Test

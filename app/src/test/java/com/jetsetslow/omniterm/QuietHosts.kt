@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
+import kotlinx.coroutines.CompletableDeferred
 
 /** Hosts that answer nothing: for ViewModel tests whose hosts only need to exist. */
 internal class QuietHosts : SshTransport {
@@ -13,9 +14,17 @@ internal class QuietHosts : SshTransport {
 
     /** Optional per-command reply override (tests driving a specific exec outcome); null = default. */
     @Volatile var execHook: ((String) -> String?)? = null
+    /** Optional per-command failure (tests driving a read's exception path); null = no failure. */
+    @Volatile var execFailure: ((String) -> Throwable?)? = null
+    /** Optional per-command wait before answering (tests holding a read open); null = no wait. */
+    @Volatile var execGate: ((String) -> CompletableDeferred<Unit>?)? = null
+    /** Optional wait before a stream answers (tests holding a stream open); null = no wait. */
+    @Volatile var streamGate: CompletableDeferred<Unit>? = null
 
     override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
         commands.add(command)
+        execGate?.invoke(command)?.await()
+        execFailure?.invoke(command)?.let { throw it }
         execHook?.invoke(command)?.let { return it }
         return if (command == "pwd") pwdReply else ""
     }
@@ -25,7 +34,10 @@ internal class QuietHosts : SshTransport {
         command: String,
         stdin: String?,
         onChunk: suspend (String) -> Unit,
-    ): String = ""
+    ): String {
+        streamGate?.await()
+        return ""
+    }
 
     override suspend fun testConnection(creds: SshCredentials): String? = null
 

@@ -4,10 +4,12 @@ import android.app.Application
 import android.os.Looper
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
@@ -17,6 +19,7 @@ import com.jetsetslow.omniterm.data.SnmpDeviceEntity
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.SnmpDeviceDialog
+import com.jetsetslow.omniterm.ui.SnmpDeviceDraft
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -58,8 +61,8 @@ class SnmpTunnelPickerRobolectricTest {
 
     @Test
     fun aDeviceWithASavedTunnelCanGoBackToDirect() = withForm { home, save ->
-        compose.onNodeWithTag("snmp.tunnel.none").performClick()
-        compose.waitForIdle()
+        compose.onNodeWithTag("snmp.tunnel.none").performScrollTo().performClick()
+        compose.onNodeWithTag("snmp.tunnel.none").assertIsSelected()
         compose.onNodeWithTag("snmp.tunnel.$home").assertIsNotEnabled()
         assertNull("Direct is saved", save().tunnelId)
     }
@@ -89,9 +92,10 @@ class SnmpTunnelPickerRobolectricTest {
             model = created
             store.put("snmp", created)
             val done = AtomicBoolean(false)
+            val draft = SnmpDeviceDraft(device)
             compose.setContent {
                 MyApplicationTheme(darkTheme = false) {
-                    SnmpDeviceDialog(created, device) { done.set(true) }
+                    SnmpDeviceDialog(created, draft) { done.set(true) }
                 }
             }
             compose.waitUntil(10_000) {

@@ -209,7 +209,7 @@ class ShareTunnelRouteRobolectricTest {
         var result: String? = "pending"
         withContext(main) { model.deleteTunnel(home) { result = it } }
         assertTrue(waitUntil { result != "pending" })
-        assertEquals("Still used by media. Choose another tunnel, or none, for them first.", result)
+        assertEquals("Still used by media. Change them to use something else, or nothing, first.", result)
         assertEquals(home, repository.getTunnel(home)?.id)
     }
 

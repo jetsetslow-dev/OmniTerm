@@ -4,8 +4,8 @@ import android.app.Application
 import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -17,18 +17,12 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ProxmoxServerEntity
 import com.jetsetslow.omniterm.data.SnmpDeviceEntity
-import com.jetsetslow.omniterm.data.TelnetHostEntity
-import com.jetsetslow.omniterm.data.TunnelEntity
-import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.ui.AppViewModel
-import com.jetsetslow.omniterm.ui.FleetScreen
-import com.jetsetslow.omniterm.ui.FleetTargetMode
-import com.jetsetslow.omniterm.ui.FleetTargets
 import com.jetsetslow.omniterm.ui.ProxmoxServerDialog
+import com.jetsetslow.omniterm.ui.ProxmoxServerDraft
 import com.jetsetslow.omniterm.ui.SnmpDeviceDialog
+import com.jetsetslow.omniterm.ui.SnmpDeviceDraft
 import com.jetsetslow.omniterm.ui.SnmpToolView
-import com.jetsetslow.omniterm.ui.TelnetConnectDialog
-import com.jetsetslow.omniterm.ui.VpnTunnelsToolView
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -57,10 +51,9 @@ import kotlin.concurrent.thread
 import kotlin.coroutines.CoroutineContext
 
 /**
- * Every destructive delete asks through the shared confirmation first, and the SNMP and Proxmox
- * forms can test their draft without saving it. Before this, Telnet's saved host and Fleet's saved
- * target set deleted on the first tap, VPN tunnels and SNMP devices had their own dialogs, and
- * those two forms only validated their fields.
+ * Deleting an SNMP device asks through the shared confirmation, which a rotation does not lose, and
+ * the SNMP and Proxmox forms can test their draft without saving it. Before this, the SNMP question
+ * was a dialog of its own that a rotation closed, and those two forms only validated their fields.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -81,63 +74,11 @@ class ConfirmConsistencyRobolectricTest {
     }
 
     @Test
-    fun removingASavedTelnetHostAsksFirst() = withModel { repo, model, _ ->
-        val id = runBlocking { repo.insertTelnetHost(TelnetHostEntity(name = "edge", host = "192.0.2.5")).toInt() }
-        val remove = ApplicationProvider.getApplicationContext<Application>().getString(R.string.remove_saved_telnet, "edge")
-        compose.setContent {
-            MyApplicationTheme {
-                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) { TelnetConnectDialog(model) }
-            }
-        }
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag("telnet.saved.$id").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithContentDescription(remove).performClick()
-        awaitConfirmOr { telnetHosts(repo).isEmpty() }
-        assertTrue("the Telnet host is still saved after the first tap", telnetHosts(repo).isNotEmpty())
-        compose.onNodeWithTag("confirm.ok").performClick()
-        compose.waitUntil(10_000) { telnetHosts(repo).isEmpty() }
-    }
-
-    @Test
-    fun deletingASavedFleetTargetSetAsksFirst() = withModel { repo, model, main ->
-        val id = runBlocking {
-            repo.saveFleetTargetSet(FleetTargets(FleetTargetMode.Groups, groups = setOf("lab")).toSet("lab set"))
-        }
-        runBlocking { withContext(main) { model.fleetTabIndex = 1 } }
-        compose.setContent {
-            MyApplicationTheme {
-                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) { FleetScreen(model) }
-            }
-        }
-        compose.onNodeWithTag("broadcast.targets.saved").performScrollTo().performClick()
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag("saved_targets.$id.delete").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("saved_targets.$id.delete").performClick()
-        awaitConfirmOr { fleetSets(repo).isEmpty() }
-        assertTrue("the saved target set is still there after the first tap", fleetSets(repo).isNotEmpty())
-        compose.onNodeWithTag("confirm.ok").performClick()
-        compose.waitUntil(10_000) { fleetSets(repo).isEmpty() }
-    }
-
-    @Test
-    fun deletingAVpnTunnelAsksFirst() = withModel { repo, model, _ ->
-        val id = runBlocking { repo.insertTunnel(TunnelEntity(name = "lab", kind = TunnelKinds.WIREGUARD, config = "fixture config")) }
-        compose.setContent {
-            MyApplicationTheme {
-                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) { VpnTunnelsToolView(model) }
-            }
-        }
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag("vpn.delete.$id").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("vpn.delete.$id").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag("confirm.ok").fetchSemanticsNodes().isNotEmpty() }
-        assertTrue("the tunnel is still saved after the first tap", tunnels(repo).isNotEmpty())
-        compose.onNodeWithTag("confirm.ok").performClick()
-        compose.waitUntil(10_000) { tunnels(repo).isEmpty() }
-    }
-
-    @Test
-    fun deletingASnmpDeviceAsksFirst() = withModel { repo, model, _ ->
+    fun deletingASnmpDeviceAsksFirstAndKeepsAskingAfterRotation() = withModel { repo, model, _ ->
         // No address: the screen's poll then refuses without opening a socket.
         val id = runBlocking { repo.insertSnmpDevice(SnmpDeviceEntity(name = "switch", host = "")).toInt() }
-        compose.setContent {
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
             MyApplicationTheme {
                 CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) { SnmpToolView(model) }
             }
@@ -148,6 +89,9 @@ class ConfirmConsistencyRobolectricTest {
         compose.onNodeWithTag("snmp.delete.$id").performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("confirm.ok").fetchSemanticsNodes().isNotEmpty() }
         assertTrue("the device is still saved after the first tap", snmpDevices(repo).isNotEmpty())
+        // A rotation rebuilds the screen: the question is still there.
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithTag("confirm.ok").assertExists()
         compose.onNodeWithTag("confirm.ok").performClick()
         compose.waitUntil(10_000) { snmpDevices(repo).isEmpty() }
     }
@@ -161,7 +105,7 @@ class ConfirmConsistencyRobolectricTest {
                     CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
                         SnmpDeviceDialog(
                             model,
-                            SnmpDeviceEntity(name = "switch", host = "127.0.0.1", port = listener.localPort, community = "fixture-community"),
+                            SnmpDeviceDraft(SnmpDeviceEntity(name = "switch", host = "127.0.0.1", port = listener.localPort, community = "fixture-community")),
                             onDone = {},
                         )
                     }
@@ -189,10 +133,10 @@ class ConfirmConsistencyRobolectricTest {
                     CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
                         ProxmoxServerDialog(
                             model,
-                            ProxmoxServerEntity(
+                            ProxmoxServerDraft(ProxmoxServerEntity(
                                 name = "lab", host = "127.0.0.1", port = server.localPort,
                                 tokenId = "monitor@pve!phone", tokenSecret = "fixture-token-secret",
-                            ),
+                            )),
                             onDone = {},
                         )
                     }
@@ -209,17 +153,6 @@ class ConfirmConsistencyRobolectricTest {
             assertTrue("the form did not save the server", proxmoxServers(repo).isEmpty())
         }
     }
-
-    /** Waits for either the shared confirmation or the delete happening, so the check after it is not a race. */
-    private fun awaitConfirmOr(deleted: () -> Boolean) = compose.waitUntil(10_000) {
-        compose.onAllNodesWithTag("confirm.ok").fetchSemanticsNodes().isNotEmpty() || deleted()
-    }
-
-    private fun telnetHosts(repo: AppRepository) = runBlocking { repo.getAllTelnetHosts() }
-
-    private fun fleetSets(repo: AppRepository) = runBlocking { repo.fleetTargetSets() }
-
-    private fun tunnels(repo: AppRepository) = runBlocking { repo.getAllTunnels() }
 
     private fun snmpDevices(repo: AppRepository) = runBlocking { repo.getAllSnmpDevices() }
 

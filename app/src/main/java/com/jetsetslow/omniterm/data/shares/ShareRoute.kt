@@ -2,11 +2,12 @@ package com.jetsetslow.omniterm.data.shares
 
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.NetworkShareEntity
-import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.tunnel.HostRoute
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
+import com.jetsetslow.omniterm.data.tunnel.TunnelAddress
 import com.jetsetslow.omniterm.data.tunnel.TunnelOwner
+import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import java.util.Locale
 
@@ -28,6 +29,9 @@ data class ShareRoute(val tunnelId: Int?, val tunnelHost: String = "", val owner
     fun dialHost(address: String): String =
         if (tunnelId != null && tunnelHost.isNotBlank()) tunnelHost.trim() else address.trim()
 
+    /** Where the share's own [address] goes inside the tunnel ([TunnelRules.dialHost]). */
+    fun address(address: String): TunnelAddress = TunnelAddress(address.trim(), tunnelHost)
+
     /** An SFTP share's SSH login, taking this route as a host's session does (HostRoute.socketFactory). */
     fun ssh(creds: SshCredentials): SshCredentials =
         creds.copy(tunnelId = tunnelId, tunnelHost = if (tunnelId != null) tunnelHost.trim() else "", tunnelOwner = owner)
@@ -39,7 +43,7 @@ data class ShareRoute(val tunnelId: Int?, val tunnelHost: String = "", val owner
         const val DIRECT_CONNECT_MS = 10_000
 
         /** As Proxmox VE's through a tunnel: the first connection may wait for the tunnel to start. */
-        const val TUNNEL_CONNECT_MS = 30_000
+        const val TUNNEL_CONNECT_MS = HostRoute.TUNNEL_CONNECT_MS
 
         /** How long an availability check through a tunnel waits; a direct one keeps its 1.2 s. */
         const val TUNNEL_CHECK_MS = 15_000
@@ -49,8 +53,7 @@ data class ShareRoute(val tunnelId: Int?, val tunnelHost: String = "", val owner
          * first, so the tunnel is found and started, as a host's connection does.
          */
         suspend fun now(repository: AppRepository, share: NetworkShareEntity): ShareRoute {
-            val tunnel = HostRoute.tunnelNow(repository, share.tunnelId) ?: return DIRECT
-            TunnelManager.attach(repository)
+            val tunnel = HostRoute.routeNow(repository, share.tunnelId) ?: return DIRECT
             return forTunnel(share, tunnel)
         }
 
@@ -76,12 +79,10 @@ data class ShareRoute(val tunnelId: Int?, val tunnelHost: String = "", val owner
          * WebDAV cannot.
          */
         fun cannotCarry(protocol: String, kind: String?, tunnelName: String): String? {
-            if (kind != TunnelKinds.CLOUDFLARE_ACCESS || use(protocol) == TunnelUse.SSH) return null
             val shown = protocol.uppercase(Locale.ROOT).let { if (it == "WEBDAV") "WebDAV" else it }
             // SMB and FTP are said letter by letter: "an SMB", "an FTP"; "a WebDAV".
-            val article = if (shown.first() in "AEFHILMNORSX") "an" else "a"
-            return "\"$tunnelName\" is a Cloudflare Access tunnel: it carries SSH only, so it can reach an SFTP share but " +
-                "not $article $shown one. Pick another tunnel, or None."
+            val article = if (shown.firstOrNull()?.let { it in "AEFHILMNORSX" } == true) "an" else "a"
+            return TunnelRules.cannotCarry(kind, use(protocol), tunnelName, "$article $shown share")
         }
     }
 }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
@@ -51,6 +52,7 @@ fun MetricHistoryCard(
     val retention = viewModel.metricsRetentionDays
     val ranges = remember(retention) { historyRanges(retention) }
     var picked by rememberSaveable(srv.id) { mutableIntStateOf(defaultHistoryDays(retention)) }
+    var pruningOpen by rememberSaveable(srv.id) { mutableStateOf(false) }
     // A range Settings no longer keeps falls back to the default.
     val days = if (ranges.any { it.days == picked && it.enabled }) picked else defaultHistoryDays(retention)
     var loaded by remember(srv.id) { mutableStateOf<MetricHistoryWindow?>(null) }
@@ -110,6 +112,48 @@ fun MetricHistoryCard(
                 modifier = Modifier.testTag("history.none"),
             )
             else -> HistoryCharts(window, accent, viewModel.measurementSystem)
+        }
+        TextButton(onClick = { pruningOpen = true }, modifier = Modifier.testTag("history.retention")) {
+            Text(pluralStringResource(R.plurals.history_keeping_days, retention, retention))
+        }
+        if (pruningOpen) {
+            var draftRetention by rememberSaveable(srv.id) { mutableIntStateOf(retention) }
+            // Not the ViewModel's controller: after a rotation its queued answer would act on the
+            // popup that is gone. This one is dropped with it: the draft stays and nothing is saved.
+            val confirm = rememberConfirm()
+            ConfirmHost(confirm)
+            val discardSubject = stringResource(R.string.discard_subject_retention)
+            val close = {
+                if (draftRetention != retention) {
+                    confirm.askDiscardUnsavedEdits(discardSubject) { pruningOpen = false }
+                } else {
+                    pruningOpen = false
+                }
+            }
+            ToolPopup(
+                title = stringResource(R.string.metrics_data_pruning),
+                tag = "history.pruningPopup",
+                onDismiss = close,
+            ) {
+                MetricsPruningCard(draftRetention, { draftRetention = it })
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(
+                        onClick = {
+                            confirm.askHistoryLimitShrink(
+                                retention,
+                                draftRetention,
+                                viewModel.alertHistoryLimit,
+                                viewModel.alertHistoryLimit,
+                            ) { viewModel.saveRetentionSetting(draftRetention) }
+                        },
+                        enabled = draftRetention != retention,
+                        modifier = Modifier.testTag("history.pruningSave"),
+                    ) { Text(stringResource(R.string.save)) }
+                }
+            }
         }
     }
 }

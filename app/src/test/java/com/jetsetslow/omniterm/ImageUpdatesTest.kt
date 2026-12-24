@@ -4,6 +4,7 @@ import com.jetsetslow.omniterm.data.HostChecks
 import com.jetsetslow.omniterm.data.ImageUpdates
 import com.jetsetslow.omniterm.data.ImageUpdates.Ref
 import com.jetsetslow.omniterm.data.ImageUpdates.State
+import com.jetsetslow.omniterm.data.SimDockerImage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -87,11 +88,56 @@ class ImageUpdatesTest {
         val failed = ImageUpdates.report(listing, mapOf("docker.io/library/nginx:1.27" to ImageUpdates.Remote.Failed("the registry needs a sign-in")), 1L)
         assertEquals("the registry needs a sign-in", failed.images.first().reason)
         // The Images tab finds each row's verdict whatever spelling the runtime shows.
-        val nginxRow = report.images.first { it.runtime == "podman" }
-        assertTrue(ImageUpdates.matches(nginxRow, "podman", "docker.io/library/nginx", "1.27"))
-        assertFalse(ImageUpdates.matches(nginxRow, "docker", "nginx", "1.27"))
+        assertEquals("podman", report.statusOf("podman", "docker.io/library/nginx:1.27")?.runtime)
+        assertEquals("docker", report.statusOf("docker", "nginx:1.27")?.runtime)
+        assertNull("another tag is another image", report.statusOf("docker", "nginx:1.26"))
         assertEquals("Updates for registry:5000/team/app:latest", HostChecks.alertText(HostChecks.IMAGE_UPDATES, 1f, 0f, ImageUpdates.names(report)))
         assertEquals("2 images with updates", HostChecks.describe(HostChecks.IMAGE_UPDATES, 2f))
+    }
+
+    private fun row(runtime: String, repository: String, tag: String, id: String = "0123456789ab") =
+        SimDockerImage(id = id, repository = repository, tag = tag, size = "", created = "", runtime = runtime)
+
+    private fun updateOf(runtime: String, reference: String) =
+        ImageUpdates.Report(1L, listOf(ImageUpdates.Status(runtime, reference, ImageUpdates.parse(reference)!!.display, State.UPDATE)))
+
+    /** An image was counted while no row was marked: each spelling of one image finds its verdict. */
+    @Test
+    fun aCountedImageIsFoundByEverySpellingOfItsName() {
+        fun found(runtime: String, reference: String, row: SimDockerImage) =
+            assertEquals("$reference as ${row.repository}:${row.tag}", State.UPDATE, updateOf(runtime, reference).statusOfRow(row)?.state)
+        found("docker", "nginx", row("docker", "nginx", "latest"))
+        found("docker", "docker.io/library/nginx:1.27", row("docker", "nginx", "1.27"))
+        found("podman", "docker.io/library/nginx:1.27", row("podman", "docker.io/library/nginx", "1.27"))
+        found("podman", "nginx:1.27", row("podman", "docker.io/library/nginx", "1.27"))
+        found("docker", "nas:5000/media/app", row("docker", "nas:5000/media/app", "latest"))
+        found("docker", "nas:5000/media/app:2", row("docker", "nas:5000/media/app", "2"))
+        assertNull("the same name on the other runtime is not it", updateOf("docker", "nginx").statusOfRow(row("podman", "nginx", "latest")))
+        // Containers read the same way.
+        assertEquals(State.UPDATE, updateOf("podman", "docker.io/library/nginx:latest").statusOf("podman", "nginx")?.state)
+    }
+
+    /** Once a tag moved to a newer image, `ps` and the images list show the old one by its ID alone. */
+    @Test
+    fun anImageWhoseTagMovedOnIsFoundByItsId() {
+        val id = "4b7d2c1a9e0f"
+        val long = "sha256:" + id.padEnd(64, '0')
+        val report = ImageUpdates.Report(1L, listOf(ImageUpdates.Status("docker", id, id, State.NOT_CHECKED, "the container names no image tag")))
+        assertEquals("the container names no image tag", report.statusOfRow(row("docker", "<none>", "<none>", id))?.reason)
+        assertEquals("ps --no-trunc prints it in full", id, report.statusOf("docker", long)?.display)
+        assertTrue(ImageUpdates.isRow(long, row("docker", "<none>", "<none>", id)))
+        assertFalse(ImageUpdates.isRow("nginx:1.26", row("docker", "nginx", "1.27", id)))
+    }
+
+    /** An update of a stack makes the verdicts of its images untrue, and only theirs. */
+    @Test
+    fun anUpdateLeavesOnlyItsOwnImagesUnchecked() {
+        val report = updateOf("docker", "nginx:1.27").let { it.copy(images = it.images + updateOf("podman", "nginx:1.27").images + updateOf("docker", "redis").images) }
+        val after = report.outdatedFor("docker", listOf("docker.io/library/nginx:1.27"), "pulled since")
+        assertTrue(after.outdated)
+        assertEquals("pulled since", after.statusOf("docker", "nginx:1.27")?.reason)
+        assertEquals(State.UPDATE, after.statusOf("podman", "nginx:1.27")?.state)
+        assertEquals(listOf("nginx:1.27", "redis:latest"), ImageUpdates.names(after))
     }
 
     /**

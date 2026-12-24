@@ -3,7 +3,6 @@ package com.jetsetslow.omniterm
 import android.app.Application
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.Screen
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import kotlinx.coroutines.delay
@@ -32,7 +31,7 @@ class E2eTerminalScrollHistoryReproTest {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("omniterm_e2e_scroll_repro") == "yes")
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
-        val vm = AppViewModel(app)
+        val vm = newAppViewModel(app)
         TerminalSessionManager.clearAll()
 
         await("seeded hosts", 15_000) {

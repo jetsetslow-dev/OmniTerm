@@ -304,7 +304,7 @@ object SnmpDevices {
             location = text(SYS_LOCATION),
             contact = text(SYS_CONTACT),
             uptimeSeconds = (system[SYS_UPTIME] as? SnmpValue.Ticks)?.hundredths?.let { it / 100 },
-            cpuPercent = loads.takeIf { it.isNotEmpty() }?.average()?.toFloat(),
+            cpuPercent = loads.takeIf { it.isNotEmpty() }?.map { UsageShare.clamp(it.toFloat()) }?.average()?.toFloat(),
             interfaces = interfaces,
             storage = storage.filter { it.kind != StorageKind.OTHER },
             ups = ups(upsScalars, columns),

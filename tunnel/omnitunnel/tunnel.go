@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -37,9 +38,10 @@ type Resolver interface {
 type Tunnel struct {
 	carrier carrier
 
-	mu     sync.Mutex
-	closed bool
-	pairs  map[*pair]struct{}
+	mu      sync.Mutex
+	closed  bool
+	failure string
+	pairs   map[*pair]struct{}
 }
 
 // carrier is what one kind of tunnel does: WireGuard's device, or a Tailscale node.
@@ -57,6 +59,7 @@ type carrier interface {
 	advice() string
 	addresses() string
 	close()
+	setTunnel(*Tunnel)
 }
 
 // The states a tunnel reports (State): only a running one carries connections.
@@ -68,8 +71,32 @@ const (
 	StateFailed        = "failed"
 )
 
+type tunnelRef struct{ tunnel *Tunnel }
+
+func (r *tunnelRef) setTunnel(t *Tunnel) { r.tunnel = t }
+
 func newTunnel(c carrier) *Tunnel {
-	return &Tunnel{carrier: c, pairs: map[*pair]struct{}{}}
+	t := &Tunnel{carrier: c, pairs: map[*pair]struct{}{}}
+	c.setTunnel(t)
+	return t
+}
+
+func goRecovered(body func(), onPanic func()) {
+	go func() {
+		defer func() {
+			if recover() != nil {
+				onPanic()
+			}
+		}()
+		body()
+	}()
+}
+
+func (t *Tunnel) fail() {
+	t.mu.Lock()
+	t.failure = "The tunnel stopped after an internal failure. Reconnect it."
+	t.mu.Unlock()
+	t.Close()
 }
 
 // CheckWireGuard says what is wrong with a wg-quick configuration, or "" when it can be used.
@@ -82,16 +109,24 @@ func CheckWireGuard(conf string) string {
 
 // wireGuard carries a tunnel over WireGuard on its own netstack.
 type wireGuard struct {
+	tunnelRef
 	dev      *device.Device
 	tnet     *netstack.Net
 	allowed  []netip.Prefix
 	dns      bool
+	peers    []wireGuardPeer
 	resolver Resolver
 	addrs    string
+
+	lookups atomic.Int64 // the newest network-change lookup; an older result is dropped
+	mu      sync.Mutex   // guards closed, and serializes endpoint updates with close
+	closed  bool
 }
 
-// wireGuardResolveTimeout bounds every peer Endpoint resolution at a start, across all peers:
-// the phone's resolver can block indefinitely on a dead network, and the start must not.
+var wireGuardNodes sync.Map // *wireGuard -> struct{}; only NetworkChanged walks it, no poller
+
+// wireGuardResolveTimeout bounds each start or network-change resolution pass across all peers:
+// the phone's resolver can block indefinitely on a dead network, and tunnel work must not.
 var wireGuardResolveTimeout = 15 * time.Second
 
 // StartWireGuard brings a WireGuard tunnel up from a wg-quick configuration.
@@ -104,15 +139,10 @@ func StartWireGuard(conf string, resolver Resolver) (*Tunnel, error) {
 	defer cancel()
 	endpoints := make([]string, len(c.peers))
 	for i, p := range c.peers {
-		if p.endpoint == "" {
-			continue
-		}
-		host, port, _ := splitEndpoint(p.endpoint)
-		addr, err := resolveOneCtx(ctx, host, resolver)
+		endpoints[i], err = resolveEndpoint(ctx, p.endpoint, resolver, nil)
 		if err != nil {
-			return nil, fmt.Errorf("The peer's Endpoint %s could not be found.", host)
+			return nil, err
 		}
-		endpoints[i] = netip.AddrPortFrom(addr, uint16(port)).String()
 	}
 	tunDev, tnet, err := netstack.CreateNetTUN(c.addresses, c.dns, c.mtu)
 	if err != nil {
@@ -131,14 +161,18 @@ func StartWireGuard(conf string, resolver Resolver) (*Tunnel, error) {
 	for _, a := range c.addresses {
 		addrs = append(addrs, a.String())
 	}
-	return newTunnel(&wireGuard{
+	w := &wireGuard{
 		dev:      dev,
 		tnet:     tnet,
 		allowed:  c.allowedPrefixes(),
 		dns:      len(c.dns) > 0,
+		peers:    c.peers,
 		resolver: resolver,
 		addrs:    strings.Join(addrs, ","),
-	}), nil
+	}
+	tun := newTunnel(w) // before a network change can find w: its lookups report to the tunnel
+	wireGuardNodes.Store(w, struct{}{})
+	return tun, nil
 }
 
 // DialFd connects to host:port through the tunnel and returns the app's end of a socket pair
@@ -248,7 +282,15 @@ func (t *Tunnel) State() string {
 func (t *Tunnel) AuthURL() string { return t.carrier.authURL() }
 
 // Problem is why the tunnel is not running, in the user's words, or "".
-func (t *Tunnel) Problem() string { return t.carrier.problem() }
+func (t *Tunnel) Problem() string {
+	t.mu.Lock()
+	failure := t.failure
+	t.mu.Unlock()
+	if failure != "" {
+		return failure
+	}
+	return t.carrier.problem()
+}
 
 // Advice is what the user should know about the tunnel that does not stop it (an old Headscale
 // control server), in the user's words, or "". Unlike Problem, it stays while the tunnel runs.
@@ -279,10 +321,52 @@ func (w *wireGuard) state() string     { return StateRunning }
 func (w *wireGuard) authURL() string   { return "" }
 func (w *wireGuard) problem() string   { return "" }
 func (w *wireGuard) advice() string    { return "" }
-func (w *wireGuard) close()            { w.dev.Close() }
 func (w *wireGuard) bytesIn() int64    { return w.stat("rx_bytes", false) }
 func (w *wireGuard) bytesOut() int64   { return w.stat("tx_bytes", false) }
 func (w *wireGuard) addresses() string { return w.addrs }
+
+func (w *wireGuard) close() {
+	wireGuardNodes.Delete(w)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.closed = true
+	w.dev.Close()
+}
+
+func wireGuardNetworkChanged() {
+	wireGuardNodes.Range(func(key, _ any) bool {
+		w := key.(*wireGuard)
+		goRecovered(w.resolveAgain, w.tunnel.fail)
+		return true
+	})
+}
+
+// resolveAgain gives each peer's newly resolved endpoint to the running device. A lookup that
+// fails keeps that peer's last endpoint.
+func (w *wireGuard) resolveAgain() {
+	lookup := w.lookups.Add(1)
+	ctx, cancel := context.WithTimeout(context.Background(), wireGuardResolveTimeout)
+	defer cancel()
+	endpoints := make([]string, len(w.peers))
+	for i, p := range w.peers {
+		endpoint, err := resolveEndpoint(ctx, p.endpoint, w.resolver, w.tunnel)
+		if err == nil {
+			endpoints[i] = endpoint
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || lookup != w.lookups.Load() {
+		return
+	}
+	for i, p := range w.peers {
+		if endpoints[i] == "" {
+			continue
+		}
+		uapi := fmt.Sprintf("public_key=%s\nupdate_only=true\nendpoint=%s\n", p.publicKey, endpoints[i])
+		_ = w.dev.IpcSet(uapi)
+	}
+}
 
 func (w *wireGuard) lastHandshake() int64 { return w.stat("last_handshake_time_sec", true) }
 
@@ -310,7 +394,7 @@ func (w *wireGuard) lookup(ctx context.Context, host string) ([]netip.Addr, erro
 	if w.resolver == nil {
 		return nil, fmt.Errorf("%s could not be found.", host)
 	}
-	text, err := resolveText(ctx, host, w.resolver)
+	text, err := resolveText(ctx, host, w.resolver, w.tunnel)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			return nil, fmt.Errorf("%s could not be found within the time allowed.", host)
@@ -346,16 +430,26 @@ func isHostName(s string) bool {
 // resolveText is resolver's answer for host, abandoning the wait when ctx ends. The resolver
 // itself (the phone's DNS over gomobile) cannot be cancelled, so it runs in a goroutine whose
 // result nobody reads after a deadline; the buffered channel keeps that goroutine from blocking.
-func resolveText(ctx context.Context, host string, resolver Resolver) (string, error) {
+func resolveText(ctx context.Context, host string, resolver Resolver, tun *Tunnel) (string, error) {
+	// A pass whose budget is spent asks the phone's DNS nothing more: each ask is a lookup, and a
+	// goroutine, that nobody would read.
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	type result struct {
 		text string
 		err  error
 	}
 	done := make(chan result, 1)
-	go func() {
+	goRecovered(func() {
 		text, err := resolver.Resolve(host)
 		done <- result{text, err}
-	}()
+	}, func() {
+		if tun != nil {
+			tun.fail()
+		}
+		done <- result{err: errors.New("name resolution stopped")}
+	})
 	select {
 	case <-ctx.Done():
 		return "", ctx.Err()
@@ -364,20 +458,28 @@ func resolveText(ctx context.Context, host string, resolver Resolver) (string, e
 	}
 }
 
-// resolveOne is host's address: host itself when it is one, else the phone's own DNS's answer
-// through resolver, an IPv4 address first. Never the tunnel's DNS or Go's own resolver.
-func resolveOne(host string, resolver Resolver) (netip.Addr, error) {
-	return resolveOneCtx(context.Background(), host, resolver)
+func resolveEndpoint(ctx context.Context, endpoint string, resolver Resolver, tun *Tunnel) (string, error) {
+	if endpoint == "" {
+		return "", nil
+	}
+	host, port, _ := splitEndpoint(endpoint)
+	addr, err := resolveOneCtx(ctx, host, resolver, tun)
+	if err != nil {
+		return "", fmt.Errorf("The peer's Endpoint %s could not be found.", host)
+	}
+	return netip.AddrPortFrom(addr, uint16(port)).String(), nil
 }
 
-func resolveOneCtx(ctx context.Context, host string, resolver Resolver) (netip.Addr, error) {
+// resolveOneCtx is host's address: host itself when it is one, else the phone's own DNS's answer
+// through resolver, an IPv4 address first. Never the tunnel's DNS or Go's own resolver.
+func resolveOneCtx(ctx context.Context, host string, resolver Resolver, tun *Tunnel) (netip.Addr, error) {
 	if a, err := netip.ParseAddr(host); err == nil {
 		return a.Unmap(), nil
 	}
 	if resolver == nil {
 		return netip.Addr{}, errors.New("no resolver")
 	}
-	text, err := resolveText(ctx, host, resolver)
+	text, err := resolveText(ctx, host, resolver, tun)
 	if err != nil {
 		return netip.Addr{}, err
 	}
@@ -442,19 +544,27 @@ func (p *pair) close() {
 	})
 }
 
+var fileConn = net.FileConn
+
 func (t *Tunnel) join(tcp net.Conn) (int, error) {
 	fds, err := socketPair()
 	if err != nil {
 		return -1, fmt.Errorf("The connection could not be handed to the app: %v", err)
 	}
 	file := os.NewFile(uintptr(fds[0]), "omnitunnel")
-	fc, err := net.FileConn(file)
+	fc, err := fileConn(file)
 	file.Close()
 	if err != nil {
 		syscall.Close(fds[1])
 		return -1, fmt.Errorf("The connection could not be handed to the app: %v", err)
 	}
-	p := &pair{app: fc.(*net.UnixConn), tcp: tcp}
+	app, ok := fc.(*net.UnixConn)
+	if !ok {
+		fc.Close()
+		syscall.Close(fds[1])
+		return -1, errors.New("The connection could not be handed to the app.")
+	}
+	p := &pair{app: app, tcp: tcp}
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
@@ -464,7 +574,7 @@ func (t *Tunnel) join(tcp net.Conn) (int, error) {
 	}
 	t.pairs[p] = struct{}{}
 	t.mu.Unlock()
-	go t.splice(p)
+	goRecovered(func() { t.splice(p) }, t.fail)
 	return fds[1], nil
 }
 
@@ -472,11 +582,11 @@ func (t *Tunnel) join(tcp net.Conn) (int, error) {
 // closes, the app reads the end of the stream and then closes its end.
 func (t *Tunnel) splice(p *pair) {
 	done := make(chan struct{})
-	go func() {
+	goRecovered(func() {
+		defer close(done)
 		copyAll(p.app, p.tcp)
 		_ = p.app.CloseWrite()
-		close(done)
-	}()
+	}, t.fail)
 	copyAll(p.tcp, p.app)
 	p.close()
 	<-done

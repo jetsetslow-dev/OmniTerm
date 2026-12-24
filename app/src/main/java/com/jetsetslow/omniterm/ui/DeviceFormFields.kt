@@ -7,12 +7,10 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,7 +25,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.ServerEntity
-import com.jetsetslow.omniterm.data.TunnelKinds
+import com.jetsetslow.omniterm.data.tunnel.TunnelRules
+import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
@@ -41,7 +40,8 @@ import kotlinx.coroutines.launch
 
 /**
  * The add or edit dialog: [title], the scrolling [fields], then [error] in red (tagged
- * `<tagPrefix>.error`), Save (`<tagPrefix>.save`, off while [saving]) and Cancel.
+ * `<tagPrefix>.error`), Save (`<tagPrefix>.save`, off while [saving]) and Cancel. With unsaved changes
+ * ([hasChanges]) a tap outside or Back asks first (see [EditorDialog]).
  */
 @Composable
 internal fun DeviceFormDialog(
@@ -49,23 +49,32 @@ internal fun DeviceFormDialog(
     tagPrefix: String,
     error: String?,
     saving: Boolean,
+    hasChanges: () -> Boolean,
     onSave: () -> Unit,
     onDismiss: () -> Unit,
     fields: @Composable ColumnScope.() -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
+    EditorDialog(
+        title = title,
+        hasChanges = hasChanges,
+        saving = saving,
+        onClose = onDismiss,
+        actions = {
+            EditorActionBar(
+                onCancel = onDismiss,
+                onSave = onSave,
+                saveLabel = stringResource(R.string.save),
+                saving = saving,
+                savingLabel = stringResource(R.string.saving),
+                saveTag = "$tagPrefix.save",
+            )
+        },
+        content = {
             Column(Modifier.verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 fields()
                 error?.let { Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.testTag("$tagPrefix.error")) }
             }
         },
-        confirmButton = {
-            TextButton(enabled = !saving, onClick = onSave, modifier = Modifier.testTag("$tagPrefix.save")) { Text(stringResource(R.string.save)) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
 }
 
@@ -159,7 +168,8 @@ internal fun NameAddressPortFields(
 }
 
 /**
- * "Reach it through": Direct or one of the saved VPN tunnels. Shown only when there are tunnels;
+ * "Reach it through": Direct or one of the saved VPN tunnels. Shown only when there are tunnels, or
+ * when it is set to one that no longer exists, so that can be changed;
  * [note] explains what a tunnel means for this kind of thing, under the chips while one is picked.
  * With [tunnelsEnabled] false the tunnel chips are shown greyed out: a saved tunnel stays shown
  * and is kept until Direct is picked. Direct is always available.
@@ -171,17 +181,18 @@ internal fun TunnelChoice(
     onChange: (Int?) -> Unit,
     note: String,
     tagPrefix: String,
-    excludeSshOnly: Boolean = false,
+    use: TunnelUse? = null,
     tunnelsEnabled: Boolean = true,
 ) {
     val tunnels by viewModel.tunnels.collectAsStateWithLifecycle()
-    if (tunnels.isEmpty()) return
-    // SSH-only tunnels (Cloudflare Access) can carry SSH but nothing else, so a non-SSH
-    // consumer must not offer them; a previously saved selection is shown disabled with the
-    // note instead of vanishing silently.
-    val visible = if (excludeSshOnly) tunnels.filter { it.kind != TunnelKinds.CLOUDFLARE_ACCESS } else tunnels
-    val selectedExcluded = if (excludeSshOnly) tunnels.firstOrNull { it.id == tunnelId && it.kind == TunnelKinds.CLOUDFLARE_ACCESS } else null
-    if (visible.isEmpty() && selectedExcluded == null) return
+    if (tunnels.isEmpty() && tunnelId == null) return
+    // A tunnel that cannot carry [use] (Cloudflare Access carries SSH only, TunnelRules) is not
+    // offered; a previously saved selection is shown disabled with the note instead of vanishing
+    // silently. No [use]: every tunnel is offered.
+    fun carries(kind: String) = use == null || TunnelRules.carries(kind, use)
+    val visible = tunnels.filter { carries(it.kind) }
+    val selectedExcluded = tunnels.firstOrNull { it.id == tunnelId && !carries(it.kind) }
+    if (visible.isEmpty() && tunnelId == null) return
     Text(stringResource(R.string.snmp_tunnel), fontSize = 12.sp)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilterChip(tunnelId == null, { onChange(null) }, label = { Text(stringResource(R.string.snmp_direct)) }, modifier = Modifier.testTag("$tagPrefix.tunnel.none"))

@@ -120,7 +120,7 @@ class E2eTerminalRepaintTest {
     private fun withLabShell(block: suspend (AppViewModel, ShellSession) -> Unit) = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("omniterm_e2e_repaint") == "yes")
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
-        val vm = AppViewModel(app)
+        val vm = newAppViewModel(app)
         TerminalSessionManager.clearAll()
         try {
             await("lab host", 15_000) { vm.servers.value.any { it.name == HOST } }

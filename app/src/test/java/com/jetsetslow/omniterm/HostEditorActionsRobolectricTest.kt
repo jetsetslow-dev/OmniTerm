@@ -11,7 +11,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -20,6 +22,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsOff
@@ -41,9 +44,12 @@ import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.SshKeyEntity
+import com.jetsetslow.omniterm.data.TunnelEntity
+import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
+import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
 import com.jetsetslow.omniterm.ui.AddServerSheet
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.INFO_HINT_TAG
@@ -124,6 +130,32 @@ class HostEditorActionsRobolectricTest {
                     .fetchSemanticsNodes().singleOrNull()?.config?.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled) == false
             }
         }
+    }
+
+    /**
+     * BT-3: the tabs already navigate, so the action bar must not offer Next beside them, and the
+     * connection test's result and the jump-password label are string resources.
+     */
+    @Test
+    fun theEditorOffersNoNextAndShowsItsTestResultFromResources() = withEditor { _, _ ->
+        field("Display Name (Unique)").performTextInput("No next fixture")
+        field("IP Address / Hostname").performTextInput("nonext.invalid")
+        check(composeTestRule.onAllNodes(hasTestTag("editor.next")).fetchSemanticsNodes().isEmpty()) {
+            "the host editor still offers Next beside the tabs"
+        }
+
+        composeTestRule.onNodeWithTag("editor.test").performClick()
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val failed = app.getString(R.string.editor_test_failed, "")
+        composeTestRule.waitUntil(10_000) {
+            composeTestRule.onAllNodesWithTag("editor.test.result").fetchSemanticsNodes()
+                .flatMap { it.config[SemanticsProperties.Text] }
+                .any { it.text.startsWith(failed) }
+        }
+
+        composeTestRule.onNodeWithText("Advanced").performClick()
+        composeTestRule.onNodeWithText("SSH Jump").performScrollTo().performClick()
+        composeTestRule.onNodeWithText(app.getString(R.string.jump_password_optional)).assertExists()
     }
 
     @Test
@@ -255,6 +287,142 @@ class HostEditorActionsRobolectricTest {
         }
     }
 
+    /**
+     * A linked host keeps the address its jump host had when it was picked. What the form says goes
+     * through Cloudflare Access must be the jump host's address now, which is what is dialled.
+     */
+    @Test
+    fun aLinkedHostShowsItsJumpHostsAddressNowForAccess() {
+        val linked = runBlocking {
+            val repo = repository()
+            val settings = CloudflareAccessSettings("ssh.example.com", "fixture-id", "fixture-value")
+            val tunnel = repo.insertTunnel(TunnelEntity(name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = settings.toConfig()))
+            val jump = repo.insertServer(ServerEntity(name = "Access bastion", host = "bastion.invalid", username = "fixture-user")).toInt()
+            val id = repo.insertServer(
+                ServerEntity(
+                    name = "Behind the bastion", host = "inner.invalid", username = "fixture-user", tunnelId = tunnel,
+                    proxyType = "ssh", proxyHost = "bastion.invalid", proxyPort = 22, proxyUser = "fixture-user", jumpHostId = jump,
+                ),
+            ).toInt()
+            repo.updateServer(repo.getServerById(jump)!!.copy(host = "ssh.example.com"))
+            repo.getServerById(id)!!
+        }
+        withEditor(serverToEdit = linked) { model, _ ->
+            composeTestRule.onNodeWithText("Advanced").performClick()
+            awaitAccessText("Reaches this host’s proxy or jump host, ssh.example.com, through Cloudflare Access.")
+
+            // Moved away again while the form is open: that address is not in the tunnel.
+            runBlocking { repository().run { updateServer(getServerById(linked.jumpHostId!!)!!.copy(host = "moved.invalid")) } }
+            composeTestRule.waitUntil(10_000) { model.servers.value.any { it.host == "moved.invalid" } }
+            awaitAccessText(
+                "This host’s proxy or jump host, “moved.invalid”, is not one of this tunnel’s Access hostnames, so this cannot connect. " +
+                    "Add it to the tunnel under Tools → VPN tunnels, or change the proxy or jump host.",
+            )
+
+            // On the same tunnel it is dialled at the hostname it names there, and the form says so.
+            runBlocking {
+                repository().run { updateServer(getServerById(linked.jumpHostId!!)!!.copy(tunnelId = linked.tunnelId, tunnelHost = "ssh.example.com")) }
+            }
+            awaitAccessText("Reaches this host’s proxy or jump host, ssh.example.com, through Cloudflare Access.")
+            composeTestRule.onNodeWithTag("serverForm.jump.tunnelHost").assertTextEquals("Through the VPN tunnel it is reached at ssh.example.com.")
+        }
+    }
+
+    /** Unlinking copies the jump host's plain address; a host that connects to that address already loses nothing by it. */
+    @Test
+    fun unlinkingADirectHostSaysWhichAddressItKeeps() = assertUnlinkNote(onItsTunnel = false)
+
+    /** A host dialled at its jump host's tunnel address is told that it may stop connecting. */
+    @Test
+    fun unlinkingAHostOnItsJumpHostsTunnelSaysItMayStopConnecting() = assertUnlinkNote(onItsTunnel = true)
+
+    private fun assertUnlinkNote(onItsTunnel: Boolean) {
+        val linked = runBlocking {
+            val repo = repository()
+            val tunnel = repo.insertTunnel(TunnelEntity(name = "Home", kind = TunnelKinds.WIREGUARD, config = ""))
+            val jumpId = repo.insertServer(
+                ServerEntity(
+                    name = "Unlink bastion", host = "bastion.invalid", port = 2203, username = "fixture-user",
+                    tunnelId = tunnel, tunnelHost = "bastion.tunnel.invalid",
+                ),
+            ).toInt()
+            val id = repo.insertServer(
+                ServerEntity(
+                    name = "Unlink inner", host = "inner.invalid", username = "fixture-user", tunnelId = tunnel.takeIf { onItsTunnel },
+                    proxyType = "ssh", proxyHost = "bastion.invalid", proxyPort = 2203, jumpHostId = jumpId,
+                ),
+            ).toInt()
+            repo.getServerById(id)!!
+        }
+        withEditor(serverToEdit = linked) { model, _ ->
+            composeTestRule.waitUntil(10_000) { model.servers.value.any { it.id == linked.id } }
+            composeTestRule.onNodeWithText("Advanced").performClick()
+            val note = composeTestRule.onNodeWithTag("serverForm.jump.unlinkNote").performScrollTo()
+            note.assertTextContains("bastion.invalid", substring = true)
+            note.assertTextContains("password is not copied", substring = true)
+            val warns = composeTestRule.onAllNodesWithText("may no longer connect", substring = true).fetchSemanticsNodes().isNotEmpty()
+            check(warns == onItsTunnel) { "the tunnel address warning is ${if (warns) "shown" else "missing"}" }
+            composeTestRule.onNodeWithTag("serverForm.jump.unlink").performScrollTo().performClick()
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodes(hasTestTag("serverForm.jump.unlinkNote")).fetchSemanticsNodes().isEmpty()
+            }
+        }
+    }
+
+    /**
+     * Editing a jump host so its Access tunnel no longer reaches it warns before anything is
+     * saved, naming the hosts behind it: Cancel keeps the saved row, Save anyway saves the change.
+     */
+    @Test
+    fun editingAJumpHostThatCutsOffTheHostsBehindItWarnsBeforeSave() {
+        val (jump, tunnelId, innerId) = runBlocking {
+            val repo = repository()
+            val settings = CloudflareAccessSettings("ssh.example.com", "fixture-id", "fixture-value")
+            val tunnel = repo.insertTunnel(TunnelEntity(name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = settings.toConfig()))
+            val jumpId = repo.insertServer(
+                ServerEntity(
+                    name = "Cut bastion", host = "bastion.invalid", username = "fixture-user",
+                    tunnelId = tunnel, tunnelHost = "ssh.example.com",
+                ),
+            ).toInt()
+            val innerId = repo.insertServer(
+                ServerEntity(
+                    name = "Cut inner", host = "inner.invalid", username = "fixture-user", tunnelId = tunnel,
+                    proxyType = "ssh", proxyHost = "bastion.invalid", proxyPort = 22, jumpHostId = jumpId,
+                ),
+            ).toInt()
+            Triple(repo.getServerById(jumpId)!!, tunnel, innerId)
+        }
+        withEditor(serverToEdit = jump) { model, _ ->
+            composeTestRule.waitUntil(10_000) { model.accessHostnames.value != null && model.servers.value.any { it.id == innerId } }
+            composeTestRule.onNodeWithText("Advanced").performClick()
+            composeTestRule.onNodeWithTag("host.tunnel.none").performScrollTo().performClick()
+
+            composeTestRule.onNodeWithText("Update Server").performClick()
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodes(hasTestTag("serverForm.jumpCutOff.dialog")).fetchSemanticsNodes().isNotEmpty()
+            }
+            check(composeTestRule.onAllNodesWithText("Cut inner", substring = true).fetchSemanticsNodes().isNotEmpty()) {
+                "the warning does not name the host behind the jump host"
+            }
+            composeTestRule.onNodeWithTag("serverForm.jumpCutOff.cancel").performClick()
+            composeTestRule.waitForIdle()
+            check(model.servers.value.first { it.id == jump.id }.tunnelId == tunnelId) { "Cancel saved the change" }
+
+            composeTestRule.onNodeWithText("Update Server").performClick()
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodes(hasTestTag("serverForm.jumpCutOff.dialog")).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithTag("serverForm.jumpCutOff.save").performClick()
+            // The existing save-without-testing confirmation still follows: it is not weakened.
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodes(hasTestTag("serverForm.unverified.dialog")).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithText("Save anyway").performClick()
+            composeTestRule.waitUntil(10_000) { model.servers.value.first { it.id == jump.id }.tunnelId == null }
+        }
+    }
+
     /** The name label says unique: renaming onto another host's name, in any case, is refused. */
     @Test
     fun renamingAHostToAnotherHostsNameInAnotherCaseIsRefused() {
@@ -299,6 +467,7 @@ class HostEditorActionsRobolectricTest {
             check(composeTestRule.onAllNodes(hasTestTag("serverForm.unverified.dialog")).fetchSemanticsNodes().isEmpty()) {
                 "Save went on to the save-without-testing question with a deleted key"
             }
+            composeTestRule.waitUntil(10_000) { model.servers.value.any { it.id == dangling.id } }
             val saved = model.servers.value.first { it.id == dangling.id }
             check(saved.authKeyAlias == "gonekey") { "the refused save changed the stored key to ${saved.authKeyAlias}" }
         }
@@ -348,7 +517,10 @@ class HostEditorActionsRobolectricTest {
                 ),
             )
             val host = repo.getServerById(hostId.toInt())!!
-            repo.deleteProfile(repo.getCredentialProfileById(profileId)!!)
+            // The repository refuses to delete a profile a host uses; the dangling state comes only
+            // from data saved before that (or a partial restore), so it is made under the repository.
+            val db = AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>())
+            db.credentialProfileDao().deleteProfile(db.credentialProfileDao().getProfileById(profileId)!!)
             host
         }
         withEditor(serverToEdit = dangling) { model, _ ->
@@ -358,6 +530,7 @@ class HostEditorActionsRobolectricTest {
             check(composeTestRule.onAllNodes(hasTestTag("serverForm.unverified.dialog")).fetchSemanticsNodes().isEmpty()) {
                 "Save went on to the save-without-testing question with a deleted profile"
             }
+            composeTestRule.waitUntil(10_000) { model.servers.value.any { it.id == dangling.id } }
             val saved = model.servers.value.first { it.id == dangling.id }
             check(saved.authProfileId == dangling.authProfileId) { "the refused save changed the stored profile" }
         }
@@ -496,6 +669,17 @@ class HostEditorActionsRobolectricTest {
     private fun awaitText(text: String) {
         composeTestRule.waitUntil(10_000) {
             composeTestRule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    /** Waits for what the form says about the Access tunnel picked, and on a timeout names what it says instead. */
+    private fun awaitAccessText(expected: String) {
+        fun shown() = composeTestRule.onAllNodes(hasTestTag("host.access.uses") or hasTestTag("host.access.problem"))
+            .fetchSemanticsNodes().flatMap { it.config[SemanticsProperties.Text] }.map { it.text }
+        try {
+            composeTestRule.waitUntil(10_000) { shown() == listOf(expected) }
+        } catch (e: ComposeTimeoutException) {
+            throw AssertionError("the form should say \"$expected\" but says ${shown()}", e)
         }
     }
 

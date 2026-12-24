@@ -127,23 +127,30 @@ class SelectionRowSemanticsTest {
         val end = shell.indexOf("private fun ConnectingView", start)
         assertWithMessage("QuickConnectSheet region not found in ShellScreen.kt")
             .that(start >= 0 && end > start).isTrue()
-        val region = shell.substring(start, end)
-        val offenders = Regex("""\b(Button|TextButton|FilterChip)\s*\(""").findAll(region).mapNotNull { match ->
+        val picker = File(mainSources(), "com/jetsetslow/omniterm/ui/JumpHostPicker.kt").readText()
+        val offenders = controlsWithoutFloor("ui/ShellScreen.kt", shell, start, end) +
+            controlsWithoutFloor("ui/JumpHostPicker.kt", picker, 0, picker.length)
+        assertWithMessage(
+            "QuickConnect controls without a 48dp floor:\n  " + offenders.joinToString("\n  "),
+        ).that(offenders).isEmpty()
+        val components = File(mainSources(), "com/jetsetslow/omniterm/ui/OmniComponents.kt").readText()
+        val pickerRow = components.substringAfter("private fun HostPickerRow(").substringBefore("HostStatusMark(")
+        assertWithMessage("the jump-host picker rows carry a 48dp floor")
+            .that(pickerRow).contains(".heightIn(min = 48.dp)")
+    }
+
+    /** The buttons and chips of [source] from [start] to [end] whose call names no 48dp floor. */
+    private fun controlsWithoutFloor(name: String, source: String, start: Int, end: Int): List<String> {
+        val region = source.substring(start, end)
+        return Regex("""\b(Button|TextButton|FilterChip)\s*\(""").findAll(region).mapNotNull { match ->
             val call = callText(region, match.range.last) ?: return@mapNotNull null
             if ("minHeight = 48.dp" in call) {
                 null
             } else {
-                val line = shell.substring(0, start + match.range.first).count { it == '\n' } + 1
-                "ui/ShellScreen.kt:$line: ${match.value.trim()}"
+                val line = source.substring(0, start + match.range.first).count { it == '\n' } + 1
+                "$name:$line: ${match.value.trim()}"
             }
         }.toList()
-        assertWithMessage(
-            "QuickConnect controls without a 48dp floor:\n  " + offenders.joinToString("\n  "),
-        ).that(offenders).isEmpty()
-        val jumpRow = region.substring(region.indexOf("items(jumpCandidates)"))
-        val jumpRowHead = jumpRow.substring(0, jumpRow.indexOf("Text(candidate.name"))
-        assertWithMessage("the jump-host picker rows carry a 48dp floor")
-            .that(jumpRowHead.contains("minHeight = 48.dp")).isTrue()
     }
 
     /**

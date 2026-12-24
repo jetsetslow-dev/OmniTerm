@@ -6,7 +6,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.PortForwardEntity
-import com.jetsetslow.omniterm.ui.AppViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -35,7 +34,7 @@ class E2eNetworkToolsTest {
         val networkHost = args.getString("network_host")?.takeIf(String::isNotBlank)
             ?: if (host == "127.0.0.1") "10.0.2.2" else host
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
-        val vm = AppViewModel(app)
+        val vm = newAppViewModel(app)
 
         vm.startPing(host, 2)
         await("ping", 15_000) { !vm.pingRunning }

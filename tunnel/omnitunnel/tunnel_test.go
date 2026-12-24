@@ -11,7 +11,10 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -273,6 +276,43 @@ func TestAnEndpointThatCannotBeFoundStopsTheStart(t *testing.T) {
 	}
 }
 
+func TestWireGuardEndpointFollowsNetworkChanges(t *testing.T) {
+	client := newKeys(t)
+	p := startPeer(t, client)
+	resolver := &changingResolver{answer: "127.0.0.2"}
+	conf := strings.Replace(clientConf(client, p, "peer.lab", ""), "PersistentKeepalive = 1\n", "", 1)
+	tun, err := StartWireGuard(conf, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tun.Close()
+	w := tun.carrier.(*wireGuard)
+	dev := w.dev
+	before, err := dev.IpcGet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("endpoint=127.0.0.2:%d\n", p.port); !strings.Contains(before, want) {
+		t.Fatal("the first resolved endpoint is missing")
+	}
+
+	resolver.set("127.0.0.1")
+	NetworkChanged("wlan1")
+	want := fmt.Sprintf("endpoint=127.0.0.1:%d\n", p.port)
+	waitFor(t, func() bool {
+		current, err := w.dev.IpcGet()
+		return err == nil && strings.Contains(current, want)
+	})
+	if w.dev != dev || tun.State() != StateRunning {
+		t.Fatal("the running WireGuard device was replaced")
+	}
+	fd, err := tun.DialFd("10.77.0.1", 22, 10_000)
+	if err != nil {
+		t.Fatalf("the new endpoint did not carry a connection: %v", err)
+	}
+	fileOf(t, fd).Close()
+}
+
 func waitFor(t *testing.T, ok func() bool) {
 	t.Helper()
 	for i := 0; i < 100; i++ {
@@ -282,4 +322,158 @@ func waitFor(t *testing.T, ok func() bool) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatal("timed out")
+}
+
+func requireProcessSurvives(t *testing.T) {
+	t.Helper()
+	if os.Getenv("OMNITUNNEL_RECOVERY_TEST") == "1" {
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), "OMNITUNNEL_RECOVERY_TEST=1")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the panic killed the test process: %v\n%s", err, output)
+	}
+}
+
+type panicResolver struct{}
+
+func (panicResolver) Resolve(string) (string, error) { panic("private resolver panic") }
+
+func TestAResolverPanicFailsTheTunnelWithoutCrashing(t *testing.T) {
+	requireProcessSurvives(t)
+	client := newKeys(t)
+	p := startPeer(t, client)
+	tun, err := StartWireGuard(clientConf(client, p, "127.0.0.1", ""), panicResolver{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tun.Close()
+	fd, err := tun.DialFd("box.lab", 22, 1_000)
+	if err == nil {
+		if fd >= 0 {
+			_ = fileOf(t, fd).Close()
+		}
+		t.Fatal("a panicking resolver connected")
+	}
+	if got := tun.State(); got != StateFailed {
+		t.Fatalf("state after resolver panic: %q", got)
+	}
+	if got := tun.Problem(); got != "The tunnel stopped after an internal failure. Reconnect it." || strings.Contains(got, "private resolver panic") {
+		t.Fatalf("problem after resolver panic: %q", got)
+	}
+	if got := tun.Connections(); got != 0 {
+		t.Fatalf("connections after resolver panic: %d", got)
+	}
+}
+
+// firstAnswerResolver answers the start's lookup and panics on every later one.
+type firstAnswerResolver struct{ asked atomic.Bool }
+
+func (r *firstAnswerResolver) Resolve(string) (string, error) {
+	if r.asked.Swap(true) {
+		panic("private resolver panic")
+	}
+	return "127.0.0.1", nil
+}
+
+func TestAResolverPanicOnANetworkChangeFailsTheTunnelWithoutCrashing(t *testing.T) {
+	requireProcessSurvives(t)
+	client := newKeys(t)
+	p := startPeer(t, client)
+	tun, err := StartWireGuard(clientConf(client, p, "peer.lab", ""), &firstAnswerResolver{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tun.Close()
+	NetworkChanged("wlan1")
+	waitFor(t, func() bool { return tun.State() == StateFailed })
+}
+
+type recoveryCarrier struct{ closed chan struct{} }
+
+func (*recoveryCarrier) dial(context.Context, string, int, time.Time) (net.Conn, error) {
+	return nil, io.EOF
+}
+func (*recoveryCarrier) hasDNS() bool         { return false }
+func (*recoveryCarrier) lastHandshake() int64 { return 0 }
+func (*recoveryCarrier) bytesIn() int64       { return 0 }
+func (*recoveryCarrier) bytesOut() int64      { return 0 }
+func (*recoveryCarrier) state() string        { return StateRunning }
+func (*recoveryCarrier) authURL() string      { return "" }
+func (*recoveryCarrier) problem() string      { return "" }
+func (*recoveryCarrier) advice() string       { return "" }
+func (*recoveryCarrier) addresses() string    { return "" }
+func (c *recoveryCarrier) close()             { close(c.closed) }
+func (*recoveryCarrier) setTunnel(*Tunnel)    {}
+
+type panicConn struct {
+	net.Conn
+	closed chan struct{}
+}
+
+func (c *panicConn) Read([]byte) (int, error) { panic("private splice panic") }
+func (c *panicConn) Close() error {
+	close(c.closed)
+	return c.Conn.Close()
+}
+
+func TestASplicePanicClosesPairsAndEndsBothCopiers(t *testing.T) {
+	requireProcessSurvives(t)
+	carrier := &recoveryCarrier{closed: make(chan struct{})}
+	tun := newTunnel(carrier)
+	defer tun.Close()
+	before := runtime.NumGoroutine()
+	inside, outside := net.Pipe()
+	defer outside.Close()
+	tcp := &panicConn{Conn: inside, closed: make(chan struct{})}
+	fd, err := tun.join(tcp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := fileOf(t, fd)
+	defer f.Close()
+	select {
+	case <-tcp.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the panicking connection was not closed")
+	}
+	select {
+	case <-carrier.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the panicking connection did not close its tunnel")
+	}
+	if got := tun.State(); got != StateFailed {
+		t.Fatalf("state after splice panic: %q", got)
+	}
+	if got := tun.Problem(); got != "The tunnel stopped after an internal failure. Reconnect it." || strings.Contains(got, "private splice panic") {
+		t.Fatalf("problem after splice panic: %q", got)
+	}
+	if got := tun.Connections(); got != 0 {
+		t.Fatalf("connections after splice panic: %d", got)
+	}
+	f.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := f.Read(make([]byte, 1)); err == nil {
+		t.Fatal("the app descriptor stayed open after the splice panic")
+	}
+	waitFor(t, func() bool { return runtime.NumGoroutine() <= before })
+}
+
+func TestJoinRejectsANonUnixConnection(t *testing.T) {
+	requireProcessSurvives(t)
+	fc, peer := net.Pipe()
+	defer peer.Close()
+	old := fileConn
+	fileConn = func(*os.File) (net.Conn, error) { return fc, nil }
+	defer func() { fileConn = old }()
+	tun := newTunnel(&recoveryCarrier{closed: make(chan struct{})})
+	fd, err := tun.join(nil)
+	if fd != -1 || err == nil {
+		t.Fatalf("join returned fd %d, error %v", fd, err)
+	}
+	peer.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("the rejected connection was not closed: %v", err)
+	}
 }

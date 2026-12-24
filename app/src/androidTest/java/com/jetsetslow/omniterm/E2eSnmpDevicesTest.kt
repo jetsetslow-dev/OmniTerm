@@ -3,7 +3,6 @@ package com.jetsetslow.omniterm
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyDescendant
-import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
@@ -153,7 +152,7 @@ class E2eSnmpDevicesTest {
             }
             composeRule.onNodeWithContentDescription("Add").performClick()
             await("the rule editor", 10_000) { composeRule.onAllNodes(hasText("Add Alert Rule Trigger")).fetchSemanticsNodes().isNotEmpty() }
-            composeRule.onNode(hasText(DeviceChecks.SNMP_INTERFACE_DOWN) and hasClickAction()).performScrollTo().performClick()
+            composeRule.pickAlertMetric(DeviceChecks.SNMP_INTERFACE_DOWN)
             assertTrue("a device rule picks no hosts", composeRule.onAllNodes(hasContentDescription("Choose hosts")).fetchSemanticsNodes().isEmpty())
             composeRule.onNodeWithTag("alertRule.device.$subject").performScrollTo().performClick()
             await("its interfaces", 10_000) { composeRule.onAllNodes(hasTestTag("alertRule.item.omni-up")).fetchSemanticsNodes().isNotEmpty() }
