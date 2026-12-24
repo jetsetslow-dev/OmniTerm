@@ -23,7 +23,7 @@ This is the durable checkpoint for the current physical-device and disposable-la
   - Ordinary-session background traffic and tmux park/restore with history.
   - Scroll isolation and reverse-order destructive disconnect.
 - `E2eTerminalLifecycleStressTest` passed in 41.068 seconds.
-  - Mixed ordinary/tmux split across Home, remote output, screen off/on, keyguard dismissal, configuration recreation, and a literal system Recents swipe.
+  - Mixed ordinary/tmux split across Home, remote output, screen off/on, keyguard dismissal, configuration recreation, and removal of the app from the system's Recents.
   - The test temporarily locked portrait so Quickstep and ADB shared a coordinate space, verified the OmniTerm accessibility snapshot disappeared after the swipe, and restored the device's rotation settings during cleanup.
   - The persistent pane's real foreground notification resumed the app. Pane order, layout, focus, and both live sessions were intact; post-resume input succeeded in both tmux and ordinary SSH.
 - The expanded `E2eTerminalLifecycleStressTest` passed in 47.988 seconds after the adaptive toolbar change.

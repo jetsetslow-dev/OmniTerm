@@ -2,7 +2,6 @@ package com.jetsetslow.omniterm
 
 import android.app.NotificationManager
 import android.content.pm.PackageManager
-import android.graphics.Rect
 import android.os.Build
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
@@ -141,7 +140,7 @@ class E2eTerminalLifecycleStressTest {
     }
 
     @Test
-    fun mixedSplitSurvivesHomeScreenOffRecreationAndLiteralRecentsSwipe() = runBlocking {
+    fun mixedSplitSurvivesHomeScreenOffRecreationAndRecentsDismissal() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val device = E2eAccessibility(instrumentation)
         assumeTrue(InstrumentationRegistry.getArguments().getString("omniterm_e2e_terminal_lifecycle") == "yes")
@@ -165,7 +164,7 @@ class E2eTerminalLifecycleStressTest {
         var resumedAfterSwipe: MainActivity? = null
         var vm = scenario.viewModel()
         // Background keep-alive is what posts the per-session notifications this test resumes
-        // through after the Recents swipe (TerminalSessionManager.startKeepAliveService is a
+        // through after the Recents dismissal (TerminalSessionManager.startKeepAliveService is a
         // no-op while it is off, and a fresh sweep install defaults it off). The notification
         // permission is already granted above; answering the one-time prompt here keeps its
         // modal dialog from covering the toolbar assertions on a device without the sweep's
@@ -252,44 +251,35 @@ class E2eTerminalLifecycleStressTest {
             assertEquals(MultiSshLayout.Stacked, vm.multiSshLayout)
             assertEquals(2, vm.multiSshFocusedPane)
 
-            // The swipe leg resumes through the persistent session's notification, which the
+            // The Recents leg resumes through the persistent session's notification, which the
             // product only posts while background keep-alive is on. A fresh sweep install
             // defaults it off (the physical-lab seed used to set it), so turn it on here and
-            // wait until the notification the swipe leg needs is actually posted.
+            // wait until the notification the Recents leg needs is actually posted.
             val notifications = instrumentation.targetContext.getSystemService(NotificationManager::class.java)
             await("persistent terminal notification posted", 10_000) {
                 notifications.activeNotifications.any { it.id == persistent.id.hashCode() }
             }
 
-            // Literal system Recents path on this physical device. Locking portrait makes
-            // Quickstep and ADB share the same coordinate space; the accessibility snapshot's
-            // disappearance is the authoritative swipe-dismiss signal even if ActivityScenario
-            // retains its controlled Activity instance for instrumentation.
+            // The system's own Recents. The card leaving the accessibility tree is the authoritative
+            // signal, even if ActivityScenario retains its Activity instance for instrumentation.
             instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_APP_SWITCH").close()
             delay(1_000)
             // Overview can still be settling after that second, and its cards are not readable until it
             // has: wait for the card itself, not for a guessed time.
             // On a new device the launcher first shows its own tip there, and hides the cards from
             // accessibility until someone taps it away. While the tip closes the card can already be
-            // read, but a swipe does not reach it: wait for the tip to be gone as well.
+            // read, but is not ready to be used: wait for the tip to be gone as well.
             var tipTapped = false
-            await("OmniTerm card in Recents before the swipe", 10_000) {
-                val shown = recentsContainsOmniTermCard()
+            await("OmniTerm card in Recents", 10_000) {
+                val shown = device.hasDescription("OmniTerm")
                 if (!shown && !tipTapped) tipTapped = device.tapTextStartingWith(RECENTS_TIP)
                 shown && !device.hasText(RECENTS_TIP, contains = true)
             }
-            // The launcher dismisses a card for a fast swipe, or for one longer than the card is high. A
-            // slow emulator loses the speed, so rely on the length alone: from the card's bottom edge
-            // to the top of the display, held there before the finger lifts.
-            val card = requireNotNull(recentsCardBounds()) { "OmniTerm card left Recents before the swipe" }
-            val x = card.centerX()
-            val start = card.bottom - 10
-            DeviceShell.run("input motionevent DOWN $x $start")
-            for (step in 3 downTo 0) DeviceShell.run("input motionevent MOVE $x ${start * step / 4}")
-            delay(300)
-            DeviceShell.run("input motionevent UP $x 0")
-            await("OmniTerm card dismissed from Recents", 10_000) { !recentsContainsOmniTermCard() }
-            await("sessions after Recents swipe", 10_000) { TerminalSessionManager.activeSessions.size == 2 }
+            // The card's own Close action removes the task as a swipe does. A real swipe is up to the
+            // launcher: on a slow emulator the card springs back, ignores the finger or lies off-screen.
+            device.performAction("OmniTerm", "Close")
+            await("OmniTerm card dismissed from Recents", 10_000) { !device.hasDescription("OmniTerm") }
+            await("sessions after Recents dismissal", 10_000) { TerminalSessionManager.activeSessions.size == 2 }
 
             // Retire the old scenario's lifecycle monitor BEFORE the notification creates a new
             // Activity of the same class. Otherwise it observes that unrelated Activity's STARTED
@@ -297,13 +287,13 @@ class E2eTerminalLifecycleStressTest {
             scenario.close()
             scenarioClosed = true
 
-            // Wait on the notification itself: the swipe path may repost it asynchronously.
-            await("persistent terminal notification after Recents swipe", 10_000) {
+            // Wait on the notification itself: the dismissal may repost it asynchronously.
+            await("persistent terminal notification after Recents dismissal", 10_000) {
                 notifications.activeNotifications.any { it.id == persistent.id.hashCode() }
             }
             val persistentNotification = requireNotNull(
                 notifications.activeNotifications.find { it.id == persistent.id.hashCode() },
-            ) { "Persistent terminal notification missing after Recents swipe" }
+            ) { "Persistent terminal notification missing after Recents dismissal" }
             requireNotNull(persistentNotification.notification.contentIntent) {
                 "Persistent terminal notification has no resume action"
             }.send()
@@ -320,12 +310,12 @@ class E2eTerminalLifecycleStressTest {
             vm.navigateTo(Screen.Shell)
 
             vm.pasteText("printf 'TMUX-AFTER-RECENTS-SWIPE\\n'\n")
-            await("tmux usable after Recents swipe", 10_000) {
+            await("tmux usable after Recents dismissal", 10_000) {
                 vm.terminalBufferTextFor(persistent, full = true).contains("TMUX-AFTER-RECENTS-SWIPE")
             }
             vm.setMultiSshFocus(1)
             vm.pasteText("printf 'NORMAL-AFTER-RECENTS-SWIPE\\n'\n")
-            await("normal usable after Recents swipe", 10_000) {
+            await("normal usable after Recents dismissal", 10_000) {
                 vm.terminalBufferTextFor(direct, full = true).contains("NORMAL-AFTER-RECENTS-SWIPE")
             }
         } catch (failure: Throwable) {
@@ -356,17 +346,6 @@ class E2eTerminalLifecycleStressTest {
         val result = AtomicReference<AppViewModel>()
         onActivity { result.set(ViewModelProvider(it)[AppViewModel::class.java]) }
         return result.get()
-    }
-
-    private fun recentsContainsOmniTermCard(): Boolean = recentsCardBounds() != null
-
-    private fun recentsCardBounds(): Rect? {
-        val root = InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow ?: return null
-        fun find(node: android.view.accessibility.AccessibilityNodeInfo): Rect? {
-            if (node.contentDescription?.toString() == "OmniTerm") return Rect().also(node::getBoundsInScreen)
-            return (0 until node.childCount).firstNotNullOfOrNull { index -> node.getChild(index)?.let(::find) }
-        }
-        return find(root)
     }
 
     private suspend fun await(label: String, timeoutMs: Long, predicate: () -> Boolean) {
