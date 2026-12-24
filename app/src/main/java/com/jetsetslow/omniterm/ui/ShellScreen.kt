@@ -112,6 +112,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import com.jetsetslow.omniterm.data.ssh.HostKeyApprovalRequest
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -923,16 +924,41 @@ fun ShellScreen(viewModel: AppViewModel) {
     // or any other tab are visible no matter which screen is on top.
 }
 
+/** How long a question that took another's place on screen cannot be agreed to. */
+private const val REPLACED_QUESTION_MS = 1_000L
+
+/**
+ * False for a moment when [question] appears where another was less than that moment ago: a tap on its
+ * way to the one that left (its time was up, its connection was cancelled) must not agree to this one.
+ * Call it also while there is no question.
+ */
+@Composable
+private fun canAnswer(question: Any?): Boolean {
+    var nothingBefore by remember { mutableStateOf(true) }
+    var settled by remember { mutableStateOf<Any?>(null) }
+    LaunchedEffect(question) {
+        if (question == null || !nothingBefore) delay(REPLACED_QUESTION_MS)
+        settled = question
+        nothingBefore = question == null
+    }
+    return nothingBefore || settled === question
+}
+
 /**
  * First-connect SSH host key approval. Hosted by MainAppScreen so it appears over every screen
  * and dialog — a connection blocked on approval would otherwise spin forever whenever the user
  * isn't on the terminal tab (e.g. Test Connection inside the Add Server sheet).
  */
 @Composable
-fun HostKeyApprovalDialog(viewModel: AppViewModel) {
-    val req = viewModel.pendingHostKeyApproval ?: return
+fun HostKeyApprovalDialog(viewModel: AppViewModel) =
+    HostKeyApprovalDialog(viewModel.pendingHostKeyApproval) { approved, request -> viewModel.approveHostKey(approved, request) }
+
+@Composable
+internal fun HostKeyApprovalDialog(request: HostKeyApprovalRequest?, onAnswer: (Boolean, HostKeyApprovalRequest) -> Unit) {
+    val canTrust = canAnswer(request)
+    val req = request ?: return
     AlertDialog(
-        onDismissRequest = { viewModel.approveHostKey(false, req) },
+        onDismissRequest = { onAnswer(false, req) },
         title = { Text(stringResource(R.string.trust_this_server)) },
         text = {
             OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -978,12 +1004,12 @@ fun HostKeyApprovalDialog(viewModel: AppViewModel) {
             }
         },
         confirmButton = {
-            TextButton(onClick = { viewModel.approveHostKey(true, req) }) {
+            TextButton(onClick = { onAnswer(true, req) }, enabled = canTrust) {
                 Text(stringResource(R.string.trust_connect))
             }
         },
         dismissButton = {
-            TextButton(onClick = { viewModel.approveHostKey(false, req) }) {
+            TextButton(onClick = { onAnswer(false, req) }) {
                 Text(stringResource(R.string.reject))
             }
         },
