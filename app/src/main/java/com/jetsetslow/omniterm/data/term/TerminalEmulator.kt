@@ -265,10 +265,13 @@ class TerminalEmulator(
         visualRows.addAll(scrollback)
         for (r in 0 until rows) visualRows.add(screen[r])
         val cursorVisualRow = scrollback.size + curRow.coerceIn(0, rows - 1)
+        val oldScreenFirstVisualRow = scrollback.size
 
         val logicalLines = ArrayList<ArrayList<Cell>>()
         var cursorLine = -1
         var cursorOffset = 0
+        var screenFirstLine = -1
+        var screenFirstOffset = 0
         var r = 0
         while (r < visualRows.size) {
             val line = ArrayList<Cell>(cols)
@@ -298,6 +301,10 @@ class TerminalEmulator(
                     cursorLine = logicalLines.size
                     cursorOffset = rowLogicalStart + canonicalCursorOffset
                 }
+                if (rr == oldScreenFirstVisualRow) {
+                    screenFirstLine = logicalLines.size
+                    screenFirstOffset = rowLogicalStart
+                }
                 if (softWrapped.containsKey(row) && rr + 1 < visualRows.size) rr++ else break
             }
             logicalLines.add(line)
@@ -315,21 +322,32 @@ class TerminalEmulator(
         var newCursorRow = 0
         var newCursorCol = 0
         var newCursorWrapPending = false
+        var newScreenFirstRow = 0
         for ((li, logical) in logicalLines.withIndex()) {
             var lastReal = logical.size - 1
             while (lastReal >= 0 && logical[lastReal].text == " " && logical[lastReal].bg == DEFAULT_BG && !logical[lastReal].inverse) lastReal--
             val content = if (lastReal < 0) emptyList() else logical.subList(0, lastReal + 1)
             val firstChunkIndex = rewrapped.size
+            var screenFirstMapped = false
             if (content.isEmpty()) {
                 rewrapped.add(blankRow())
+                if (li == screenFirstLine) {
+                    newScreenFirstRow = firstChunkIndex
+                    screenFirstMapped = true
+                }
             } else {
                 var col = 0
                 while (col < content.size) {
                     if (nc == 1 && content[col].width == 2) {
                         val src = content[col]
+                        val chunkStart = col
                         val chunk = arrayOf(Cell().also { it.setFrom(src, width = 1) })
                         rewrapped.add(chunk)
                         col += if (col + 1 < content.size && content[col + 1].width == 0) 2 else 1
+                        if (li == screenFirstLine && screenFirstOffset in chunkStart until col) {
+                            newScreenFirstRow = rewrapped.size - 1
+                            screenFirstMapped = true
+                        }
                         if (col < content.size) softWrapped[chunk] = 1
                         continue
                     }
@@ -340,9 +358,16 @@ class TerminalEmulator(
                     }
                     val chunk = Array(nc) { i -> if (start + i < end) content[start + i] else Cell() }
                     rewrapped.add(chunk)
+                    if (li == screenFirstLine && screenFirstOffset in start until end) {
+                        newScreenFirstRow = rewrapped.size - 1
+                        screenFirstMapped = true
+                    }
                     col = end
                     if (col < content.size) softWrapped[chunk] = end - start
                 }
+            }
+            if (li == screenFirstLine && !screenFirstMapped) {
+                newScreenFirstRow = rewrapped.size - 1
             }
             if (li == cursorLine) {
                 // Clamp the cursor offset to the rewrapped span of this logical line so a cursor that
@@ -362,14 +387,34 @@ class TerminalEmulator(
         }
         if (rewrapped.isEmpty()) rewrapped.add(blankRow())
 
-        // 3. Prefer the last [nr] visual rows, but never scroll the cursor's logical line off the
-        //    live screen merely because default rows existed below it. A height-only shrink shifts
-        //    the live window upward as needed before it moves the cursor-bearing row into scrollback.
-        //    Everything above the chosen live window becomes scrollback (capped).
-        //    Pad with blank rows if the content is shorter than the screen.
-        while (rewrapped.size < nr) rewrapped.add(blankRow())
-        val bottomAnchoredStart = rewrapped.size - nr
-        val screenStart = minOf(bottomAnchoredStart, newCursorRow.coerceAtLeast(0))
+        // 3. Anchor the live window on the rewrapped row that held the old screen's first row.
+        //    Blank rows below the cursor are dropped first; rows above the window move into
+        //    scrollback only as far as needed to keep the cursor and every non-blank row at or
+        //    below it on screen. When that does not fit, the cursor row tops the window, as
+        //    before. Growing pulls scrollback back only when no blank row sits below the cursor.
+        var lastMustKeepRow = newCursorRow.coerceAtLeast(0)
+        var hasBlankBelowCursor = false
+        for (i in lastMustKeepRow + 1 until rewrapped.size) {
+            var blank = true
+            for (cell in rewrapped[i]) {
+                if ((cell.text.isNotEmpty() && cell.text != " ") || cell.bg != DEFAULT_BG || cell.inverse) {
+                    blank = false
+                    break
+                }
+            }
+            if (blank) hasBlankBelowCursor = true else lastMustKeepRow = i
+        }
+        val oldScreenHeight = rewrapped.size - newScreenFirstRow
+        val anchoredStart = if (nr < oldScreenHeight) {
+            val candidate = maxOf(newScreenFirstRow, lastMustKeepRow - nr + 1)
+            if (candidate <= newCursorRow) candidate else newCursorRow.coerceAtLeast(0)
+        } else if (hasBlankBelowCursor) {
+            newScreenFirstRow
+        } else {
+            maxOf(0, rewrapped.size - nr)
+        }
+        val screenStart = minOf(anchoredStart, newCursorRow.coerceAtLeast(0))
+        while (rewrapped.size < screenStart + nr) rewrapped.add(blankRow())
         screen = Array(nr) { rewrapped[screenStart + it] }
         // Cursor-aware shrinking can discard rows below the live window; do not retain their
         // identity keys indefinitely in the soft-wrap map.
