@@ -4690,7 +4690,16 @@ fun SettingsToolView(viewModel: AppViewModel) {
                     onClick = { resetDrafts() },
                     enabled = dirty,
                     modifier = Modifier.weight(1f),
-                ) { Text(stringResource(R.string.cancel)) }
+                ) {
+                    // As Save beside it: a half row at large text broke the word.
+                    FitNavLabel(
+                        stringResource(R.string.cancel),
+                        color = LocalContentColor.current,
+                        fontFamily = OmniFonts.ui,
+                        fontWeight = FontWeight.Medium,
+                        maxSize = 14.sp,
+                    )
+                }
                 Button(
                     onClick = {
                         // Turning App Lock off deletes the stored PIN outright. Re-auth already

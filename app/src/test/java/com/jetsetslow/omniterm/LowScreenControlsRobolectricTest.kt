@@ -260,6 +260,8 @@ class LowScreenControlsRobolectricTest {
     @Test
     fun theSettingsSaveLabelStaysOnOneLine() = lowScreen(Screen.Settings) {
         assertOneLine(hasText("Save changes"))
+        // Its neighbour in the same row broke as "Cance/l".
+        assertOneLine(hasText("Cancel"))
     }
 
     @Test
