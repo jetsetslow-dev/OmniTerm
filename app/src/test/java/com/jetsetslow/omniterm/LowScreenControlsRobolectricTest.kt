@@ -264,6 +264,13 @@ class LowScreenControlsRobolectricTest {
         assertOneLine(hasText("Cancel"))
     }
 
+    /** The text beside a setting took the whole row and left its value one letter wide. */
+    @Test
+    fun theSettingsValuesStayOnOneLine() = lowScreen(Screen.Settings) {
+        assertOneLine(hasText("System"))
+        assertOneLine(hasText("${model.telemetryIntervalMs / 1000}s"))
+    }
+
     @Test
     fun theAddTargetButtonKeepsItsLabel() = network(WOL) {
         assertOneLine(hasText("Add target"))
@@ -296,6 +303,8 @@ class LowScreenControlsRobolectricTest {
     @Test
     fun theHealthScoringLabelsStayOnOneLine() = lowScreen(Screen.HealthScoring) {
         assertOneLine(hasText("warn ≥"))
+        assertOneLine(hasText("Save scoring"))
+        assertOneLine(hasText("Reset defaults"))
     }
 
     /**

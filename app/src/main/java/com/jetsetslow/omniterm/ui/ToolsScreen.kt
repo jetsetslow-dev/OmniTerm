@@ -4309,7 +4309,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(stringResource(R.string.auto_refresh_interval))
                                 Text(stringResource(R.string.how_often_host_metrics_refresh), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -4349,7 +4349,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(stringResource(R.string.theme_app_appearance))
                                 Text(stringResource(R.string.use_system_or_override), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -5557,7 +5557,7 @@ private fun HealthScoringCard(viewModel: AppViewModel) {
             block("Disk", "%", disk, diskErrors)
             block("Latency", "ms", lat, latErrors)
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = scoringError == null && scoringOrderError == null, onClick = {
                     confirm.ask(
                         confirm.str(R.string.save_scoring_config),
