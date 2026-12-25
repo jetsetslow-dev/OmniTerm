@@ -519,23 +519,19 @@ fun AlertsPopup(
                     } else {
                         OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                             items(shownRules) { r ->
-                                OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(r.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                        }
-                                        Switch(
-                                            checked = r.enabled,
-                                            onCheckedChange = { viewModel.updateAlertRule(r.copy(enabled = it)) },
-                                            modifier = Modifier.testTag("alertRule.enabled.${r.id}"),
-                                        )
-                                        IconButton(onClick = { viewModel.openAlertRuleEditor(r) }) {
-                                            Icon(Icons.Filled.Edit, stringResource(R.string.edit_rule_cd), tint = OmniTheme.status.info)
-                                        }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(r.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                    Switch(
+                                        checked = r.enabled,
+                                        onCheckedChange = { viewModel.updateAlertRule(r.copy(enabled = it)) },
+                                        modifier = Modifier.testTag("alertRule.enabled.${r.id}"),
+                                    )
+                                    IconButton(onClick = { viewModel.openAlertRuleEditor(r) }) {
+                                        Icon(Icons.Filled.Edit, stringResource(R.string.edit_rule_cd), tint = OmniTheme.status.info)
                                     }
                                 }
                             }

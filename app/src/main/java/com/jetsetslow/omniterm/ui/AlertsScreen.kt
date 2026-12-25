@@ -122,7 +122,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
             val mutedAlerts = alerts.filter { OpenAlerts.isMuted(it, now) }
             val pausedAlerts = alerts.filter { OpenAlerts.isPaused(it) }
 
-            SubtabRow(pages) {
+            SubtabRow(pages, scrollableWhenOverflow = true) {
                 Tab(selected = shownTab == 0, onClick = { viewModel.activeAlertsTab = 0 }) { Text(stringResource(R.string.active, visibleAlerts.size), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
                 Tab(selected = shownTab == 1, onClick = { viewModel.activeAlertsTab = 1 }) { Text(stringResource(R.string.rules), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
                 Tab(selected = shownTab == 2, onClick = { viewModel.activeAlertsTab = 2 }) { Text(stringResource(R.string.history), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
