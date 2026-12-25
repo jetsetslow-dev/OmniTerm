@@ -1785,7 +1785,9 @@ private fun BroadcastHostFooter(viewModel: AppViewModel, item: BroadcastResultIt
             modifier = Modifier.padding(top = 6.dp).testTag("fleet.broadcast.${item.serverId}.note"),
         )
     }
+    val sudoPassword = sudoPasswordAction(viewModel, item.serverId, item.note?.let(::sudoFailure))
     val actions = buildList {
+        sudoPassword?.let(::add)
         when (item.status) {
             BroadcastStatus.Reconnecting -> add(stringResource(R.string.reconnect_now) to { viewModel.reconnectBroadcastHost(item.serverId) })
             BroadcastStatus.Detached -> add(stringResource(R.string.reconnect) to { viewModel.reconnectBroadcastHost(item.serverId) })

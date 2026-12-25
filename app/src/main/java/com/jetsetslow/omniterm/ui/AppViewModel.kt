@@ -92,6 +92,7 @@ import com.jetsetslow.omniterm.data.ShutDownHosts
 import com.jetsetslow.omniterm.data.SudoFailure
 import com.jetsetslow.omniterm.data.hostPowerOutcome
 import com.jetsetslow.omniterm.data.sudoFailure
+import com.jetsetslow.omniterm.data.sudoPasswordOf
 import com.jetsetslow.omniterm.data.shares.CommitBackupDispositionKind
 import com.jetsetslow.omniterm.data.shares.SUDO_SAVE_B64_BEGIN
 import com.jetsetslow.omniterm.data.shares.SUDO_SAVE_B64_END
@@ -6670,11 +6671,15 @@ class AppViewModel @JvmOverloads constructor(
 
     /**
      * Run [block] with a command that elevates with sudo only when [usesSudo] says so for the host's
-     * OS: the saved password is then gated and sent, otherwise neither happens.
+     * OS: the saved password is then gated and passed to it, otherwise it gets a blank one.
      */
-    private fun withSudoIfUsed(srv: ServerEntity, usesSudo: Boolean, question: String? = null, block: (stdin: String?) -> Unit) {
-        if (usesSudo) withSudoAuth(srv, question) { block(RemoteCommands.sudoStdin(srv.sudoPassword)) } else block(null)
+    private fun withSudoIfUsed(srv: ServerEntity, usesSudo: Boolean, question: String? = null, block: (sudoPassword: String) -> Unit) {
+        if (usesSudo) withSudoPassword(srv, question, block) else block("")
     }
+
+    /** [withSudoAuth], then [block] with the sudo password to use on [srv] ([sudoPasswordOf]), blank when none is saved. */
+    private fun withSudoPassword(srv: ServerEntity, question: String? = null, block: (sudoPassword: String) -> Unit) =
+        withSudoAuth(srv, question) { safeScope.launch { block(repository.sudoPasswordOf(srv)) } }
 
     /**
      * Confirm the staged privileged action (called by the UI after successful biometric/PIN auth).
@@ -6717,14 +6722,15 @@ class AppViewModel @JvmOverloads constructor(
         safeScope.launch {
             val os = hostOs(srv)
             val question = app.getString(if (reboot) R.string.reboot_with_sudo else R.string.shut_down_with_sudo, srv.name)
-            withSudoIfUsed(srv, RemoteCommands.hasSudo(os), question) { stdin ->
+            withSudoIfUsed(srv, RemoteCommands.hasSudo(os), question) { sudoPassword ->
                 streamToActionPanel("${app.getString(if (reboot) R.string.reboot else R.string.shut_down)} · ${srv.name}", onComplete = null) {
-                    val command = if (reboot) RemoteCommands.reboot(srv.sudoPassword, os) else RemoteCommands.powerOff(srv.sudoPassword, os)
+                    val command = if (reboot) RemoteCommands.reboot(sudoPassword, os) else RemoteCommands.powerOff(sudoPassword, os)
                     val creds = buildCredentials(srv)
                     // Before it is sent: the connection can drop, and a check fail, before it returns.
                     if (reboot) shutDownHosts.remove(srv.id) else shutDownHosts.add(srv.id, System.currentTimeMillis())
-                    val outcome = hostPowerOutcome(sshTransport.execStream(creds, command, stdin) {})
+                    val outcome = hostPowerOutcome(sshTransport.execStream(creds, command, RemoteCommands.sudoStdin(sudoPassword)) {})
                     if (outcome is HostPowerOutcome.Refused || outcome is HostPowerOutcome.NotSent) shutDownHosts.remove(srv.id)
+                    if (outcome is HostPowerOutcome.Refused) noteSudoProblem(srv, outcome.output)
                     hostPowerMessage(srv.name, reboot, outcome)
                 }
             }
@@ -6745,6 +6751,27 @@ class AppViewModel @JvmOverloads constructor(
                 app.getString(if (reboot) R.string.reboot_not_sent else R.string.shut_down_not_sent, host, cleanSshError(outcome.error))
         }
     }
+
+    /** The host whose editor [SudoPasswordHostEditor] shows at its sudo password, after sudo refused there. */
+    var sudoPasswordHostId by mutableStateOf<Int?>(null)
+
+    /** Why sudo did not run the action the panel shows, and on which host. */
+    class ActionSudoProblem(val epoch: Int, val serverId: Int, val failure: SudoFailure)
+
+    private var lastActionSudoProblem by mutableStateOf<ActionSudoProblem?>(null)
+
+    /** The finished action's, if any: another action, or closing the panel, starts a new epoch. */
+    val actionSudoProblem: ActionSudoProblem?
+        get() = lastActionSudoProblem?.takeIf { !actionStreamRunning && it.epoch == actionStreamEpoch }
+
+    /** Call once the panel's own epoch is running: from its stream, or after its message is shown. */
+    private fun noteSudoProblem(srv: ServerEntity, output: String) {
+        sudoFailure(output)?.let { lastActionSudoProblem = ActionSudoProblem(actionStreamEpoch, srv.id, it) }
+    }
+
+    /** What stopped a Files action with sudo on, when it was sudo. */
+    val sftpSudoFailure: SudoFailure?
+        get() = sftpError?.takeIf { sftpSudo }?.let(::sudoFailure)
 
     /** What to tell the user when sudo is why a command failed, or null when its [output] does not say so. */
     private fun sudoFailureText(output: String): String? = when (sudoFailure(output)) {
@@ -10441,6 +10468,7 @@ class AppViewModel @JvmOverloads constructor(
         name: String, user: String, type: String, pass: String?, key: String?,
         onResult: (Boolean, String) -> Unit = { _, _ -> },
         onSavedId: (Int) -> Unit = {},
+        sudoPassword: String = "",
     ) {
         safeScope.launch {
             try {
@@ -10453,7 +10481,8 @@ class AppViewModel @JvmOverloads constructor(
                     username = user,
                     authType = type,
                     password = pass,
-                    keyAlias = key
+                    keyAlias = key,
+                    sudoPassword = sudoPassword.ifBlank { null },
                 )
                 val savedId = repository.insertProfile(profile)
                 onSavedId(savedId.toInt())
@@ -10550,6 +10579,7 @@ class AppViewModel @JvmOverloads constructor(
     /**
      * Update a credential profile's name / username / password. Servers reference a profile by its
      * id (unchanged here), so no cascade is needed. A blank [newPass] keeps the existing password.
+     * For the sudo password null keeps it and blank removes it.
      */
     fun updateCredentialProfile(
         original: CredentialProfileEntity,
@@ -10558,6 +10588,7 @@ class AppViewModel @JvmOverloads constructor(
         newPass: String,
         /** The key a key profile signs in with; a password profile ignores it. */
         newKeyAlias: String? = original.keyAlias,
+        newSudoPassword: String? = null,
         onResult: (Boolean, String) -> Unit = { _, _ -> },
     ) {
         safeScope.launch {
@@ -10578,7 +10609,10 @@ class AppViewModel @JvmOverloads constructor(
                         return@withContext Pair(false, "That SSH key no longer exists. Choose another key.")
                     }
                     repository.insertProfile(
-                        original.copy(profileName = name, username = user, password = password, keyAlias = keyAlias)
+                        original.copy(
+                            profileName = name, username = user, password = password, keyAlias = keyAlias,
+                            sudoPassword = newSudoPassword ?: original.sudoPassword,
+                        )
                     )
                     Pair(true, "Updated profile '$name'.")
                 } catch (error: CancellationException) {
@@ -15442,7 +15476,7 @@ class AppViewModel @JvmOverloads constructor(
         tmuxInstallOutput = ""
         tmuxInstallJob = safeScope.launch {
             val creds = buildCredentials(srv)
-            val stdin = RemoteCommands.sudoStdin(srv.sudoPassword)
+            val stdin = RemoteCommands.sudoStdin(repository.sudoPasswordOf(srv))
             val result = runCatching {
                 sshTransport.execStream(creds, RemoteCommands.tmuxInstallCommand(stdin != null), stdin) { chunk ->
                     withContext(Dispatchers.Main) { tmuxInstallOutput = (tmuxInstallOutput ?: "") + chunk }
@@ -17108,6 +17142,13 @@ class AppViewModel @JvmOverloads constructor(
         return sshTransport.exec(creds, command, stdin).also { noteCommandsRoute(srv, creds, it) }
     }
 
+    /** Runs a shell [script] on [srv]: as root with its sudo password ([sudoPasswordOf]) when [sudo], else as the login. */
+    private suspend fun executeSshScript(srv: ServerEntity, script: String, sudo: Boolean): String {
+        if (!sudo) return executeSshCommand(srv, script)
+        val sudoPassword = repository.sudoPasswordOf(srv)
+        return executeSshCommand(srv, RemoteCommands.sudoShWrap(script, sudoPassword), RemoteCommands.sudoStdin(sudoPassword))
+    }
+
     // ── AUTOMATION RUNS (Ansible playbooks, Terraform configs) ──
     // Both sync their files to a control host over SSH and run there: Ansible needs
     // ansible-playbook on that host, Terraform needs terraform there (providers have no
@@ -17612,7 +17653,7 @@ class AppViewModel @JvmOverloads constructor(
                                 address = "",
                                 port = 22,
                                 user = "",
-                                becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() },
+                                becomePassword = repository.sudoPasswordOf(srv).takeIf { it.isNotBlank() },
                                 local = true,
                             ),
                         )
@@ -17635,7 +17676,7 @@ class AppViewModel @JvmOverloads constructor(
                                     // falls back to ansible_password for become, so omitting it here made
                                     // `become: true` fail on every host whose sudo password is its login
                                     // password — the usual Linux setup. Blank means NOPASSWD/none.
-                                    becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() },
+                                    becomePassword = repository.sudoPasswordOf(srv).takeIf { it.isNotBlank() },
                                 ),
                             )
                         }
@@ -18844,10 +18885,11 @@ class AppViewModel @JvmOverloads constructor(
         val srv = servers.value.firstOrNull { it.id == serverId } ?: return
         withSudoAuth(srv) {
             safeScope.launch(Dispatchers.IO) {
+                val sudoPassword = repository.sudoPasswordOf(srv)
                 val out = executeSshCommand(
                     srv,
-                    Kube.k3sCopyConfigCommand(srv.sudoPassword),
-                    stdin = RemoteCommands.sudoStdin(srv.sudoPassword),
+                    Kube.k3sCopyConfigCommand(sudoPassword),
+                    stdin = RemoteCommands.sudoStdin(sudoPassword),
                 )
                 val exit = sshCommandExit(out)
                 val failure = sudoFailureText(out) ?: when {
@@ -18857,7 +18899,9 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 if (failure != null) {
                     withContext(Dispatchers.Main) {
+                        val shown = !actionStreamRunning
                         showActionMessage("Copy k3s config", failure, cancelRunningStream = false)
+                        if (shown) noteSudoProblem(srv, out)
                     }
                 } else {
                     val kept = out.lineSequence().firstOrNull { it.startsWith(Kube.K3S_BACKUP_MARKER) }
@@ -18898,6 +18942,8 @@ class AppViewModel @JvmOverloads constructor(
         // Callers read-only by construction pass mutating = false explicitly (RemoteCommands'
         // own read-only actions and dockerStackAction's STACK_READ_ONLY_ACTIONS list do).
         mutating: Boolean = true,
+        // The command is run by sudo with the host's saved password, so a refusal can offer to change it.
+        sudo: Boolean = false,
         onComplete: (() -> Unit)? = null,
     ): Boolean {
         val srv = server ?: run {
@@ -18910,7 +18956,7 @@ class AppViewModel @JvmOverloads constructor(
         }
         return streamToActionPanel(title, onComplete, mutating = mutating) { append ->
             val creds = if (inLoginShell) loginShellCredentials(srv) else buildCredentials(srv)
-            sshTransport.execStream(creds, command, stdin) { chunk -> append(chunk) }
+            sshTransport.execStream(creds, command, stdin) { chunk -> append(chunk) }.also { if (sudo) noteSudoProblem(srv, it) }
         }
     }
 
@@ -19647,12 +19693,14 @@ class AppViewModel @JvmOverloads constructor(
         val srv = selectedServer ?: return
         safeScope.launch {
             val os = hostOs(srv)
-            withSudoIfUsed(srv, RemoteCommands.serviceActionUsesSudo(os)) { stdin ->
+            val sudo = RemoteCommands.serviceActionUsesSudo(os)
+            withSudoIfUsed(srv, sudo) { sudoPassword ->
                 runStreamingAction(
                     "service $action $serviceName",
-                    RemoteCommands.serviceAction(serviceName, action, srv.sudoPassword, os),
-                    stdin = stdin,
+                    RemoteCommands.serviceAction(serviceName, action, sudoPassword, os),
+                    stdin = RemoteCommands.sudoStdin(sudoPassword),
                     server = srv,
+                    sudo = sudo,
                 ) { loadServices() }
             }
         }
@@ -19848,7 +19896,7 @@ class AppViewModel @JvmOverloads constructor(
         systemSpecsJobs[srv.id] = safeScope.launch {
             try {
                 val os = hostOs(srv)
-                val password = if (withSudo) srv.sudoPassword else null
+                val password = if (withSudo) repository.sudoPasswordOf(srv) else null
                 val output = executeSshCommand(srv, SystemSpecsCommands.forOs(os, password), stdin = password?.let { RemoteCommands.sudoStdin(it) })
                 systemSpecs[srv.id] = if (output.startsWith("SSH Error")) {
                     (systemSpecs[srv.id] ?: SystemSpecsState()).copy(loading = false, error = output.removePrefix("SSH Error:").trim())
@@ -19872,14 +19920,15 @@ class AppViewModel @JvmOverloads constructor(
      * behind the panel. Either way the panel stays up with the output and what came of it, and the
      * user closes it, as with the tmux install.
      */
-    fun installHostTool(srv: ServerEntity, tool: HostTool, onInstalled: () -> Unit) = withSudoAuth(srv) {
-        val stdin = RemoteCommands.sudoStdin(srv.sudoPassword)
+    fun installHostTool(srv: ServerEntity, tool: HostTool, onInstalled: () -> Unit) = withSudoPassword(srv) { sudoPassword ->
+        val stdin = RemoteCommands.sudoStdin(sudoPassword)
         val app = getApplication<Application>()
         runStreamingAction(
             app.getString(R.string.install_tool_on, tool.displayName, srv.name),
             tool.installCommand(withSudoPassword = stdin != null),
             stdin = stdin,
             server = srv,
+            sudo = true,
         ) {
             val epoch = actionStreamEpoch
             safeScope.launch {
@@ -23735,10 +23784,11 @@ class AppViewModel @JvmOverloads constructor(
         for (script in scripts) {
             val reader = FolderSizeReader()
             val creds = buildCredentials(srv)
+            val sudoPassword = if (sudo) repository.sudoPasswordOf(srv) else ""
             val out = sshTransport.execStream(
                 creds,
-                if (sudo) RemoteCommands.sudoShWrap(script, srv.sudoPassword) else script,
-                if (sudo) RemoteCommands.sudoStdin(srv.sudoPassword) else null,
+                if (sudo) RemoteCommands.sudoShWrap(script, sudoPassword) else script,
+                RemoteCommands.sudoStdin(sudoPassword),
             ) { chunk ->
                 val sizes = reader.read(chunk)
                 if (sizes.isNotEmpty()) {
@@ -23857,10 +23907,7 @@ class AppViewModel @JvmOverloads constructor(
                 // from every name. Each hit is type-tagged ('d'/'f' + tab + path) so folders
                 // render distinctly; records are parsed on the NUL in parseFindZeroHits.
                 val script = sftpFindSearchScript(base, pattern)
-                val out = if (sftpSudo)
-                    executeSshCommand(srv, RemoteCommands.sudoShWrap(script, srv.sudoPassword), stdin = RemoteCommands.sudoStdin(srv.sudoPassword))
-                else
-                    executeSshCommand(srv, script)
+                val out = executeSshScript(srv, script, sftpSudo)
                 if (out.startsWith("SSH Error")) { sftpError = out; return@launch }
                 RemoteCommands.searchSudoFailure(out)?.let { sftpError = it; return@launch }
                 if (out.lineSequence().any { it.trim() == RemoteCommands.FIND_READER_MISSING_MARKER }) {
@@ -24259,8 +24306,7 @@ class AppViewModel @JvmOverloads constructor(
             sftpError = null
             try {
                 val cmd = RemoteCommands.archiveCreate(sftpPath.ifBlank { "." }, archiveName, names, format)
-                val out = executeSshCommand(srv, if (sftpSudo) RemoteCommands.sudoShWrap(cmd, srv.sudoPassword) else cmd,
-                    stdin = if (sftpSudo) RemoteCommands.sudoStdin(srv.sudoPassword) else null)
+                val out = executeSshScript(srv, cmd, sftpSudo)
                 val err = sftpReadError(out)
                 if (err != null) { sftpError = "Archive failed: $err"; return@launch }
                 sftpClearSelection()
@@ -24297,11 +24343,7 @@ class AppViewModel @JvmOverloads constructor(
                 // at all is likewise refused (unchecked is not the same as safe).
                 val dir = sftpPath.ifBlank { "." }
                 val listCmd = RemoteCommands.archiveListCommand(dir, file.name)
-                val listOut = executeSshCommand(
-                    srv,
-                    if (sftpSudo) RemoteCommands.sudoShWrap(listCmd, srv.sudoPassword) else listCmd,
-                    stdin = if (sftpSudo) RemoteCommands.sudoStdin(srv.sudoPassword) else null,
-                )
+                val listOut = executeSshScript(srv, listCmd, sftpSudo)
                 if (listOut.startsWith("SSH Error")) { sftpError = "Extract refused: $listOut"; return@launch }
                 if (sftpSudo) RemoteCommands.sudoRefusal(listOut)?.let { sftpError = "Extract refused: $it"; return@launch }
                 val entries = RemoteCommands.parseArchiveList(file.name, listOut)
@@ -24315,8 +24357,7 @@ class AppViewModel @JvmOverloads constructor(
                     return@launch
                 }
                 val cmd = RemoteCommands.archiveExtract(dir, file.name)
-                val out = executeSshCommand(srv, if (sftpSudo) RemoteCommands.sudoShWrap(cmd, srv.sudoPassword) else cmd,
-                    stdin = if (sftpSudo) RemoteCommands.sudoStdin(srv.sudoPassword) else null)
+                val out = executeSshScript(srv, cmd, sftpSudo)
                 val err = sftpReadError(out)
                 if (err != null) { sftpError = "Extract failed: $err"; return@launch }
                 sftpStatus = "Extracted ${file.name}${sudoTag()}"
@@ -24459,14 +24500,12 @@ class AppViewModel @JvmOverloads constructor(
                     // opened as replacement characters (always "valid" to the re-encode check
                     // below) and was written back corrupted. A host with no base64 tool says so
                     // via its marker and the open is refused, never fallen back to the lossy read.
-                    val boundedRead = RemoteCommands.sudoShWrap(
+                    val boundedRead =
                         "printf '%s\\n' '${RemoteCommands.SUDO_OUTPUT_MARKER}'; " +
                             "if command -v base64 >/dev/null 2>&1; then " +
                             "head -c ${TEXT_EDITOR_MAX_BYTES + 1L} -- ${shellQuote(path)} | base64 | tr -d '\\n'; printf '\\n'; " +
-                            "else printf '%s\\n' '${RemoteCommands.SUDO_BASE64_MISSING_MARKER}'; fi",
-                        srv.sudoPassword,
-                    )
-                    val out = executeSshCommand(srv, boundedRead, stdin = RemoteCommands.sudoStdin(srv.sudoPassword))
+                            "else printf '%s\\n' '${RemoteCommands.SUDO_BASE64_MISSING_MARKER}'; fi"
+                    val out = executeSshScript(srv, boundedRead, sudo = true)
                     sftpReadError(out)?.let { sftpError = it; return@launch }
                     // Everything before the marker is sudo's, not the file's. Without this the
                     // lecture sudo prints on first use is prepended to the file, shown in the
@@ -24620,15 +24659,7 @@ class AppViewModel @JvmOverloads constructor(
             try {
                 if (!requireUnixShell(context.server, "Pasting within a host") { sftpError = it }) return@launch
                 val script = RemoteCommands.compareForConflicts(context.destDir, context.sources)
-                val out = if (context.sudo) {
-                    executeSshCommand(
-                        context.server,
-                        RemoteCommands.sudoShWrap(script, context.server.sudoPassword),
-                        stdin = RemoteCommands.sudoStdin(context.server.sudoPassword),
-                    )
-                } else {
-                    executeSshCommand(context.server, script)
-                }
+                val out = executeSshScript(context.server, script, context.sudo)
                 if (!isCurrentPasteContext(context)) {
                     reportStalePasteContext()
                     return@launch
@@ -24798,14 +24829,7 @@ class AppViewModel @JvmOverloads constructor(
                     keepBoth,
                 )
                 // Same server-side cp/mv, optionally elevated so protected destinations work.
-                val out = if (context.sudo)
-                    executeSshCommand(
-                        context.server,
-                        RemoteCommands.sudoShWrap(script, context.server.sudoPassword),
-                        stdin = RemoteCommands.sudoStdin(context.server.sudoPassword),
-                    ).trim()
-                else
-                    executeSshCommand(context.server, script).trim()
+                val out = executeSshScript(context.server, script, context.sudo).trim()
                 val err = sftpExecError(out)
                 if (err != null) {
                     sftpError = err
@@ -24883,7 +24907,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Run [script] as root over an exec channel; returns null on success or a one-line error. */
     private suspend fun runSftpSudo(srv: ServerEntity, script: String): String? =
-        sftpExecError(executeSshCommand(srv, RemoteCommands.sudoShWrap(script, srv.sudoPassword), stdin = RemoteCommands.sudoStdin(srv.sudoPassword)))
+        sftpExecError(executeSshScript(srv, script, sudo = true))
 
     /** Substrings that mean a server-side cp/mv/rm/etc. (or the exec transport / sudo) failed. */
     private val SFTP_EXEC_ERROR_MARKERS = listOf(
@@ -25591,7 +25615,7 @@ class AppViewModel @JvmOverloads constructor(
                             "printf '%s\\n' '$SUDO_SAVE_B64_BEGIN'; " +
                             "head -c ${TEXT_EDITOR_MAX_BYTES + 1L} -- ${shellQuote(dest)} | base64 | tr -d '\\n'; " +
                             "printf '\\n%s\\n' '$SUDO_SAVE_B64_END'; fi"
-                        val out = executeSshCommand(srv, RemoteCommands.sudoShWrap(script, srv.sudoPassword), stdin = RemoteCommands.sudoStdin(srv.sudoPassword)).trim()
+                        val out = executeSshScript(srv, script, sudo = true).trim()
                         if (RemoteCommands.sudoPushedPath(out) == null) {
                             if (RemoteCommands.sudoPushUnresolvedLink(out) != null) {
                                 throw java.io.IOException(app.getString(R.string.sftp_save_sudo_link_unresolved, file.name))
@@ -26641,9 +26665,12 @@ class AppViewModel @JvmOverloads constructor(
             when {
                 !sudo -> sshTransport.execStream(creds, command) { chunk -> appendBroadcastChunk(srv.id, chunk) }
                 !RemoteCommands.hasSudo(hostOs(srv)) -> "SSH Error: " + getApplication<Application>().getString(R.string.broadcast_sudo_windows)
-                else -> sshTransport.execStream(
-                    creds, RemoteCommands.sudoShWrap(command, srv.sudoPassword), RemoteCommands.sudoStdin(srv.sudoPassword),
-                ) { chunk -> appendBroadcastChunk(srv.id, chunk) }
+                else -> {
+                    val sudoPassword = repository.sudoPasswordOf(srv)
+                    sshTransport.execStream(
+                        creds, RemoteCommands.sudoShWrap(command, sudoPassword), RemoteCommands.sudoStdin(sudoPassword),
+                    ) { chunk -> appendBroadcastChunk(srv.id, chunk) }
+                }
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -26705,11 +26732,7 @@ class AppViewModel @JvmOverloads constructor(
                 throw java.io.IOException(app.getString(R.string.unattended_host_deleted_mid_run))
             }
             if (sudo) {
-                val out = executeSshCommand(
-                    srv,
-                    RemoteCommands.sudoShWrap(RemoteCommands.sudoInstallFile(stage, dest, push.fileName), srv.sudoPassword),
-                    stdin = RemoteCommands.sudoStdin(srv.sudoPassword),
-                )
+                val out = executeSshScript(srv, RemoteCommands.sudoInstallFile(stage, dest, push.fileName), sudo = true)
                 dest = RemoteCommands.sudoPushedPath(out) ?: throw java.io.IOException(
                     RemoteCommands.sudoRefusal(out)?.let { app.getString(R.string.broadcast_sudo_refused, it) }
                         ?: RemoteCommands.sudoPushMissingFolder(out)?.let { app.getString(R.string.fleet_push_no_folder, it) }
@@ -29070,6 +29093,7 @@ class AppViewModel @JvmOverloads constructor(
                 put("username", p.username)
                 put("authType", p.authType)
                 put("password", p.password)
+                put("sudoPassword", p.sudoPassword)
                 put("keyAlias", p.keyAlias)
                 put("groupName", p.groupName)
             })
@@ -30622,7 +30646,9 @@ class AppViewModel @JvmOverloads constructor(
                 val sameProfile = existing.username == o.optString("username") &&
                     existing.authType == o.optString("authType", "password") &&
                     existing.keyAlias == jsonNullableString(o, "keyAlias") &&
-                    existing.password == jsonNullableString(o, "password")
+                    existing.password == jsonNullableString(o, "password") &&
+                    // Older backups have none to compare, and one without it says nothing against this phone's.
+                    jsonNullableString(o, "sudoPassword").let { it.isNullOrEmpty() || it == existing.sudoPassword }
                 if (!sameProfile) {
                     // Skip and report (see skippedDivergentProfiles): the
                     // backup's old id deliberately gets no mapping, so nothing
@@ -30658,6 +30684,7 @@ class AppViewModel @JvmOverloads constructor(
                 password = jsonNullableString(o, "password"),
                 keyAlias = jsonNullableString(o, "keyAlias"),
                 groupName = o.optString("groupName", "General").ifBlank { "General" },
+                sudoPassword = jsonNullableString(o, "sudoPassword"),
             )
             val newId = repository.insertProfile(
                 profile
