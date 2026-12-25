@@ -68,6 +68,69 @@ class HostRecheckRobolectricTest {
         awaitTrue { !model.isPickableHost(row(watched).copy(status = "connecting")) }
     }
 
+    /** Two refreshes of one host: the first ending must not drop the second's claim on it. */
+    @Test
+    fun twoRefreshesOfOneHostHoldTheMarkIndependently() = withHosts(fixture("Watched")) {
+        drainStartupProbe()
+        val id = ids[0]
+        val aCalls = transport.calls.size
+        repository.updateReachability(id, "online", 5)
+        val aJob = withContext(main) { model.refreshServer(id) }
+        awaitTrue { row(id).status == "connecting" }
+        awaitTrue { transport.calls.size > aCalls }
+        val stampA = withContext(main) { model.lastTelemetryStartMs }
+        awaitTrue { System.currentTimeMillis() > stampA }
+        val bJob = withContext(main) { model.refreshServer(id) }
+        awaitTrue { withContext(main) { model.lastTelemetryStartMs } > stampA }
+        transport.calls[aCalls].answer.complete(UNREACHABLE)
+        awaitTrue { transport.calls.size > aCalls + 1 }
+        aJob.join()
+        assertEquals("connecting", row(id).status)
+        assertTrue("B still checking keeps the host pickable after A ended", model.isPickableHost(row(id)))
+        transport.calls[aCalls + 1].answer.complete(UNREACHABLE)
+        bJob.join()
+        assertFalse("The mark is gone once B ended", model.isPickableHost(row(id).copy(status = "connecting")))
+    }
+
+    /** Cancelling one pull must not drop the mark of a pull still checking the host. */
+    @Test
+    fun cancellingOnePullLeavesTheOtherPullsMarkAlone() = withHosts(fixture("Watched")) {
+        drainStartupProbe()
+        val id = ids[0]
+        val aCalls = transport.calls.size
+        repository.updateReachability(id, "online", 5)
+        val aJob = withContext(main) { model.refreshAllServers() }
+        awaitTrue { row(id).status == "connecting" }
+        awaitTrue { transport.calls.size > aCalls }
+        val stampA = withContext(main) { model.lastTelemetryStartMs }
+        awaitTrue { System.currentTimeMillis() > stampA }
+        val bJob = withContext(main) { model.refreshAllServers() }
+        awaitTrue { withContext(main) { model.lastTelemetryStartMs } > stampA }
+        bJob.cancel()
+        bJob.join()
+        assertEquals("connecting", row(id).status)
+        assertTrue("A still checking keeps the host pickable after B was cancelled", model.isPickableHost(row(id)))
+        transport.calls[aCalls].answer.complete(UNREACHABLE)
+        aJob.join()
+        assertFalse("The mark is gone once A ended", model.isPickableHost(row(id).copy(status = "connecting")))
+    }
+
+    /** One refresh alone holds the mark while it checks and releases it at its end, as before. */
+    @Test
+    fun oneRefreshAloneReleasesItsMarkAtItsEnd() = withHosts(fixture("Watched")) {
+        drainStartupProbe()
+        val id = ids[0]
+        val calls = transport.calls.size
+        repository.updateReachability(id, "online", 5)
+        val job = withContext(main) { model.refreshServer(id) }
+        awaitTrue { row(id).status == "connecting" }
+        awaitTrue { transport.calls.size > calls }
+        assertTrue("The host being checked stays pickable", model.isPickableHost(row(id)))
+        transport.calls[calls].answer.complete(UNREACHABLE)
+        job.join()
+        assertFalse("The mark is gone at the refresh's end", model.isPickableHost(row(id).copy(status = "connecting")))
+    }
+
     /** It wrote "connecting" over a host just found online, which took it off Monitor's list. */
     @Test
     fun aCheckLaunchedWhileTheHostWasOfflineLeavesItOnline() = withHosts(fixture("Watched", autoRefresh = false)) {
@@ -108,6 +171,23 @@ class HostRecheckRobolectricTest {
         cancelAutomaticChecks()
         awaitTheProbeLock()
         assertEquals("online", row(ids[0]).status)
+    }
+
+    /**
+     * Stops the automatic checks and answers whichever gated probe is holding the host's probe
+     * lock (the startup one, or the drain check queued behind it), leaving the lock free.
+     */
+    private suspend fun Harness.drainStartupProbe() {
+        val id = ids[0]
+        cancelAutomaticChecks()
+        val drain = withContext(main) { model.refreshServer(id, markChecking = false) }
+        awaitTrue { transport.calls.size >= 1 }
+        transport.calls[0].answer.complete(UNREACHABLE)
+        awaitTrue { transport.calls.size >= 2 || drain.isCompleted }
+        if (!drain.isCompleted) {
+            transport.calls[1].answer.complete(UNREACHABLE)
+            drain.join()
+        }
     }
 
     /** The host's startup check and one by hand find it online; the second runs once the first is over. */
