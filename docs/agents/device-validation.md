@@ -26,6 +26,9 @@ Mandatory for any change to UI, parsing, or state a screen reads.
   31337 and 90210 under dark mode, font scale 2.0, "Don't keep activities" and rotation, each followed by process death. A failure
   ends the log with the phase, the seed and the trace. On a rootable device without predictive back forced on it restarts the
   device once to turn it on. `CRASH_SMOKE_PLANT=1` plants a crash (its negative control).
+- An ANR in a monkey seed always fails the smoke; `build/crash-smoke/<run>/anr-<seed>/` then holds the trace, SurfaceFlinger and
+  app stacks, logcat and host load. On an emulator the graphics pipeline itself can stall: main thread in `RenderProxy::destroy`
+  and HWUI's `dequeueBuffer failed, error = -110`. The smoke prints a hint for that pair; it stays a failure, never rerun it to pass.
 - Run device suites with `./scripts/test-hosts.sh suite <Suite> <opt-in>=yes <name>...`: it fills in the fixtures' addresses and
   secrets by name and sends the `am instrument` line on adb's standard input, so no password, key or token is on a command line
   where `ps` shows it. Never pass a secret with `-e` on `adb shell`'s command line. Each suite's doc comment shows its line.

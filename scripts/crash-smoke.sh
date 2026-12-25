@@ -267,6 +267,8 @@ if [[ "$ROOTED" == true ]]; then
       echo "crash-smoke: $SERIAL did not finish starting again after the restart." >&2
       exit 2
     fi
+    # The restart dropped adb's root; the ANR evidence needs it (debuggerd's stacks, /data/anr).
+    be_root || echo "crash-smoke: no root on $SERIAL after the restart, so an ANR's stacks and files are not saved."
   fi
   PREDICTIVE=yes
 elif [[ "$API" -ge 36 ]]; then
@@ -328,7 +330,7 @@ data_sources { config { name: "linux.ftrace" target_buffer: 0 ftrace_config {
 data_sources { config { name: "android.surfaceflinger.frametimeline" target_buffer: 1 } }
 data_sources { config { name: "linux.process_stats" target_buffer: 1 process_stats_config { scan_all_processes_on_start: true } } }
 duration_ms: 600000'
-PF_PID=""
+PF_PID="" ANR_BEFORE=""
 
 pf_start() { # perfetto on the device, if it has it; failure only means no trace
   PF_PID=""
@@ -364,6 +366,7 @@ anr_watch() { # $1 the directory
 
 watch_start() { # $1 the seed
   rm -rf "$LOGS/anr-$1"
+  ANR_BEFORE="$(ds ls /data/anr)" # an earlier run's files are not this seed's evidence
   anr_watch "$LOGS/anr-$1" &
   WATCH_PID=$!
 }
@@ -391,7 +394,10 @@ anr_finish() {
   dev logcat -d -b all >"$dir/logcat-all.txt" 2>&1
   host_load "$dir/host-at-end.txt"
   nproc >"$dir/host-cpus.txt" 2>&1
-  for f in $(ds ls /data/anr); do dev pull "/data/anr/$f" "$dir/" >/dev/null 2>&1; done
+  for f in $(ds ls /data/anr); do
+    [[ "$f" == *anr_* ]] && grep -qxF "$f" <<<"$ANR_BEFORE" && continue
+    dev pull "/data/anr/$f" "$dir/" >/dev/null 2>&1
+  done
   for f in "$dir"/anr_* "$dir"/temp_anr_*; do
     [[ -f "$f" ]] || continue
     awk -v app="$APP" '
@@ -408,7 +414,7 @@ anr_finish() {
     echo "crash-smoke: HINT: the app's main thread was in RenderProxy::destroy (a window closing) and HWUI logged"
     echo "  'dequeueBuffer failed, error = -110': a graphics-pipeline stall on this device (SurfaceFlinger not"
     echo "  releasing buffers), not app code. See trace.pftrace and sf-stacks.txt there. The smoke still FAILS."
-    echo "  Known on emulators (docs/agents/validate-before-publishing.md); never rerun it until it passes."
+    echo "  Known on emulators (docs/agents/device-validation.md); never rerun it until it passes."
   fi
 }
 
