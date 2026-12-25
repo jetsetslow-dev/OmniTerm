@@ -125,7 +125,7 @@ func TestNebulaInlineIdentityValidation(t *testing.T) {
 		"duplicate keys":        text + "pki: {}\n",
 		"oversized":             strings.Repeat("#", 65537),
 		"outside static host":   strings.Replace(text, "10.88.0.1:", "192.0.2.1:", 1),
-		"endpoint name not DNS": strings.ReplaceAll(text, "127.0.0.1:4242", "lighthouse_1.example:4242"),
+		"endpoint name not DNS": strings.ReplaceAll(text, "127.0.0.1:4242", "lighthouse!1.example:4242"),
 		"endpoint single label": strings.ReplaceAll(text, "127.0.0.1:4242", "lighthouse:4242"),
 		"endpoint without port": strings.ReplaceAll(text, "127.0.0.1:4242", "lighthouse.example.com"),
 		"endpoint port zero":    strings.ReplaceAll(text, "127.0.0.1:4242", "lighthouse.example.com:0"),
