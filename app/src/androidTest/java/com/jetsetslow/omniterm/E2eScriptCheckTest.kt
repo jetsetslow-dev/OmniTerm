@@ -220,7 +220,8 @@ class E2eScriptCheckTest {
             composeRule.onNodeWithTag("fleet.history.delete").performClick()
             composeRule.onNodeWithTag("fleet.history.delete.confirm").performClick()
             composeRule.waitUntil(10_000) { runbookRuns().isEmpty() }
-            composeRule.onNodeWithTag("fleet.history.run.${kept.run.id}").assertDoesNotExist()
+            // The list follows the database a moment later.
+            composeRule.waitUntil(10_000) { !composeRule.showsNode(hasTestTag("fleet.history.run.${kept.run.id}")) }
             composeRule.onNode(hasText("Close") and hasAnyAncestor(isDialog())).performClick()
         } catch (e: Throwable) {
             failure = e
