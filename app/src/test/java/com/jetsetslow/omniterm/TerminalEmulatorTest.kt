@@ -47,6 +47,9 @@ class TerminalEmulatorTest {
     private fun rowText(e: TerminalEmulator, row: Int): String =
         e.snapshot().rows[row].spans.joinToString("") { it.text }
 
+    private fun snapshotTexts(e: TerminalEmulator): List<String> =
+        e.snapshot().rows.map { it.spans.joinToString("") { span -> span.text }.trimEnd() }
+
     /** fish stalls 10 seconds at every login when its device attributes query goes unanswered. */
     @Test
     fun answersDeviceQueriesOnceEach() {
@@ -561,6 +564,289 @@ class TerminalEmulatorTest {
         assertEquals("prompt>", snapshot.rows[0].spans.joinToString("") { it.text })
         assertEquals(0, snapshot.cursorRow)
         assertEquals(8, snapshot.cursorCol)
+    }
+
+    @Test
+    fun heightShrinkDropsBlankRowsBelowCursorAndGrowRestoresShortContent() {
+        val e = TerminalEmulator(10, 40)
+        e.feedStr((0..9).joinToString("\r\n") { "L$it" })
+        val before = snapshotTexts(e)
+
+        e.resize(10, 20)
+
+        assertEquals(0, e.scrollbackRowCount())
+        assertEquals((0..9).map { "L$it" } + List(10) { "" }, snapshotTexts(e))
+        assertEquals(9, e.snapshot().cursorRow)
+        assertEquals(2, e.snapshot().cursorCol)
+
+        e.resize(10, 40)
+
+        assertEquals(0, e.scrollbackRowCount())
+        assertEquals(before, snapshotTexts(e))
+        assertEquals(9, e.snapshot().cursorRow)
+    }
+
+    @Test
+    fun heightShrinkMovesTopRowsOnlyAfterBlankTailBelowCursor() {
+        val e = TerminalEmulator(10, 40)
+        e.feedStr((0..29).joinToString("\r\n") { "L$it" })
+        e.feedStr("${esc}[21;1H") // cursor on L20; L21..L29 below it, blank rows after them
+
+        e.resize(10, 20)
+
+        assertEquals(10, e.scrollbackRowCount())
+        assertEquals((0..29).map { "L$it" }, snapshotTexts(e))
+        assertEquals(20, e.snapshot().cursorRow)
+    }
+
+    @Test
+    fun heightShrinkKeepsCursorRowWhenNonBlankBelowDoesNotFit() {
+        val e = TerminalEmulator(10, 40)
+        e.feedStr((0..39).joinToString("\r\n") { "L$it" })
+        e.feedStr("${esc}[H")
+
+        e.resize(10, 20)
+
+        assertEquals(0, e.scrollbackRowCount())
+        assertEquals((0..19).map { "L$it" }, snapshotTexts(e))
+        assertEquals(0, e.snapshot().cursorRow)
+    }
+
+    @Test
+    fun heightShrinkGrowRoundTripFullScreen() {
+        val e = TerminalEmulator(10, 40)
+        e.feedStr((0..39).joinToString("\r\n") { "L$it" })
+        val before = snapshotTexts(e)
+
+        e.resize(10, 20)
+        assertEquals(20, e.scrollbackRowCount())
+        assertEquals(before, snapshotTexts(e))
+        assertEquals(39, e.snapshot().cursorRow)
+
+        e.resize(10, 40)
+        assertEquals(0, e.scrollbackRowCount())
+        assertEquals(before, snapshotTexts(e))
+        assertEquals(39, e.snapshot().cursorRow)
+    }
+
+    @Test
+    fun resizeAfterClearNeverPullsScrollbackBack() {
+        val e = TerminalEmulator(10, 10)
+        e.feedStr((0..19).joinToString("\r\n") { "L$it" })
+        e.feedStr("${esc}[2J${esc}[H")
+        val before = snapshotTexts(e)
+        assertEquals(10, e.scrollbackRowCount())
+
+        e.resize(10, 20)
+        assertEquals(10, e.scrollbackRowCount())
+        assertEquals(before + List(10) { "" }, snapshotTexts(e))
+        assertEquals(10, e.snapshot().cursorRow)
+
+        e.resize(10, 5)
+        assertEquals(10, e.scrollbackRowCount())
+        assertEquals(List(5) { "" }, snapshotTexts(e).drop(10))
+        assertEquals(10, e.snapshot().cursorRow)
+
+        e.resize(10, 10)
+        assertEquals(10, e.scrollbackRowCount())
+        assertEquals(before, snapshotTexts(e))
+        assertEquals(10, e.snapshot().cursorRow)
+    }
+
+    @Test
+    fun heightShrinkGrowRoundTripLongScrollbackShortScreen() {
+        val e = TerminalEmulator(10, 10)
+        e.feedStr((0..29).joinToString("\r\n") { "L$it" })
+        e.feedStr("${esc}[3;10H${esc}[J") // cursor on L22, blank rows below it
+        val before = snapshotTexts(e)
+        val beforeCursor = e.snapshot().cursorRow to e.snapshot().cursorCol
+        assertEquals(20, e.scrollbackRowCount())
+
+        e.resize(10, 5)
+        assertEquals(20, e.scrollbackRowCount())
+        assertEquals(listOf("L20", "L21", "L22", "", ""), snapshotTexts(e).drop(20))
+        assertEquals(beforeCursor.first, e.snapshot().cursorRow)
+
+        e.resize(10, 10)
+        assertEquals(20, e.scrollbackRowCount())
+        assertEquals(before, snapshotTexts(e))
+        assertEquals(beforeCursor, e.snapshot().cursorRow to e.snapshot().cursorCol)
+    }
+
+    @Test
+    fun widthShrinkUsesMappedOldScreenFirstRowAfterRewrap() {
+        val e = TerminalEmulator(6, 4)
+        e.feedStr("ABCDEFGHIJKL")
+        e.feedStr("\r\nBBBB")
+        e.feedStr("\r\n\r\n") // GHIJKL/BBBB first on screen; ABCDEF in scrollback
+        e.feedStr("${esc}[2;1H")
+
+        e.resize(3, 4)
+
+        assertEquals(2, e.scrollbackRowCount())
+        assertEquals(listOf("ABC", "DEF", "GHI", "JKL", "BBB", "B"), snapshotTexts(e))
+        assertEquals(4, e.snapshot().cursorRow)
+        assertEquals(0, e.snapshot().cursorCol)
+    }
+
+    @Test
+    fun widenWithBlankBelowCursorDoesNotPullScrollback() {
+        val e = TerminalEmulator(6, 4)
+        e.feedStr("AAAAAAAAAAAA\r\nBBBBBBBBBBBB\r\n\r\n")
+        e.feedStr("${esc}[3;1HDD") // cursor on DD; a blank row below it
+        assertEquals(2, e.scrollbackRowCount())
+
+        e.resize(12, 4)
+
+        assertEquals(1, e.scrollbackRowCount())
+        assertEquals(listOf("AAAAAAAAAAAA", "BBBBBBBBBBBB", "DD", "", ""), snapshotTexts(e))
+        assertEquals(2, e.snapshot().cursorRow)
+    }
+
+    @Test
+    fun growWithColouredRowBelowCursorPullsScrollbackBack() {
+        val e = TerminalEmulator(10, 4)
+        e.feedStr("old0\r\nold1\r\nprompt\r\ntail\r\nmore")
+        e.feedStr("${esc}[3;1H${esc}[41m          ${esc}[0m${esc}[2;1H")
+        assertEquals(1, e.scrollbackRowCount())
+
+        e.resize(10, 5)
+
+        assertEquals(0, e.scrollbackRowCount())
+        assertEquals(listOf("old0", "old1", "prompt"), snapshotTexts(e).take(3))
+        assertEquals("more", snapshotTexts(e)[4])
+        assertTrue(e.snapshot().rows[3].spans.any { it.bg != TerminalEmulator.DEFAULT_BG })
+        assertEquals(2, e.snapshot().cursorRow)
+    }
+
+    @Test
+    fun alternateScreenHeightShrinkDropsBlankRowsBelowHiddenCursor() {
+        val e = TerminalEmulator(10, 40)
+        e.feedStr((0..9).joinToString("\r\n") { "L$it" })
+        e.feedStr("${esc}[?1049hTUI")
+
+        e.resize(10, 20)
+        e.feedStr("${esc}[?1049l")
+
+        assertEquals(0, e.scrollbackRowCount())
+        assertEquals((0..9).map { "L$it" } + List(10) { "" }, snapshotTexts(e))
+        assertEquals(9, e.snapshot().cursorRow)
+    }
+
+    @Test
+    fun seededRandomResizesPreserveNonBlankRowsAndCursorCharacter() {
+        fun logicalLinesOf(e: TerminalEmulator): List<String> {
+            // Spaces are dropped: snapshot trims trailing blanks per row, so spaces at a rewrap
+            // boundary are not observable here (the height-only branch below checks exact text).
+            val out = mutableListOf<String>()
+            var current = ""
+            val snap = e.snapshot()
+            for (i in snap.rows.indices) {
+                current += snap.rows[i].spans.joinToString("") { it.text }
+                if (!e.rowSoftWrap(i)) {
+                    out.add(current.filterNot { it == ' ' })
+                    current = ""
+                }
+            }
+            if (current.isNotEmpty()) out.add(current.filterNot { it == ' ' })
+            while (out.isNotEmpty() && out.last().isEmpty()) out.removeAt(out.lastIndex)
+            return out
+        }
+
+        for (seed in 0 until 300) {
+            val random = kotlin.random.Random(1000L + seed)
+            var cols = listOf(8, 10, 12)[random.nextInt(3)]
+            var rows = listOf(6, 8, 10)[random.nextInt(3)]
+            val e = TerminalEmulator(cols, rows, scrollbackLimit = 10_000)
+
+            repeat(60) {
+                when (random.nextInt(10)) {
+                    0, 1, 2 -> e.feedStr(buildString {
+                        repeat(1 + random.nextInt(4)) { append("abcXYZ019"[random.nextInt(9)]) }
+                    })
+                    3 -> e.feedStr("\r\n")
+                    4 -> e.feedStr("${esc}[2J${esc}[H")
+                    5 -> e.feedStr(
+                        listOf(
+                            "${esc}[A", "${esc}[B", "${esc}[C", "${esc}[D", "${esc}[H",
+                            "${esc}[${1 + random.nextInt(rows)};${1 + random.nextInt(cols)}H",
+                        )[random.nextInt(6)],
+                    )
+                    6 -> e.feedStr(if (random.nextBoolean()) "\b" else "\r")
+                    7 -> {
+                        val before = e.snapshot()
+                        val beforeTexts = before.rows.map {
+                            it.spans.joinToString("") { span -> span.text }.trimEnd()
+                        }
+                        val cursorRow = before.cursorRow
+                        val cursorCol = before.cursorCol
+                        val cursorText = beforeTexts[cursorRow].padEnd(cols)
+                        val cursorAtChunkStart = cursorCol == 0 && cursorRow > 0 && e.rowSoftWrap(cursorRow - 1)
+                        val newRows = 1 + random.nextInt(12)
+
+                        e.resize(cols, newRows)
+                        rows = newRows
+
+                        val after = e.snapshot()
+                        assertEquals(cols, after.cols)
+                        assertTrue(after.cursorRow in e.scrollbackRowCount() until after.totalRows)
+                        assertTrue(after.cursorCol in 0 until cols)
+                        val afterCursorText = after.rows[after.cursorRow]
+                            .spans.joinToString("") { it.text }.trimEnd().padEnd(cols)
+                        if (cursorAtChunkStart) {
+                            // A cursor at a chunk start may be rebuilt as the previous chunk's
+                            // last column with wrap pending: same logical offset, either column.
+                            assertTrue(
+                                "seed=$seed it=$it cols=$cols newRows=$newRows before=$cursorRow,$cursorCol after=${after.cursorRow},${after.cursorCol}",
+                                after.cursorCol == 0 || after.cursorCol == cols - 1,
+                            )
+                        } else {
+                            assertEquals(cursorCol, after.cursorCol)
+                            assertEquals(cursorText.take(cursorCol), afterCursorText.take(cursorCol))
+                            assertEquals(cursorText[cursorCol], afterCursorText[cursorCol])
+                        }
+                        val beforeIndexed = beforeTexts.withIndex().filter { it.value.isNotEmpty() }
+                        val lastNonBlank = beforeIndexed.lastOrNull()?.index ?: -1
+                        val keepThrough = if (lastNonBlank - cursorRow < newRows) {
+                            Int.MAX_VALUE
+                        } else {
+                            cursorRow + newRows - 1
+                        }
+                        assertEquals(
+                            beforeIndexed.filter { it.index <= keepThrough }.map { it.value },
+                            after.rows.map {
+                                it.spans.joinToString("") { span -> span.text }.trimEnd()
+                            }.filter { it.isNotEmpty() },
+                        )
+                    }
+                    8 -> {
+                        e.feedStr("${esc}[999;999H")
+                        val before = logicalLinesOf(e)
+                        val newCols = 5 + random.nextInt(12)
+                        val newRows = 1 + random.nextInt(12)
+
+                        e.resize(newCols, newRows)
+                        cols = newCols
+                        rows = newRows
+
+                        val after = e.snapshot()
+                        assertEquals(cols, after.cols)
+                        assertTrue(after.cursorRow in e.scrollbackRowCount() until after.totalRows)
+                        assertTrue(after.rows.all {
+                            it.spans.joinToString("") { span -> span.text }.length <= cols
+                        })
+                        assertEquals(before, logicalLinesOf(e))
+                    }
+                    else -> e.feedStr("x\r\n")
+                }
+                val snap = e.snapshot()
+                assertTrue(snap.cursorRow in e.scrollbackRowCount() until snap.totalRows)
+                assertTrue(snap.cursorCol in 0 until snap.cols)
+                assertTrue(snap.rows.all {
+                    it.spans.joinToString("") { span -> span.text }.length <= snap.cols
+                })
+            }
+        }
     }
 
     @Test
