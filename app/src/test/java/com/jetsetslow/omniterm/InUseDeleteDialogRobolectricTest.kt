@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -18,12 +19,14 @@ import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
+import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.ProxmoxServerEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.SharedResource
 import com.jetsetslow.omniterm.data.SnmpDeviceEntity
 import com.jetsetslow.omniterm.data.SshKeyEntity
+import com.jetsetslow.omniterm.data.TelnetHostEntity
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.DeleteSharedResourceDialog
@@ -37,6 +40,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -126,6 +130,109 @@ class InUseDeleteDialogRobolectricTest {
             composeTestRule.onAllNodes(hasText("Used by Lab switch, Lab cluster")).fetchSemanticsNodes().isNotEmpty()
         }
     }
+
+    /** A host added while the delete is being confirmed blocks it, and is the one the refusal lists. */
+    @Test
+    fun aHostAddedWhileTheDeleteIsConfirmingBlocksIt() = withDialog(
+        seed = { repo ->
+            val id = repo.insertProfile(CredentialProfileEntity(profileName = "Added-user profile", username = "fixture-user", authType = "password", password = "fixture-secret")).toInt()
+            SharedResource.Profile(id) to "Added-user profile"
+        },
+    ) { repo, _ ->
+        awaitTag("usage.confirm")
+        val profileId = runBlocking { repo.getAllProfiles().single().id }
+        val hostId = runBlocking {
+            repo.insertServer(
+                ServerEntity(name = "Late host", host = "late.invalid", username = "fixture-user", authType = "profile", authProfileId = profileId),
+            ).toInt()
+        }
+
+        awaitTag("usage.dialog")
+        assertEquals(1, userTags("usage.user.host.$hostId"))
+        composeTestRule.onNodeWithText("Late host", substring = true).assertExists()
+        composeTestRule.onNodeWithTag("usage.delete").assertDoesNotExist()
+        assertNotNull(runBlocking { repo.getCredentialProfileById(profileId) })
+    }
+
+    /** A host deleted while the refusal shows stops blocking it, leaves the list, and the delete goes through. */
+    @Test
+    fun aHostRemovedWhileRefusedStopsBlockingAndTheDeleteGoesThrough() = withDialog(
+        seed = { repo ->
+            val id = repo.insertProfile(CredentialProfileEntity(profileName = "Removed-user profile", username = "fixture-user", authType = "password", password = "fixture-secret")).toInt()
+            repo.insertServer(ServerEntity(name = "Removed host", host = "removed.invalid", username = "fixture-user", authType = "profile", authProfileId = id))
+            SharedResource.Profile(id) to "Removed-user profile"
+        },
+    ) { repo, _ ->
+        awaitTag("usage.dialog")
+        val hostId = runBlocking { repo.getAllServers().single().id }
+        assertEquals(1, userTags("usage.user.host.$hostId"))
+
+        runBlocking { repo.deleteServer(repo.getServerById(hostId)!!) }
+
+        awaitTag("usage.confirm")
+        assertEquals("the deleted host is not listed", 0, userTags("usage.user.host.$hostId"))
+        composeTestRule.onNodeWithText("Removed host", substring = true).assertDoesNotExist()
+        val profileId = runBlocking { repo.getAllProfiles().single().id }
+        composeTestRule.onNodeWithTag("usage.delete").performClick()
+        composeTestRule.waitUntil(10_000) { deleted }
+        assertNull(runBlocking { repo.getCredentialProfileById(profileId) })
+    }
+
+    /** The refusal for a tunnel lists each kind of user once: host, share, SNMP device, Proxmox server, cluster, Telnet host. */
+    @Test
+    fun aTunnelsUsersAreEachListedOnce() = withDialog(
+        seed = { repo ->
+            val id = repo.insertTunnel(TunnelEntity(name = "Listed tunnel", config = "[Interface]\n# fixture\n"))
+            repo.insertServer(ServerEntity(name = "Tunnel host", host = "host.invalid", username = "fixture-user", tunnelId = id))
+            repo.insertNetworkShare(NetworkShareEntity(name = "Tunnel share", protocol = "SFTP", address = "share.invalid", port = 22, tunnelId = id))
+            repo.insertSnmpDevice(SnmpDeviceEntity(name = "Tunnel switch", host = "switch.invalid", tunnelId = id))
+            repo.insertProxmoxServer(ProxmoxServerEntity(name = "Tunnel pve", host = "pve.invalid", tunnelId = id))
+            repo.insertKubeCluster(KubeClusterEntity(name = "Tunnel k8s", server = "https://k8s.invalid:6443", tunnelId = id))
+            repo.insertTelnetHost(TelnetHostEntity(name = "Tunnel console", host = "console.invalid", tunnelId = id))
+            SharedResource.Tunnel(id) to "Listed tunnel"
+        },
+    ) { repo, _ ->
+        awaitTag("usage.dialog")
+        val tags = runBlocking {
+            listOf(
+                "usage.user.host.${repo.getAllServers().single().id}",
+                "usage.user.share.${repo.getAllNetworkShares().single().id}",
+                "usage.user.snmp_device.${repo.getAllSnmpDevices().single().id}",
+                "usage.user.proxmox_server.${repo.getAllProxmoxServers().single().id}",
+                "usage.user.kube_cluster.${repo.getAllKubeClusters().single().id}",
+                "usage.user.telnet_host.${repo.getAllTelnetHosts().single().id}",
+            )
+        }
+        tags.forEach { assertEquals("$it is listed once", 1, userTags(it)) }
+    }
+
+    /** The refusal for a key lists its host, its key profile, and that profile's share, each once. */
+    @Test
+    fun aKeysUsersAreEachListedOnce() = withDialog(
+        seed = { repo ->
+            repo.insertKey(SshKeyEntity(alias = "listed key", keyType = "ED25519", privateKey = "fixture-private", publicKey = "fixture-public", fingerprint = "SHA256:fixture"))
+            repo.insertServer(ServerEntity(name = "Signing host", host = "signing.invalid", username = "fixture-user", authType = "key", authKeyAlias = "listed key"))
+            val profileId = repo.insertProfile(
+                CredentialProfileEntity(profileName = "Signing profile", username = "fixture-user", authType = "key", keyAlias = "listed key"),
+            ).toInt()
+            repo.insertNetworkShare(
+                NetworkShareEntity(name = "Profile share", protocol = "SFTP", address = "media.invalid", port = 22, authProfileId = profileId, anonymous = false),
+            )
+            SharedResource.Key("listed key") to "listed key"
+        },
+    ) { repo, _ ->
+        awaitTag("usage.dialog")
+        val tags = runBlocking {
+            listOf(
+                "usage.user.host.${repo.getAllServers().single().id}",
+                "usage.user.profile.${repo.getAllProfiles().single().id}",
+                "usage.user.share.${repo.getAllNetworkShares().single().id}",
+            )
+        }
+        tags.forEach { assertEquals("$it is listed once", 1, userTags(it)) }
+    }
+
+    private fun userTags(tag: String) = composeTestRule.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().size
 
     private fun awaitTag(tag: String) {
         composeTestRule.waitUntil(10_000) {
