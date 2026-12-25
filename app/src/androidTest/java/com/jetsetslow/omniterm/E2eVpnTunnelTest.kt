@@ -7,7 +7,6 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.ViewModelProvider
@@ -235,30 +234,15 @@ class E2eVpnTunnelTest {
 
             // On a Wi-Fi its tunnel is not needed on, the stranded host is reached directly: the
             // tunnel cannot connect, so an answer can only have come the direct way. Android gives
-            // the Wi-Fi's name with the location permission, which a user allows in the editor.
+            // the Wi-Fi's name with the location permission, which a user allows on this screen.
             val wifi = composeRule.currentWifiName()
-            composeRule.onNodeWithTag("vpn.edit.${broken.id}").performScrollTo().performClick()
-            composeRule.waitUntil(10_000) { has("vpn.wifi.current") }
-            composeRule.onNodeWithTag("vpn.wifi.current").performScrollTo().performClick()
-            composeRule.waitUntil(10_000) { has("vpn.wifi.item.$wifi") }
-            composeRule.onNodeWithTag("vpn.save").performClick()
-            composeRule.waitUntil(15_000) { vm.tunnels.value.single { it.id == broken.id }.directWifi == wifi }
+            composeRule.addCurrentWifiToHomeList(vm, wifi)
             composeRule.waitUntil(10_000) { has("vpn.direct.${broken.id}") }
             composeRule.onNodeWithTag("vpn.direct.${broken.id}").assert(hasText("On “$wifi” now: its hosts connect directly."))
             // Saving the list checked the host again, directly: no longer down because of its tunnel.
             composeRule.waitUntil(60_000) { downReason() == null }
-            // A Wi-Fi name already saved on one tunnel is offered in another tunnel's editor as a known
-            // network. Picking it adds it, and manual typing still works; removing the chip leaves no change.
-            composeRule.onNodeWithTag("vpn.edit.${tunnel.id}").performScrollTo().performClick()
-            composeRule.waitUntil(10_000) { has("vpn.wifi.name") }
-            composeRule.onNodeWithTag("vpn.wifi.known").performScrollTo().performClick()
-            composeRule.waitUntil(10_000) { composeRule.showsNode(hasText(wifi)) }
-            composeRule.onNode(hasText(wifi)).performClick()
-            composeRule.waitUntil(10_000) { has("vpn.wifi.item.$wifi") }
-            composeRule.onNodeWithTag("vpn.wifi.item.$wifi").performClick() // remove, so the edit has no changes
-            composeRule.waitUntil(10_000) { !has("vpn.wifi.item.$wifi") }
-            composeRule.onNodeWithTag("editor.cancel").performClick()
-            composeRule.waitUntil(10_000) { !has("vpn.wifi.name") }
+            // The one list is every tunnel's: the other tunnel's card says the same, and its editor asks for no Wi-Fi.
+            composeRule.waitUntil(10_000) { has("vpn.direct.${tunnel.id}") }
             // Leaving that Wi-Fi (Wi-Fi off: the phone goes on over mobile data, which no list
             // names) puts it behind the tunnel and checks it again there; rejoining checks it
             // directly again. No refresh asked for. A made-up Wi-Fi name does not last on a phone:
@@ -279,10 +263,7 @@ class E2eVpnTunnelTest {
 
             // Off the list again, it is back behind its tunnel: the direct session from a moment
             // ago is not reused, and it fails instead of going direct.
-            var cleared: String? = "pending"
-            composeRule.runOnUiThread { vm.saveTunnel(broken.id, broken.name, null, emptyList()) { cleared = it } }
-            composeRule.waitUntil(15_000) { cleared != "pending" }
-            assertEquals(null, cleared)
+            composeRule.setHomeWifi(vm, wifi, listed = false)
             val (awayStatus, awayOut) = broadcast(stranded, "echo vpn-$stamp-away")
             assertFalse("never reached directly once the Wi-Fi is off the list: $awayOut", awayOut.contains("vpn-$stamp-away"))
             assertTrue(awayOut, awayStatus != BroadcastStatus.Success)
@@ -299,6 +280,7 @@ class E2eVpnTunnelTest {
         } finally {
             // What Android reports, after the location permission this suite gave.
             CurrentWifi.refresh()
+            runCatching { composeRule.leaveNoHomeWifi(vm) }
             runCatching { composeRule.blockE2eScreenshots(vm, screenshotsBlocked) }
             composeRule.runOnUiThread {
                 added.forEach { id -> vm.servers.value.find { it.id == id }?.let { vm.deleteServer(it) } }

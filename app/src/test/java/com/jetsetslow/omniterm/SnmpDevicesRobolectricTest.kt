@@ -10,7 +10,6 @@ import com.jetsetslow.omniterm.data.SnmpDeviceEntity
 import com.jetsetslow.omniterm.data.SnmpDevices
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.tunnel.HostRoute
-import com.jetsetslow.omniterm.data.tunnel.TunnelNetworks
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.BackupContents
 import com.jetsetslow.omniterm.ui.BackupSelection
@@ -56,7 +55,8 @@ class SnmpDevicesRobolectricTest {
 
     @Test
     fun aDeviceBehindItsTunnelIsNeverPolledDirectlyButIsOnTheTunnelsOwnWifi() = withModel { repo, model, _ ->
-        val home = repo.insertTunnel(TunnelEntity(name = "Home", config = WG, directWifi = TunnelNetworks.stored(listOf("Home WiFi"))))
+        val home = repo.insertTunnel(TunnelEntity(name = "Home", config = WG))
+        repo.saveHomeWifi("Home WiFi")
         DatagramSocket(0, InetAddress.getByName("127.0.0.1")).use { listener ->
             listener.soTimeout = 1_000
             val device = SnmpDeviceEntity(name = "switch", host = "127.0.0.1", port = listener.localPort, community = COMMUNITY, tunnelId = home)

@@ -38,7 +38,7 @@ import org.junit.Test
 class EditorDraftRotationTest {
 
     private fun savedTunnel(kind: String = TunnelKinds.WIREGUARD) =
-        TunnelEntity(id = 7, name = "home", kind = kind, config = "saved", directWifi = "home-wifi")
+        TunnelEntity(id = 7, name = "home", kind = kind, config = "saved")
 
     @Test
     fun aTunnelIsSavedOnlyOnceItsPresentTextWasChecked() {

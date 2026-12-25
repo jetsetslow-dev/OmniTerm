@@ -165,20 +165,18 @@ class E2eCloudflareAccessTunnelTest {
             rule.onNodeWithTag("vpn.access.hostname.1").performScrollTo().performTextReplacement("reject.access.test")
             testEditor(access, "Connected to $access through Cloudflare Access.\nCloudflare rejected the service token for reject.access.test.")
             val wifi = rule.currentWifiName()
-            rule.onNodeWithTag("vpn.wifi.current").performScrollTo().performClick()
-            rule.waitUntil(10_000) { shown("vpn.wifi.item.$wifi") }
             rule.onNodeWithTag("vpn.save").performClick()
-            rule.waitUntil(15_000) { vm.tunnels.value.single { it.id == tunnel.id }.directWifi == wifi }
+            rule.addCurrentWifiToHomeList(vm, wifi)
             command(wrong, true)
             // The new hostname moves no host: not the one that picked the first, nor the one that names none.
             assertEquals(listOf(access, ""), vm.servers.value.filter { it.id in hosts.take(2) }.sortedBy { it.id }.map { it.tunnelHost })
             assertEquals(listOf(access, "reject.access.test"), vm.accessHostnames.value?.get(tunnel.id))
             // Direct on that Wi-Fi: no badge.
             rule.assertNoTunnelBadge(vm, wrong, label, shot = "access-home-wifi-no-badge")
-            action { callback -> vm.saveTunnel(tunnel.id, label, null, emptyList(), TunnelKinds.CLOUDFLARE_ACCESS, callback) }
-            rule.waitUntil(15_000) { vm.tunnels.value.single { it.id == tunnel.id }.directWifi.isEmpty() }
+            rule.setHomeWifi(vm, wifi, listed = false)
             command(wrong, false)
         } finally {
+            runCatching { rule.leaveNoHomeWifi(vm) }
             runCatching { rule.blockE2eScreenshots(vm, screenshotsBlocked) }
             rule.runOnUiThread { hosts.forEach { id -> vm.servers.value.find { it.id == id }?.let { vm.deleteServer(it) } } }
             rule.waitUntil(15_000) { vm.servers.value.none { it.id in hosts } }

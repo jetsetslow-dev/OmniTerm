@@ -60,7 +60,8 @@ class VpnTunnelBackupRobolectricTest {
             val model = withContext(main) { AppViewModel(application) }
             store.put("backup", model)
             val homeWifi = listOf("Home WiFi", "Café, upstairs")
-            val home = repo.insertTunnel(TunnelEntity(name = "Home", config = HOME, directWifi = TunnelNetworks.stored(homeWifi)))
+            val home = repo.insertTunnel(TunnelEntity(name = "Home", config = HOME))
+            repo.saveHomeWifi(*homeWifi.toTypedArray())
             repo.insertTunnel(TunnelEntity(name = "Lab", config = LAB))
             repo.insertServer(host("nas", tunnelId = home, tunnelHost = "10.9.0.7"))
             repo.insertServer(host("router", tunnelId = null))
@@ -82,7 +83,8 @@ class VpnTunnelBackupRobolectricTest {
             // Another phone: its own "Home" is a different tunnel; its "Lab" is the same one.
             withContext(Dispatchers.IO) { db.clearAllTables() }
             val otherHome = repo.insertTunnel(TunnelEntity(name = "home", config = "[Interface]\n# another phone's\n"))
-            val sameLab = repo.insertTunnel(TunnelEntity(name = "Lab", config = LAB, directWifi = "Lab net"))
+            val sameLab = repo.insertTunnel(TunnelEntity(name = "Lab", config = LAB))
+            repo.saveHomeWifi("Lab net")
             // The same machine and login, saved here directly: not the backup's copy through a tunnel.
             repo.insertServer(host("nas", tunnelId = null).copy(name = "nas here"))
             val restored = CompletableDeferred<Pair<Boolean, String>>()
@@ -95,8 +97,7 @@ class VpnTunnelBackupRobolectricTest {
             assertEquals(setOf("home", "Home (2)", "Lab"), tunnels.map { it.name }.toSet())
             val restoredHome = tunnels.single { it.name == "Home (2)" }
             assertEquals(HOME, restoredHome.config)
-            assertEquals("the Wi-Fi networks it is not needed on come with it", homeWifi, TunnelNetworks.names(restoredHome.directWifi))
-            assertEquals("a tunnel the phone has keeps its own", "Lab net", tunnels.single { it.name == "Lab" }.directWifi)
+            assertEquals("the phone keeps its home Wi-Fi and gains the backup's", listOf("Lab net") + homeWifi, TunnelNetworks.names(repo.homeWifi()))
             assertEquals("the same Lab tunnel is not added twice", sameLab, tunnels.single { it.name == "Lab" }.id)
             val servers = repo.getAllServers().associateBy { it.name }
             assertEquals(restoredHome.id, servers.getValue("nas").tunnelId)

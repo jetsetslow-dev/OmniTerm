@@ -405,6 +405,7 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `credential_profiles` ADD COLUMN `sudoPassword` TEXT")
                 db.execSQL("ALTER TABLE `network_shares` ADD COLUMN `hostId` INTEGER")
+                HomeWifiMigration.run(db)
             }
         }
 

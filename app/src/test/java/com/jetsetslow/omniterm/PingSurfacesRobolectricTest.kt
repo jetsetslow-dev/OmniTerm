@@ -45,7 +45,8 @@ class PingSurfacesRobolectricTest {
 
     @Test
     fun aTunnelHostIsNotPingedDirectlyExceptOnTheHomeWifiOrWhenAlsoSavedDirect() = withModel { repository, model, engine, main, _ ->
-        val home = repository.insertTunnel(TunnelEntity(name = "home-wg", config = CONF, directWifi = "Home"))
+        val home = repository.insertTunnel(TunnelEntity(name = "home-wg", config = CONF))
+        repository.saveHomeWifi("Home")
         repository.insertServer(ServerEntity(name = "nas", host = "nas.lan", port = 22, username = "admin", tunnelId = home, tunnelHost = "10.9.0.7"))
         val nas = repository.getAllServers().single()
         HostRoute.wifiName = { "Cafe" }

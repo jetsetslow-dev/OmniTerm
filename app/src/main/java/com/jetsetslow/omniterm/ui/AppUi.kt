@@ -3183,6 +3183,7 @@ fun ServersMainView(viewModel: AppViewModel) {
             val bulkKeys by viewModel.keys.collectAsStateWithLifecycle()
             val bulkProfiles by viewModel.profiles.collectAsStateWithLifecycle()
             val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
+            val homeWifi by viewModel.homeWifi.collectAsStateWithLifecycle()
             val accessHostnames by viewModel.accessHostnames.collectAsStateWithLifecycle()
             val bulkHosts by viewModel.servers.collectAsStateWithLifecycle()
             val withheldTunnels = tunnelsNotForAll(savedTunnels, accessHostnames, bulkHosts.filter { it.id in viewModel.selectedServerIdsForBulk }, bulkHosts)
@@ -3378,6 +3379,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 tagPrefix = "bulk",
                                 showTunnelHost = false,
                                 noneSetUp = savedTunnels.isEmpty(),
+                                directOn = homeWifi,
                             )
                             if (withheldTunnels.isNotEmpty()) {
                                 Text(
@@ -3876,6 +3878,7 @@ fun AddServerSheet(
     val savedProfiles by viewModel.profiles.collectAsStateWithLifecycle()
     // Collected here, outside the dialog: the dialog's window has a lifecycle of its own.
     val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
+    val homeWifi by viewModel.homeWifi.collectAsStateWithLifecycle()
     val accessHostnames by viewModel.accessHostnames.collectAsStateWithLifecycle()
 
     // Resolve what each secret should be on save: typed text wins, otherwise the stored value is
@@ -4504,6 +4507,7 @@ fun AddServerSheet(
                             ownAddress = host,
                             onOwnAddress = { host = it },
                             firstHop = firstHop,
+                            directOn = homeWifi,
                         )
 
                         Spacer(Modifier.height(12.dp))

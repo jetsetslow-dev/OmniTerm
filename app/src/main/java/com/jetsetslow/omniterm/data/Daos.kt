@@ -541,6 +541,9 @@ interface AppSettingDao {
     @Query("SELECT * FROM app_settings WHERE `key` = :key LIMIT 1")
     suspend fun getSetting(key: String): AppSettingEntity?
 
+    @Query("SELECT value FROM app_settings WHERE `key` = :key")
+    fun valueFlow(key: String): Flow<String?>
+
     @Query("SELECT * FROM app_settings")
     fun getAllSettingsFlow(): Flow<List<AppSettingEntity>>
 
@@ -758,9 +761,9 @@ interface TunnelDao {
     @Query("SELECT * FROM tunnels WHERE id = :id")
     suspend fun get(id: Int): TunnelEntity?
 
-    /** The Wi-Fi networks tunnel [id]'s hosts dial directly on; null when there is no such tunnel. */
-    @Query("SELECT directWifi FROM tunnels WHERE id = :id")
-    suspend fun directWifi(id: Int): String?
+    /** Setting [key], when tunnel [id] exists; null when it does not, or the setting is not set. */
+    @Query("SELECT value FROM app_settings WHERE `key` = :key AND EXISTS (SELECT 1 FROM tunnels WHERE id = :id)")
+    suspend fun settingForTunnel(id: Int, key: String): String?
 
     /** A Tailscale tunnel's node state, as stored (encrypted); null when there is no such tunnel. */
     @Query("SELECT nodeState FROM tunnels WHERE id = :id")

@@ -16,8 +16,8 @@ import okhttp3.OkHttpClient
  * even when the tunnel is down. Through the tunnel the host is dialled at its tunnel address when
  * it has one (a Tailscale 100.x or MagicDNS name), else at its own.
  *
- * The one exception is a rule the user sets on the tunnel ([TunnelNetworks]): on a Wi-Fi it names,
- * its hosts dial their own address. [tunnelNow] decides it for every kind of tunnel.
+ * The one exception is a rule the user sets, the home Wi-Fi list ([TunnelNetworks]): on a Wi-Fi it
+ * names, the hosts of every tunnel dial their own address. [tunnelNow] decides it for every kind of tunnel.
  */
 object HostRoute {
     /**
@@ -32,14 +32,15 @@ object HostRoute {
 
     /**
      * The tunnel a host that picked [tunnelId] goes through right now: that tunnel, or none (null)
-     * when it picked none or the phone is on a Wi-Fi the tunnel goes direct on. A tunnel that no
+     * when it picked none or the phone is on a home Wi-Fi. A tunnel that no
      * longer exists stays the answer, so the dial fails and says so instead of going direct.
      */
     suspend fun tunnelNow(repository: AppRepository, tunnelId: Int?): Int? {
         tunnelId ?: return null
-        val direct = repository.tunnelDirectWifi(tunnelId)
-        if (direct.isNullOrEmpty()) return tunnelId
-        return if (TunnelNetworks.goesDirect(direct, wifiName())) null else tunnelId
+        // Read from the database for each decision: a list that is not read yet can never be a guess.
+        val homeWifi = repository.homeWifiFor(tunnelId)
+        if (homeWifi.isNullOrEmpty()) return tunnelId
+        return if (TunnelNetworks.goesDirect(homeWifi, wifiName())) null else tunnelId
     }
 
     /**

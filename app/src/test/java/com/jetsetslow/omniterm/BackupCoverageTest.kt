@@ -235,6 +235,7 @@ class BackupCoverageTest {
             "pin_locked_until" to "this phone's lockout after wrong PINs",
             "pin_locked_until_elapsed_ms" to "this phone's lockout deadline in elapsed time",
             "pin_lockout_boot_count" to "the boot this phone's lockout deadline belongs to",
+            "home_wifi_networks" to "travels with the VPN tunnels, in each one's directWifi, and joins the phone's own list; a restore without tunnels leaves the list as it is",
             "alert_runbook_cooldowns" to "when this phone last ran each alert runbook; a restored phone starts its own cooldown",
             "alert_forward_pending" to "this phone's in-flight alert-forwarding retry; a restored phone does not resume another phone's delivery",
             "hosts_shut_down_here" to "the hosts just shut down from this phone, by this phone's ids; it only holds this phone's alerts and reconnects until they are back",

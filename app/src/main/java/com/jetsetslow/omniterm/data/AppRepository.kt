@@ -6,6 +6,7 @@ import com.jetsetslow.omniterm.data.shares.ShareHostLinks
 import com.jetsetslow.omniterm.data.tunnel.AccessHostInUse
 import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
 import com.jetsetslow.omniterm.data.tunnel.TunnelAddress
+import com.jetsetslow.omniterm.data.tunnel.TunnelNetworks
 import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -340,21 +341,32 @@ class AppRepository(private val db: AppDatabase) {
     }.flowOn(Dispatchers.IO)
     suspend fun getTunnel(id: Int): TunnelEntity? = db.tunnelDao().get(id)?.let(::decryptTunnel)
     suspend fun getAllTunnels(): List<TunnelEntity> = db.tunnelDao().getAll().map(::decryptTunnel)
-    /** The Wi-Fi networks tunnel [id]'s hosts dial directly on, read on every dial: its key is not decrypted for it. */
-    suspend fun tunnelDirectWifi(id: Int): String? = db.tunnelDao().directWifi(id)
+    /** The home Wi-Fi list ([TunnelNetworks]) as stored; "" when it names none. */
+    val homeWifiFlow: Flow<String> =
+        db.appSettingDao().valueFlow(TunnelNetworks.HOME_WIFI_SETTING).map { it.orEmpty() }.distinctUntilChanged()
+    suspend fun homeWifi(): String = db.appSettingDao().getSetting(TunnelNetworks.HOME_WIFI_SETTING)?.value.orEmpty()
+    /** [homeWifi] for a host that goes through tunnel [id], read on every dial; null when that tunnel no longer exists. */
+    suspend fun homeWifiFor(id: Int): String? = db.tunnelDao().settingForTunnel(id, TunnelNetworks.HOME_WIFI_SETTING)
+    /** Makes the home Wi-Fi list what [change] makes of the one stored now; returns both, as stored. */
+    suspend fun changeHomeWifi(change: (List<String>) -> List<String>): HomeWifiChange = db.withTransaction {
+        val before = homeWifi()
+        val after = TunnelNetworks.stored(change(TunnelNetworks.names(before)))
+        if (after != before) insertSetting(TunnelNetworks.HOME_WIFI_SETTING, after)
+        HomeWifiChange(before, after)
+    }
     /** Adds [tunnel], always as a new node: a node state given with it is not kept. */
-    suspend fun insertTunnel(tunnel: TunnelEntity): Int = db.tunnelDao().insert(encryptTunnel(tunnel.copy(nodeState = ""))).toInt()
+    suspend fun insertTunnel(tunnel: TunnelEntity): Int =
+        db.tunnelDao().insert(encryptTunnel(tunnel.copy(nodeState = "", directWifi = ""))).toInt()
     /**
-     * Renames [id] and sets where it goes direct, and replaces its configuration when [config] is
-     * given. [newNode] forgets its node state, so it signs in again as a new device.
+     * Renames [id], and replaces its configuration when [config] is given. [newNode] forgets its
+     * node state, so it signs in again as a new device.
      */
-    suspend fun updateTunnel(id: Int, name: String, config: String?, directWifi: String, newNode: Boolean = false) = db.withTransaction {
+    suspend fun updateTunnel(id: Int, name: String, config: String?, newNode: Boolean = false) = db.withTransaction {
         val stored = db.tunnelDao().get(id) ?: return@withTransaction
         db.tunnelDao().update(
             stored.copy(
                 name = name,
                 config = config?.let { encryptTunnel(stored.copy(config = it)).config } ?: stored.config,
-                directWifi = directWifi,
                 nodeState = if (newNode) "" else stored.nodeState,
             ),
         )
@@ -368,7 +380,7 @@ class AppRepository(private val db: AppDatabase) {
      * on this tunnel has it as its own address: returns which, with who uses it.
      */
     suspend fun updateAccessTunnel(
-        id: Int, name: String, settings: CloudflareAccessSettings, directWifi: String, renames: Map<String, String>,
+        id: Int, name: String, settings: CloudflareAccessSettings, renames: Map<String, String>,
     ): Map<String, List<String>> = db.withTransaction {
         val before = getTunnel(id)?.let { CloudflareAccessSettings.parse(it.config) }?.hostnames.orEmpty()
         val after = CloudflareAccessSettings.cleanHostnames(settings.hostnames)
@@ -402,7 +414,7 @@ class AppRepository(private val db: AppDatabase) {
         }
         dao.sharesThrough(id).forEach { share -> rehome(share.name, TunnelAddress(share.address, share.tunnelHost)) { dao.setShareTunnelHost(share.id, it) } }
         if (inUse.isEmpty()) {
-            updateTunnel(id, name, settings.toConfig(), directWifi)
+            updateTunnel(id, name, settings.toConfig())
             moves.forEach { it() }
         }
         inUse
@@ -986,6 +998,9 @@ class AppRepository(private val db: AppDatabase) {
         private val secureSettingKeys = setOf("app_pin", AlertForwarding.SETTING_TOKEN)
     }
 }
+
+/** The home Wi-Fi list [before] and [after] a change, both as stored ([AppRepository.changeHomeWifi]). */
+data class HomeWifiChange(val before: String, val after: String)
 
 /** What [AppRepository.readAppPin] found for the stored app PIN (see its note). */
 sealed interface AppPinRead {

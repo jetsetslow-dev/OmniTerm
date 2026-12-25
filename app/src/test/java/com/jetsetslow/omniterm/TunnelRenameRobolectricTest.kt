@@ -99,7 +99,7 @@ class TunnelRenameRobolectricTest {
             compose.waitUntil(5_000) { badges("home-wg") == 3 }
 
             // Renamed in its editor, as the app saves it: the name alone, the tunnel keeps running.
-            withContext(Dispatchers.IO) { repository.updateTunnel(tunnel, "lab-wg", null, "") }
+            withContext(Dispatchers.IO) { repository.updateTunnel(tunnel, "lab-wg", null) }
             compose.waitUntil(5_000) { badges("lab-wg") == 3 }
             check(badges("home-wg") == 0) { "a badge still names the old name" }
         } finally {

@@ -2266,6 +2266,8 @@ internal val DEVICE_LOCAL_SETTINGS = setOf(
     FORWARD_PENDING_SETTING,
     ShutDownHosts.SETTING,
     FLEET_PRESET_TOMBSTONES, HOMELAB_PRESET_TOMBSTONES,
+    // Travels with the VPN tunnels instead: it changes where their hosts connect.
+    TunnelNetworks.HOME_WIFI_SETTING,
 ) + McpSettings.ALL
 
 /**
@@ -28182,6 +28184,12 @@ class AppViewModel @JvmOverloads constructor(
     // ── TUNNELS ──
     /** The tunnels hosts can go through, without their configurations. */
     val tunnels = repository.tunnelsFlow.stateIn(safeScope, SharingStarted.Eagerly, emptyList())
+
+    /** The home Wi-Fi networks, for the screens; a connection reads the list itself ([HostRoute.tunnelNow]). */
+    val homeWifi = repository.homeWifiFlow.map(TunnelNetworks::names).stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // One change of the list, or of the phone's network, moves the hosts before the next one does.
+    private val homeWifiMutex = Mutex()
     /** Each Cloudflare Access tunnel's hostnames by id, for the host and share forms; null until read. */
     val accessHostnames: StateFlow<Map<Int, List<String>>?> =
         repository.accessHostnamesFlow.stateIn(safeScope, SharingStarted.Eagerly, null)
@@ -28195,32 +28203,30 @@ class AppViewModel @JvmOverloads constructor(
     /**
      * Saves a new tunnel ([id] null) or renames one, replacing its configuration when [config] is
      * given. A tunnel whose configuration changed stops at once, so nothing keeps going through the
-     * old one; its connections reconnect through the new one. [directWifi] is the Wi-Fi networks
-     * it is not needed on ([TunnelNetworks]); null keeps the ones it has. [kind] is a new tunnel's.
+     * old one; its connections reconnect through the new one. [kind] is a new tunnel's.
      */
     fun saveTunnel(
         id: Int?,
         name: String,
         config: String?,
-        directWifi: List<String>? = null,
         kind: String = TunnelKinds.WIREGUARD,
         onResult: (String?) -> Unit,
     ) {
-        safeScope.launch { onResult(storeTunnel(id, name, config, directWifi, kind, newNode = false)) }
+        safeScope.launch { onResult(storeTunnel(id, name, config, kind, newNode = false)) }
     }
 
     /**
      * Saves a Tailscale tunnel from its editor. An empty auth key keeps the one it has. Moving it to
      * another control server makes it a new device there, which signs in again.
      */
-    fun saveTailscaleTunnel(id: Int?, name: String, settings: TailscaleSettings, directWifi: List<String>, onResult: (String?) -> Unit) {
+    fun saveTailscaleTunnel(id: Int?, name: String, settings: TailscaleSettings, onResult: (String?) -> Unit) {
         safeScope.launch {
             val before = id?.let { withContext(Dispatchers.IO) { repository.getTunnel(it) } }?.let { TailscaleSettings.parse(it.config) }
             val merged = if (before != null && settings.authKey.isBlank()) settings.copy(authKey = before.authKey) else settings
             val config = merged.toConfig()
             val changed = before == null || before.toConfig() != config
             val newNode = before != null && !before.sameServerAs(merged)
-            onResult(storeTunnel(id, name, config.takeIf { changed }, directWifi, TunnelKinds.TAILSCALE, newNode))
+            onResult(storeTunnel(id, name, config.takeIf { changed }, TunnelKinds.TAILSCALE, newNode))
         }
     }
 
@@ -28266,14 +28272,14 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Saves the editor's work; a new tunnel left without a name is called after its first hostname. */
     fun saveAccessTunnel(
-        id: Int?, name: String, settings: CloudflareAccessSettings, renames: Map<String, String>, directWifi: List<String>, onResult: (String?) -> Unit,
+        id: Int?, name: String, settings: CloudflareAccessSettings, renames: Map<String, String>, onResult: (String?) -> Unit,
     ) {
         safeScope.launch {
             val full = accessSettings(id, settings)
             val shownName = name.ifBlank { CloudflareAccessSettings.cleanHostnames(settings.hostnames).firstOrNull().orEmpty() }
             onResult(
-                storeTunnel(id, shownName, full.toConfig(), directWifi, TunnelKinds.CLOUDFLARE_ACCESS, newNode = false) { tunnel, trimmed, direct ->
-                    val inUse = repository.updateAccessTunnel(tunnel, trimmed, full, direct, renames)
+                storeTunnel(id, shownName, full.toConfig(), TunnelKinds.CLOUDFLARE_ACCESS, newNode = false) { tunnel, trimmed ->
+                    val inUse = repository.updateAccessTunnel(tunnel, trimmed, full, renames)
                     require(inUse.isEmpty()) {
                         inUse.entries.joinToString(" ") { (host, users) ->
                             "$host is still used by ${users.joinToString(", ")}. Choose another hostname or tunnel there first."
@@ -28299,7 +28305,7 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    private suspend fun storeTunnel(id: Int?, name: String, config: String?, directWifi: List<String>?, kind: String, newNode: Boolean, update: (suspend (id: Int, name: String, directWifi: String) -> Unit)? = null): String? {
+    private suspend fun storeTunnel(id: Int?, name: String, config: String?, kind: String, newNode: Boolean, update: (suspend (id: Int, name: String) -> Unit)? = null): String? {
         val trimmedName = name.trim()
         val problem = when {
             trimmedName.isEmpty() -> "Give the tunnel a name."
@@ -28312,19 +28318,14 @@ class AppViewModel @JvmOverloads constructor(
         val result = runCatching {
             if (id == null) {
                 repository.insertTunnel(
-                    TunnelEntity(name = trimmedName, kind = kind, config = config.orEmpty(), directWifi = TunnelNetworks.stored(directWifi.orEmpty())),
+                    TunnelEntity(name = trimmedName, kind = kind, config = config.orEmpty()),
                 )
             } else {
-                val wifi = CurrentWifi.state.value.name
-                val before = repository.tunnelDirectWifi(id).orEmpty()
-                val direct = directWifi?.let(TunnelNetworks::stored) ?: before
                 val oldName = repository.getTunnel(id)?.name
-                if (update != null) update(id, trimmedName, direct)
-                else repository.updateTunnel(id, trimmedName, config?.takeIf { it.isNotBlank() }, direct, newNode)
+                if (update != null) update(id, trimmedName)
+                else repository.updateTunnel(id, trimmedName, config?.takeIf { it.isNotBlank() }, newNode)
                 if (!config.isNullOrBlank()) withContext(Dispatchers.IO) { TunnelManager.stop(id) }
                 if (newNode) TailscaleNetwork.forget(id)
-                // Naming, or no longer naming, the Wi-Fi the phone is on moves its hosts now.
-                routesMoved(RouteChanges.onListSaved(id, before, direct, wifi))
                 if (oldName != null && oldName != trimmedName) recheckTunnelDownIn(id)
             }
         }
@@ -28336,12 +28337,35 @@ class AppViewModel @JvmOverloads constructor(
         deleteSharedResource(SharedResource.Tunnel(id)) { users -> onResult(users.takeIf { it.isNotEmpty() }?.let(::inUseRefusal)) }
 
     /**
-     * The phone joined or left a Wi-Fi ([was], [now]; null is none, or not known): the hosts of
-     * each tunnel that is not needed on one of the two change route.
+     * The phone joined or left a Wi-Fi ([was], [now]; null is none, or not known): when just one of
+     * the two is a home Wi-Fi, the hosts of every tunnel change route.
      */
-    private suspend fun followNetwork(was: String?, now: String?) {
-        routesMoved(RouteChanges.onNetwork(repository.tunnelsFlow.first(), was, now))
+    private suspend fun followNetwork(was: String?, now: String?) = homeWifiMutex.withLock {
+        routesMoved(RouteChanges.onNetwork(tunnelIds(), repository.homeWifi(), was, now))
     }
+
+    /** Puts Wi-Fi [name] on the home list, or takes it off; [onResult] gets why it could not be saved, or null. */
+    fun setHomeWifi(name: String, listed: Boolean, onResult: (String?) -> Unit = {}) {
+        safeScope.launch {
+            val failed = try {
+                homeWifiMutex.withLock {
+                    homeWifiChanged(repository.changeHomeWifi { names -> if (listed) names + name else names - name })
+                }
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.message ?: e.javaClass.simpleName
+            }
+            onResult(failed)
+        }
+    }
+
+    /** Naming, or no longer naming, the Wi-Fi the phone is on moves the hosts of every tunnel now. */
+    private suspend fun homeWifiChanged(change: HomeWifiChange) =
+        routesMoved(RouteChanges.onListSaved(tunnelIds(), change.before, change.after, CurrentWifi.state.value.name))
+
+    private suspend fun tunnelIds(): List<Int> = repository.tunnelsFlow.first().map { it.id }
 
     /**
      * The hosts of the tunnels in [moved] changed route: what they kept open over the old one goes
@@ -29188,12 +29212,14 @@ class AppViewModel @JvmOverloads constructor(
         // is not here (getAllTunnels never returns it): a restored one signs in again as a new device
         // instead of cloning this phone's.
         val tunnelArr = org.json.JSONArray()
+        // The home Wi-Fi networks are one list for every tunnel. Each tunnel in the backup carries it,
+        // as older versions wrote each tunnel's own: it comes back with tunnels, and only with them.
+        val homeWifi = TunnelNetworks.names(settings.firstOrNull { it.key == TunnelNetworks.HOME_WIFI_SETTING }?.value.orEmpty())
         val shareTunnelIds = if (closedSelection.networkShares) networkShares.mapNotNullTo(HashSet()) { it.tunnelId } else emptySet()
         for (tunnel in tunnels.filter { closedSelection.servers || it.id in shareTunnelIds }) {
             tunnelArr.put(org.json.JSONObject().apply {
                 put("id", tunnel.id); put("name", tunnel.name); put("kind", tunnel.kind); put("config", tunnel.config)
-                // The Wi-Fi networks its hosts dial directly on, each name as it is spelled.
-                put("directWifi", org.json.JSONArray(TunnelNetworks.names(tunnel.directWifi)))
+                put("directWifi", org.json.JSONArray(homeWifi))
             })
         }
         val networkShareArr = org.json.JSONArray()
@@ -30142,6 +30168,8 @@ class AppViewModel @JvmOverloads constructor(
         var backupProfiles: List<CredentialProfileEntity> = emptyList()
         var localTunnelsAtStart: List<TunnelEntity> = emptyList()
         var backupTunnels: Map<Int, org.json.JSONObject> = emptyMap()
+        /** What the restored tunnels made of the home Wi-Fi list; its hosts move once this is committed. */
+        var homeWifiChange: HomeWifiChange? = null
         var allowedKeyAliases = mutableSetOf<String>()
         var allowedProfileOldIds = mutableSetOf<Int>()
         var profileArr: org.json.JSONArray = org.json.JSONArray()
@@ -30652,6 +30680,7 @@ class AppViewModel @JvmOverloads constructor(
         } else emptySet()
         if (closedSelection.servers || shareTunnelIds.isNotEmpty()) {
             val takenNames = state.localTunnelsAtStart.map { it.name.lowercase() }.toMutableSet()
+            val homeWifi = mutableListOf<String>()
             for ((oldTunnelId, o) in state.backupTunnels) {
                 if (!closedSelection.servers && oldTunnelId !in shareTunnelIds) continue
                 val tunnelName = o.optString("name").trim()
@@ -30665,14 +30694,12 @@ class AppViewModel @JvmOverloads constructor(
                         .map { n -> if (n == 1) tunnelName else "$tunnelName ($n)" }
                         .first { it.lowercase() !in takenNames }
                     takenNames += freeName.lowercase()
-                    // A tunnel the phone already has keeps its own Wi-Fi list; a new one takes the backup's.
-                    val directWifi = o.optJSONArray("directWifi")
-                        ?.let { names -> (0 until names.length()).map { names.optString(it) } }.orEmpty()
-                    repository.insertTunnel(
-                        TunnelEntity(name = freeName, kind = kind, config = tunnelConfig, directWifi = TunnelNetworks.stored(directWifi)),
-                    )
+                    repository.insertTunnel(TunnelEntity(name = freeName, kind = kind, config = tunnelConfig))
                 }
+                o.optJSONArray("directWifi")?.let { names -> (0 until names.length()).mapTo(homeWifi) { names.optString(it) } }
             }
+            // The phone's own names stay, and those that came with a restored tunnel join them.
+            if (homeWifi.isNotEmpty()) state.homeWifiChange = repository.changeHomeWifi { it + homeWifi }
         }
     }
 
@@ -31564,6 +31591,8 @@ class AppViewModel @JvmOverloads constructor(
                         }
                         restored
                         }
+                        // On a Wi-Fi that just became a home one, tunnels already running are left now.
+                        txnState.homeWifiChange?.let { change -> safeScope.launch { homeWifiMutex.withLock { homeWifiChanged(change) } } }
                         pendingKnownHosts = txnState.pendingKnownHosts
                         pendingCrashLogs = txnState.pendingCrashLogs
                         // Handed to the code after the commit, which engages the lock at once.

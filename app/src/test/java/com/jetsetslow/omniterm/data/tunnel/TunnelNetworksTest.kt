@@ -7,8 +7,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The Wi-Fi networks a tunnel is not needed on: only a network the user named, spelled exactly,
- * sends its hosts direct, and a name Android gave once is kept for that connection only.
+ * The home Wi-Fi networks, where no tunnel is needed: only a network the user named, spelled exactly,
+ * sends hosts direct, and a name Android gave once is kept for that connection only.
  */
 class TunnelNetworksTest {
     @Test
@@ -16,7 +16,8 @@ class TunnelNetworksTest {
         val stored = TunnelNetworks.stored(listOf("Home", "Café 5G, upstairs", "Home", "", " Guest ", "line\nbreak", "x".repeat(33)))
         assertEquals(listOf("Home", "Café 5G, upstairs", " Guest ", "linebreak"), TunnelNetworks.names(stored))
         assertEquals(emptyList<String>(), TunnelNetworks.names(""))
-        assertEquals(TunnelNetworks.MAX_NAMES, TunnelNetworks.names(TunnelNetworks.stored((1..40).map { "net$it" })).size)
+        val merged = (1..120).map { "net$it" }
+        assertEquals("a list merged from many tunnels loses no name", merged, TunnelNetworks.names(TunnelNetworks.stored(merged)))
         assertFalse("32 bytes is the longest a name can be", TunnelNetworks.tooLong("x".repeat(32)))
         assertTrue("counted in bytes, as the network does", TunnelNetworks.tooLong("é".repeat(17)))
     }
@@ -30,7 +31,7 @@ class TunnelNetworksTest {
         assertFalse("a Wi-Fi name is case-sensitive", TunnelNetworks.goesDirect(stored, "home"))
         assertFalse("part of a name is not the name", TunnelNetworks.goesDirect(stored, "Hom"))
         assertFalse("not on Wi-Fi, or Android did not say which", TunnelNetworks.goesDirect(stored, null))
-        assertFalse("a tunnel that names none is always used", TunnelNetworks.goesDirect("", "Home"))
+        assertFalse("with no name on the list, tunnels are always used", TunnelNetworks.goesDirect("", "Home"))
     }
 
     @Test

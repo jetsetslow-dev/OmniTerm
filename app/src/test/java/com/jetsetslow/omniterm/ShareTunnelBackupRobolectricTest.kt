@@ -59,7 +59,8 @@ class ShareTunnelBackupRobolectricTest {
             withContext(Dispatchers.IO) { db.clearAllTables() }
             val model = withContext(main) { AppViewModel(application) }
             store.put("backup", model)
-            val home = repo.insertTunnel(TunnelEntity(name = "Home", config = HOME, directWifi = TunnelNetworks.stored(listOf("Home WiFi"))))
+            val home = repo.insertTunnel(TunnelEntity(name = "Home", config = HOME))
+            repo.saveHomeWifi("Home WiFi")
             // Only a host goes through Lab, and hosts are not in this backup: Lab stays behind.
             val lab = repo.insertTunnel(TunnelEntity(name = "Lab", config = LAB))
             repo.insertServer(
@@ -95,7 +96,7 @@ class ShareTunnelBackupRobolectricTest {
             assertEquals("only the tunnel a share goes through comes with the shares", listOf("Home"), tunnels.map { it.name })
             val restoredHome = tunnels.single()
             assertEquals(HOME, restoredHome.config)
-            assertEquals(listOf("Home WiFi"), TunnelNetworks.names(restoredHome.directWifi))
+            assertEquals("the home Wi-Fi list comes with the tunnel", listOf("Home WiFi"), TunnelNetworks.names(repo.homeWifi()))
             val shares = repo.getAllNetworkShares().associateBy { it.name }
             assertEquals(setOf("media", "media here", "music", "stranded"), shares.keys)
             assertEquals(restoredHome.id, shares.getValue("media").tunnelId)

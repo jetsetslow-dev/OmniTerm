@@ -144,7 +144,7 @@ class E2eTailscaleTunnelTest {
             // Without a key it waits for a sign-in, shows where, and carries nothing.
             var unsigned: String? = "pending"
             composeRule.runOnUiThread {
-                vm.saveTailscaleTunnel(null, "E2E Unsigned $stamp", TailscaleSettings(control, "", "omniterm-e2e-u$stamp"), emptyList()) { unsigned = it }
+                vm.saveTailscaleTunnel(null, "E2E Unsigned $stamp", TailscaleSettings(control, "", "omniterm-e2e-u$stamp")) { unsigned = it }
             }
             composeRule.waitUntil(15_000) { unsigned != "pending" }
             assertEquals(null, unsigned)
@@ -197,7 +197,7 @@ class E2eTailscaleTunnelTest {
         try {
             var saved: String? = "pending"
             composeRule.runOnUiThread {
-                vm.saveTailscaleTunnel(null, name, TailscaleSettings(control, "", "omniterm-e2e-o$stamp"), emptyList()) { saved = it }
+                vm.saveTailscaleTunnel(null, name, TailscaleSettings(control, "", "omniterm-e2e-o$stamp")) { saved = it }
             }
             composeRule.waitUntil(15_000) { saved != "pending" }
             assertEquals(null, saved)

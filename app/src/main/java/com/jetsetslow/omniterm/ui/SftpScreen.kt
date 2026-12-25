@@ -1517,6 +1517,7 @@ internal val SHARE_PROTOCOLS = listOf("SMB", "FTP", "SFTP", "NFS", "WEBDAV", "CU
 internal fun ShareEditorDialog(viewModel: AppViewModel) {
     val credentialProfiles by viewModel.profiles.collectAsStateWithLifecycle()
     val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
+    val homeWifi by viewModel.homeWifi.collectAsStateWithLifecycle()
     val accessHostnames by viewModel.accessHostnames.collectAsStateWithLifecycle()
     val savedHosts by viewModel.servers.collectAsStateWithLifecycle()
     // Open exactly while a draft exists: a rotation (or a save finishing mid-rotation)
@@ -1528,6 +1529,7 @@ internal fun ShareEditorDialog(viewModel: AppViewModel) {
             credentialProfiles = credentialProfiles,
             tunnels = savedTunnels,
             servers = savedHosts,
+            homeWifi = homeWifi,
             accessHostnames = accessHostnames,
             defaultPort = { viewModel.defaultNetworkSharePort(it) },
             onDismiss = {
@@ -1574,6 +1576,7 @@ internal fun NetworkShareDialog(
     // Each Cloudflare Access tunnel's hostnames, null until read (AppViewModel.accessHostnames).
     accessHostnames: Map<Int, List<String>>? = null,
     servers: List<ServerEntity> = emptyList(),
+    homeWifi: List<String> = emptyList(),
 ) {
     val seedProtocol = draft?.protocol ?: initial?.protocol ?: "SMB"
     var name by remember { mutableStateOf(draft?.name ?: initial?.name.orEmpty()) }
