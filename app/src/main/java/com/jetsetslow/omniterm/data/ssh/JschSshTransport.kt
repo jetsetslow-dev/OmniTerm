@@ -360,6 +360,7 @@ class JschSshTransport : SshTransport {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                currentCoroutineContext().ensureActive()
                 e.message ?: "Connection failed"
             }
         }
@@ -368,13 +369,14 @@ class JschSshTransport : SshTransport {
         withContext(Dispatchers.IO) {
             var session: Session? = null
             var jumped: JumpedSession? = null
+            val ask = interactiveAuth?.askingForCaller()
             try {
                 val jumpedSession = isJump(creds)
                 session = if (jumpedSession) {
-                    jumped = askingHostKeysAsCaller { buildJumpedJschSession(creds, CONNECT_TIMEOUT_MS, interactiveAuth) }
+                    jumped = askingHostKeysAsCaller { buildJumpedJschSession(creds, CONNECT_TIMEOUT_MS, ask) }
                     jumped.target
                 } else {
-                    newSession(creds, interactiveAuth)
+                    newSession(creds, ask)
                 }
                 if (!session.isConnected) session.connectAsCaller(CONNECT_TIMEOUT_MS)
                 // Prove we can actually run something, not just complete the handshake.
@@ -395,6 +397,8 @@ class JschSshTransport : SshTransport {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                // A cancelled test has no result; its withdrawn question must not read as one the user declined.
+                currentCoroutineContext().ensureActive()
                 signInFailureMessage(session, e)
             } finally {
                 // For a jumped session, disconnect both target + jump together.
@@ -419,6 +423,7 @@ class JschSshTransport : SshTransport {
         var session: Session? = null
         var jumped: JumpedSession? = null
         var channel: ChannelShell? = null
+        val ask = interactiveAuth?.askingForCaller()
         // A connection the user already signed in to with a one-time code: the terminal opens on it
         // rather than asking for another code, and leaves it to the pool when it closes.
         var shared: SshSessionPool.Lease? = if (isJump(creds)) null else pool.leaseSignedIn(creds)
@@ -432,10 +437,10 @@ class JschSshTransport : SshTransport {
             onPhaseChange?.invoke("Resolving target…")
             session = shared?.session ?: if (isJump(creds)) {
                 onPhaseChange?.invoke("Authenticating bastion…")
-                jumped = askingHostKeysAsCaller { buildJumpedJschSession(creds, CONNECT_TIMEOUT_MS, interactiveAuth) }
+                jumped = askingHostKeysAsCaller { buildJumpedJschSession(creds, CONNECT_TIMEOUT_MS, ask) }
                 jumped.target
             } else {
-                newSession(creds, interactiveAuth)
+                newSession(creds, ask)
             }
             onPhaseChange?.invoke("Authenticating target…")
             // Only a sign-in made here has a banner to show: a pooled one showed it when it signed in.
@@ -468,6 +473,7 @@ class JschSshTransport : SshTransport {
         } catch (e: Throwable) {
             channel?.disconnect()
             closeShellTransport(session, jumped, shared)
+            currentCoroutineContext().ensureActive()
             throw SshConnectException(signInFailureMessage(session, e, fallback = "Failed to open shell"), e)
         }
     }

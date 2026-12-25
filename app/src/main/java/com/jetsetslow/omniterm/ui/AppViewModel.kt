@@ -135,7 +135,6 @@ import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
-import com.jetsetslow.omniterm.data.ssh.askingFor
 import com.jetsetslow.omniterm.data.ssh.withTimeOutsideQuestions
 import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.JSch
@@ -12249,8 +12248,7 @@ class AppViewModel @JvmOverloads constructor(
                     // whole run. Its questions to the user have their own limit.
                     val result = withTimeOutsideQuestions(BULK_TEST_LIMIT_MS) { user ->
                         val error = runCatching {
-                            val auth = interactiveAuthFor(srv.name).askingFor(user, coroutineContext.job)
-                            sshTransport.testConnection(buildCredentials(srv), auth)
+                            sshTransport.testConnection(buildCredentials(srv), interactiveAuthFor(srv.name))
                         }.getOrElse { failure ->
                             if (failure is CancellationException) throw failure
                             failure.message ?: "Could not test this host."

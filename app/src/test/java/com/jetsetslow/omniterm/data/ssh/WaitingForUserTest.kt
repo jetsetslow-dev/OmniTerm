@@ -1,12 +1,15 @@
 package com.jetsetslow.omniterm.data.ssh
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.currentTime
@@ -122,6 +125,43 @@ class WaitingForUserTest {
         val failure = runCatching { InteractiveAuth { throw broken }.askingFor(WaitingForUser(), connection).answer(QUESTION) }
         assertSame(broken, failure.exceptionOrNull())
         assertTrue(connection.isActive)
+    }
+
+    /** JSch blocks its thread in the question, so only the withdrawn question lets the connection end. */
+    @Test
+    fun `cancelling a connect that JSch blocks ends its question at once`() = runBlocking {
+        val asked = CompletableDeferred<Unit>()
+        var withdrawn = false
+        val auth = InteractiveAuth {
+            asked.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                withdrawn = true
+            }
+        }
+        val connect = launch(Dispatchers.IO) {
+            KeyboardInteractiveUserInfo("pw", auth.askingForCaller())
+                .promptKeyboardInteractive("me@host.invalid", "", "", arrayOf("Code: "), booleanArrayOf(false))
+        }
+        asked.await()
+        withTimeout(30_000) { connect.cancelAndJoin() }
+        assertTrue(withdrawn)
+    }
+
+    @Test
+    fun `a forwarded security key request is answered after the connection was made`() = runTest {
+        val touched = SecurityKeyAssertion(ByteArray(5), ByteArray(64))
+        val auth = object : InteractiveAuth {
+            override suspend fun answer(request: InteractiveAuthRequest): List<String>? = null
+            override suspend fun signWithSecurityKey(request: SecurityKeySignRequest) = touched
+        }
+        val made = Job().apply { complete() }
+        val key = SkKey(SkKeyType.Ed25519, ByteArray(32), SkKey.DEFAULT_APPLICATION, 1, byteArrayOf(1))
+        suspend fun sign(forwarded: Boolean) = auth.askingFor(WaitingForUser(), made)
+            .signWithSecurityKey(SecurityKeySignRequest("me@host.invalid", key, ByteArray(32), forwarded))
+        assertSame(touched, sign(forwarded = true))
+        assertNull("a sign-in's own request goes with its connection", sign(forwarded = false))
     }
 
     private companion object {
