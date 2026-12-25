@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -159,7 +160,7 @@ class SudoPasswordUiRobolectricTest {
             when (screen) {
                 "panel" -> ActionStreamDialog(model)
                 "files" -> SftpFilesTab(model)
-                "specs" -> SystemSpecsContent(model, model.servers.value.first { it.id == id })
+                "specs" -> SystemSpecsContent(model, model.servers.collectAsState().value.first { it.id == id })
                 "fleet" -> FleetScreen(model)
                 "tmux" -> TmuxInstallDialog(model)
                 "editor" -> SudoPasswordHostEditor(model)
