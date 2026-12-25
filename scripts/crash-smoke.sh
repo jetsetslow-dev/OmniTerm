@@ -27,6 +27,13 @@
 # as it starts, so on a rootable device (an emulator) without it the smoke restarts the device once
 # (about a minute); a phone's user build runs the back gestures as plain back.
 #
+# During each monkey seed a perfetto trace runs on the device (when it has perfetto). If the app
+# has an ANR, the smoke still FAILS, and it also saves what is needed to classify it, into
+# <logs>/anr-<seed>/: the trace, SurfaceFlinger and composer stacks, the whole logcat, the ANR
+# files and the host's load. When the app's main thread is in RenderProxy::destroy and logcat has
+# HWUI's "dequeueBuffer failed, error = -110", it prints a hint that this is the emulator's
+# graphics pipeline stalling (SurfaceFlinger withholding buffer releases), not app code.
+#
 # Negative control: CRASH_SMOKE_PLANT=1 makes Android end the app (`am crash`) part way into the
 # first seed; the smoke must then fail and name that seed.
 set -uo pipefail
@@ -175,6 +182,7 @@ restore() {
   local rc=$? name setting now bad=()
   trap - EXIT
   kill "$WATCHDOG" 2>/dev/null
+  [[ -n "$WATCH_PID" ]] && kill "$WATCH_PID" 2>/dev/null
   if [[ -f "$LOGS/.watchdog" ]]; then
     echo "crash-smoke: FAILED on $SERIAL: it did not finish within $((BUDGET_S + 120)) s; it was in: $PHASE"
     rc=1
@@ -221,7 +229,7 @@ restore() {
   fi
   exit "$rc"
 }
-WATCHDOG="" PHASE="starting"
+WATCHDOG="" PHASE="starting" WATCH_PID=""
 trap restore EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
@@ -259,6 +267,8 @@ if [[ "$ROOTED" == true ]]; then
       echo "crash-smoke: $SERIAL did not finish starting again after the restart." >&2
       exit 2
     fi
+    # The restart dropped adb's root; the ANR evidence needs it (debuggerd's stacks, /data/anr).
+    be_root || echo "crash-smoke: no root on $SERIAL after the restart, so an ANR's stacks and files are not saved."
   fi
   PREDICTIVE=yes
 elif [[ "$API" -ge 36 ]]; then
@@ -283,8 +293,10 @@ fresh_app() { # cleared data, notifications allowed, nothing of the last phase i
 
 # Every FATAL exception and ANR the app had since the buffers were cleared, into the traces file;
 # true when there was one. $1 names the phase and seed for the summary.
+LAST_ANR=false
 found_crashes() {
   local where="$1" crash anr
+  LAST_ANR=false
   crash="$(dev logcat -b crash -d 2>/dev/null | tr -d '\r' | awk -v app="$APP" '
     /FATAL EXCEPTION/ { if (block != "" && keep) print block; block = $0; keep = 0; next }
     block != "" { block = block "\n" $0; if (index($0, "Process: " app ",") > 0) keep = 1 }
@@ -300,8 +312,110 @@ found_crashes() {
     [[ -n "$anr" ]] && printf 'ANR:\n%s\n' "$anr"
   } >>"$TRACES"
   [[ -n "$crash" ]] && FAILURES+=("$where: FATAL exception in $APP")
-  [[ -n "$anr" ]] && FAILURES+=("$where: ANR in $APP")
+  [[ -n "$anr" ]] && FAILURES+=("$where: ANR in $APP") && LAST_ANR=true
   return 0
+}
+
+# ---- ANR diagnostics -----------------------------------------------------------------------------
+# A trace of the device while monkey runs, and, when the app has an ANR, what is needed to say why.
+# Nothing here changes the verdict: an ANR fails the smoke whatever these find.
+PF_OUT=/data/misc/perfetto-traces/crash-smoke.pftrace
+PF_CONF='buffers { size_kb: 98304 fill_policy: RING_BUFFER }
+buffers { size_kb: 8192 fill_policy: RING_BUFFER }
+data_sources { config { name: "linux.ftrace" target_buffer: 0 ftrace_config {
+  ftrace_events: "sched/sched_switch" ftrace_events: "sched/sched_waking" ftrace_events: "sched/sched_blocked_reason"
+  atrace_categories: "gfx" atrace_categories: "view" atrace_categories: "wm" atrace_categories: "input"
+  atrace_categories: "hal" atrace_categories: "am" atrace_categories: "binder_driver"
+  atrace_apps: "*" } } }
+data_sources { config { name: "android.surfaceflinger.frametimeline" target_buffer: 1 } }
+data_sources { config { name: "linux.process_stats" target_buffer: 1 process_stats_config { scan_all_processes_on_start: true } } }
+duration_ms: 600000'
+PF_PID="" ANR_BEFORE=""
+
+pf_start() { # perfetto on the device, if it has it; failure only means no trace
+  PF_PID=""
+  [[ -n "$(ds 'command -v perfetto')" ]] || return 0
+  dev shell "rm -f $PF_OUT" >/dev/null 2>&1
+  PF_PID="$(printf '%s\n' "$PF_CONF" | dev shell perfetto --background --txt -c - -o "$PF_OUT" 2>/dev/null | tr -d '\r' | tail -n 1)"
+  [[ "$PF_PID" =~ ^[0-9]+$ ]] || PF_PID=""
+}
+
+host_load() { # $1 the file
+  { uptime; echo; cat /proc/pressure/cpu 2>/dev/null; echo; top -b -n1 -w 200 2>/dev/null | head -n 25; } >"$1" 2>&1
+}
+
+# While monkey runs: the first moment the app has an ANR, take the stacks of SurfaceFlinger, the
+# composer and the app. The stall that causes the ANR usually ends within seconds, so this cannot
+# wait for monkey to finish.
+anr_watch() { # $1 the directory
+  local dir="$1" sf hw ap
+  until dev logcat -d -b events 2>/dev/null | grep -qE "am_anr.*[[,]$APP[],]"; do sleep 1; done
+  mkdir -p "$dir"
+  date +%T >"$dir/anr-seen.txt"
+  host_load "$dir/host-at-anr.txt"
+  sf="$(ds pidof surfaceflinger)"
+  hw="$(ds pidof android.hardware.graphics.composer3-service.ranchu)"
+  [[ -n "$hw" ]] || hw="$(ds pidof -s composer)"
+  ap="$(ds pidof "$APP")"
+  for pair in "sf:$sf" "composer:$hw" "app:$ap"; do
+    [[ -n "${pair#*:}" ]] && timeout 30 "$ADB" -s "$SERIAL" shell debuggerd -b "${pair#*:}" >"$dir/${pair%%:*}-stacks.txt" 2>&1
+  done
+  timeout 30 "$ADB" -s "$SERIAL" shell dumpsys SurfaceFlinger >"$dir/sf-dump.txt" 2>&1
+  : >"$dir/.stacks-done"
+}
+
+watch_start() { # $1 the seed
+  rm -rf "$LOGS/anr-$1"
+  ANR_BEFORE="$(ds ls /data/anr)" # an earlier run's files are not this seed's evidence
+  anr_watch "$LOGS/anr-$1" &
+  WATCH_PID=$!
+}
+
+# After monkey: stop the trace and the watcher; with an ANR keep the evidence and print the hint.
+# $1 the seed, $2 true when found_crashes saw an ANR.
+anr_finish() {
+  local seed="$1" dir="$LOGS/anr-$1" i f anr_main=false stall=false
+  if [[ -n "$WATCH_PID" ]]; then
+    for i in $(seq 1 40); do [[ -e "$dir/.stacks-done" || ! -d "$dir" ]] && break; sleep 1; done
+    kill "$WATCH_PID" 2>/dev/null; wait "$WATCH_PID" 2>/dev/null
+    WATCH_PID=""
+  fi
+  [[ -n "$PF_PID" ]] && dev shell kill -TERM "$PF_PID" >/dev/null 2>&1
+  if [[ "$2" != true && ! -d "$dir" ]] && ! grep -qE '^// NOT RESPONDING: '"$APP"'\b' "$LOGS/monkey-$seed.txt" 2>/dev/null; then
+    [[ -n "$PF_PID" ]] && dev shell "rm -f $PF_OUT" >/dev/null 2>&1
+    PF_PID=""
+    return 0
+  fi
+  mkdir -p "$dir"
+  [[ -n "$PF_PID" ]] && sleep 6 # the trace is written out after the stop
+  PF_PID=""
+  dev pull "$PF_OUT" "$dir/trace.pftrace" >/dev/null 2>&1
+  dev shell "rm -f $PF_OUT" >/dev/null 2>&1
+  dev logcat -d -b all >"$dir/logcat-all.txt" 2>&1
+  host_load "$dir/host-at-end.txt"
+  nproc >"$dir/host-cpus.txt" 2>&1
+  for f in $(ds ls /data/anr); do
+    [[ "$f" == *anr_* ]] && grep -qxF "$f" <<<"$ANR_BEFORE" && continue
+    dev pull "/data/anr/$f" "$dir/" >/dev/null 2>&1
+  done
+  for f in "$dir"/anr_* "$dir"/temp_anr_*; do
+    [[ -f "$f" ]] || continue
+    awk -v app="$APP" '
+      /^----- pid / { mine = 0 }
+      /^Cmd line: / { mine = ($3 == app) }
+      mine && /^"main" / { inmain = 1 }
+      inmain && /^$/ { exit }
+      inmain && /RenderProxy::destroy/ { hit = 1 }
+      END { exit !hit }' "$f" && anr_main=true
+  done
+  grep -q 'dequeueBuffer failed, error = -110' "$dir/logcat-all.txt" 2>/dev/null && stall=true
+  echo "crash-smoke: ANR evidence for seed $seed saved in ${dir#"$ROOT"/}"
+  if [[ "$anr_main" == true && "$stall" == true ]]; then
+    echo "crash-smoke: HINT: the app's main thread was in RenderProxy::destroy (a window closing) and HWUI logged"
+    echo "  'dequeueBuffer failed, error = -110': a graphics-pipeline stall on this device (SurfaceFlinger not"
+    echo "  releasing buffers), not app code. See trace.pftrace and sf-stacks.txt there. The smoke still FAILS."
+    echo "  Known on emulators (docs/agents/device-validation.md); never rerun it until it passes."
+  fi
 }
 
 # ---- 1. the no-host walk with back gestures ---------------------------------------------------------
@@ -357,6 +471,8 @@ for entry in "${SEEDS[@]}"; do
   # it back to its launcher screen now and then. Monkey goes on past a crash or ANR (the launcher
   # once crashed on a rotation and ended seed 31337 early): the app's own are read from the logs
   # below, and another app's is only noted.
+  pf_start
+  watch_start "$seed"
   timeout $(( $(left) - 20 )) "$ADB" -s "$SERIAL" shell monkey -p "$APP" -s "$seed" $MONKEY_FLAGS \
     --pct-rotation "$rotation" -v "$EVENTS" >"$LOGS/monkey-$seed.log" 2>&1
   rc=$?
@@ -364,7 +480,9 @@ for entry in "${SEEDS[@]}"; do
   [[ -n "$PLANT_PID" ]] && wait "$PLANT_PID" 2>/dev/null
   PHASE="after monkey seed $seed"
   radios_back
-  if found_crashes "seed $seed ($what)"; then
+  found_crashes "seed $seed ($what)" && crashed=true || crashed=false
+  anr_finish "$seed" "$LAST_ANR"
+  if [[ "$crashed" == true ]]; then
     continue
   fi
   if grep -qE '^// (CRASH|NOT RESPONDING): '"$APP"'\b' "$LOGS/monkey-$seed.txt"; then
