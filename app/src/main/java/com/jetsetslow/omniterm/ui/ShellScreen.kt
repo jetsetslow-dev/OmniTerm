@@ -2181,10 +2181,10 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 28.dp)
+            .heightIn(min = 48.dp)
             .background(if (isFocused) chrome.paneHeaderFocused else chrome.paneHeader)
             .clickable { viewModel.setMultiSshFocus(paneIndex) }
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -2234,7 +2234,7 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
                     .clickable(enabled = canLeave) {
                         confirm.askLeaveOrBackgroundSession(viewModel, session)
                     }
-                    .heightIn(min = 28.dp)
+                    .heightIn(min = 48.dp)
                     .wrapContentHeight(Alignment.CenterVertically)
                     .padding(horizontal = 7.dp, vertical = 3.dp)
                     .semantics {
@@ -2258,7 +2258,7 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
                     .background(scheme.errorContainer)
                     .border(1.dp, scheme.error.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
                     .clickable { viewModel.requestDisconnectSession(session.id) }
-                    .heightIn(min = 28.dp)
+                    .heightIn(min = 48.dp)
                     .wrapContentHeight(Alignment.CenterVertically)
                     .padding(horizontal = 8.dp, vertical = 2.dp)
                     .semantics { contentDescription = disconnectCd },
@@ -2299,7 +2299,7 @@ private fun MultiSshPanePicker(
                     .clip(RoundedCornerShape(4.dp))
                     .clickable { expanded = true }
                     .background(scheme.primaryContainer, RoundedCornerShape(4.dp))
-                    .heightIn(min = 28.dp)
+                    .heightIn(min = 48.dp)
                     .wrapContentHeight(Alignment.CenterVertically)
                     .padding(horizontal = 6.dp, vertical = 3.dp)
                     .semantics { contentDescription = chooseForPaneCd },
