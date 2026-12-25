@@ -1480,11 +1480,33 @@ object RemoteCommands {
             "else echo '7-Zip is not installed on the host' >&2; false; fi"
     }
 
+    /** Starts each line of [folderSizes]: this, then `<index> <KiB, or nothing> <du's exit code>`. */
+    const val FOLDER_SIZE_MARKER = "omniterm_size "
+
+    // One command line holds only so much, and these names are quoted again on the way to the host.
+    private const val FOLDER_SIZE_SCRIPT_CHARS = 16_000
+
     /**
-     * The on-disk size of one folder, staying on its filesystem. stderr is folded in so a partial
-     * total (a subfolder the login cannot read) can be told apart from a complete one.
+     * Scripts that measure [paths] on disk one after the other, printing each size as soon as it is
+     * known (see [FolderSizeReader]). More than one script only for a very long list.
+     *
+     * Disks and shares mounted inside a folder count: they are part of what it holds, and leaving them
+     * out would report a media folder as empty. [seconds] bounds each folder, so a mount that hangs
+     * costs one size only.
      */
-    fun folderSize(path: String): String = "du -shx -- ${shellQuote(path)} 2>&1"
+    fun folderSizes(paths: List<String>, seconds: Int): List<String> {
+        val scripts = mutableListOf<StringBuilder>()
+        paths.forEachIndexed { index, path ->
+            if (scripts.isEmpty() || scripts.last().length > FOLDER_SIZE_SCRIPT_CHARS) {
+                scripts += StringBuilder(OT_HELPER).append(
+                    "sz(){ k=\$(ot $seconds du -sk -- \"\$2\" 2>/dev/null); r=\$?; " +
+                        "printf '$FOLDER_SIZE_MARKER%s %s %s\\n' \"\$1\" \"\${k%%[!0-9]*}\" \"\$r\"; }",
+                )
+            }
+            scripts.last().append("; sz $index ${shellQuote(path)}")
+        }
+        return scripts.map { it.toString() }
+    }
 
     /**
      * Extract [archiveName] (in [dir]) into a subfolder of the same name (minus extension) so a
@@ -2346,32 +2368,6 @@ object RemoteParsers {
         return left
     }
 
-
-    /**
-     * What [RemoteCommands.folderSize] reported. [complete] is false when `du` could not read part
-     * of the tree, so [size] is a floor: as an unprivileged user `du -shx /root` prints a warning,
-     * prints `4.0K` and exits non-zero, and `4.0K` alone would be a confident wrong answer.
-     */
-    data class FolderSize(val size: String, val complete: Boolean)
-
-    /**
-     * The size `du` printed, or null when the output carries none. The size comes from the last
-     * `SIZE<tab>PATH` line, because a permission error adds warning lines as well.
-     */
-    fun parseFolderSize(output: String): FolderSize? {
-        var size: String? = null
-        var complete = true
-        val sizeLine = Regex("""^\s*([0-9][0-9.,]*[KMGTPE]?)\s+\S""")
-        output.lineSequence().forEach { line ->
-            val match = sizeLine.find(line)
-            if (match != null) {
-                size = match.groupValues[1]
-            } else if (line.isNotBlank()) {
-                complete = false
-            }
-        }
-        return size?.let { FolderSize(it, complete) }
-    }
 
     /** The login shell [RemoteCommands.OS_PROBE] named on a Unix host, e.g. /usr/local/bin/fish; else blank. */
     fun parseLoginShell(osProbe: String): String =

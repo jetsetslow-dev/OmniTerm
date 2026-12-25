@@ -1731,6 +1731,21 @@
     <string name="measure_size">"Measure size"</string>
     <string name="size_on_disk">"%1$s on disk"</string>
     <string name="size_on_disk_partial">"At least that much — some directories could not be read, so the real total is higher."</string>
+    <string name="measuring_folder">"Measuring everything in this folder. A large one can take minutes."</string>
+    <string name="measure_again">"Measure again"</string>
+    <string name="size_at_least">"at least %1$s"</string>
+    <string name="size_unknown">"size unknown"</string>
+    <string name="size_measuring">"measuring…"</string>
+    <string name="size_waiting">"waiting…"</string>
+    <string name="folder_sizes_so_far">"%1$s so far"</string>
+    <string name="folder_sizes_total">"Total: %1$s"</string>
+    <string name="folder_sizes_total_at_least">"Total: at least %1$s"</string>
+    <string name="folder_sizes_progress">"Measuring folder %1$d of %2$d: %3$s"</string>
+    <string name="folder_sizes_stopped">"Stopped: %1$d of %2$d folders measured"</string>
+    <plurals name="folder_sizes_unread">
+        <item quantity="one">"%1$d folder could not be read in full"</item>
+        <item quantity="other">"%1$d folders could not be read in full"</item>
+    </plurals>
     <!-- Moved from confirmation dialogs and conditional icon descriptions. -->
     <string name="delete_2">"Delete %1$s?"</string>
     <string name="remove_this_host_connection_and_its">"Remove this host connection (and its saved credentials) from OmniTerm? This does not affect the remote machine, but cannot be undone here."</string>

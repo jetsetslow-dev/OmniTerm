@@ -129,7 +129,7 @@ class E2eDataSafetyTest {
             open(vm, Screen.SFTP)
             find(hasText("ds share"))
             save("ds-shares")
-            fromMenu("share.more.$share", "share.delete.$share")
+            composeRule.onNode(hasTestTag("share.delete.$share")).performClick()
             await("the share question") { shows(inDialog("Folder bookmarks deleted with it: 2")) }
             yes("ds-share-delete")
             await("share deleted") { runBlocking { repository.getAllNetworkShares().none { it.id == share } } }

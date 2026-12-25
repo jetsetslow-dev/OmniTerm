@@ -38,6 +38,9 @@ import com.jetsetslow.omniterm.data.mcp.McpSettings
 import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
 import com.jetsetslow.omniterm.data.tunnel.HostRoute
 import com.jetsetslow.omniterm.data.AndroidLanLinks
+import com.jetsetslow.omniterm.data.FolderSizeReader
+import com.jetsetslow.omniterm.data.FolderSizes
+import com.jetsetslow.omniterm.data.MeasuredFolder
 import com.jetsetslow.omniterm.data.LanNetwork
 import com.jetsetslow.omniterm.data.LanScan
 import com.jetsetslow.omniterm.data.EndpointPortProbe
@@ -702,9 +705,9 @@ internal fun sftpFindSearchScript(base: String, pattern: String): String {
         "else printf '%s\\n' '${RemoteCommands.FIND_READER_MISSING_MARKER}'; fi"
 }
 
-/** Folder-size pass: directories sized per listing, and its overall deadline (see enrichSftpFolderSizes). */
-private const val FOLDER_SIZE_MAX_DIRS = 50
-private const val FOLDER_SIZE_ENRICH_TIMEOUT_MS = 15_000L
+/** How long `du` may take on one folder: of a whole listing, and when it is the only one asked for. */
+private const val FOLDER_SIZE_SECONDS = 300
+private const val ONE_FOLDER_SIZE_SECONDS = 1_500
 
 /** How often saved network-share availability is refreshed while the app is alive. */
 private const val NETWORK_SHARE_PROBE_INTERVAL_MS = 60_000L
@@ -4318,14 +4321,24 @@ class AppViewModel @JvmOverloads constructor(
 
     /** When true, directory listings also compute the total size of each subfolder (via `du`). */
     var showSftpFolderSizes by mutableStateOf(false)
+        private set
+    private var sftpFolderSizes by mutableStateOf<FolderSizes?>(null)
+    private var sftpFolderSizeJob: Job? = null
+
     fun toggleSftpFolderSizes() {
         showSftpFolderSizes = !showSftpFolderSizes
-        loadSftp(sftpPath, clearError = false)
+        if (showSftpFolderSizes) {
+            // A listing still loading starts the measurement itself once it is there.
+            retrySftpFolderSizes()
+        } else {
+            clearSftpFolderSizes()
+            loadSftp(sftpPath, clearError = false)
+        }
     }
 
     fun chooseSftpSortOption(option: SftpSortOption) {
         sftpSortOption = option
-        sftpEntries = sortSftpEntries(sftpEntries)
+        sftpEntries = sortSftpEntries(sftpEntries, sftpShownFolderSizes)
         saveSetting("sftp_sort", option.name)
     }
 
@@ -23404,7 +23417,13 @@ class AppViewModel @JvmOverloads constructor(
 
     private val sftpSessionPaths = mutableMapOf<Int, String>()
 
-    private fun sortSftpEntries(entries: List<SftpFile>): List<SftpFile> = sortEntriesBy(entries, sftpSortOption)
+    private fun sortSftpEntries(entries: List<SftpFile>, sizes: FolderSizes? = null): List<SftpFile> {
+        val sized = if (sizes == null) entries else entries.map { entry ->
+            val bytes = if (entry.isDirectory) sizes.of(entry.name)?.bytes else null
+            if (bytes == null) entry else entry.copy(size = bytes)
+        }
+        return sortEntriesBy(sized, sftpSortOption)
+    }
 
     /**
      * Order a directory listing by [option]. Shared by the SFTP Files tab and the Shares browser.
@@ -23451,6 +23470,7 @@ class AppViewModel @JvmOverloads constructor(
         val srv = selectedServer ?: return
         if (sftpLoadedServerId == srv.id && (sftpPath.isNotBlank() || sftpEntries.isNotEmpty() || sftpLoading)) return
         sftpLoadedServerId = srv.id
+        clearSftpFolderSizes()
         sftpBackFloor = null
         sftpPath = ""
         sftpEntries = emptyList()
@@ -23499,17 +23519,7 @@ class AppViewModel @JvmOverloads constructor(
                 sftpSelected.retainAll { it in names }
                 // Janitor: staging files a dead process left here are swept in the background.
                 sweepStaleStagedFilesAsync(client, target, listing) { selectedServerId == targetServerId }
-                if (showSftpFolderSizes) {
-                    // Enrichment lands on the already-published listing, and only if the user
-                    // is still looking at this exact folder on this exact host.
-                    val serverId = srv.id
-                    safeScope.launch {
-                        val enriched = enrichSftpFolderSizes(srv, target, knownSwept)
-                        if (selectedServerId == serverId && sftpPath == target) {
-                            sftpEntries = withContext(Dispatchers.IO) { sortSftpEntries(enriched) }
-                        }
-                    }
-                }
+                if (showSftpFolderSizes) measureSftpFolderSizes(srv, knownSwept)
             } catch (e: CancellationException) {
                 // A newer navigation cancelled this one (common on high-latency hosts). This is not
                 // an error — swallow it so "StandaloneCoroutine was cancelled" never reaches the UI.
@@ -23523,61 +23533,117 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    private suspend fun enrichSftpFolderSizes(
+    /** The folder sizes of the listing on screen, or null when none were asked for. */
+    val sftpShownFolderSizes: FolderSizes?
+        get() = sftpFolderSizes?.takeIf { it.path == sftpPath && it.serverId == selectedServer?.id }
+
+    /** Measures every folder in [listing] on the host, showing each size as it arrives. */
+    private fun measureSftpFolderSizes(srv: ServerEntity, listing: List<SftpFile>) {
+        sftpFolderSizeJob?.cancel()
+        // A linked folder's contents belong to where the link points: counting them here would double them.
+        val names = listing.filter { it.isDirectory && !it.isSymbolicLink }.map { it.name }
+        val path = sftpPath
+        val sizes = sftpShownFolderSizes?.again(names) ?: FolderSizes(srv.id, path, names)
+        if (names.isEmpty()) {
+            sftpFolderSizes = sizes.copy(state = FolderSizes.State.DONE)
+            return
+        }
+        sftpFolderSizes = sizes
+        val sudo = sftpSudo
+        launch({ sftpFolderSizeJob = it }) {
+            if (!requireUnixShell(srv, "Showing folder sizes") { sftpError = it }) {
+                showSftpFolderSizes = false
+                sftpFolderSizes = null
+                return@launch
+            }
+            val error = streamFolderSizes(srv, names.map { joinPath(path, it) }, FOLDER_SIZE_SECONDS, sudo) { results ->
+                sftpFolderSizes = sftpFolderSizes?.with(results)
+            }
+            endSftpFolderSizes(if (error == null) FolderSizes.State.DONE else FolderSizes.State.FAILED, error)
+        }
+    }
+
+    /** Stops measuring; the sizes found so far stay. */
+    fun stopSftpFolderSizes() {
+        sftpFolderSizeJob?.cancel()
+        safeScope.launch { endSftpFolderSizes(FolderSizes.State.STOPPED, null) }
+    }
+
+    /** Starts the measurement of the folder on screen again, after a stop or a failure. */
+    fun retrySftpFolderSizes() {
+        val srv = selectedServer ?: return
+        if (showSftpFolderSizes && !sftpLoading && sftpPath.isNotBlank()) measureSftpFolderSizes(srv, sftpEntries)
+    }
+
+    private suspend fun endSftpFolderSizes(state: FolderSizes.State, error: String?) {
+        val ended = sftpFolderSizes?.takeIf { it.state == FolderSizes.State.RUNNING } ?: return
+        sftpFolderSizes = ended.copy(state = state, error = error)
+        // Only now, not at every size: rows that change places while someone reads them are worse than a late order.
+        val entries = sftpEntries
+        val sorted = withContext(Dispatchers.IO) { sortSftpEntries(entries, ended) }
+        if (sftpEntries === entries && sftpShownFolderSizes != null) sftpEntries = sorted
+    }
+
+    private fun clearSftpFolderSizes() {
+        sftpFolderSizeJob?.cancel()
+        sftpFolderSizes = null
+    }
+
+    /**
+     * Runs `du` on [paths] and hands each size to [onSizes] on Main as the host prints it. Returns what
+     * went wrong, or null when every folder was answered for. Its connection is the streaming one: a
+     * large folder takes longer than an ordinary command may.
+     */
+    private suspend fun streamFolderSizes(
         srv: ServerEntity,
-        currentPath: String,
-        listing: List<SftpFile>,
-    ): List<SftpFile> {
-        // Bounded whole-pass budget: at most this many directories per listing are sized (the
-        // rest keep their un-enriched size), and the exec below has an overall deadline, so a
-        // host with hundreds of slow/xmount-wedged folders cannot stall the first listing for
-        // minutes (50 × up to 20 s of per-directory `du` timeouts). On timeout the plain
-        // listing is published instead — the existing degradation path.
-        val directories = listing.filter { it.isDirectory }.take(FOLDER_SIZE_MAX_DIRS)
-        if (directories.isEmpty() || !RemoteCommands.hasUnixShell(hostOs(srv))) return listing
+        paths: List<String>,
+        seconds: Int,
+        sudo: Boolean,
+        onSizes: (List<IndexedValue<MeasuredFolder>>) -> Unit,
+    ): String? = try {
+        measureFolders(srv, RemoteCommands.folderSizes(paths, seconds), paths.size, sudo, onSizes)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // Before the first command: the host's tunnel is down, its key cannot be read.
+        e.message ?: e.javaClass.simpleName
+    }
 
-        val paths = directories.map { joinPath(currentPath, it.name) }
-        val script = buildString {
-            // `du` recurses, so one unreachable network mount under a listed directory blocks it
-            // forever and the whole folder-size pass never returns. Per-directory bound: a wedged
-            // subtree costs that one size, and every other directory still gets a number. See
-            // RemoteCommands.OT_HELPER for why `timeout` is guarded rather than assumed.
-            append(RemoteCommands.OT_HELPER)
-            append("for p in ")
-            append(paths.joinToString(" ") { shellQuote(it) })
-            append("; do ")
-            append("b=${'$'}(ot 10 du -sb -- \"${'$'}p\" 2>/dev/null | awk '{print ${'$'}1}'); ")
-            append("if [ -z \"${'$'}b\" ]; then k=${'$'}(ot 10 du -sk -- \"${'$'}p\" 2>/dev/null | awk '{print ${'$'}1}'); ")
-            append("[ -n \"${'$'}k\" ] && b=${'$'}((k * 1024)); fi; ")
-            append("[ -n \"${'$'}b\" ] && printf '%s\\t%s\\n' \"${'$'}b\" \"${'$'}p\"; ")
-            append("done")
-        }
-        val out = withTimeoutOrNull(FOLDER_SIZE_ENRICH_TIMEOUT_MS) { executeSshCommand(srv, script) } ?: return listing
-        if (out.startsWith("SSH Error")) return listing
-
-        val sizesByPath = out
-            .lineSequence()
-            .mapNotNull { line ->
-                val parts = line.split('\t', limit = 2)
-                val bytes = parts.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
-                val remotePath = parts.getOrNull(1)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                remotePath to bytes
+    private suspend fun measureFolders(
+        srv: ServerEntity,
+        scripts: List<String>,
+        count: Int,
+        sudo: Boolean,
+        onSizes: (List<IndexedValue<MeasuredFolder>>) -> Unit,
+    ): String? {
+        var answered = 0
+        for (script in scripts) {
+            val reader = FolderSizeReader()
+            val creds = buildCredentials(srv)
+            val out = sshTransport.execStream(
+                creds,
+                if (sudo) RemoteCommands.sudoShWrap(script, srv.sudoPassword) else script,
+                if (sudo) RemoteCommands.sudoStdin(srv.sudoPassword) else null,
+            ) { chunk ->
+                val sizes = reader.read(chunk)
+                if (sizes.isNotEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        answered += sizes.size
+                        onSizes(sizes)
+                    }
+                }
             }
-            .toMap()
-
-        if (sizesByPath.isEmpty()) return listing
-        return listing.map { file ->
-            if (file.isDirectory) {
-                file.copy(size = sizesByPath[joinPath(currentPath, file.name)] ?: file.size)
-            } else {
-                file
-            }
+            noteCommandsRoute(srv, creds, out)
+            if (!ranOnHost(out)) return cleanSshError(out)
+            if (sudo) RemoteCommands.sudoRefusal(out)?.let { return it }
         }
+        return if (answered < count) "The host stopped answering before every folder was measured." else null
     }
 
     /** Reset to the home directory (used when the selected server changes). */
     fun sftpReset() {
         sftpLoadedServerId = null
+        clearSftpFolderSizes()
         sftpBackFloor = null
         sftpPath = ""
         sftpEntries = emptyList()
@@ -24147,8 +24213,16 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** The folder "Measure size" last measured and its result; the dialog shows it until dismissed. */
-    var sftpMeasuredFolder by mutableStateOf<Pair<String, RemoteParsers.FolderSize>?>(null)
+    /** The folder "Measure size" is about and its size, null while it is still being measured. */
+    var sftpMeasuredFolder by mutableStateOf<Pair<String, MeasuredFolder?>?>(null)
+        private set
+    private var sftpMeasureJob: Job? = null
+
+    /** Closes the "Measure size" dialog, stopping a measurement that is still running. */
+    fun closeSftpMeasuredFolder() {
+        sftpMeasureJob?.cancel()
+        sftpMeasuredFolder = null
+    }
 
     /**
      * Measures one folder with `du`. A listing shows a folder's index size ("4.0 KB" for a folder
@@ -24156,29 +24230,35 @@ class AppViewModel @JvmOverloads constructor(
      * network share has no shell to run it on.
      */
     fun measureSftpFolderSize(file: SftpFile) {
-        if (sftpOpRunning) return
         val srv = selectedServer ?: return
-        safeScope.launch {
-            if (!requireUnixShell(srv, "Measuring folder sizes") { sftpError = it }) return@launch
-            sftpOpRunning = true
+        val path = joinPath(sftpPath, file.name)
+        val sudo = sftpSudo
+        sftpMeasureJob?.cancel()
+        sftpError = null
+        sftpMeasuredFolder = file.name to null
+        launch({ sftpMeasureJob = it }) {
             val operationId = "measure-${UUID.randomUUID()}"
-            LongOperationNotifications.start(getApplication(), operationId, "Measuring ${file.name}")
-            var succeeded = false
-            sftpError = null
+            var size: MeasuredFolder? = null
             try {
-                val out = executeSshCommand(srv, RemoteCommands.folderSize(joinPath(sftpPath, file.name)))
-                val size = RemoteParsers.parseFolderSize(out)
-                if (size == null) {
-                    // No number at all: the path is gone, or the host has no `du`. Saying so beats
-                    // reporting zero, which would read as "this folder is empty".
-                    sftpError = "Could not measure \"${file.name}\" — the host refused or has no `du`."
-                    return@launch
+                if (!requireUnixShell(srv, "Measuring folder sizes") { sftpError = it }) return@launch
+                LongOperationNotifications.start(getApplication(), operationId, "Measuring ${file.name}")
+                val error = streamFolderSizes(srv, listOf(path), ONE_FOLDER_SIZE_SECONDS, sudo) { size = it.first().value }
+                // No number at all: the path is gone, or the host has no `du`. Saying so beats
+                // reporting zero, which would read as "this folder is empty".
+                if (size?.bytes == null) {
+                    sftpError = "Could not measure \"${file.name}\": " + when {
+                        error != null -> error
+                        size?.timedOut == true -> "it took too long."
+                        else -> "the host refused or has no `du`."
+                    }
                 }
-                sftpMeasuredFolder = file.name to size
-                succeeded = true
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { sftpError = "Could not measure \"${file.name}\": ${e.message}" }
-            finally { LongOperationNotifications.finish(getApplication(), operationId, succeeded); sftpOpRunning = false }
+            } finally {
+                LongOperationNotifications.finish(getApplication(), operationId, size?.bytes != null)
+                // A cancelled one was closed, or replaced by the next folder.
+                if (sftpMeasureJob == coroutineContext[Job] && isActive) {
+                    sftpMeasuredFolder = size?.takeIf { it.bytes != null }?.let { file.name to it }
+                }
+            }
         }
     }
 

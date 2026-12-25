@@ -6,10 +6,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -39,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.collapse
@@ -49,6 +52,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.R
@@ -163,6 +167,29 @@ internal fun ShortcutRow(
                 }
             }
             if (split.rest.isNotEmpty()) GroupedActionMenuButton(split.rest, moreTag, description)
+        }
+    }
+}
+
+/**
+ * [title] with a [ShortcutRow] beside it where [titleWidth] and every shortcut fit in one line, and
+ * under it on a narrower screen, so neither takes room from the other.
+ */
+@Composable
+internal fun TitledShortcuts(groups: List<MenuGroup>, moreTag: String, titleWidth: Dp, title: @Composable RowScope.() -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val shortcuts = SHORTCUT_SIZE * splitShortcuts(groups, Int.MAX_VALUE).shown.size
+        // The title grows with the text size, the buttons do not.
+        if (maxWidth >= titleWidth * LocalDensity.current.fontScale + shortcuts) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, content = title)
+                ShortcutRow(groups, moreTag, Modifier.width(shortcuts))
+            }
+        } else {
+            Column {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = title)
+                ShortcutRow(groups, moreTag)
+            }
         }
     }
 }
