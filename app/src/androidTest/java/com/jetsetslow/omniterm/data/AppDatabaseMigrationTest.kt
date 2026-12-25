@@ -1032,4 +1032,33 @@ class AppDatabaseMigrationTest {
         }
         context.deleteDatabase(databaseName)
     }
+
+    @Test
+    fun migrationToFortyKeepsProfilesAndSharesAndSetsNeitherNewColumn() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-39-profile-share"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 39).use { db ->
+            db.execSQL("INSERT INTO credential_profiles (profileName, username, authType, password, groupName) VALUES ('lab', 'root', 'password', 'cipher', 'General')")
+            db.execSQL(
+                "INSERT INTO network_shares (name, protocol, address, port, sharePath, workgroup, username, password, anonymous, useHttps, notes, lastChecked, lastStatus, tunnelHost) " +
+                    "VALUES ('nas', 'SFTP', '192.0.2.10', 22, '/srv', '', 'root', 'cipher-2', 0, 0, '', 0, 'unknown', '')"
+            )
+        }
+        helper.runMigrationsAndValidate(databaseName, 40, true, *AppDatabase.ALL_MIGRATIONS).use { db ->
+            db.query("SELECT username, password, sudoPassword FROM credential_profiles WHERE profileName = 'lab'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("root", cursor.getString(0))
+                assertEquals("cipher", cursor.getString(1))
+                assertTrue("a profile saved before has no sudo password", cursor.isNull(2))
+            }
+            db.query("SELECT address, password, hostId FROM network_shares WHERE name = 'nas'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("192.0.2.10", cursor.getString(0))
+                assertEquals("cipher-2", cursor.getString(1))
+                assertTrue("a share saved before keeps its own login", cursor.isNull(2))
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
 }

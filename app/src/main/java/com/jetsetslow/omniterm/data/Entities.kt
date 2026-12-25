@@ -266,6 +266,8 @@ data class CredentialProfileEntity(
     val password: String? = null,
     val keyAlias: String? = null,
     val groupName: String = "General",
+    // Encrypted like [password]. Used by a linked host that has no sudo password of its own.
+    val sudoPassword: String? = null,
 ) {
     // Not stored: set by AppRepository's decrypt when a stored [password] ciphertext exists
     // but this phone can no longer decrypt it; HostCredentials.build names it. A body
@@ -568,6 +570,8 @@ data class NetworkShareEntity(
     val tunnelId: Int? = null,
     // The share's address through the tunnel when it differs from [address]; blank means the same.
     val tunnelHost: String = "",
+    // SFTP only: the saved host (servers.id) whose address, route and login the share uses as they are now.
+    val hostId: Int? = null,
 )
 
 @Entity(tableName = "app_settings")

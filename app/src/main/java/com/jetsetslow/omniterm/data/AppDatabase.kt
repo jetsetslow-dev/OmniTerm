@@ -44,7 +44,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     // against the exact prior shape. Versions ≤7 predate schema export (several v5 builds shipped
     // with differing schemas), so upgrades from those still fall back to a destructive wipe — but
     // from v8 on, a version bump without a Migration must fail loudly instead of deleting data.
-    version = 39,
+    version = 40,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -400,6 +400,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** A credential profile may hold a sudo password; an SFTP share may use a saved host's address and login. */
+        internal val MIGRATION_39_40 = object : Migration(39, 40) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `credential_profiles` ADD COLUMN `sudoPassword` TEXT")
+                db.execSQL("ALTER TABLE `network_shares` ADD COLUMN `hostId` INTEGER")
+            }
+        }
+
         /** Kubernetes clusters and Telnet hosts can go through a VPN tunnel; rows saved before go direct. */
         internal val MIGRATION_38_39 = object : Migration(38, 39) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -642,6 +650,7 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_36_37,
             MIGRATION_37_38,
             MIGRATION_38_39,
+            MIGRATION_39_40,
         )
 
         fun getDatabase(context: Context): AppDatabase {

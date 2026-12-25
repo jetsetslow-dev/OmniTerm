@@ -57,6 +57,6 @@ class KubeTelnetTunnelMigrationTest {
             "ALTER TABLE `kube_clusters` ADD COLUMN `tunnelId` INTEGER",
             "ALTER TABLE `telnet_hosts` ADD COLUMN `tunnelId` INTEGER",
         )
-        assertThat(AppDatabase.ALL_MIGRATIONS.last()).isSameInstanceAs(AppDatabase.MIGRATION_38_39)
+        assertThat(AppDatabase.ALL_MIGRATIONS.toList()).contains(AppDatabase.MIGRATION_38_39)
     }
 }
