@@ -2508,7 +2508,7 @@ private fun PaneTerminalContent(
     // dismissing the dialog must not cancel it before it lands.
     val copyWithConfirmation = rememberCopyWithConfirmation()
     // Identity holder for the copy view's last rendered text (see the AndroidView update below).
-    val renderedCopyHolder = remember { object { var lastText: String? = null } }
+    val renderedCopyHolder = remember { object { var lastText: String? = null; var view: android.widget.TextView? = null } }
 
     @Composable
     fun CopyCaptureBusyIndicator() {
@@ -4071,6 +4071,7 @@ private fun PaneTerminalContent(
                 },
             )
             fun dismiss() {
+                renderedCopyHolder.view = null
                 currentSession.copyDialogKind = null
                 currentSession.copyDialogText = ""
                 currentSession.copyCaptureError = null
@@ -4079,6 +4080,15 @@ private fun PaneTerminalContent(
                     keyboard?.show()
                 }
             }
+            // Round-2 N5: a clipboard write past Android's Binder limit fails there with a bare
+            // transaction exception; refuse it here, naming the size, and keep the dialog (and
+            // text) open so the user can copy a smaller range instead.
+            fun copyIfItFits(text: String): Boolean {
+                val tooLarge = terminalClipboardTooLargeMessage(text)
+                if (tooLarge != null) currentSession.copyCaptureError = tooLarge else copyWithConfirmation(text)
+                return tooLarge == null
+            }
+            val copyUnwrappedLabel = stringResource(R.string.copy_unwrapped)
             Dialog(
                 onDismissRequest = { dismiss() },
                 properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -4181,9 +4191,12 @@ private fun PaneTerminalContent(
                                 tv.setTextColor(textColor)
                                 tv.setBackgroundColor(backgroundColor)
                                 val nextText = renderedCopyText.ifBlank { "No terminal text in this range." }
+                                tv.offerSelectionAction(copyUnwrappedLabel) { copyIfItFits(unwrapCopiedTerminalText(it)) }
                                 // Identity, not toString(): comparing the full rendered text on
                                 // every recomposition built a second copy of the whole buffer.
-                                if (renderedCopyHolder.lastText !== nextText) {
+                                // A window opened again has a new, empty view, whatever the last one showed.
+                                if (renderedCopyHolder.view !== tv || renderedCopyHolder.lastText !== nextText) {
+                                    renderedCopyHolder.view = tv
                                     renderedCopyHolder.lastText = nextText
                                     tv.text = nextText
                                     scroll.scrollTo(0, 0)
@@ -4204,14 +4217,9 @@ private fun PaneTerminalContent(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    val unwrapped = unwrapCopiedTerminalText(currentSession.copyDialogText)
-                                    val tooLarge = terminalClipboardTooLargeMessage(unwrapped)
-                                    if (tooLarge != null) {
-                                        currentSession.copyCaptureError = tooLarge
-                                    } else {
-                                        copyWithConfirmation(unwrapped)
-                                        dismiss()
-                                    }
+                                    // With lines selected it copies those, otherwise the whole range.
+                                    val chosen = renderedCopyHolder.view?.selectedText() ?: currentSession.copyDialogText
+                                    if (copyIfItFits(unwrapCopiedTerminalText(chosen))) dismiss()
                                 },
                                 enabled = currentSession.copyDialogText.isNotBlank(),
                             ) {
@@ -4219,17 +4227,7 @@ private fun PaneTerminalContent(
                             }
                             Button(
                                 onClick = {
-                                    // Round-2 N5: a clipboard write past Android's Binder limit
-                                    // fails there with a bare transaction exception; refuse it
-                                    // here, naming the size, and keep the dialog (and text) open
-                                    // so the user can copy a smaller range instead.
-                                    val tooLarge = terminalClipboardTooLargeMessage(currentSession.copyDialogText)
-                                    if (tooLarge != null) {
-                                        currentSession.copyCaptureError = tooLarge
-                                    } else {
-                                        copyWithConfirmation(currentSession.copyDialogText)
-                                        dismiss()
-                                    }
+                                    if (copyIfItFits(currentSession.copyDialogText)) dismiss()
                                 },
                                 enabled = currentSession.copyDialogText.isNotBlank(),
                             ) {
