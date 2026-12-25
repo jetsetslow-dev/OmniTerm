@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm.ui
 
 import com.jetsetslow.omniterm.data.HostMetrics
 import com.jetsetslow.omniterm.data.QuickScriptEntity
+import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
 import java.util.Locale
 
@@ -14,7 +15,7 @@ val quickScriptSystemOptions = listOf(
 
 fun quickScriptMatchesHost(script: QuickScriptEntity, metrics: HostMetrics?): Boolean =
     script.availableForQuick && scriptTargetsHost(script, metrics) &&
-        !(isUnixOnlyPreset(script) && metrics?.os.equals("Windows", ignoreCase = true))
+        !scriptSkippedOnWindows(script, metrics?.os.orEmpty())
 
 /**
  * The built-in scripts Windows cannot run at all: sh scripts, or commands only a Proxmox VE or
@@ -33,6 +34,10 @@ private val unixOnlyPresetKeys = setOf(
 private fun isUnixOnlyPreset(script: QuickScriptEntity): Boolean =
     script.presetKey in unixOnlyPresetKeys &&
         homelabPresetScripts.any { it.presetKey == script.presetKey && it.command == script.command }
+
+/** Whether [script] is a built-in preset a Windows host cannot run, [os] as known for it; an unknown OS never skips. */
+internal fun scriptSkippedOnWindows(script: QuickScriptEntity, os: String): Boolean =
+    isUnixOnlyPreset(script) && !RemoteCommands.hasUnixShell(os)
 
 /**
  * [metrics] as the quick-script list reads them: the live reading, or else the OS the last probe
@@ -55,25 +60,32 @@ fun scriptTargetsAnyHost(script: QuickScriptEntity): Boolean =
 
 /**
  * The hosts a Fleet run of [script] leaves out: those whose detected OS or system its target rules
- * out. A host not probed yet ([metricsById] has nothing for it) is kept, so the run tries it and
- * shows the real result rather than skipping it on a guess.
+ * out, or a known Windows host when [script] is a built-in preset it cannot run. A host not probed
+ * yet ([metricsById] has nothing for it) is kept, so the run tries it and shows the real result
+ * rather than skipping it on a guess.
  */
 fun fleetHostsScriptSkips(
     script: QuickScriptEntity?,
     hosts: List<ServerEntity>,
     metricsById: Map<Int, HostMetrics>,
 ): List<ServerEntity> {
-    if (script == null || scriptTargetsAnyHost(script)) return emptyList()
-    return hosts.filter { host -> metricsById[host.id]?.let { !scriptTargetsHost(script, it) } ?: false }
+    if (script == null) return emptyList()
+    return hosts.filter { host ->
+        metricsById[host.id]?.let { metrics ->
+            !scriptTargetsHost(script, metrics) || scriptSkippedOnWindows(script, metrics.os)
+        } ?: false
+    }
 }
 
 /** The target a script names, such as "Linux · Proxmox", for a skipped-hosts note. */
-fun scriptTargetLabel(script: QuickScriptEntity): String =
-    listOfNotNull(
+fun scriptTargetLabel(script: QuickScriptEntity): String {
+    val label = listOfNotNull(
         script.targetOs.takeUnless { it.isBlank() || it.equals("Any", ignoreCase = true) },
         script.targetSystem.takeUnless { it.isBlank() || it.equals("Any", ignoreCase = true) },
         script.category.takeIf { legacyCategoryPlatformKey(it) != null },
     ).distinct().joinToString(" · ")
+    return label.ifEmpty { if (isUnixOnlyPreset(script)) "Linux, macOS or BSD" else label }
+}
 
 /** Whether [script]'s target OS and system allow a host with [metrics], whatever screen runs it. */
 fun scriptTargetsHost(script: QuickScriptEntity, metrics: HostMetrics?): Boolean {
