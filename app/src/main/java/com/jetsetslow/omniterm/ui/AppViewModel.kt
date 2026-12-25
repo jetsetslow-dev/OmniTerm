@@ -14589,11 +14589,13 @@ class AppViewModel @JvmOverloads constructor(
         return generateUniqueTmuxSessionName(existingNames)
     }
 
-    private suspend fun forgetPersistentSession(serverId: Int, tmuxName: String) {
+    internal suspend fun forgetPersistentSession(serverId: Int, tmuxName: String) {
         persistentSessionMutationMutex.withLock {
             repository.deletePersistentSession(serverId, tmuxName)
-            restorablePersistentSessions =
-                restorablePersistentSessions.filterNot { it.serverId == serverId && it.tmuxName == tmuxName }
+            withContext(Dispatchers.Main) {
+                restorablePersistentSessions =
+                    restorablePersistentSessions.filterNot { it.serverId == serverId && it.tmuxName == tmuxName }
+            }
         }
     }
 
@@ -18825,17 +18827,21 @@ class AppViewModel @JvmOverloads constructor(
                     else -> null
                 }
                 if (failure != null) {
-                    showActionMessage("Copy k3s config", failure, cancelRunningStream = false)
+                    withContext(Dispatchers.Main) {
+                        showActionMessage("Copy k3s config", failure, cancelRunningStream = false)
+                    }
                 } else {
                     val kept = out.lineSequence().firstOrNull { it.startsWith(Kube.K3S_BACKUP_MARKER) }
                         ?.removePrefix(Kube.K3S_BACKUP_MARKER)?.trim()?.takeIf { it.isNotEmpty() }
                     val done = "Copied k3s's config to ~/.kube/config for this user."
-                    showActionMessage(
-                        "Copy k3s config",
-                        if (kept == null) done else done + "\n" + getApplication<Application>().getString(R.string.kube_k3s_previous_kept, kept),
-                        cancelRunningStream = false,
-                    )
-                    loadKubernetes(srv)
+                    withContext(Dispatchers.Main) {
+                        showActionMessage(
+                            "Copy k3s config",
+                            if (kept == null) done else done + "\n" + getApplication<Application>().getString(R.string.kube_k3s_previous_kept, kept),
+                            cancelRunningStream = false,
+                        )
+                    }
+                    withContext(Dispatchers.Main) { loadKubernetes(srv) }
                 }
             }
         }
@@ -22142,7 +22148,7 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    private fun loadImagePreview(
+    internal fun loadImagePreview(
         name: String,
         sizeBytes: Long,
         download: suspend (java.io.OutputStream, (Long, Long) -> Unit) -> Unit,
@@ -22171,9 +22177,13 @@ class AppViewModel @JvmOverloads constructor(
                     )
                     download(out) { done, total ->
                         val denominator = if (total > 0) total else sizeBytes
-                        val current = imagePreview
-                        if (denominator > 0 && imagePreviewGeneration == generation && current?.name == name && current.bitmap == null) {
-                            imagePreview = current.copy(progress = (done.toFloat() / denominator).coerceIn(0f, 1f))
+                        if (denominator > 0) {
+                            safeScope.launch(Dispatchers.Main.immediate) {
+                                val current = imagePreview
+                                if (current != null && imagePreviewGeneration == generation && current.name == name && current.bitmap == null) {
+                                    imagePreview = current.copy(progress = (done.toFloat() / denominator).coerceIn(0f, 1f))
+                                }
+                            }
                         }
                     }
                     decodeSampledBitmap(out.toByteArray()) // raw bytes go out of scope right here
@@ -28122,7 +28132,9 @@ class AppViewModel @JvmOverloads constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showActionMessage("Tunnel start failed", e.message ?: e.javaClass.simpleName, cancelRunningStream = false)
+                withContext(Dispatchers.Main) {
+                    showActionMessage("Tunnel start failed", e.message ?: e.javaClass.simpleName, cancelRunningStream = false)
+                }
             }
         }
     }

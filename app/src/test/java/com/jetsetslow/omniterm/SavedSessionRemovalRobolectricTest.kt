@@ -19,6 +19,7 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.BulkHostEdit
 import org.junit.Assert.assertFalse
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +40,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.EmptyCoroutineContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -51,6 +53,7 @@ import org.robolectric.annotation.Config
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * A saved tmux session can be removed even when its server is gone, and deleting a host only
@@ -817,7 +820,97 @@ class SavedSessionRemovalRobolectricTest {
         }
     }
 
+    /** Forgetting from IO leaves the saved-session list alone until Main is free again. */
+    @Test
+    fun forgettingFromIoLeavesTheStateAloneWhileMainIsHeld() = withSavedSession { model, repository, _, id ->
+        val releaseMain = holdMain()
+        try {
+            val forget = CoroutineScope(Dispatchers.IO).async { model.forgetPersistentSession(id, NAME) }
+            awaitTrue { repository.getPersistentSessions().isEmpty() }
+            val changedWhileHeld = changedWithin(2_000) { model.restorablePersistentSessions.isEmpty() }
+            releaseMain.countDown()
+            forget.await()
+            awaitTrue { model.restorablePersistentSessions.isEmpty() }
+            assertFalse("The saved-session list was written while Main was held", changedWhileHeld)
+        } finally {
+            releaseMain.countDown()
+        }
+    }
+
+    /** A tunnel that cannot start shows its failure on Main, not from the IO thread starting it. */
+    @Test
+    fun aFailedTunnelStartShowsItsMessageOnMain() = withSavedSession { model, _, _, _ ->
+        val releaseMain = holdMain()
+        try {
+            model.connectTunnel(99999)
+            val shownWhileHeld = changedWithin(2_000) { model.actionStreamTitle == "Tunnel start failed" }
+            releaseMain.countDown()
+            awaitTrue { model.actionStreamTitle == "Tunnel start failed" }
+            assertFalse("The tunnel failure was shown while Main was held", shownWhileHeld)
+        } finally {
+            releaseMain.countDown()
+        }
+    }
+
+    /** Image preview progress reaches the preview on Main, not on the downloading thread. */
+    @Test
+    fun imagePreviewProgressIsWrittenOnMain() = withSavedSession { model, _, _, _ ->
+        val downloadEntered = CompletableDeferred<Unit>()
+        val releaseProgress = CompletableDeferred<Unit>()
+        val progressCalled = CompletableDeferred<Unit>()
+        val releaseDownload = CompletableDeferred<Unit>()
+        onMain {
+            model.loadImagePreview("fixture.png", 100) { _, onProgress ->
+                downloadEntered.complete(Unit)
+                releaseProgress.await()
+                onProgress(50, 100)
+                progressCalled.complete(Unit)
+                releaseDownload.await()
+            }
+        }
+        downloadEntered.await()
+        val releaseMain = holdMain()
+        try {
+            releaseProgress.complete(Unit)
+            progressCalled.await()
+            assertNull("Preview progress landed while Main was held", model.imagePreview?.progress)
+            releaseMain.countDown()
+            awaitTrue { model.imagePreview?.progress == 0.5f }
+            releaseDownload.complete(Unit)
+            awaitTrue {
+                val preview = model.imagePreview
+                preview != null && preview.progress == null && (preview.error != null || preview.bitmap != null)
+            }
+        } finally {
+            releaseMain.countDown()
+            releaseProgress.complete(Unit)
+            releaseDownload.complete(Unit)
+        }
+    }
+
     private lateinit var main: ExecutorCoroutineDispatcher
+
+    /** Occupies the test's Main thread until the returned latch opens. */
+    private fun holdMain(): CountDownLatch {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        main.dispatch(EmptyCoroutineContext, java.lang.Runnable {
+            entered.countDown()
+            release.await(30, TimeUnit.SECONDS)
+        })
+        check(entered.await(10, TimeUnit.SECONDS)) { "The test's Main could not be held" }
+        return release
+    }
+
+    /** Whether [changed] holds within [millis], checked on a short poll. */
+    private suspend fun changedWithin(millis: Long, changed: () -> Boolean): Boolean {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis)
+        while (System.nanoTime() < deadline) {
+            if (changed()) return true
+            delay(10)
+        }
+        return changed()
+    }
 
     private suspend fun onMain(block: () -> Unit) = withContext(main) { block() }
 
