@@ -359,6 +359,7 @@ class ProxmoxServerDraft(val start: ProxmoxServerEntity) {
     val portTextState = mutableStateOf(start.port.toString())
     val errorState = mutableStateOf<String?>(null)
     val savingState = mutableStateOf(false)
+    val testState = DeviceFormTestState()
 
     fun hasChanges(): Boolean = serverState.value != start || portTextState.value != start.port.toString()
 }
@@ -379,15 +380,16 @@ internal fun ProxmoxServerDialog(viewModel: AppViewModel, draft: ProxmoxServerDr
         val moved = s.host != start.host || port != start.port
         return s.copy(port = port, tunnelHost = if (s.tunnelId == null) "" else s.tunnelHost, fingerprint = if (moved) "" else s.fingerprint)
     }
+    val done: () -> Unit = { draft.testState.cancelAndForget(); onDone() }
     fun save() {
         saving = true
         viewModel.saveProxmoxServer(entered()) { r ->
             saving = false
-            r.onSuccess { onDone() }.onFailure { error = it.message }
+            r.onSuccess { done() }.onFailure { error = it.message }
         }
     }
     DeviceFormDialog(
-        stringResource(if (start.id == 0) R.string.proxmox_add_title else R.string.proxmox_edit_title), "proxmox", error, saving, draft::hasChanges, ::save, onDone,
+        stringResource(if (start.id == 0) R.string.proxmox_add_title else R.string.proxmox_edit_title), "proxmox", error, saving, draft::hasChanges, ::save, done,
     ) {
         NameAddressPortFields(
             s.name, { s = s.copy(name = it) }, s.host, { s = s.copy(host = it) }, portText, { portText = it },
@@ -405,7 +407,7 @@ internal fun ProxmoxServerDialog(viewModel: AppViewModel, draft: ProxmoxServerDr
         // The form never offers to trust a certificate: only the saved server's card does, with its fingerprint.
         val untrusted = stringResource(R.string.proxmox_test_untrusted)
         val changed = stringResource(R.string.proxmox_test_changed)
-        DeviceFormTest("proxmox", entered()) {
+        DeviceFormTest("proxmox", entered(), draft.testState) {
             try {
                 viewModel.proxmoxApi(entered()).overview()
                 null

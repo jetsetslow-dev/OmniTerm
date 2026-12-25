@@ -2770,7 +2770,10 @@ class AppViewModel @JvmOverloads constructor(
     fun openSnmpDeviceEditor(start: SnmpDeviceEntity): SnmpDeviceDraft =
         snmpDeviceDrafts.open("snmp:${start.id}") { SnmpDeviceDraft(start) }
 
-    fun closeSnmpDeviceEditor(draft: SnmpDeviceDraft) = snmpDeviceDrafts.close(draft)
+    fun closeSnmpDeviceEditor(draft: SnmpDeviceDraft) {
+        draft.testState.cancelAndForget()
+        snmpDeviceDrafts.close(draft)
+    }
 
     /** The Proxmox server editor's draft, its token secret included, memory only (see [vpnEditorDrafts]). */
     val proxmoxServerDrafts = KeyedEditorDraftSlot<ProxmoxServerDraft> { it.key }
@@ -2778,7 +2781,10 @@ class AppViewModel @JvmOverloads constructor(
     fun openProxmoxServerEditor(start: ProxmoxServerEntity): ProxmoxServerDraft =
         proxmoxServerDrafts.open("proxmox:${start.id}") { ProxmoxServerDraft(start) }
 
-    fun closeProxmoxServerEditor(draft: ProxmoxServerDraft) = proxmoxServerDrafts.close(draft)
+    fun closeProxmoxServerEditor(draft: ProxmoxServerDraft) {
+        draft.testState.cancelAndForget()
+        proxmoxServerDrafts.close(draft)
+    }
 
     /** The alert rule editor's draft, its backup secret included, memory only (see [vpnEditorDrafts]). */
     val alertRuleDrafts = KeyedEditorDraftSlot<AlertRuleDraft> { it.key }

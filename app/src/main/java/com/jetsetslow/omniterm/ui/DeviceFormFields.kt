@@ -12,6 +12,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,9 +29,13 @@ import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.jetsetslow.omniterm.CrashGuard
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /*
@@ -78,6 +84,74 @@ internal fun DeviceFormDialog(
 }
 
 /**
+ * One device form's Test work, held by its draft: the running flag and the result live here, not in
+ * the screen's `remember`, so a rotation keeps a finished result and a running Test (its scope is
+ * this holder's, not the composition's). Memory only, like the draft: never saved state or the
+ * database, since a result can name an address.
+ */
+@Stable
+class DeviceFormTestState {
+    val runningState = mutableStateOf(false)
+    val resultState = mutableStateOf<Pair<Boolean, String>?>(null)
+    private var resultFor: Any? = null
+    private var enteredNow: Any? = null
+    private var job: Job? = null
+    private var scope: CoroutineScope? = null
+    private var generation = 0
+
+    /** The form now shows [entered]: a result for other values no longer describes it. */
+    fun enteredChanged(entered: Any) {
+        enteredNow = entered
+        if (resultFor != null && resultFor != entered) {
+            resultFor = null
+            resultState.value = null
+        }
+    }
+
+    /** Whether the result is the one from testing [entered] as it stands. */
+    fun showsFor(entered: Any): Boolean = resultFor == entered
+
+    /** Runs [onTest] for [entered]: null means it answered ([connected] is shown), else why it failed. */
+    fun start(entered: Any, connected: String, onTest: suspend () -> String?) {
+        val run = ++generation
+        resultFor = entered
+        enteredNow = entered
+        resultState.value = null
+        runningState.value = true
+        val launched = scope().launch {
+            try {
+                val outcome = try {
+                    onTest()?.let { false to it } ?: (true to connected)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    false to (e.message ?: e.javaClass.simpleName)
+                }
+                if (resultFor == entered && enteredNow == entered) {
+                    resultState.value = outcome
+                }
+            } finally {
+                if (generation == run) runningState.value = false
+            }
+        }
+        job = launched
+    }
+
+    /** The form closed: its Test stops and its result is forgotten. */
+    fun cancelAndForget() {
+        generation++
+        job?.cancel()
+        job = null
+        runningState.value = false
+        resultState.value = null
+        resultFor = null
+    }
+
+    private fun scope(): CoroutineScope =
+        scope ?: CrashGuard.scope("DeviceFormFields", Dispatchers.Main, tellUser = true).also { scope = it }
+}
+
+/**
  * A device form's Test, tagged `<tagPrefix>.test`, and what it found under it
  * (`<tagPrefix>.test.result`): [onTest] probes the draft as typed and returns null when it
  * answered, or why it failed, and never saves the draft. Save never depends on it. [entered] is
@@ -85,32 +159,19 @@ internal fun DeviceFormDialog(
  * when a test of the earlier values answers late.
  */
 @Composable
-internal fun DeviceFormTest(tagPrefix: String, entered: Any, onTest: suspend () -> String?) {
-    var running by remember { mutableStateOf(false) }
-    var result by remember(entered) { mutableStateOf<Pair<Boolean, String>?>(null) }
+internal fun DeviceFormTest(tagPrefix: String, entered: Any, state: DeviceFormTestState, onTest: suspend () -> String?) {
+    val running by state.runningState
+    val result by state.resultState
+    SideEffect { state.enteredChanged(entered) }
     val connected = stringResource(R.string.connected)
-    val scope = rememberSafeCoroutineScope("DeviceFormFields")
     OutlinedButton(
-        onClick = {
-            running = true
-            result = null
-            scope.launch {
-                result = try {
-                    onTest()?.let { false to it } ?: (true to connected)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    false to (e.message ?: e.javaClass.simpleName)
-                }
-                running = false
-            }
-        },
+        onClick = { state.start(entered, connected, onTest) },
         enabled = !running,
         modifier = Modifier.testTag("$tagPrefix.test"),
     ) {
         Text(stringResource(if (running) R.string.editor_testing else R.string.editor_test))
     }
-    result?.let { (passed, text) ->
+    result?.takeIf { state.showsFor(entered) }?.let { (passed, text) ->
         Text(
             text,
             fontSize = 12.sp,

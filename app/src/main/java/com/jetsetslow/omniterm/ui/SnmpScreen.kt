@@ -303,6 +303,7 @@ class SnmpDeviceDraft(val start: SnmpDeviceEntity) {
     val portTextState = mutableStateOf(start.port.toString())
     val errorState = mutableStateOf<String?>(null)
     val savingState = mutableStateOf(false)
+    val testState = DeviceFormTestState()
 
     fun hasChanges(): Boolean = deviceState.value != start || portTextState.value != start.port.toString()
 }
@@ -324,15 +325,16 @@ internal fun SnmpDeviceDialog(viewModel: AppViewModel, draft: SnmpDeviceDraft, o
         else d.copy(port = port, community = "", authPassword = d.authPassword.takeIf { d.authProtocol.isNotEmpty() }.orEmpty(),
             privPassword = d.privPassword.takeIf { d.privProtocol.isNotEmpty() }.orEmpty())
     }
+    val done: () -> Unit = { draft.testState.cancelAndForget(); onDone() }
     fun save() {
         saving = true
         viewModel.saveSnmpDevice(entered()) { problem ->
             saving = false
-            if (problem == null) onDone() else error = problem
+            if (problem == null) done() else error = problem
         }
     }
     DeviceFormDialog(
-        stringResource(if (start.id == 0) R.string.snmp_add_title else R.string.snmp_edit_title), "snmp", error, saving, draft::hasChanges, ::save, onDone,
+        stringResource(if (start.id == 0) R.string.snmp_add_title else R.string.snmp_edit_title), "snmp", error, saving, draft::hasChanges, ::save, done,
     ) {
         NameAddressPortFields(
             d.name, { d = d.copy(name = it) }, d.host, { d = d.copy(host = it) }, portText, { portText = it },
@@ -371,7 +373,7 @@ internal fun SnmpDeviceDialog(viewModel: AppViewModel, draft: SnmpDeviceDraft, o
         }
         TunnelChoice(viewModel, d.tunnelId, { d = d.copy(tunnelId = it) }, stringResource(R.string.snmp_tunnel_note), "snmp", tunnelsEnabled = TUNNELS_CARRY_UDP)
         OutlinedTextField(d.notes, { d = d.copy(notes = it) }, label = { Text(stringResource(R.string.notes_optional)) }, modifier = Modifier.fillMaxWidth())
-        DeviceFormTest("snmp", entered()) {
+        DeviceFormTest("snmp", entered(), draft.testState) {
             when (val outcome = viewModel.snmpOutcome(entered())) {
                 is SnmpDevices.Outcome.Answered -> null
                 is SnmpDevices.Outcome.Failed -> outcome.reason
