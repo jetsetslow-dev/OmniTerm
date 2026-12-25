@@ -22,7 +22,6 @@ import com.jetsetslow.omniterm.data.tunnel.SocketLink
 import com.jetsetslow.omniterm.data.tunnel.TunnelEngine
 import com.jetsetslow.omniterm.data.tunnel.TunnelLink
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
-import com.jetsetslow.omniterm.data.tunnel.TunnelNetworks
 import com.jetsetslow.omniterm.data.tunnel.TunnelNode
 import com.jetsetslow.omniterm.data.tunnel.TunnelStates
 import com.jetsetslow.omniterm.ui.AppViewModel
@@ -95,7 +94,8 @@ class ShareTunnelRouteRobolectricTest {
 
     @Test
     fun onAWifiTheTunnelIsNotNeededOnTheShareIsCheckedDirectly() = withModel { model, main, repository ->
-        val home = repository.insertTunnel(TunnelEntity(name = "Home", config = CONF, directWifi = TunnelNetworks.stored(listOf("Home"))))
+        val home = repository.insertTunnel(TunnelEntity(name = "Home", config = CONF))
+        repository.saveHomeWifi("Home")
         // NFS: a save-only protocol whose availability check is reachability — what the fake
         // direct probe and loopback listener can honestly answer (see the SMB test above).
         val share = share(repository, "media", tunnelId = home, tunnelHost = "10.77.0.9", protocol = "NFS")
@@ -232,7 +232,8 @@ class ShareTunnelRouteRobolectricTest {
 
     @Test
     fun joiningTheWifiTheTunnelIsNotNeededOnChecksTheShareAgainDirectly() = withModel { model, main, repository ->
-        val home = repository.insertTunnel(TunnelEntity(name = "Home", config = CONF, directWifi = TunnelNetworks.stored(listOf("Home"))))
+        val home = repository.insertTunnel(TunnelEntity(name = "Home", config = CONF))
+        repository.saveHomeWifi("Home")
         // NFS, as above: its reachability check is what records (and then drops) the badge.
         val share = share(repository, "media", tunnelId = home, protocol = "NFS")
         withContext(main) { model.testNetworkShare(share) }

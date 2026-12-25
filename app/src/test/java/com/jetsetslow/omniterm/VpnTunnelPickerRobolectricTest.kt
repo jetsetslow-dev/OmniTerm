@@ -33,6 +33,7 @@ class VpnTunnelPickerRobolectricTest {
     private var tunnelHost by mutableStateOf("")
     private var own by mutableStateOf("nas.lan")
     private var hop by mutableStateOf<String?>(null)
+    private var homeWifi by mutableStateOf(emptyList<String>())
     private var hostnames by mutableStateOf(listOf("ssh.example.com"))
 
     private fun open(tunnels: List<TunnelEntity> = listOf(EDGE), noneSetUp: Boolean = tunnels.isEmpty()) {
@@ -49,6 +50,7 @@ class VpnTunnelPickerRobolectricTest {
                         tunnelHost = tunnelHost, onTunnelHostChange = { tunnelHost = it },
                         accessHostnames = mapOf(1 to hostnames), ownAddress = own, onOwnAddress = { own = it },
                         firstHop = TunnelRules.firstHop(if (hop == null) "none" else "ssh", hop.orEmpty(), own, tunnelHost),
+                        directOn = homeWifi,
                     )
                 }
             }
@@ -65,6 +67,18 @@ class VpnTunnelPickerRobolectricTest {
         assertEquals("ssh.example.com", tunnelHost)
         assertEquals("the host's own address is the user's", "nas.lan", own)
         composeTestRule.onNodeWithTag("host.access.uses").assertTextEquals("Connects to ssh.example.com through Cloudflare Access.")
+    }
+
+    @Test
+    fun theHomeWifiNetworksAreNamedForWhicheverTunnelIsPicked() {
+        homeWifi = listOf("Home", "Office")
+        open(tunnels = listOf(EDGE, EDGE.copy(id = 2, name = "Lab")))
+        composeTestRule.onNodeWithTag("host.tunnel.directWifi").assertDoesNotExist()
+        for (id in 1..2) {
+            tap("host.tunnel.$id")
+            composeTestRule.onNodeWithTag("host.tunnel.directWifi")
+                .assertTextEquals("Except on Home, Office: the tunnel is not needed there, and the host connects directly at its address above.")
+        }
     }
 
     /** A saved, imported or bulk edited host that names none: the form asks, and never claims a connection. */

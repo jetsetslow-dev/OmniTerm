@@ -38,8 +38,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 
 /**
- * When a host's route changes (the phone joins or leaves a Wi-Fi its tunnel is not needed on, or
- * that tunnel's Wi-Fi list is saved), the host is checked again over its new route. It used to keep
+ * When a host's route changes (the phone joins or leaves a home Wi-Fi, or
+ * the home Wi-Fi list is changed), the host is checked again over its new route. It used to keep
  * what its old route said, such as "Offline (tunnel down)", until its next scheduled check (Unit
  * C1's device check). Each change is also announced on [RouteChanges.moves] for whatever else
  * follows a host's route.
@@ -65,7 +65,10 @@ class RouteChangeRecheckRobolectricTest {
         try {
             withContext(Dispatchers.IO) { db.clearAllTables() }
             CurrentWifi.set(CurrentWifi.State(onWifi = true, name = "Cafe"))
-            val home = repository.insertTunnel(TunnelEntity(name = "Home", config = CONF, directWifi = "Home"))
+            val home = repository.insertTunnel(TunnelEntity(name = "Home", config = CONF))
+            repository.saveHomeWifi("Home")
+            // The list is every tunnel's: Lab's hosts move with Home's.
+            val lab = repository.insertTunnel(TunnelEntity(name = "Lab", config = CONF))
             val nas = repository.insertServer(host("nas", home)).toInt()
             // No scheduled check during the test (the first runs as the app starts): only a re-check checks it again.
             repository.insertSetting("telemetry_interval", "300")
@@ -83,17 +86,17 @@ class RouteChangeRecheckRobolectricTest {
             CurrentWifi.set(CurrentWifi.State(onWifi = true, name = "Home"))
             assertTrue("checked again directly: ${transport.calls}", waitUntil(RECHECK_MS) { transport.calls.any { it.host == "nas.invalid" && it.tunnelId == null } })
             assertTrue("no longer shown as down because of its tunnel", waitUntil(RECHECK_MS) { withContext(main) { nas !in model.tunnelDownReasons } })
-            assertTrue("announced: $moves", waitUntil { moves.contains(RouteChanges.Moved(direct = setOf(home))) })
+            assertTrue("announced: $moves", waitUntil { moves.contains(RouteChanges.Moved(direct = setOf(home, lab))) })
 
             // Still on Home, the list no longer names it: back behind the tunnel, and checked through it.
             transport.calls.clear()
             moves.clear()
             var saved: String? = "pending"
-            withContext(main) { model.saveTunnel(home, "Home", null, emptyList()) { saved = it } }
+            withContext(main) { model.setHomeWifi("Home", listed = false) { saved = it } }
             assertTrue(waitUntil { saved != "pending" })
             assertEquals(null, saved)
             assertTrue("checked again through its tunnel: ${transport.calls}", waitUntil(RECHECK_MS) { transport.calls.any { it.tunnelId == home } })
-            assertTrue("announced: $moves", waitUntil { moves.contains(RouteChanges.Moved(tunnelled = setOf(home))) })
+            assertTrue("announced: $moves", waitUntil { moves.contains(RouteChanges.Moved(tunnelled = setOf(home, lab))) })
 
             // From one network the tunnel is needed on to another: nothing moves, nothing is checked.
             transport.calls.clear()

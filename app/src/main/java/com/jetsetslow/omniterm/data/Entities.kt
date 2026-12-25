@@ -761,8 +761,9 @@ object UseOutcome {
 /**
  * A tunnel the user set up once and picks per host. [config] is the tunnel's own configuration
  * (for WireGuard, the wg-quick file with its private key; for Tailscale, TailscaleSettings with its
- * auth key), encrypted at the repository boundary. [directWifi] names the Wi-Fi networks its hosts
- * dial directly on (TunnelNetworks), one per line. [nodeState] is what makes a Tailscale tunnel this
+ * auth key), encrypted at the repository boundary. [directWifi] is no longer used: up to
+ * version 39 each tunnel had its own list of Wi-Fi networks, now one for all of them (TunnelNetworks),
+ * and it is always empty. [nodeState] is what makes a Tailscale tunnel this
  * phone's node in its tailnet (its keys and sign-in), encrypted too; only the tunnel itself reads
  * it (AppRepository.tunnelNodeState), and it never leaves the phone, in a backup or otherwise.
  */

@@ -39,7 +39,7 @@ class TunnelAdviceRobolectricTest {
         composeTestRule.setContent {
             MyApplicationTheme {
                 TunnelCard(
-                    tunnel = tunnel, status = status.value, problem = null, users = emptyList(), wifi = null,
+                    tunnel = tunnel, status = status.value, problem = null, users = emptyList(), homeWifiNow = null,
                     onConnect = {}, onEdit = {}, onStop = {}, onDelete = {},
                 )
             }

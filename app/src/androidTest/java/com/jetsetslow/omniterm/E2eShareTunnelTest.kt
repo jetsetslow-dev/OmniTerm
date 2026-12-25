@@ -101,14 +101,14 @@ class E2eShareTunnelTest {
             // On a Wi-Fi the tunnel is not needed on, the share is checked again directly, at once: the
             // tunnel cannot connect, so an answer can only have come the direct way.
             val wifi = composeRule.currentWifiName()
-            saveWifiList(vm, brokenId, brokenName, listOf(wifi))
+            composeRule.setHomeWifi(vm, wifi, listed = true)
             composeRule.waitUntil(60_000) { downReason(vm, stranded.id) == null && statusOf(stranded.id) == "online" }
             composeRule.assertNoShareTunnelBadge(vm, stranded.id, brokenName, shot = "share-tunnel-home-wifi")
             val home = composeRule.browseShare(vm, stranded, tunnelId = null, tunnelName = null, shot = "share-tunnel-home-wifi-browse")
             assertTrue("$home", home.getOrThrow().contains("fixture.txt"))
 
             // Off the list again: behind its tunnel, checked again there, and never direct.
-            saveWifiList(vm, brokenId, brokenName, emptyList())
+            composeRule.setHomeWifi(vm, wifi, listed = false)
             composeRule.waitUntil(150_000) { downReason(vm, stranded.id) != null || statusOf(stranded.id) == "unreachable" }
             assertTrue("never direct once off the list", statusOf(stranded.id) != "online")
             val away = composeRule.browseShare(vm, stranded, tunnelId = null, tunnelName = null)
@@ -193,6 +193,7 @@ class E2eShareTunnelTest {
         } finally {
             // What Android reports, after the location permission a suite may have given.
             CurrentWifi.refresh()
+            runCatching { composeRule.leaveNoHomeWifi(vm) }
             runCatching { composeRule.blockE2eScreenshots(vm, screenshotsBlocked) }
             composeRule.runOnUiThread { vm.closeShareBrowser() }
             runBlocking {
@@ -211,13 +212,6 @@ class E2eShareTunnelTest {
         val id = runBlocking { repository.insertNetworkShare(share) }.toInt()
         addedShares += id
         return share.copy(id = id)
-    }
-
-    private fun saveWifiList(vm: AppViewModel, tunnelId: Int, name: String, wifi: List<String>) {
-        var saved: String? = "pending"
-        composeRule.runOnUiThread { vm.saveTunnel(tunnelId, name, null, wifi) { saved = it } }
-        composeRule.waitUntil(15_000) { saved != "pending" }
-        assertEquals(null, saved)
     }
 
     /** Tests [share] as its card's Test button does: the message it shows. */

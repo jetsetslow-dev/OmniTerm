@@ -1516,6 +1516,7 @@ internal val SHARE_PROTOCOLS = listOf("SMB", "FTP", "SFTP", "NFS", "WEBDAV", "CU
 internal fun ShareEditorDialog(viewModel: AppViewModel) {
     val credentialProfiles by viewModel.profiles.collectAsStateWithLifecycle()
     val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
+    val homeWifi by viewModel.homeWifi.collectAsStateWithLifecycle()
     val accessHostnames by viewModel.accessHostnames.collectAsStateWithLifecycle()
     // Open exactly while a draft exists: a rotation (or a save finishing mid-rotation)
     // recomposes around the same draft and its error instead of losing the dialog.
@@ -1525,6 +1526,7 @@ internal fun ShareEditorDialog(viewModel: AppViewModel) {
             protocols = SHARE_PROTOCOLS,
             credentialProfiles = credentialProfiles,
             tunnels = savedTunnels,
+            homeWifi = homeWifi,
             accessHostnames = accessHostnames,
             defaultPort = { viewModel.defaultNetworkSharePort(it) },
             onDismiss = {
@@ -1570,6 +1572,7 @@ internal fun NetworkShareDialog(
     onSaveRequest: (() -> Unit)? = null,
     // Each Cloudflare Access tunnel's hostnames, null until read (AppViewModel.accessHostnames).
     accessHostnames: Map<Int, List<String>>? = null,
+    homeWifi: List<String> = emptyList(),
 ) {
     val seedProtocol = draft?.protocol ?: initial?.protocol ?: "SMB"
     var name by remember { mutableStateOf(draft?.name ?: initial?.name.orEmpty()) }
@@ -1830,6 +1833,7 @@ internal fun NetworkShareDialog(
                     accessHostnames = accessHostnames,
                     ownAddress = address,
                     onOwnAddress = { address = it },
+                    directOn = homeWifi,
                 )
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2, colors = omniTextFieldColors())
                 (errorText ?: saveError ?: draftError?.takeIf { !fieldErrorShown })?.let {

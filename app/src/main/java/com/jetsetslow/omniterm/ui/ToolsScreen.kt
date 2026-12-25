@@ -1874,7 +1874,7 @@ private fun SavedHostTargetPicker(
     if (servers.isEmpty()) return
     // The route now, per saved host ([AppViewModel.effectiveHostAddress] over
     // HostRoute.tunnelNow): the tunnel address only while the tunnel is the way there —
-    // on a Wi-Fi it is not needed on, the direct host. Re-resolved when the Wi-Fi changes.
+    // on a home Wi-Fi, the direct host. Re-resolved when the Wi-Fi or the home list changes.
     val wifi by CurrentWifi.state.collectAsStateWithLifecycle()
     // Seeded synchronously from the direct addresses (known at once), then refined
     // asynchronously by tunnel resolution below: an empty start flipped the picker's
@@ -1882,7 +1882,8 @@ private fun SavedHostTargetPicker(
     var effectiveById by remember(servers, wifi) {
         mutableStateOf(servers.associate { it.id to it.host })
     }
-    SafeLaunchedEffect(servers, wifi) {
+    val homeWifi by viewModel.homeWifi.collectAsStateWithLifecycle()
+    SafeLaunchedEffect(servers, wifi, homeWifi) {
         effectiveById = servers.associate { it.id to viewModel.effectiveHostAddress(it) }
     }
     fun effectiveHost(srv: ServerEntity): String = effectiveById[srv.id] ?: srv.host
