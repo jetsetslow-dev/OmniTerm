@@ -85,6 +85,14 @@ internal object E2eLabHosts {
         return vm.servers.value.single { it.name == server.name }
     }
 
+    /** Saves [server]'s edit as the host editor does; fails with the reason when the app refuses it. */
+    suspend fun update(vm: AppViewModel, server: ServerEntity) {
+        var refused: String? = "pending"
+        onMain { vm.updateServer(server) { refused = it } }
+        await("${server.name} updated", 30_000) { refused != "pending" }
+        check(refused == null) { "updateServer refused: $refused" }
+    }
+
     /**
      * Runs one command on [host], approving its host key if this is the first connection to it (and
      * its proxy's or jump host's, for a host behind one), so no later connection waits on that
@@ -125,11 +133,11 @@ internal object E2eLabHosts {
 
     private fun onMain(block: () -> Unit) = InstrumentationRegistry.getInstrumentation().runOnMainSync(block)
 
-    private suspend fun await(what: String, predicate: () -> Boolean) {
+    private suspend fun await(what: String, timeoutMs: Long = 10_000, predicate: () -> Boolean) {
         try {
-            withTimeout(10_000) { while (!predicate()) delay(100) }
+            withTimeout(timeoutMs) { while (!predicate()) delay(100) }
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-            throw AssertionError("$what: not within 10 s", e)
+            throw AssertionError("$what: not within ${timeoutMs / 1000} s", e)
         }
     }
 }

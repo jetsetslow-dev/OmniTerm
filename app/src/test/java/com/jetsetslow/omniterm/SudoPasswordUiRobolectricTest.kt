@@ -234,6 +234,18 @@ class SudoPasswordUiRobolectricTest {
         compose.onNodeWithTag("sudo.password.button").assertExists()
     }
 
+    /** The toolbar, the sudo notice and the error filled a short screen, and the offer under them could not be reached. */
+    @Test
+    @Config(qualifiers = "w320dp-h340dp")
+    fun onAShortScreenWithBigTextFilesScrollsToTheOffer() = withModel(null) { model, _, main, _, _ ->
+        fontScale.floatValue = 2f
+        runBlocking { withContext(main) { model.sftpSudo = true; model.sftpMkdir("made") } }
+        show { SftpFilesTab(model) }
+        await("Add sudo password")
+        val button = compose.onNodeWithTag("sudo.password.button").performScrollTo().fetchSemanticsNode()
+        assertEquals("all of the button is on screen", button.size.height.toFloat(), button.boundsInRoot.height, 1f)
+    }
+
     private fun androidx.compose.ui.test.SemanticsNodeInteraction.performScrollToIfItCan() =
         also { runCatching { performScrollTo() } }
 
