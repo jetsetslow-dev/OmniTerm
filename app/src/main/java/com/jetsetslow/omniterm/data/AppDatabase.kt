@@ -655,8 +655,9 @@ abstract class AppDatabase : RoomDatabase() {
         )
 
         fun getDatabase(context: Context): AppDatabase {
+            // Looked at again under the lock: a second database would never tell the first's lists of its writes.
             return INSTANCE ?: synchronized(this) {
-                val instance = Room.databaseBuilder(
+                INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "omniterm_database"
@@ -665,8 +666,7 @@ abstract class AppDatabase : RoomDatabase() {
                 .fallbackToDestructiveMigrationFrom(dropAllTables = true, 1, 2, 3, 4, 5, 6, 7)
                 .addMigrations(*ALL_MIGRATIONS)
                 .build()
-                INSTANCE = instance
-                instance
+                .also { INSTANCE = it }
             }
         }
 
