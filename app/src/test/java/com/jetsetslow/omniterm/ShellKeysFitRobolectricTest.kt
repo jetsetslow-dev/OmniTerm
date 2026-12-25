@@ -45,6 +45,7 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.HOST_BAR_NAME_TAG
 import com.jetsetslow.omniterm.ui.ShellScreen
 import com.jetsetslow.omniterm.ui.StickyModifierState
+import com.jetsetslow.omniterm.ui.TERMINAL_SYMBOL_KEYS
 import com.jetsetslow.omniterm.ui.TerminalKeyBar
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
@@ -263,6 +264,15 @@ class ShellKeysFitRobolectricTest {
         val reachable = compactBase.toSet() + compactSymbols + compactFunction
         val before = compactBase.toSet() + OLD_COMPACT_SYMBOLS + OLD_COMPACT_FN
         assertTrue("keys no longer reachable: ${before - reachable}", reachable.containsAll(before))
+    }
+
+    @Test
+    fun bothKeyBarsShareOneSymbolList() {
+        assertEquals(20, TERMINAL_SYMBOL_KEYS.size)
+        assertEquals(
+            listOf("~", "_", ".", ":", ";", "'", "\"", "`", "|", "\\", "\$", "&", "*", "(", ")", "[", "]", "{", "}", "!"),
+            TERMINAL_SYMBOL_KEYS,
+        )
     }
 
     private fun labelLayout(label: String): TextLayoutResult? {

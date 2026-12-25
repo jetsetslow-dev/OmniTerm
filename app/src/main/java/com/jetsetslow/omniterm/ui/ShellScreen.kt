@@ -4600,6 +4600,10 @@ private fun rowGlyphAt(row: TermRow, targetCol: Int): CursorGlyph? {
  */
 private val ONE_ROW_KEY_BAR_MIN_WIDTH = 600.dp
 
+/** The SYM layer's keys, shared by both bars so neither can lose one the other has. */
+internal val TERMINAL_SYMBOL_KEYS =
+    listOf("~", "_", ".", ":", ";", "'", "\"", "`", "|", "\\", "\$", "&", "*", "(", ")", "[", "]", "{", "}", "!")
+
 @Composable
 internal fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
     val symbols = remember { mutableStateOf(false) }
@@ -4628,8 +4632,7 @@ private fun OneRowKeyBar(viewModel: AppViewModel, symbols: MutableState<Boolean>
         Row(Modifier.weight(18f)) {
             when {
                 showSymbols ->
-                    // The same 20 symbols as the two-row bar, in the same order: row 1 then row 2.
-                    listOf("~", "_", ".", ":", ";", "'", "\"", "`", "|", "\\", "\$", "&", "*", "(", ")", "[", "]", "{", "}", "!").forEach { symbol ->
+                    TERMINAL_SYMBOL_KEYS.forEach { symbol ->
                         KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
                     }
                 viewModel.isFunctionSetVisible -> {
@@ -4702,7 +4705,7 @@ private fun TwoRowKeyBar(viewModel: AppViewModel, symbols: MutableState<Boolean>
         // moving the control — an uneven column count would restretch `weight(1f)` and shift them.
         if (showSymbols) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                listOf("~", "_", ".", ":", ";", "'", "\"", "`", "|", "\\").forEach { symbol ->
+                TERMINAL_SYMBOL_KEYS.take(10).forEach { symbol ->
                     KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
                 }
                 KeyCap("FN", Modifier.weight(1f)) {
@@ -4712,7 +4715,7 @@ private fun TwoRowKeyBar(viewModel: AppViewModel, symbols: MutableState<Boolean>
             }
             Spacer(Modifier.height(OmniSpace.xs))
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                listOf("\$", "&", "*", "(", ")", "[", "]", "{", "}", "!").forEach { symbol ->
+                TERMINAL_SYMBOL_KEYS.drop(10).forEach { symbol ->
                     KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
                 }
                 KeyCap("SYM", Modifier.weight(1f)) {
