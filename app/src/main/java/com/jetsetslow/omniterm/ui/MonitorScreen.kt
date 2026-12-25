@@ -241,7 +241,7 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
             },
             confirmLabel = confirm.str(R.string.run),
             destructive = danger.isNotEmpty(),
-        ) { viewModel.runStreamingAction(title, command, inLoginShell = true) }
+        ) { viewModel.runStreamingAction(title, command, server = srv, inLoginShell = true) }
     }
     // The host's own details ({{host.name}} and the like) go in with the values.
     fun confirmTemplate(title: String, template: String, values: Map<String, String>) {

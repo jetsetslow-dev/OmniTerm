@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -293,7 +294,6 @@ internal val toolsItems = listOf(
     Triple(Screen.Network, R.string.tools_network_tools, Icons.Filled.Lan),
     Triple(Screen.AuthKeys, R.string.tools_auth_keys, Icons.Filled.Key),
     Triple(Screen.Backup, R.string.tools_app_backup, Icons.Filled.Backup),
-    Triple(Screen.HealthScoring, R.string.health_scoring, Icons.Filled.MonitorHeart),
     Triple(Screen.Automation, R.string.tools_automation, Icons.Filled.SmartToy),
     Triple(Screen.Mcp, R.string.tools_ai_assistants, Icons.Filled.Hub),
     Triple(Screen.VpnTunnels, R.string.vpn_title, Icons.Filled.VpnLock),
@@ -438,6 +438,9 @@ fun AlertsPopup(
     val active = alerts.filter { OpenAlerts.isFiring(it, now) }
     val muted = alerts.filter { OpenAlerts.isMuted(it, now) }
     val paused = alerts.filter { OpenAlerts.isPaused(it) }
+    // 0: incidents, 1: rules (this host's, or all when the popup opened with no host).
+    var shownTab by remember { mutableStateOf(0) }
+    val hostId = viewModel.alertsPopupServerId
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -462,39 +465,87 @@ fun AlertsPopup(
 
                 ManualRefreshErrorBanner(viewModel, Modifier.padding(vertical = 6.dp))
 
-                if (active.isEmpty() && muted.isEmpty() && paused.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
-                        contentAlignment = Alignment.Center,
+                PrimaryTabRow(selectedTabIndex = shownTab, containerColor = Color.Transparent) {
+                    Tab(
+                        selected = shownTab == 0,
+                        onClick = { shownTab = 0 },
+                        modifier = Modifier.testTag("alerts.popup.tab.incidents"),
                     ) {
-                        Text(stringResource(R.string.no_active_alert_incidents), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(stringResource(R.string.incidents), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp))
+                    }
+                    Tab(
+                        selected = shownTab == 1,
+                        onClick = { shownTab = 1 },
+                        modifier = Modifier.testTag("alerts.popup.tab.rules"),
+                    ) {
+                        Text(stringResource(R.string.rules), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp))
+                    }
+                }
+                if (shownTab == 0) {
+                    if (active.isEmpty() && muted.isEmpty() && paused.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(stringResource(R.string.no_active_alert_incidents), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    } else {
+                        AlertPopupIncidentList(
+                            active = active,
+                            muted = muted,
+                            paused = paused,
+                            servers = servers,
+                            deviceNames = rememberDeviceNames(viewModel),
+                            measurementSystem = viewModel.measurementSystem,
+                            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                            selectedId = viewModel.alertsPopupSelectedId,
+                            onAcknowledge = viewModel::acknowledgeAlert,
+                            onMute = viewModel::muteAlertForOneHour,
+                            onUnmute = viewModel::unmuteAlert,
+                            onRefresh = viewModel::refreshAlertSubject,
+                        )
                     }
                 } else {
-                    AlertPopupIncidentList(
-                        active = active,
-                        muted = muted,
-                        paused = paused,
-                        servers = servers,
-                        deviceNames = rememberDeviceNames(viewModel),
-                        measurementSystem = viewModel.measurementSystem,
-                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-                        selectedId = viewModel.alertsPopupSelectedId,
-                        onAcknowledge = viewModel::acknowledgeAlert,
-                        onMute = viewModel::muteAlertForOneHour,
-                        onUnmute = viewModel::unmuteAlert,
-                        onRefresh = viewModel::refreshAlertSubject,
-                    )
+                    val rules by viewModel.alertRules.collectAsStateWithLifecycle()
+                    val serversList by viewModel.servers.collectAsStateWithLifecycle()
+                    val shownRules = alertRulesForHost(rules, hostId)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { viewModel.openAlertRuleEditor(null, hostId) }) { Text(stringResource(R.string.add_rule)) }
+                    }
+                    if (shownRules.isEmpty()) {
+                        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                            Text(stringResource(if (hostId == null) R.string.no_alert_rules else R.string.no_alert_rules_for_host), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    } else {
+                        OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                            items(shownRules) { r ->
+                                OmniCard(modifier = Modifier.fillMaxWidth(), ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(r.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                        }
+                                        Switch(
+                                            checked = r.enabled,
+                                            onCheckedChange = { viewModel.updateAlertRule(r.copy(enabled = it)) },
+                                            modifier = Modifier.testTag("alertRule.enabled.${r.id}"),
+                                        )
+                                        IconButton(onClick = { viewModel.openAlertRuleEditor(r) }) {
+                                            Icon(Icons.Filled.Edit, stringResource(R.string.edit_rule_cd), tint = OmniTheme.status.info)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-
-                HorizontalDivider(Modifier.padding(top = 12.dp))
-                Text(stringResource(R.string.rules_and_incident_history_are_available),
-                    modifier = Modifier.padding(top = 10.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = OmniTextSize.Meta,
-                )
             }
         }
     }
+    AlertRuleEditorDialog(viewModel)
 }
 
 @Composable
@@ -743,7 +794,7 @@ internal fun rememberDeviceNames(viewModel: AppViewModel): Map<Int, String> {
 @Composable
 internal fun DeviceAlertsLine(viewModel: AppViewModel, subject: Int, tag: String) {
     val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
-    val now = System.currentTimeMillis()
+    val now by rememberResumedMinuteTick()
     val firing = alerts.filter { it.serverId == subject && OpenAlerts.isFiring(it, now) }
         .map { it.metricName }.distinct()
     if (firing.isEmpty()) return
@@ -781,6 +832,7 @@ internal fun alertNotificationsAllowed(context: android.content.Context): Boolea
  */
 @Composable
 internal fun rememberNotificationAccess(): Pair<Boolean, () -> Unit> {
+
     val context = LocalContext.current
     var allowed by remember { mutableStateOf(alertNotificationsAllowed(context)) }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -797,15 +849,17 @@ internal fun rememberNotificationAccess(): Pair<Boolean, () -> Unit> {
     return allowed to {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU && !alertNotificationsAllowed(context)) {
             launcher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+
         }
     }
 }
 
 /** The alert rule editor's work, held by the ViewModel across rotation (see [KeyedEditorDraftSlot]). */
 @Stable
-class AlertRuleDraft(val initial: AlertRuleEntity?, measurementSystem: MeasurementSystem) {
+class AlertRuleDraft(val initial: AlertRuleEntity?, measurementSystem: MeasurementSystem, preselectServerId: Int? = null) {
     val key: String = "alert-rule:${initial?.id ?: 0}"
-    val selectedSrvIds: SnapshotStateList<Int> = mutableStateListOf(initial?.serverId?.takeIf { it >= 0 } ?: 0)
+    private val seedServerId: Int = initial?.serverId?.takeIf { it >= 0 } ?: (preselectServerId?.takeIf { it > 0 } ?: 0)
+    val selectedSrvIds: SnapshotStateList<Int> = mutableStateListOf(seedServerId)
     val metricSelectState = mutableStateOf(initial?.metricName ?: "CPU Usage")
     private val seedThreshInput: String = initial?.let {
         val shown = if (it.metricName == "Temperature") celsiusToDisplay(it.thresholdValue, measurementSystem) else it.thresholdValue
@@ -836,7 +890,7 @@ class AlertRuleDraft(val initial: AlertRuleEntity?, measurementSystem: Measureme
     val pickingRunbookState = mutableStateOf(false)
 
     /** Whether the draft differs from the rule it opened from. */
-    fun isDirty(): Boolean = selectedSrvIds.toList() != listOf(initial?.serverId?.takeIf { it >= 0 } ?: 0) ||
+    fun isDirty(): Boolean = selectedSrvIds.toList() != listOf(seedServerId) ||
         metricSelectState.value != (initial?.metricName ?: "CPU Usage") ||
         threshInputState.value != seedThreshInput ||
         severitySelectState.value != (initial?.severity ?: "CRITICAL") ||
@@ -853,6 +907,7 @@ class AlertRuleDraft(val initial: AlertRuleEntity?, measurementSystem: Measureme
         runbookNotifyState.value != RunNotify.of(initial?.runbookNotify) ||
         deviceSubjectState.value != seedDeviceSubject ||
         pickedItems.toList() != seedPickedItems
+
 }
 
 /**
@@ -1332,7 +1387,7 @@ fun NetworkToolView(viewModel: AppViewModel) {
     // Subtab index lives in the VM so the app's global horizontal-swipe gesture (swipeNavigate) can
     // page between these tabs the same way it does Monitor/Infra/SFTP/Fleet.
     val tab = viewModel.activeNetworkTab
-    val tabs = listOf(stringResource(R.string.network_tab_host_scan), stringResource(R.string.network_tab_wake_on_lan), stringResource(R.string.ping), stringResource(R.string.traceroute), stringResource(R.string.network_tab_port_scan), stringResource(R.string.network_tab_dns_lookup), stringResource(R.string.network_tab_whois), stringResource(R.string.network_tab_speed_test), stringResource(R.string.network_tab_tunnels))
+    val tabs = listOf(stringResource(R.string.network_tab_host_scan), stringResource(R.string.network_tab_wake_on_lan), stringResource(R.string.ping), stringResource(R.string.traceroute), stringResource(R.string.network_tab_port_scan), stringResource(R.string.network_tab_dns_lookup), stringResource(R.string.network_tab_whois), stringResource(R.string.network_tab_speed_test), stringResource(R.string.port_forwards))
     val pages = rememberSubtabPages(tab, tabs.size) { viewModel.activeNetworkTab = it }
 
     ToolScaffold(viewModel, stringResource(R.string.tools_network_tools)) {
@@ -5444,6 +5499,17 @@ private class TierFields(t: MetricTiers) {
     )
 }
 
+/** What was typed is kept while another Alerts & rules tab is shown, which disposes this page. */
+private val TierFieldsSaver = listSaver<TierFields, String>(
+    save = { listOf(it.warn, it.high, it.crit, it.warnPen, it.highPen, it.critPen) },
+    restore = { saved ->
+        TierFields(HealthScoringConfig.DEFAULT.cpu).apply {
+            warn = saved[0]; high = saved[1]; crit = saved[2]
+            warnPen = saved[3]; highPen = saved[4]; critPen = saved[5]
+        }
+    },
+)
+
 @Composable
 private fun ScoreField(
     label: String,
@@ -5503,31 +5569,18 @@ private class TierErrors(f: TierFields, isPercent: Boolean) {
     val firstError: UiText? = warn ?: high ?: crit ?: warnPen ?: highPen ?: critPen
 }
 
-/** Dedicated Tools section hosting the health-scoring editor. */
-@Composable
-fun HealthScoringToolView(viewModel: AppViewModel) {
-    ToolScaffold(viewModel, stringResource(R.string.health_scoring)) {
-        Column(
-            modifier = Modifier.fillMaxSize().verticalScrollWithIndicators(rememberScrollState()).padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            HealthScoringCard(viewModel)
-        }
-    }
-}
-
 /** Editor for the health-scoring thresholds and per-tier penalty weights. */
 @Composable
-private fun HealthScoringCard(viewModel: AppViewModel) {
+internal fun HealthScoringCard(viewModel: AppViewModel) {
     val cfg = viewModel.healthConfig
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
-    var resetKey by remember { mutableStateOf(0) }
+    var resetKey by rememberSaveable { mutableStateOf(0) }
     // Re-seed local fields when the persisted config changes (save/reset) but not while typing.
-    val cpu = remember(resetKey, cfg) { TierFields(cfg.cpu) }
-    val mem = remember(resetKey, cfg) { TierFields(cfg.mem) }
-    val disk = remember(resetKey, cfg) { TierFields(cfg.disk) }
-    val lat = remember(resetKey, cfg) { TierFields(cfg.latency) }
+    val cpu = rememberSaveable(resetKey, cfg, saver = TierFieldsSaver) { TierFields(cfg.cpu) }
+    val mem = rememberSaveable(resetKey, cfg, saver = TierFieldsSaver) { TierFields(cfg.mem) }
+    val disk = rememberSaveable(resetKey, cfg, saver = TierFieldsSaver) { TierFields(cfg.disk) }
+    val lat = rememberSaveable(resetKey, cfg, saver = TierFieldsSaver) { TierFields(cfg.latency) }
 
     OmniCard(modifier = Modifier.fillMaxWidth(), ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -5883,8 +5936,9 @@ private fun SpeedTestTab(viewModel: AppViewModel) {
 }
 
 @Composable
-private fun TunnelsTab(viewModel: AppViewModel) {
-    val tunnels = viewModel.portForwards.collectAsStateWithLifecycle().value
+internal fun TunnelsTab(viewModel: AppViewModel, hostFilter: Int? = null) {
+    val allTunnels = viewModel.portForwards.collectAsStateWithLifecycle().value
+    val tunnels = if (hostFilter == null) allTunnels else allTunnels.filter { it.serverId == hostFilter }
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val editorDraft = viewModel.portForwardEditorDrafts.current
     val confirm = rememberConfirm()
@@ -5893,15 +5947,16 @@ private fun TunnelsTab(viewModel: AppViewModel) {
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ColumnAboveList(spacing = 10.dp) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.ssh_tunnels), fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                Text(stringResource(R.string.port_forwards), fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
                 Button(
-                    onClick = { viewModel.openPortForwardEditor(null, servers.firstOrNull()?.id ?: 0) },
+                    onClick = { viewModel.openPortForwardEditor(null, hostFilter ?: servers.firstOrNull()?.id ?: 0) },
                     enabled = servers.isNotEmpty(),
                 ) {
                     Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text(stringResource(R.string.add))
                 }
+
             }
             Text(stringResource(R.string.local_l_remote_r_and_dynamic),
                 fontSize = 12.sp,
@@ -5950,7 +6005,7 @@ private fun TunnelsTab(viewModel: AppViewModel) {
                                 Text(err, color = OmniTheme.status.error, fontSize = 11.sp, fontFamily = OmniFonts.mono, modifier = Modifier.padding(top = 4.dp))
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
-                                TextButton(onClick = { viewModel.openPortForwardEditor(pf, servers.firstOrNull()?.id ?: 0) }, enabled = !active) { Text(stringResource(R.string.edit)) }
+                                TextButton(onClick = { viewModel.openPortForwardEditor(pf, pf.serverId) }, enabled = !active) { Text(stringResource(R.string.edit)) }
                                 TextButton(onClick = {
                                     confirm.ask(confirm.str(R.string.delete_6, pf.name), confirm.str(R.string.remove_this_saved_tunnel_if_it), confirmLabel = confirm.str(R.string.delete)) {
                                         viewModel.deletePortForward(pf)
@@ -5970,6 +6025,7 @@ private fun TunnelsTab(viewModel: AppViewModel) {
             draft = draft,
             servers = servers,
             onDismiss = { viewModel.closePortForwardEditor(draft) },
+
         )
     }
 }
@@ -6007,11 +6063,13 @@ class PortForwardEditDraft(val initial: PortForwardEntity?, firstServerId: Int) 
     fun hasChanges(): Boolean = fields() != seed
 }
 
+
 @Composable
 private fun TunnelEditorDialog(
     viewModel: AppViewModel,
     draft: PortForwardEditDraft,
     servers: List<ServerEntity>,
+    preselectServerId: Int? = null,
     onDismiss: () -> Unit,
 ) {
     val existing = draft.initial
@@ -6025,6 +6083,7 @@ private fun TunnelEditorDialog(
     var autoStart by draft.autoStartState
     var error by draft.errorState
     var saving by draft.savingState
+
     var serverMenu by remember { mutableStateOf(false) }
     var kindMenu by remember { mutableStateOf(false) }
     val confirm = rememberConfirm()
@@ -6203,3 +6262,6 @@ private suspend fun ConfirmController.askDeleteScript(viewModel: AppViewModel, s
     ).joinToString("\n")
     ask(str(R.string.delete_script), message, confirmLabel = str(R.string.delete)) { viewModel.deleteQuickScript(script) }
 }
+
+internal fun alertRulesForHost(rules: List<AlertRuleEntity>, serverFilter: Int?): List<AlertRuleEntity> =
+    if (serverFilter == null) rules else rules.filter { it.serverId == 0 || it.serverId == serverFilter }

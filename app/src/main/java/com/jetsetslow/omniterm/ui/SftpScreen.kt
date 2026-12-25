@@ -1549,6 +1549,7 @@ internal fun ShareEditorDialog(viewModel: AppViewModel) {
                 // (and with it this dialog); failure leaves both in place.
                 viewModel.saveShareDialogDraft { }
             },
+            onManageTunnels = { viewModel.tunnelsPopupOpen = true },
         )
     }
 }
@@ -1577,6 +1578,8 @@ internal fun NetworkShareDialog(
     accessHostnames: Map<Int, List<String>>? = null,
     servers: List<ServerEntity> = emptyList(),
     homeWifi: List<String> = emptyList(),
+    onManageTunnels: (() -> Unit)? = null,
+
 ) {
     val seedProtocol = draft?.protocol ?: initial?.protocol ?: "SMB"
     var name by remember { mutableStateOf(draft?.name ?: initial?.name.orEmpty()) }
@@ -1878,8 +1881,10 @@ internal fun NetworkShareDialog(
                         ownAddress = address,
                         onOwnAddress = { address = it },
                         directOn = homeWifi,
+                        onManageTunnels = onManageTunnels,
                     )
                 }
+
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2, colors = omniTextFieldColors())
                 (errorText ?: saveError ?: draftError?.takeIf { !fieldErrorShown })?.let {
                     Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.fillMaxWidth())

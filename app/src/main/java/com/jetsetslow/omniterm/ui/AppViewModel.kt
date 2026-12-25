@@ -2375,6 +2375,8 @@ class AppViewModel @JvmOverloads constructor(
         private set
     /** The incident an alert notification opened the popup for, brought into view; null: the list only. */
     var alertsPopupSelectedId by mutableStateOf<Int?>(null)
+    /** The host the alerts popup was opened for, or null when it opened with no host in mind. */
+    var alertsPopupServerId by mutableStateOf<Int?>(null)
         private set
     var showKeepScreenOnBatteryWarning by mutableStateOf(false)
     var pendingDisconnectSessionId by mutableStateOf<String?>(null)
@@ -2793,8 +2795,8 @@ class AppViewModel @JvmOverloads constructor(
     /** The alert rule editor's draft, its backup secret included, memory only (see [vpnEditorDrafts]). */
     val alertRuleDrafts = KeyedEditorDraftSlot<AlertRuleDraft> { it.key }
 
-    fun openAlertRuleEditor(initial: AlertRuleEntity?): AlertRuleDraft =
-        alertRuleDrafts.open("alert-rule:${initial?.id ?: 0}") { AlertRuleDraft(initial, measurementSystem) }
+    fun openAlertRuleEditor(initial: AlertRuleEntity?, preselectServerId: Int? = null): AlertRuleDraft =
+        alertRuleDrafts.open("alert-rule:${initial?.id ?: 0}") { AlertRuleDraft(initial, measurementSystem, preselectServerId) }
 
     fun closeAlertRuleEditor(draft: AlertRuleDraft) = alertRuleDrafts.close(draft)
 
@@ -5280,6 +5282,11 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun tmuxControlModeFor(server: ServerEntity): Boolean =
         server.tmuxControlMode ?: tmuxControlMode
+
+    /** Stores one host's control-mode choice from a session's options; null follows Settings. */
+    fun saveHostTmuxControlMode(serverId: Int, controlMode: Boolean?) {
+        safeScope.launch { repository.updateTmuxControlMode(serverId, controlMode) }
+    }
 
     // How tapped links open: true = in-app Chrome Custom Tab (page slides over the terminal, back
     // returns straight to it); false = hand off to the external browser app. Custom Tabs fall back
@@ -8509,14 +8516,17 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // MULTI-SCREEN NAVIGATION ENGINE (custom, failsafe backstack)
-    fun openAlertsPopup() {
+    fun openAlertsPopup(serverId: Int? = null) {
         alertsPopupSelectedId = null
+        // An ad-hoc session (negative id) is not a saved host, so no rule can be set for it.
+        alertsPopupServerId = serverId?.takeIf { it > 0 }
         showAlertsPopup = true
     }
 
     fun closeAlertsPopup() {
         showAlertsPopup = false
         alertsPopupSelectedId = null
+        alertsPopupServerId = null
     }
 
     /**
@@ -8530,7 +8540,7 @@ class AppViewModel @JvmOverloads constructor(
             } else {
                 repository.getActiveAlerts().find { it.ruleId == ruleId && it.serverId == serverId }
             }
-            openAlertsPopup()
+            openAlertsPopup(serverId)
             alertsPopupSelectedId = alert?.id
         }
     }
@@ -8575,6 +8585,11 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun navigateTo(screen: Screen) {
+        // Health scoring is a tab of Alerts & rules now: its old route opens that tab.
+        if (screen == Screen.HealthScoring) {
+            activeAlertsTab = 3
+            return navigateTo(Screen.Alerts)
+        }
         // Unsaved Settings changes must be saved or explicitly discarded before leaving.
         if (currentScreen == Screen.Settings && settingsDirty && screen != Screen.Settings) {
             askToDiscardSettings { navigateTo(screen) }
@@ -8712,7 +8727,7 @@ class AppViewModel @JvmOverloads constructor(
         Screen.Fleet -> FleetTab.entries.size
         Screen.SFTP -> 4
         Screen.Network -> 9
-        Screen.Alerts -> 3
+        Screen.Alerts -> 4
         Screen.QuickScripts -> 2
         else -> 0
     }
@@ -9585,6 +9600,9 @@ class AppViewModel @JvmOverloads constructor(
      */
     var tunnelsPopupOpen by mutableStateOf(false)
 
+    /** The host whose port forwards are open in a popup over the current screen; null when none is. */
+    var portForwardsPopupServerId by mutableStateOf<Int?>(null)
+
     fun closeRunbook() {
         runbookHostId = null
         pendingRunbookConfirm = false
@@ -9755,7 +9773,7 @@ class AppViewModel @JvmOverloads constructor(
                     addAll(host.notes)
                     when {
                         keyAlias != null -> Unit
-                        host.identityFile != null -> add("Its key ${host.identityFile} is not saved in OmniTerm: import it under Tools → Auth & keys, then pick it here.")
+                        host.identityFile != null -> add("Its key ${host.identityFile} is not saved in OmniTerm: import it under Tools → Keys, logins & profiles, then pick it here.")
                         else -> add("Add its password or pick its key here before connecting.")
                     }
                 }.joinToString(" ")

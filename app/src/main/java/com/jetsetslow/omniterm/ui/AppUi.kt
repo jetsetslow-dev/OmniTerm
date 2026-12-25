@@ -1409,7 +1409,8 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                         Screen.Network -> NetworkToolView(viewModel)
                         Screen.AuthKeys -> AuthKeysToolView(viewModel)
                         Screen.Backup -> BackupToolView(viewModel)
-                        Screen.HealthScoring -> HealthScoringToolView(viewModel)
+                        // Health scoring is a tab of Alerts & rules now; its old route redirects there.
+                        Screen.HealthScoring -> AlertsToolView(viewModel)
                         Screen.Settings -> SettingsToolView(viewModel)
                         Screen.About -> AboutToolView(viewModel)
                         Screen.Automation -> AutomationToolView(viewModel)
@@ -1456,6 +1457,8 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
 
                     // An alert's runbook, in Fleet's Broadcast over whatever screen asked for it.
                     RunbookPopup(viewModel)
+                    // One host's port forwards, over the host or session that asked for them.
+                    PortForwardsPopup(viewModel)
                     if (viewModel.tunnelsPopupOpen) {
                         ToolPopup(stringResource(R.string.vpn_title), "vpn.popup", onDismiss = { viewModel.tunnelsPopupOpen = false }) {
                             Box(Modifier.fillMaxWidth().fillMaxHeight()) { VpnTunnelsToolView(viewModel, inPopup = true) }
@@ -3098,6 +3101,17 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 onClick = { ShortcutHelper.pinServerShortcut(context, srv) },
                             ),
                             MenuAction(
+                                label = stringResource(R.string.port_forwards),
+                                icon = Icons.Filled.SwapHoriz,
+                                testTag = "hosts.port_forwards",
+                                onClick = { viewModel.portForwardsPopupServerId = srv.id },
+                            ),
+                            MenuAction(
+                                label = stringResource(R.string.alerts_for_this_host),
+                                icon = Icons.Filled.Notifications,
+                                onClick = { viewModel.openAlertsPopup(srv.id) },
+                            ),
+                            MenuAction(
                                 label = stringResource(R.string.duplicate_host_reuse_credentials),
                                 icon = Icons.Filled.ContentCopy,
                                 // Opens a new-host draft from this host's non-secret fields, never its passwords.
@@ -3125,6 +3139,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                     )
                     Column(Modifier.heightIn(max = 480.dp).verticalScrollWithIndicators(rememberScrollState())) {
                         ActionMenuItems(groups, close)
+
                     }
                 },
                 confirmButton = {
@@ -4482,20 +4497,14 @@ fun AddServerSheet(
                             detail = stringResource(R.string.runs_shells_inside_tmux_so_a), tag = "server.persistent",
                         )
                         if (persistentSession) {
-                            CheckboxRow(
-                                tmuxControlMode,
-                                {
+                            HostTmuxControlModeRow(
+                                value = if (tmuxControlModeTouched) tmuxControlMode else src?.tmuxControlMode,
+                                default = viewModel.tmuxControlMode,
+                                onCheckedChange = {
                                     tmuxControlMode = it
                                     tmuxControlModeTouched = true
                                 },
-                                stringResource(R.string.start_new_sessions_in_control_mode),
                                 tag = "server.tmuxControlMode",
-                                trailing = {
-                                    InfoHint(
-                                        title = stringResource(R.string.control_mode_info_title),
-                                        text = stringResource(R.string.control_mode_explanation),
-                                    )
-                                },
                             )
                         }
                         CheckboxRow(
@@ -4514,6 +4523,8 @@ fun AddServerSheet(
                             onOwnAddress = { host = it },
                             firstHop = firstHop,
                             directOn = homeWifi,
+                            onManageTunnels = { viewModel.tunnelsPopupOpen = true },
+
                         )
 
                         Spacer(Modifier.height(12.dp))

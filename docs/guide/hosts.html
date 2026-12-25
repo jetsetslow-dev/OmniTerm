@@ -30,7 +30,7 @@
 <p>Copy your <code>~/.ssh/config</code> to the phone and choose <strong>Import from an ssh_config file</strong>. OmniTerm lists each host with address, user, port and jump host (<code>ProxyJump</code> or <code>ProxyCommand ssh -W</code>) and keeps agent forwarding, compression and keepalive. <code>Match</code> blocks, <code>Include</code> and port forwards are not imported.</p>
 <h2>Keys, certificates and security keys</h2>
 <ul>
-<li><strong>SSH keys</strong>: under <strong>Tools &rarr; Auth &amp; keys</strong> import or generate keys. OpenSSH and PEM private keys are accepted; a passphrase is stored encrypted on the phone. A key protected with chacha20-poly1305 has to be re-protected first, and the import says how.</li>
+<li><strong>SSH keys</strong>: under <strong>Tools &rarr; Keys, logins &amp; profiles</strong> import or generate keys. OpenSSH and PEM private keys are accepted; a passphrase is stored encrypted on the phone. A key protected with chacha20-poly1305 has to be re-protected first, and the import says how.</li>
 <li><strong>SSH certificates</strong>: add the key's <code>-cert.pub</code>; the key list shows who it is for and when it expires.</li>
 <li><strong>FIDO2 security keys</strong> (USB or NFC): generate an Ed25519 or ECDSA key on the security key. The private key never leaves it, and each sign-in asks for a touch.</li>
 <li><strong>Install a key on hosts</strong>: put a public key on one or many hosts, check that it works, and optionally switch those hosts to key sign-in. Windows hosts are not supported for this yet.</li>
