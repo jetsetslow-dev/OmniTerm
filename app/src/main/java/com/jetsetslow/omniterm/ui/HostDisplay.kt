@@ -37,7 +37,7 @@ object HostDisplay {
 
     /** Address-position text for a network share. */
     fun address(share: NetworkShareEntity): String =
-        if (hideSensitiveInfo) share.name.ifBlank { "share" } else share.address
+        if (hideSensitiveInfo) share.name.ifBlank { "share" } else share.address.ifBlank { share.name }
 
     /** Generic mask for sensitive values with no name to substitute (MACs, tunnel endpoints). */
     fun sensitive(value: String): String = if (hideSensitiveInfo) "•••" else value

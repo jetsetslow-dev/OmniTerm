@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm.data
 
 import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineScope
+import com.jetsetslow.omniterm.data.shares.ShareHostLinks
 import com.jetsetslow.omniterm.data.tunnel.AccessHostInUse
 import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
 import com.jetsetslow.omniterm.data.tunnel.TunnelAddress
@@ -10,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -192,6 +194,8 @@ class AppRepository(private val db: AppDatabase) {
 
     suspend fun deleteServerAndDependents(serverId: Int) = db.withTransaction {
         detachJumpDependents(setOf(serverId))
+        // Shares that use this host keep its address without a login, so they say so instead of connecting.
+        ShareHostLinks.linkedTo(getAllNetworkShares(), setOf(serverId)).forEach { updateNetworkShare(ShareHostLinks.detached(it)) }
         hostOwned.forEach { it.delete(serverId) }
         db.serverDao().deleteById(serverId)
     }
@@ -219,7 +223,10 @@ class AppRepository(private val db: AppDatabase) {
 
     /** What [deleteServerAndDependents] takes with [serverIds], counted for the delete dialog. */
     suspend fun dependentCounts(serverIds: Set<Int>): HostDependentCounts = hostOwned.fold(
-        HostDependentCounts(jumpDependentNames = JumpHostLinks.dependentsOf(getAllServers(), serverIds).map { it.name }),
+        HostDependentCounts(
+            jumpDependentNames = JumpHostLinks.dependentsOf(getAllServers(), serverIds).map { it.name },
+            linkedShareNames = ShareHostLinks.linkedTo(getAllNetworkShares(), serverIds).map { it.name },
+        ),
     ) { counts, owned -> owned.count(counts, serverIds) }
 
     // Metric functions
@@ -805,9 +812,21 @@ class AppRepository(private val db: AppDatabase) {
 
     // Network share functions
     val networkSharesFlow: Flow<List<NetworkShareEntity>> =
-        db.networkShareDao().getAllNetworkSharesFlow().map { list -> list.map(::decryptNetworkShare) }.flowOn(Dispatchers.Default)
-    suspend fun getAllNetworkShares(): List<NetworkShareEntity> =
-        db.networkShareDao().getAllNetworkShares().map(::decryptNetworkShare)
+        combine(
+            db.networkShareDao().getAllNetworkSharesFlow().map { list -> list.map(::decryptNetworkShare) },
+            db.serverDao().getAllServersFlow(),
+            db.credentialProfileDao().getAllProfilesFlow(),
+        ) { shares, servers, profiles -> shares.map { ShareHostLinks.shown(it, servers, profiles) } }
+            .distinctUntilChanged().flowOn(Dispatchers.Default)
+
+    /** Every share, a linked one with its host's address, port, user and tunnel as they are now ([ShareHostLinks.shown]). */
+    suspend fun getAllNetworkShares(): List<NetworkShareEntity> {
+        val shares = db.networkShareDao().getAllNetworkShares().map(::decryptNetworkShare)
+        if (shares.none { it.hostId != null }) return shares
+        val servers = db.serverDao().getAllServers()
+        val profiles = db.credentialProfileDao().getAllProfiles()
+        return shares.map { ShareHostLinks.shown(it, servers, profiles) }
+    }
     suspend fun insertNetworkShare(share: NetworkShareEntity): Long =
         db.networkShareDao().insertNetworkShare(
             encryptNetworkShare(share, if (share.id > 0) db.networkShareDao().getById(share.id)?.password else null),
@@ -950,8 +969,12 @@ class AppRepository(private val db: AppDatabase) {
     private fun decryptNetworkShare(share: NetworkShareEntity): NetworkShareEntity =
         share.copy(password = SecretStore.decrypt(share.password) ?: "")
 
-    private fun encryptNetworkShare(share: NetworkShareEntity, existingCipher: String? = null): NetworkShareEntity =
-        share.copy(password = encryptPreserving(share.password, existingCipher) ?: "")
+    private fun encryptNetworkShare(share: NetworkShareEntity, existingCipher: String? = null): NetworkShareEntity {
+        val row = ShareHostLinks.stored(share)
+        // A linked share has no login of its own: not even an old stored password this phone cannot read is kept.
+        if (row.hostId != null) return row
+        return row.copy(password = encryptPreserving(row.password, existingCipher) ?: "")
+    }
 
     private fun decryptSetting(setting: AppSettingEntity): AppSettingEntity =
         if (setting.key in secureSettingKeys) setting.copy(value = SecretStore.decrypt(setting.value) ?: "") else setting
@@ -986,6 +1009,8 @@ data class HostDependentCounts(
     val trustedHostKeys: Int = 0,
     // Hosts that jump through it, by name: they keep its plain address as a manual jump (its password is not copied).
     val jumpDependentNames: List<String> = emptyList(),
+    /** Network shares that use one of the hosts' address and login: they stay, without a login. */
+    val linkedShareNames: List<String> = emptyList(),
 )
 
 /**

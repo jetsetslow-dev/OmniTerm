@@ -756,8 +756,12 @@ internal fun hostDeleteMessage(confirm: ConfirmController, lead: String, counts:
             confirm.str(namesId, *namesArgs.toTypedArray()),
         )
     }
+    val shareNote = counts.linkedShareNames.takeIf { it.isNotEmpty() }?.let { names ->
+        val (listId, listArgs) = listedHostNames(names)
+        confirm.str(R.string.linked_shares_need_login, confirm.str(listId, *listArgs.toTypedArray()))
+    }
     return lead + "\n\n" + confirm.str(R.string.also_deleted_from_omniterm) + "\n" +
-        lines.joinToString("\n") { "• $it" } + jumpNote?.let { "\n\n$it" }.orEmpty()
+        lines.joinToString("\n") { "• $it" } + listOfNotNull(jumpNote, shareNote).joinToString("") { "\n\n$it" }
 }
 
 /**
