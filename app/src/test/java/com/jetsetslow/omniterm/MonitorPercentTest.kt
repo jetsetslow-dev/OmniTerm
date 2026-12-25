@@ -91,7 +91,7 @@ class MonitorPercentTest {
 
     @Test
     fun sortingUsesTheNormalisedShare() {
-        val out = "1 a 10.0 1 1 1 S small\n2 b 350.0 1 1 1 S big\n3 c 120.0 1 1 1 S mid\n$cores\n4\n"
+        val out = "1 a 10.0 1 1 01:00 S small\n2 b 350.0 1 1 01:00 S big\n3 c 120.0 1 1 01:00 S mid\n$cores\n4\n"
         val sorted = sortProcesses(RemoteParsers.parseProcesses(out), ProcessSort.Cpu)
         assertEquals(listOf("big", "mid", "small"), sorted.map { it.name })
         assertEquals(listOf(87.5f, 30f, 2.5f), sorted.map { it.cpu })

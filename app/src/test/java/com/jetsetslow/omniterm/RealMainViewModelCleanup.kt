@@ -7,10 +7,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.ui.LiveAppViewModels
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -98,30 +95,6 @@ internal suspend fun clearsOnMainWithin(
     timeoutMillis: Long,
     condition: () -> Boolean,
 ): Boolean = withTimeoutOrNull(timeoutMillis) { pollOnMain(main, condition); true } ?: false
-
-/**
- * Runs [action] on the test's UI thread while this dispatcher, the test's Main, is held back.
- *
- * On a device the UI thread is Main, so work a tap or an effect launches with `job = launch { … }`
- * cannot finish before `job` is stored once it has waited for something, such as a host's answer.
- * With Main on its own thread it can: an instant fake host answers first, the job does not recognise
- * itself as the current one and its "loading" flag stays on for good. Holding Main until the UI step
- * is over restores the device's order.
- */
-internal fun ExecutorCoroutineDispatcher.heldDuring(action: () -> Unit) {
-    val held = CountDownLatch(1)
-    val release = CountDownLatch(1)
-    executor.execute {
-        held.countDown()
-        release.await()
-    }
-    try {
-        check(held.await(10, TimeUnit.SECONDS)) { "The test's Main is busy and cannot be held" }
-        action()
-    } finally {
-        release.countDown()
-    }
-}
 
 private suspend fun pollOnMain(main: CoroutineDispatcher, condition: () -> Boolean) {
     while (withContext(main) { condition() }) delay(10)

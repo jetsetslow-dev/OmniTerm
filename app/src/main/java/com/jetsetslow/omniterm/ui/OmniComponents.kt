@@ -565,6 +565,13 @@ fun CompactIconButton(
 /** The roles a labelled action can take (Direction A button roles); icon-only actions stay [IconButton]s. */
 enum class OmniButtonRole { Filled, Tonal, Text, Destructive }
 
+internal val OMNI_SMALL_BUTTON_PADDING = 10.dp
+
+/** The text of an [OmniActionButton]; [ActionButtonRow] measures with it to know how many fit. */
+@Composable
+internal fun omniActionTextStyle(small: Boolean): TextStyle =
+    MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = if (small) 11.sp else 13.sp)
+
 /**
  * A labelled action as a Material button in the given [role]. [small] (dense rows) renders as
  * [OmniButtonRole.Tonal] unless a role was picked explicitly. [containerColor] colours a filled
@@ -592,8 +599,8 @@ fun OmniActionButton(
     // NOT enlarge the layout bounds — a small button laid out at 40.dp — so the 48.dp
     // floor is a real layout floor on the button itself, visuals included.
     val buttonModifier = modifier.then(cdMod).heightIn(min = 48.dp)
-    val padding = PaddingValues(horizontal = if (small) 10.dp else 14.dp, vertical = 4.dp)
-    val textStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = if (small) 11.sp else 13.sp)
+    val padding = PaddingValues(horizontal = if (small) OMNI_SMALL_BUTTON_PADDING else 14.dp, vertical = 4.dp)
+    val textStyle = omniActionTextStyle(small)
     when (effectiveRole) {
         OmniButtonRole.Filled, OmniButtonRole.Destructive -> Button(
             onClick = onClick,
@@ -1166,6 +1173,7 @@ fun formatShortDateTime(timeMs: Long): String =
 fun HostPickerField(
     label: String,
     servers: List<com.jetsetslow.omniterm.data.ServerEntity>,
+    profiles: List<com.jetsetslow.omniterm.data.CredentialProfileEntity>,
     selectedIds: Set<Int>,
     onToggle: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -1218,6 +1226,7 @@ fun HostPickerField(
         HostPickerDialog(
             title = label,
             servers = servers,
+            profiles = profiles,
             selectedIds = selectedIds,
             onToggle = { id ->
                 onToggle(id)
@@ -1237,6 +1246,7 @@ fun HostPickerField(
 fun HostPickerDialog(
     title: String,
     servers: List<com.jetsetslow.omniterm.data.ServerEntity>,
+    profiles: List<com.jetsetslow.omniterm.data.CredentialProfileEntity>,
     selectedIds: Set<Int>,
     onToggle: (Int) -> Unit,
     singleSelect: Boolean,
@@ -1312,7 +1322,7 @@ fun HostPickerDialog(
                         val enabled = selectable || s.id in selectedIds
                         HostPickerRow(
                             name = s.name,
-                            detail = HostDisplay.userAtHost(s) + if (selectable) "" else " · offline",
+                            detail = HostDisplay.userAtHost(s, profiles) + if (selectable) "" else " · offline",
                             online = s.status == "online",
                             identity = getServerColor(s),
                             checked = s.id in selectedIds,

@@ -200,7 +200,7 @@ internal fun TelnetHostEditDialog(viewModel: AppViewModel, start: TelnetHostEnti
     DeviceFormDialog(stringResource(R.string.telnet_edit_title), "telnet.edit", error, saving, ::hasChanges, ::save, onDone) {
         NameAddressPortFields(
             name, { name = it; error = null }, host, { host = it; error = null }, port, { port = it; error = null },
-            stringResource(R.string.hostname_or_ip), stringResource(R.string.port), "telnet.edit",
+            stringResource(R.string.hostname_or_ip), stringResource(R.string.port), "telnet.edit", profiles = emptyList(),
         )
         TunnelChoice(viewModel, tunnelId, { tunnelId = it }, stringResource(R.string.tunnel_only_note), "telnet.edit", use = TunnelUse.OTHER)
     }
@@ -320,7 +320,7 @@ fun SerialConnectDialog(viewModel: AppViewModel) {
             onDismissRequest = { lineSettingsOpen = false },
             title = { Text(stringResource(R.string.line_settings)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.data_bits), fontSize = 12.sp)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         (5..8).forEach { bits ->

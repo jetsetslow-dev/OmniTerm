@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.JumpHostLinks
+import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 
@@ -38,6 +39,7 @@ import com.jetsetslow.omniterm.ui.theme.OmniTheme
 internal fun SavedJumpHostPicker(
     servers: List<ServerEntity>,
     candidates: List<ServerEntity>,
+    profiles: List<CredentialProfileEntity>,
     linkedId: Int?,
     onPick: (ServerEntity) -> Unit,
     onUnlink: () -> Unit,
@@ -57,7 +59,7 @@ internal fun SavedJumpHostPicker(
             )
             if (linked != null) {
                 Text(
-                    "${HostDisplay.userAtHost(linked)}:${linked.port}",
+                    "${HostDisplay.userAtHost(linked, profiles)}:${linked.port}",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -110,6 +112,7 @@ internal fun SavedJumpHostPicker(
         HostPickerDialog(
             title = stringResource(R.string.use_a_saved_host_as_jump),
             servers = candidates,
+            profiles = profiles,
             selectedIds = linkedId?.let { setOf(it) } ?: emptySet(),
             onToggle = { id ->
                 candidates.find { it.id == id }?.let(onPick)

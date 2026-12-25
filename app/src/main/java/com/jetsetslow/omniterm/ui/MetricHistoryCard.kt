@@ -102,6 +102,11 @@ fun MetricHistoryCard(
             )
         }
         Spacer(Modifier.height(8.dp))
+        // Above the charts, not below them: below, loading the history (some 220px of charts)
+        // shoved this button down under a tap aimed at it.
+        TextButton(onClick = { pruningOpen = true }, modifier = Modifier.testTag("history.retention")) {
+            Text(pluralStringResource(R.plurals.history_keeping_days, retention, retention))
+        }
         val window = loaded
         when {
             window == null -> Text(stringResource(R.string.history_loading), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -112,9 +117,6 @@ fun MetricHistoryCard(
                 modifier = Modifier.testTag("history.none"),
             )
             else -> HistoryCharts(window, accent, viewModel.measurementSystem)
-        }
-        TextButton(onClick = { pruningOpen = true }, modifier = Modifier.testTag("history.retention")) {
-            Text(pluralStringResource(R.plurals.history_keeping_days, retention, retention))
         }
         if (pruningOpen) {
             var draftRetention by rememberSaveable(srv.id) { mutableIntStateOf(retention) }

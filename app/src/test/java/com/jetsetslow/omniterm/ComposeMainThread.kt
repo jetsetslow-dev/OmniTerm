@@ -1,10 +1,19 @@
 package com.jetsetslow.omniterm
 
 import android.os.Looper
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.AndroidUiDispatcher
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.ComposeTestRule
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.runner.Description
 import org.junit.runners.model.Statement
 import org.robolectric.Shadows.shadowOf
@@ -37,13 +46,90 @@ fun createComposeRule(): ComposeContentTestRule = DrainingComposeRule(composeUiC
  */
 fun createEmptyComposeRule(): ComposeTestRule = DrainingEmptyComposeRule(composeUiCreateEmptyComposeRule())
 
-private class DrainingComposeRule(private val rule: ComposeContentTestRule) : ComposeContentTestRule by rule {
-    override fun apply(base: Statement, description: Description): Statement = drained(rule.apply(base, description))
+private class DrainingComposeRule(private val rule: ComposeContentTestRule) :
+    ComposeContentTestRule, ComposeTestRule by DrainingEmptyComposeRule(rule) {
+    override fun setContent(composable: @Composable () -> Unit) {
+        withMainHeld { rule.setContent(composable) }
+        waitForIdle()
+    }
 }
 
 private class DrainingEmptyComposeRule(private val rule: ComposeTestRule) : ComposeTestRule by rule {
     override fun apply(base: Statement, description: Description): Statement = drained(rule.apply(base, description))
+
+    /**
+     * Idle on both threads. A screen's first idle can hand work to Main and need its answer:
+     * collectAsStateWithLifecycle looks at the lifecycle there before it collects. On a phone that
+     * runs within the same wait, so once Main has done what the first idle gave it (the second hold
+     * waits its turn behind that), the screen takes the answer up.
+     */
+    override fun waitForIdle() = repeat(2) { withMainHeld { rule.waitForIdle() } }
+
+    override fun waitUntil(timeoutMillis: Long, condition: () -> Boolean) =
+        waitUntilHolding(timeoutMillis, "Condition still not satisfied after $timeoutMillis ms", condition)
+
+    override fun waitUntil(conditionDescription: String, timeoutMillis: Long, condition: () -> Boolean) =
+        waitUntilHolding(timeoutMillis, "Condition ($conditionDescription) still not satisfied after $timeoutMillis ms", condition)
+
+    /** Compose's own wait, with Main held for each look and frame and free to work in between. */
+    private fun waitUntilHolding(timeoutMillis: Long, timedOut: String, condition: () -> Boolean) {
+        val start = System.nanoTime()
+        while (true) {
+            val met = withMainHeld {
+                condition().also { if (!it && rule.mainClock.autoAdvance) rule.mainClock.advanceTimeByFrame() }
+            }
+            if (met) return
+            Thread.sleep(10)
+            if (System.nanoTime() - start > TimeUnit.MILLISECONDS.toNanos(timeoutMillis)) throw ComposeTimeoutException(timedOut)
+        }
+    }
 }
+
+private const val HOLD_SECONDS = 30L
+
+/** The thread that holds the test's Main now, see [withMainHeld]. */
+@Volatile private var mainHeldBy: Thread? = null
+
+/**
+ * Runs [step] on the calling (UI) thread while the test's Main, when it is another thread, is held
+ * back. A step inside a step holds it once.
+ *
+ * On a phone the UI thread is Main: nothing the ViewModel does there can land while a screen is
+ * composed or measured, or before a tap's handler has returned. With Main on a thread of its own it
+ * can. A list whose content reads a "loading" flag took its rows twice in one measure, and the flag
+ * changed in between ("Index 0, size 0" out of LazyColumn, on a one-processor CI run). And
+ * after `job = launch { … }` an instant fake host answers before `job` is stored, so the job does
+ * not know itself and its "loading" flag stays on for good. [step] must not wait for Main; it reads
+ * ViewModel state directly or through [readOnMain].
+ */
+internal fun <T> withMainHeld(step: () -> T): T {
+    val main = Dispatchers.Main
+    // Robolectric's own main looper is this thread, and so has nothing to hold.
+    val isThisThread = main.immediate !== main && !main.immediate.isDispatchNeeded(EmptyCoroutineContext)
+    if (isThisThread || mainHeldBy === Thread.currentThread()) return step()
+    val held = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val ranOut = AtomicBoolean()
+    main.dispatch(EmptyCoroutineContext, Runnable {
+        held.countDown()
+        // Bounded, so a step that waits for Main fails and says so instead of hanging the run.
+        if (!release.await(HOLD_SECONDS, TimeUnit.SECONDS)) ranOut.set(true)
+    })
+    try {
+        check(held.await(HOLD_SECONDS, TimeUnit.SECONDS)) { "The test's Main is busy and cannot be held" }
+        mainHeldBy = Thread.currentThread()
+        val result = step()
+        check(!ranOut.get()) { "A UI step held the test's Main for $HOLD_SECONDS s: does it wait for Main? Use readOnMain" }
+        return result
+    } finally {
+        mainHeldBy = null
+        release.countDown()
+    }
+}
+
+/** [block]'s answer read on [main], or in place inside [withMainHeld], where Main is standing still. */
+internal fun <T> readOnMain(main: CoroutineDispatcher, block: () -> T): T =
+    if (mainHeldBy === Thread.currentThread()) block() else runBlocking { withContext(main) { block() } }
 
 /**
  * Runs [inner], then what it queued on the main looper, before Robolectric clears the looper. A

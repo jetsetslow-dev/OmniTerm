@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
@@ -40,8 +41,8 @@ import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.Executors
 
 /**
- * BT-34: the discovered-host sheet keeps the frequent actions visible (add as host, ping,
- * copy IP) and every other action is reachable from the shared grouped menu.
+ * The discovered-host sheet lists every action as a row of its own: what the host can be added as first,
+ * then the network tools.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -75,7 +76,7 @@ class ScannedHostActionsMenuRobolectricTest {
     }
 
     @Test
-    fun frequentActionsStayVisibleAndTheRestAreInTheGroupedMenu() {
+    fun everyActionIsARowOfTheSheet() {
         val application = ApplicationProvider.getApplicationContext<Application>()
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
@@ -102,7 +103,7 @@ class ScannedHostActionsMenuRobolectricTest {
             }
             composeRule.onNodeWithTag("hostScan.scan").performClick()
             composeRule.waitUntil(20_000) {
-                runBlocking { withContext(main) { !model.isLanScanInProgress && model.hostScanResults.any { it.ip == HOST } } }
+                readOnMain(main) { !model.isLanScanInProgress && model.hostScanResults.any { it.ip == HOST } }
             }
             composeRule.onNodeWithTag("hostScan.host.$HOST").performClick()
 
@@ -114,17 +115,8 @@ class ScannedHostActionsMenuRobolectricTest {
             composeRule.onNodeWithTag("hostScan.add.snmp").assertIsDisplayed()
             composeRule.onNodeWithTag("hostScan.add.proxmox").assertIsDisplayed()
             composeRule.onNodeWithTag("hostScan.tool.ping").assertIsDisplayed()
-            // Nothing moved into the menu is shown before it is opened.
             for (tag in listOf("hostScan.tool.traceroute", "hostScan.tool.portScan", "hostScan.tool.dns")) {
-                check(composeRule.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isEmpty()) { "$tag is outside the menu" }
-            }
-
-            composeRule.onNodeWithTag("hostScan.more").performClick()
-            composeRule.waitUntil(5_000) {
-                composeRule.onAllNodes(hasTestTag("hostScan.tool.traceroute")).fetchSemanticsNodes().isNotEmpty()
-            }
-            for (tag in listOf("hostScan.tool.traceroute", "hostScan.tool.portScan", "hostScan.tool.dns")) {
-                composeRule.onNodeWithTag(tag).assertIsDisplayed()
+                composeRule.onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
             }
         } finally {
             runBlocking {

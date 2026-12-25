@@ -38,6 +38,9 @@ import com.jetsetslow.omniterm.data.mcp.McpSettings
 import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
 import com.jetsetslow.omniterm.data.tunnel.HostRoute
 import com.jetsetslow.omniterm.data.AndroidLanLinks
+import com.jetsetslow.omniterm.data.FolderSizeReader
+import com.jetsetslow.omniterm.data.FolderSizes
+import com.jetsetslow.omniterm.data.MeasuredFolder
 import com.jetsetslow.omniterm.data.LanNetwork
 import com.jetsetslow.omniterm.data.LanScan
 import com.jetsetslow.omniterm.data.EndpointPortProbe
@@ -130,6 +133,8 @@ import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
+import com.jetsetslow.omniterm.data.ssh.askingFor
+import com.jetsetslow.omniterm.data.ssh.withTimeOutsideQuestions
 import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.KeyPair
@@ -157,6 +162,8 @@ import kotlinx.coroutines.sync.withPermit
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
 
 /** Notification channel for fired monitoring alerts (distinct from the session-service channel). */
@@ -418,6 +425,9 @@ internal fun broadcastFailuresExceed(failed: Int, total: Int, percent: Int): Boo
 
 /** How many of a sudo run's hosts its confirmation names before "…". */
 private const val SUDO_NAMED_HOSTS = 3
+
+/** How long each host of a bulk connection test may take, questions to the user not counted. */
+private const val BULK_TEST_LIMIT_MS = 20_000L
 
 /** Default hard stop for one Fleet Broadcast run. */
 private const val BROADCAST_TIMEOUT_MS = 10 * 60 * 1000L
@@ -695,9 +705,9 @@ internal fun sftpFindSearchScript(base: String, pattern: String): String {
         "else printf '%s\\n' '${RemoteCommands.FIND_READER_MISSING_MARKER}'; fi"
 }
 
-/** Folder-size pass: directories sized per listing, and its overall deadline (see enrichSftpFolderSizes). */
-private const val FOLDER_SIZE_MAX_DIRS = 50
-private const val FOLDER_SIZE_ENRICH_TIMEOUT_MS = 15_000L
+/** How long `du` may take on one folder: of a whole listing, and when it is the only one asked for. */
+private const val FOLDER_SIZE_SECONDS = 300
+private const val ONE_FOLDER_SIZE_SECONDS = 1_500
 
 /** How often saved network-share availability is refreshed while the app is alive. */
 private const val NETWORK_SHARE_PROBE_INTERVAL_MS = 60_000L
@@ -2314,6 +2324,19 @@ class AppViewModel @JvmOverloads constructor(
      */
     private val safeScope = viewModelScope + CrashGuard.handler("AppViewModel", tellUser = true)
 
+    // Stores the job before starting it: safeScope is Main.immediate, so a load that ends before
+    // its first suspension reaches its finally inline, before a plain assignment would store it.
+    private fun launch(
+        store: (Job) -> Unit,
+        context: CoroutineContext = EmptyCoroutineContext,
+        block: suspend CoroutineScope.() -> Unit,
+    ): Job {
+        val job = safeScope.launch(context, start = CoroutineStart.LAZY, block = block)
+        store(job)
+        job.start()
+        return job
+    }
+
     // Before anything below can start work: see LiveAppViewModels.
     init {
         LiveAppViewModels.add(this)
@@ -2952,7 +2975,7 @@ class AppViewModel @JvmOverloads constructor(
                     setConnectError(null, "Hosts removed locally, but " + failures.distinct().joinToString("; ") + ".")
                 }
                 if (deleted == 0 && removal.hosts.isNotEmpty()) return@launch
-                selectedServerId = removal.keepId
+                selectServerAutomatically(removal.keepId)
                 currentScreen = Screen.Servers
                 backHistory.reset(emptyList())
                 closeHostLimitPrompt()
@@ -2965,16 +2988,35 @@ class AppViewModel @JvmOverloads constructor(
 
     // CURRENT SELECTS / CONTEXTS
     private var _selectedServerId by mutableStateOf<Int?>(null)
+
+    /**
+     * The host the user last picked themselves (host bar, Hosts tab, launcher shortcut, widget).
+     * The app's own selections - the first host at start, a deleted host's fallback, another
+     * screen's - leave it alone, so the Terminal tab can keep the user's pick while it is offline.
+     */
+    var userPickedServerId by mutableStateOf<Int?>(null)
+        private set
+
     var selectedServerId: Int?
         get() = _selectedServerId
         set(value) {
-            if (value != _selectedServerId) {
-                // Each host keeps its own Compose draft (see [activeComposeDraft]).
-                clearMonitorHostData()
-                clearContainerHostData()
-            }
-            _selectedServerId = value
+            selectServer(value)
+            userPickedServerId = value
         }
+
+    /** Selects a host on the app's own behalf, not as the user's pick (see [userPickedServerId]). */
+    internal fun selectServerAutomatically(value: Int?) {
+        selectServer(value)
+    }
+
+    private fun selectServer(value: Int?) {
+        if (value != _selectedServerId) {
+            // Each host keeps its own Compose draft (see [activeComposeDraft]).
+            clearMonitorHostData()
+            clearContainerHostData()
+        }
+        _selectedServerId = value
+    }
     val selectedServer: ServerEntity?
         get() {
             val id = selectedServerId
@@ -4279,14 +4321,24 @@ class AppViewModel @JvmOverloads constructor(
 
     /** When true, directory listings also compute the total size of each subfolder (via `du`). */
     var showSftpFolderSizes by mutableStateOf(false)
+        private set
+    private var sftpFolderSizes by mutableStateOf<FolderSizes?>(null)
+    private var sftpFolderSizeJob: Job? = null
+
     fun toggleSftpFolderSizes() {
         showSftpFolderSizes = !showSftpFolderSizes
-        loadSftp(sftpPath, clearError = false)
+        if (showSftpFolderSizes) {
+            // A listing still loading starts the measurement itself once it is there.
+            retrySftpFolderSizes()
+        } else {
+            clearSftpFolderSizes()
+            loadSftp(sftpPath, clearError = false)
+        }
     }
 
     fun chooseSftpSortOption(option: SftpSortOption) {
         sftpSortOption = option
-        sftpEntries = sortSftpEntries(sftpEntries)
+        sftpEntries = sortSftpEntries(sftpEntries, sftpShownFolderSizes)
         saveSetting("sftp_sort", option.name)
     }
 
@@ -4823,6 +4875,9 @@ class AppViewModel @JvmOverloads constructor(
             ?: multiSshSessionId1 ?: multiSshSessionId2
         activeSshTab = 0
         if (keep != null) currentSessionId = keep
+        // The session left in front is the user's context now: its host is the pick, so the
+        // tab still shows it once that session has ended.
+        activeSessions.find { it.id == keep }?.takeIf { it.serverId > 0 }?.let { selectedServerId = it.serverId }
         multiSshFocusedPane = 1
     }
 
@@ -4831,7 +4886,7 @@ class AppViewModel @JvmOverloads constructor(
         multiSshFocusedPane = pane
         // Keep selectedServer in step with the focused pane so the header/connect prompt and any
         // "NEW SESSION → <server>" affordance target the pane the user is actually looking at.
-        multiSshPaneSession(pane)?.let { selectedServerId = it.serverId }
+        multiSshPaneSession(pane)?.let { selectServerAutomatically(it.serverId) }
     }
 
     fun swapMultiSshPanes() {
@@ -4911,7 +4966,7 @@ class AppViewModel @JvmOverloads constructor(
             if (multiSshPaneSession(pane) != null) continue
             val server = servers.value.find { it.id == serverId } ?: continue
             multiSshFocusedPane = pane
-            selectedServerId = serverId
+            selectServerAutomatically(serverId)
             // A failed pane keeps its empty state and its own connect error; it does not discard
             // the hosts still queued behind it. The queue clears only by draining.
             connectTerminal(server, forceDisablePersistence = false) {
@@ -4995,8 +5050,9 @@ class AppViewModel @JvmOverloads constructor(
     private fun interactiveAuthFor(hostName: String) = object : InteractiveAuth {
         override suspend fun answer(request: InteractiveAuthRequest): List<String>? = interactiveAuthTurn.withLock {
             val pending = PendingInteractiveAuth(hostName, request)
-            withContext(Dispatchers.Main) { pendingInteractiveAuth = pending }
             try {
+                // Inside the try: cancelled just as it is shown, it must still leave the screen.
+                withContext(Dispatchers.Main) { pendingInteractiveAuth = pending }
                 pending.reply.await()
             } finally {
                 withContext(NonCancellable + Dispatchers.Main) {
@@ -5025,8 +5081,9 @@ class AppViewModel @JvmOverloads constructor(
         work: (Ctap2Session, CharArray?, CommandState) -> T,
     ): T? = interactiveAuthTurn.withLock {
         val pending = PendingSecurityKey(job, pinUpFront, work)
-        withContext(Dispatchers.Main) { pendingSecurityKey = pending }
         try {
+            // Inside the try: cancelled just as it is shown, it must still leave the screen.
+            withContext(Dispatchers.Main) { pendingSecurityKey = pending }
             @Suppress("UNCHECKED_CAST")
             pending.reply.await() as T?
         } finally {
@@ -5047,9 +5104,7 @@ class AppViewModel @JvmOverloads constructor(
         pendingInteractiveAuth?.reply?.complete(answers)
         pendingInteractiveAuth = null
     }
-    // Approvals beyond the one on screen wait here (first fleet probe can surface several at
-    // once); approveHostKey() pops the next so every blocked JSch thread eventually gets an answer.
-    private val hostKeyApprovalQueue = ArrayDeque<com.jetsetslow.omniterm.data.ssh.HostKeyApprovalRequest>()
+    private val hostKeyApprovalQueue = HostKeyApprovalQueue { pendingHostKeyApproval = it }
     private val hostKeyApprovalOwner = Any()
     @Volatile private var acceptsHostKeyApprovals = true
     /** Set in [onCleared]: a process-scope kill finishing afterwards reports via the manager's pending notice instead (round-2 N3). */
@@ -5634,20 +5689,18 @@ class AppViewModel @JvmOverloads constructor(
                 req.deferred.complete(false)
                 return@registerApprovalHandler
             }
-            // A timed-out request must disappear from the dialog/queue even if nobody taps it.
+            // A request that timed out or whose connection was cancelled must disappear from the
+            // dialog/queue even if nobody taps it.
             req.deferred.invokeOnCompletion {
                 safeScope.launch(kotlinx.coroutines.Dispatchers.Main) {
-                    removeCompletedHostKeyApproval(req)
+                    hostKeyApprovalQueue.withdraw(req)
                 }
             }
             safeScope.launch(kotlinx.coroutines.Dispatchers.Main) {
-                if (!acceptsHostKeyApprovals || req.deferred.isCompleted) {
-                    req.deferred.complete(false)
-                } else if (pendingHostKeyApproval == null) {
-                    pendingHostKeyApproval = req
-                } else {
-                    hostKeyApprovalQueue.addLast(req)
-                }
+                hostKeyApprovalQueue.ask(req)
+            }.invokeOnCompletion { notAsked ->
+                // This ViewModel ended, or asking failed: nobody will ever answer it.
+                if (notAsked != null) req.deferred.complete(false)
             }
         }
         // Reset all servers to offline on startup to avoid stale 'online' status.
@@ -5697,7 +5750,7 @@ class AppViewModel @JvmOverloads constructor(
         safeScope.launch(Dispatchers.Main) {
             val list = servers.first { it.isNotEmpty() }
             if (selectedServerId == null) {
-                selectedServerId = list.first().id
+                selectServerAutomatically(list.first().id)
             }
         }
         // Last: the work that runs off the main thread starts once construction is over.
@@ -5751,13 +5804,9 @@ class AppViewModel @JvmOverloads constructor(
             TerminalSessionManager.notificationDisconnectAllHandler = null
         }
         SshHostKeyTrust.clearApprovalHandler(hostKeyApprovalOwner)
-        pendingHostKeyApproval?.deferred?.complete(false)
-        pendingHostKeyApproval = null
+        hostKeyApprovalQueue.close()
         pendingInteractiveAuth?.reply?.complete(null)
         pendingSecurityKey?.reply?.complete(null)
-        while (hostKeyApprovalQueue.isNotEmpty()) {
-            hostKeyApprovalQueue.removeFirst().deferred.complete(false)
-        }
         super.onCleared()
         runCatching { getApplication<Application>().unregisterActivityLifecycleCallbacks(telemetryLifecycleCallbacks) }
         runCatching { getApplication<Application>().unregisterReceiver(batteryReceiver) }
@@ -7911,7 +7960,7 @@ class AppViewModel @JvmOverloads constructor(
             // queued entry is dropped, counted in the stored queue and surfaced here.
             val (_, droppedNow) = enqueueForwardPending(event, alertForwarding)
             if (droppedNow > 0) {
-                surfaceForwardDrop("$droppedNow queued alert(s) dropped because the forwarding queue was full")
+                surfaceForwardDrop(getApplication<Application>().resources.getQuantityString(R.plurals.queued_alerts_dropped_queue_full, droppedNow, droppedNow))
             }
             deliverForwarding(event, attemptsDone = 0, firstRequest = request)
         }
@@ -8000,7 +8049,7 @@ class AppViewModel @JvmOverloads constructor(
         persistProblem = clearProblem ?: persistProblem
         val notes = listOfNotNull(
             persistProblem,
-            "$droppedSeen queued alert(s) were dropped because the forwarding queue was full".takeIf { droppedSeen > 0 },
+            getApplication<Application>().resources.getQuantityString(R.plurals.queued_alerts_were_dropped_queue_full, droppedSeen, droppedSeen).takeIf { droppedSeen > 0 },
         )
         val finalOutcome = if (notes.isEmpty()) outcome else outcome.copy(
             detail = listOf(outcome.detail, *notes.toTypedArray()).filter { it.isNotBlank() }.joinToString(" "),
@@ -8253,7 +8302,7 @@ class AppViewModel @JvmOverloads constructor(
                 withContext(Dispatchers.Main) { alertForwardStatus = head.atMs to outcome }
             }
             if (queue.dropped > 0) {
-                surfaceForwardDrop("${queue.dropped} queued alert(s) were dropped because the forwarding queue was full")
+                surfaceForwardDrop(getApplication<Application>().resources.getQuantityString(R.plurals.queued_alerts_were_dropped_queue_full, queue.dropped, queue.dropped))
             }
             for (entry in queue.entries) {
                 val waitMs = (entry.nextAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
@@ -8743,7 +8792,7 @@ class AppViewModel @JvmOverloads constructor(
         snapshot.subtabs.getOrNull(6)?.let { activeScriptsTab = it }
         snapshot.subtabs.getOrNull(7)?.let { infraSection = it }
         // The host too: Monitor of one host must not come back as Monitor of the first one.
-        snapshot.hostId?.let { selectedServerId = it }
+        snapshot.hostId?.let { selectServerAutomatically(it) }
         backHistory.reset(places)
         showLocation(backHistory.current)
     }
@@ -9502,7 +9551,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // CRUDS FOR SERVERS
-    fun addServer(name: String, host: String, port: Int, username: String, group: String?, authType: String, notes: String, keepAlive: Int, compression: Boolean, proxy: String, password: String? = null, keyAlias: String? = null, profileId: Int? = null, createProfile: Boolean = false, serverColor: String = "Default", sudoPassword: String = "", proxyType: String = "none", proxyHost: String = "", proxyPort: Int = 0, proxyUser: String = "", proxyPassword: String = "", proxyKeyAlias: String? = null, persistentSession: Boolean = false, agentForwarding: Boolean = false, tunnelId: Int? = null, tunnelHost: String = "", tags: String = "", inFleet: Boolean = true, autoRefresh: Boolean = true, tmuxControlMode: Boolean? = null, jumpHostId: Int? = null, onResult: (String?) -> Unit) {
+    fun addServer(name: String, host: String, port: Int, username: String, group: String?, authType: String, notes: String, keepAlive: Int, compression: Boolean, proxy: String = "", password: String? = null, keyAlias: String? = null, profileId: Int? = null, createProfile: Boolean = false, serverColor: String = "Default", sudoPassword: String = "", proxyType: String = "none", proxyHost: String = "", proxyPort: Int = 0, proxyUser: String = "", proxyPassword: String = "", proxyKeyAlias: String? = null, persistentSession: Boolean = false, agentForwarding: Boolean = false, tunnelId: Int? = null, tunnelHost: String = "", tags: String = "", inFleet: Boolean = true, autoRefresh: Boolean = true, tmuxControlMode: Boolean? = null, jumpHostId: Int? = null, onResult: (String?) -> Unit) {
         // Only an SSH jump links a saved host; it then signs in with that host's own credentials.
         val linkedJump = jumpHostId?.takeIf { proxyType == "ssh" }
         safeScope.launch {
@@ -9859,11 +9908,11 @@ class AppViewModel @JvmOverloads constructor(
                         append(" Username changed from ${previous.username} to ${server.username}.")
                     }
                     if (live.isNotEmpty()) {
-                        append(" ${live.size} terminal(s) were closed so input cannot reach the old machine; " +
+                        append(" " + getApplication<Application>().resources.getQuantityString(R.plurals.terminals_were_closed_old_machine, live.size, live.size) + "; " +
                             "reconnect to start fresh on the new address.")
                     }
                     if (runningForwards.isNotEmpty()) {
-                        append(" ${runningForwards.size} SSH tunnel(s) were stopped; start them again to use the new address.")
+                        append(" " + getApplication<Application>().resources.getQuantityString(R.plurals.ssh_tunnels_were_stopped_new_address, runningForwards.size, runningForwards.size))
                     }
                     if (hadSaved) {
                         append(" Saved tmux sessions for the old address were forgotten on this device; " +
@@ -9910,8 +9959,9 @@ class AppViewModel @JvmOverloads constructor(
                 // keep using it. Its forwards stop; its terminals reconnect over the new route.
                 val (shells, forwards) = leaveOldRoute(server.id)
                 if (forwards > 0 || shells > 0) {
-                    hostEditNotice = "The host's VPN tunnel changed: $shells terminal(s) reconnect through the new " +
-                        "route, and $forwards SSH tunnel(s) stopped. Start them again to use it."
+                    hostEditNotice = "The host's VPN tunnel changed: " +
+                        getApplication<Application>().resources.getQuantityString(R.plurals.terminals_reconnect_new_route, shells, shells) +
+                        ", and " + getApplication<Application>().resources.getQuantityString(R.plurals.ssh_tunnels_stopped_start_again, forwards, forwards)
                 }
             } else if (creds != previousCreds) {
                 val running = repository.getAllPortForwards().count { it.serverId == server.id && isTunnelActive(it.id) }
@@ -10065,11 +10115,13 @@ class AppViewModel @JvmOverloads constructor(
         composeDrafts.remove(server.id)
         forgetFilesStateFor(server.id)
         if (!keepTrustedHostKeys(server.host, remaining)) {
+            hostKeyApprovalQueue.withdrawAll { SshHostKeyTrust.asksAbout(it, server.host, server.port) }
             SshHostKeyTrust.removeHost(server.host, server.port)
         }
         if (selectedServerId == server.id) {
-            selectedServerId = null
+            selectServerAutomatically(null)
         }
+        if (userPickedServerId == server.id) userPickedServerId = null
         return listOfNotNull(
             "at least one remote tmux session could not be confirmed stopped".takeIf { remoteTmuxKillFailed },
         )
@@ -10133,28 +10185,18 @@ class AppViewModel @JvmOverloads constructor(
         if (host.isNotBlank()) SshHostKeyTrust.allowPromptAgain(host, linked?.port ?: srv.proxyPort)
     }
 
-    fun approveHostKey(approved: Boolean) {
-        val req = pendingHostKeyApproval ?: return
-        pendingHostKeyApproval = nextPendingHostKeyApproval()
-        req.deferred.complete(approved)
+    /**
+     * The user's answer to [request]. The dialog passes the question it shows, so a tap that lands
+     * after that one was withdrawn does nothing instead of answering the next.
+     */
+    fun approveHostKey(
+        approved: Boolean,
+        request: com.jetsetslow.omniterm.data.ssh.HostKeyApprovalRequest? = pendingHostKeyApproval,
+    ) {
+        if (request == null || !hostKeyApprovalQueue.answer(request, approved)) return
         // A terminal connect waiting on this key reports the rejection through its own failure
         // path; a background check's rejection is no reason to mark the terminal failed.
-        if (!approved) SshHostKeyTrust.rememberRejection(req)
-    }
-
-    private fun removeCompletedHostKeyApproval(req: com.jetsetslow.omniterm.data.ssh.HostKeyApprovalRequest) {
-        if (pendingHostKeyApproval === req) {
-            pendingHostKeyApproval = nextPendingHostKeyApproval()
-        } else {
-            hostKeyApprovalQueue.remove(req)
-        }
-    }
-
-    private fun nextPendingHostKeyApproval(): com.jetsetslow.omniterm.data.ssh.HostKeyApprovalRequest? {
-        while (true) {
-            val next = hostKeyApprovalQueue.removeFirstOrNull() ?: return null
-            if (!next.deferred.isCompleted) return next
-        }
+        if (!approved) SshHostKeyTrust.rememberRejection(request)
     }
 
     /**
@@ -10907,18 +10949,6 @@ class AppViewModel @JvmOverloads constructor(
                 }
             }
         })
-    }
-
-    fun addFleetPreset(name: String, command: String) {
-        addQuickScript("RUN", name.trim(), command.trim(), "cyan", false, "Fleet", sortOrder = 100, availableForQuick = false, availableForFleet = true)
-    }
-
-    fun updateFleetPreset(preset: QuickScriptEntity, name: String, command: String) {
-        updateQuickScript(preset.copy(name = name.trim(), command = command.trim(), category = "Fleet", availableForFleet = true))
-    }
-
-    fun deleteFleetPreset(preset: QuickScriptEntity) {
-        deleteQuickScript(preset)
     }
 
     /** Enable/disable the homelab preset scripts. Disabling removes the (default) presets, dormant tokens and schedules included (see [removePresetScripts]). */
@@ -11955,7 +11985,7 @@ class AppViewModel @JvmOverloads constructor(
         for (host in hosts) {
             wakeRechecks.remove(host.id)?.cancel()
             wakingHosts[host.id] = true
-            wakeRechecks[host.id] = safeScope.launch {
+            launch({ wakeRechecks[host.id] = it }) {
                 try {
                     for (waitMs in WAKE_RECHECK_DELAYS_MS) {
                         delay(waitMs)
@@ -12134,7 +12164,7 @@ class AppViewModel @JvmOverloads constructor(
         bulkTestResults = emptyList()
         bulkTestTotal = targets.size
         bulkTestRunning = true
-        bulkTestJob = safeScope.launch {
+        launch({ bulkTestJob = it }) {
             try {
                 for (srv in targets) {
                     currentCoroutineContext().ensureActive()
@@ -12144,22 +12174,25 @@ class AppViewModel @JvmOverloads constructor(
                     allowJumpHostKeyPromptAgain(srv)
                     // One host gets a bounded wait: a connect stuck past it is that host's result
                     // ("timed out") and the loop moves on, instead of one dead host eating the
-                    // whole run. The Pair keeps a successful test (error null) apart from a
-                    // timeout (no Pair at all).
-                    val outcome = withTimeoutOrNull(20_000L) {
+                    // whole run. Its questions to the user have their own limit.
+                    val result = withTimeOutsideQuestions(BULK_TEST_LIMIT_MS) { user ->
                         val error = runCatching {
-                            sshTransport.testConnection(buildCredentials(srv), interactiveAuthFor(srv.name))
+                            val auth = interactiveAuthFor(srv.name).askingFor(user, coroutineContext.job)
+                            sshTransport.testConnection(buildCredentials(srv), auth)
                         }.getOrElse { failure ->
                             if (failure is CancellationException) throw failure
                             failure.message ?: "Could not test this host."
                         }
-                        true to error
-                    }
+                        BulkTestResult(
+                            srv.name,
+                            error?.let {
+                                if (user.hostKeyNotConfirmed) getApplication<Application>().getString(R.string.host_key_not_confirmed) else cleanSshError(it)
+                            },
+                        )
+                    } ?: BulkTestResult(srv.name, cleanSshError("Connection timed out"))
                     // Dismissed while this host was being tested: its late outcome goes nowhere.
                     if (!isActive) break
-                    val error = if (outcome == null) "Connection timed out" else outcome.second
-                    bulkTestResults =
-                        bulkTestResults + BulkTestResult(srv.name, error?.let { cleanSshError(it) })
+                    bulkTestResults = bulkTestResults + result
                 }
             } finally {
                 // Only the loop that owns the flag clears it: a dismissed loop finishing late must
@@ -12220,7 +12253,7 @@ class AppViewModel @JvmOverloads constructor(
         bulkEditDone = 0
         bulkEditTotal = targets.size
         bulkEditRunning = true
-        bulkEditJob = safeScope.launch {
+        launch({ bulkEditJob = it }) {
             val skipped = mutableListOf<String>()
             // Hosts timed out and reported skipped whose saves were still in flight (a
             // cancellation-ignoring save can land after the bounded join gives up on it):
@@ -12400,7 +12433,7 @@ class AppViewModel @JvmOverloads constructor(
             BulkHostEdit(groupName = group),
             onFinished = {
                 if (bulkEditSkippedNames.isEmpty()) {
-                    hostEditNotice = "Group \"$group\" assigned to $targetCount host(s)."
+                    hostEditNotice = getApplication<Application>().resources.getQuantityString(R.plurals.group_assigned_to_hosts, targetCount, group, targetCount)
                 }
             },
         )
@@ -12697,9 +12730,9 @@ class AppViewModel @JvmOverloads constructor(
      * persistence off: an exec shell is ephemeral and shouldn't be wrapped in tmux.
      */
     fun openTerminalWithCommand(srv: ServerEntity, initialCommand: String) {
-        selectedServerId = srv.id
         // Exec should always land in single-session view so the shell is front-and-centre.
         if (activeSshTab == 1) exitMultiSsh()
+        selectedServerId = srv.id
         navigateTo(Screen.Shell)
         connectTerminal(srv, forceDisablePersistence = true, initialCommand = initialCommand)
     }
@@ -12715,9 +12748,9 @@ class AppViewModel @JvmOverloads constructor(
             shortcutTargetMissingToast(R.string.shortcut_host_missing)
             return
         }
-        // The gate now fires from the Hosts tab (the terminal hides offline hosts entirely), so a
-        // confirmed force-connect has to bring the user to the terminal it just opened — but only
-        // when this call actually started it (connectTerminal reports an in-flight connect).
+        // The gate can fire from the Hosts tab too, so a confirmed force-connect has to bring the
+        // user to the terminal it just opened — but only when this call actually started it
+        // (connectTerminal reports an in-flight connect).
         val customName = pendingCustomTmuxName
         pendingCustomTmuxName = null
         val controlModeOverride = pendingControlModeOverride
@@ -12745,6 +12778,8 @@ class AppViewModel @JvmOverloads constructor(
             }
             // Let the servers flow catch up so downstream UI (selector bars etc.) sees the host.
             withTimeoutOrNull(5_000) { servers.first { list -> list.any { it.id == id } } }
+            // The tapped host becomes the pick, so a failed or ended session stays on it.
+            selectedServerId = id
             connectTerminal(server, forceDisablePersistence = false)
             navigateTo(Screen.Shell)
         }
@@ -14601,7 +14636,7 @@ class AppViewModel @JvmOverloads constructor(
         } else {
             "The tmux server on ${srv.name} is gone, so its sessions were lost."
         }
-        return "$lead ${names.size} saved session(s) removed from recovery: $listed. " +
+        return "$lead " + getApplication<Application>().resources.getQuantityString(R.plurals.saved_sessions_removed_from_recovery, names.size, names.size, listed) + ". " +
             "No empty replacements were created."
     }
 
@@ -15803,7 +15838,7 @@ class AppViewModel @JvmOverloads constructor(
         if (session.remoteClipboardBusy) return
         session.remoteClipboardBusy = true
         session.remoteClipboardError = null
-        session.remoteClipboardJob = safeScope.launch {
+        launch({ session.remoteClipboardJob = it }) {
             try {
                 work()
             } catch (e: CancellationException) {
@@ -17456,7 +17491,7 @@ class AppViewModel @JvmOverloads constructor(
         // steal the dialog the running run owns, and say nothing about itself.
         // Tracked so deleting the run's control host can cancel it (see removeServer); a
         // refused second attempt's job ends at once and never replaces the winner's.
-        val job = safeScope.launch {
+        val job = launch({ if (automationRunJob?.isActive != true) automationRunJob = it }) {
             try {
                 run()
             } catch (e: CancellationException) {
@@ -17475,9 +17510,6 @@ class AppViewModel @JvmOverloads constructor(
                 if (automationRunJob == coroutineContext[Job]) automationRunJob = null
             }
         }
-        // Only the first live job is tracked: a refusing second attempt must not replace (and
-        // then clear) the winner's tracked job.
-        if (automationRunJob?.isActive != true) automationRunJob = job
         job.invokeOnCompletion { if (automationRunJob === job) automationRunJob = null }
     }
 
@@ -17803,7 +17835,7 @@ class AppViewModel @JvmOverloads constructor(
         // SSH-error results were never cached). The next verb asks the host again.
         invalidateAllStackProfiles(srv.id)
         dockerJob?.cancel()
-        dockerJob = safeScope.launch {
+        launch({ dockerJob = it }) {
             dockerLoading = true
             dockerError = null
             dockerListErrors = emptyMap()
@@ -18243,7 +18275,7 @@ class AppViewModel @JvmOverloads constructor(
         val cluster = kubeCluster(srv.id)
         val key = kubeKey(srv.id)
         kubeJobs[key]?.cancel()
-        kubeJobs[key] = safeScope.launch {
+        launch({ kubeJobs[key] = it }) {
             kubeLoading[key] = true
             try {
                 val snapshot = if (cluster != null) {
@@ -19538,7 +19570,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadServices() {
         val srv = selectedServer ?: return
         servicesJob?.cancel()
-        servicesJob = safeScope.launch {
+        launch({ servicesJob = it }) {
             servicesLoading = true
             try {
                 val output = executeSshCommand(srv, RemoteCommands.servicesFor(hostOs(srv)))
@@ -19605,7 +19637,7 @@ class AppViewModel @JvmOverloads constructor(
         if (logsJob?.isActive == true && logsJobView == view) return
         logsJob?.cancel()
         logsJobView = view
-        logsJob = safeScope.launch {
+        launch({ logsJob = it }) {
             logsLoading = true
             try {
                 // journalctl only exists on systemd hosts; pass the probed OS so BSD/macOS/Windows
@@ -19667,7 +19699,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadHostMetrics(manual: Boolean = false) {
         val srv = selectedServer ?: return
         hostMetricsJob?.cancel()
-        hostMetricsJob = safeScope.launch {
+        launch({ hostMetricsJob = it }) {
             metricsLoading = true
             try {
                 telemetryProbeMutexes.computeIfAbsent(srv.id) { Mutex() }.withLock {
@@ -19708,7 +19740,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadProcesses() {
         val srv = selectedServer ?: return
         processesJob?.cancel()
-        processesJob = safeScope.launch {
+        launch({ processesJob = it }) {
             processesLoading = true
             try {
                 val output = executeSshCommand(srv, RemoteCommands.processesFor(hostOs(srv)))
@@ -19896,7 +19928,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadCron() {
         val srv = selectedServer ?: return
         cronJob?.cancel()
-        cronJob = safeScope.launch {
+        launch({ cronJob = it }) {
             cronLoading = true
             try {
                 cronStatus = ""
@@ -19939,7 +19971,7 @@ class AppViewModel @JvmOverloads constructor(
         // Writing a file we were never allowed to read would replace contents nobody has seen.
         if (!cronReadable) return onResult(false, "This host's crontab could not be read, so it will not be written.")
         cronJob?.cancel()
-        cronJob = safeScope.launch {
+        launch({ cronJob = it }) {
             cronLoading = true
             try {
                 val normalized = text.trimEnd() + "\n"
@@ -20744,7 +20776,7 @@ class AppViewModel @JvmOverloads constructor(
             // must never stay connected directly, nor one whose tunnel was taken away keep it.
             val stopped = leaveShareRoute(previous, ShareRoute.now(repository, previous))
             if (stopped > 0) {
-                showNetworkShareMessage("Saved ${saved.name}. Its route changed: $stopped transfer(s) stopped. Start them again to use the new route.")
+                showNetworkShareMessage(getApplication<Application>().resources.getQuantityString(R.plurals.share_transfers_stopped_new_route, stopped, saved.name, stopped))
             }
             safeScope.launch(Dispatchers.IO) { recheckShares(listOf(saved)) }
         }
@@ -20814,7 +20846,7 @@ class AppViewModel @JvmOverloads constructor(
             val ran = checkSharesCapped(shares, markChecking = true)
             withContext(Dispatchers.Main) {
                 showNetworkShareMessage(
-                    if (ran) "Checked ${shares.size} share(s)." else "A share availability check is already running.",
+                    if (ran) "Checked " + getApplication<Application>().resources.getQuantityString(R.plurals.count_shares, shares.size, shares.size) + "." else "A share availability check is already running.",
                 )
             }
         }
@@ -21150,77 +21182,79 @@ class AppViewModel @JvmOverloads constructor(
         } else {
             "Scanning share services for $protocolLabel."
         }
-        networkShareScanJob = safeScope.launch(Dispatchers.IO) {
+        // The try starts inline on Main, before anything can cancel it: its finally always clears the flag.
+        launch({ networkShareScanJob = it }) {
             val operationId = "share-scan-${UUID.randomUUID()}"
-            LongOperationNotifications.start(
-                getApplication(),
-                operationId,
-                "Scanning for network shares",
-                destination = "network",
-            )
             var succeeded = false
-            val ports = listOf("SMB" to 445, "FTP" to 21, "SFTP" to 22, "NFS" to 2049, "WEBDAV" to 80, "WEBDAV" to 443)
-                .filter { it.first in enabledProtocols }
-            val semaphore = Semaphore(64)
-            val found = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
             try {
-                if (input.isBlank()) withContext(Dispatchers.Main) { refreshLanScan(force = false) }
-                val typed = LanNetwork.targets(input, if (input.isBlank()) lanLinks() else emptyList())
-                val targets = if (input.isBlank() && hostScanResults.isNotEmpty()) {
-                    withContext(Dispatchers.Main) { hostScanResults.filter { it.isOnline }.map { it.ip } }
-                } else {
-                    (typed as? LanNetwork.Scope.Subnet)?.hosts.orEmpty()
+                succeeded = withContext(Dispatchers.IO) {
+                    LongOperationNotifications.start(
+                        getApplication(),
+                        operationId,
+                        "Scanning for network shares",
+                        destination = "network",
+                    )
+                    probeNetworkShares(input, enabledProtocols, protocolLabel)
                 }
-                if (targets.isEmpty()) {
-                    withContext(Dispatchers.Main) {
-                        networkShareScanStatus = (typed as? LanNetwork.Scope.Refused)?.reason ?: "No host on this network answered."
-                    }
-                    return@launch
-                }
-                withContext(Dispatchers.Main) {
-                    networkShareScanStatus = "Scanning ${targets.size} host(s) for $protocolLabel."
-                    networkShareScanProgress = 0f
-                }
-                val probes = targets.size * ports.size
-                val probed = java.util.concurrent.atomic.AtomicInteger()
-                coroutineScope {
-                    targets.forEach { host ->
-                        ports.forEach { (protocol, port) ->
-                            launch {
-                                semaphore.withPermit {
-                                    val open = canConnect(host, port, timeoutMs = 700)
-                                    val done = probed.incrementAndGet()
-                                    withContext(Dispatchers.Main) { networkShareScanProgress = done.toFloat() / probes }
-                                    if (open) {
-                                        val key = "$host:$port"
-                                        if (found.add(key)) {
-                                            if (protocol == "SMB") {
-                                                try {
-                                                    val shares = enumerateSmbShares(host, port)
-                                                    if (shares.isNotEmpty()) {
-                                                        shares.forEach { shareName ->
-                                                            withContext(Dispatchers.Main) {
-                                                                networkShareScanHits.add(
-                                                                    NetworkShareScanHit(
-                                                                        address = host,
-                                                                        protocol = protocol,
-                                                                        port = port,
-                                                                        label = "SMB Share: $shareName on $host",
-                                                                        sharePath = shareName
-                                                                    )
-                                                                )
-                                                            }
-                                                        }
-                                                    } else {
-                                                        withContext(Dispatchers.Main) {
-                                                            networkShareScanHits.add(NetworkShareScanHit(host, protocol, port))
-                                                        }
-                                                    }
-                                                } catch (e: CancellationException) {
-                                                    throw e
-                                                } catch(e: Exception) {
+            } finally {
+                networkShareScanRunning = false
+                if (networkShareScanJob == coroutineContext[Job]) networkShareScanJob = null
+                LongOperationNotifications.finish(getApplication(), operationId, succeeded)
+            }
+        }
+    }
+
+    /** [scanNetworkShares]' work, off the main thread: true once every host was probed, false when there was none. */
+    private suspend fun probeNetworkShares(input: String, enabledProtocols: Set<String>, protocolLabel: String): Boolean {
+        val ports = listOf("SMB" to 445, "FTP" to 21, "SFTP" to 22, "NFS" to 2049, "WEBDAV" to 80, "WEBDAV" to 443)
+            .filter { it.first in enabledProtocols }
+        val semaphore = Semaphore(64)
+        val found = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        if (input.isBlank()) withContext(Dispatchers.Main) { refreshLanScan(force = false) }
+        val typed = LanNetwork.targets(input, if (input.isBlank()) lanLinks() else emptyList())
+        val targets = if (input.isBlank() && hostScanResults.isNotEmpty()) {
+            withContext(Dispatchers.Main) { hostScanResults.filter { it.isOnline }.map { it.ip } }
+        } else {
+            (typed as? LanNetwork.Scope.Subnet)?.hosts.orEmpty()
+        }
+        if (targets.isEmpty()) {
+            withContext(Dispatchers.Main) {
+                networkShareScanStatus = (typed as? LanNetwork.Scope.Refused)?.reason ?: "No host on this network answered."
+            }
+            return false
+        }
+        withContext(Dispatchers.Main) {
+            networkShareScanStatus = "Scanning " + getApplication<Application>().resources.getQuantityString(R.plurals.count_hosts, targets.size, targets.size) + " for $protocolLabel."
+            networkShareScanProgress = 0f
+        }
+        val probes = targets.size * ports.size
+        val probed = java.util.concurrent.atomic.AtomicInteger()
+        coroutineScope {
+            targets.forEach { host ->
+                ports.forEach { (protocol, port) ->
+                    launch {
+                        semaphore.withPermit {
+                            val open = canConnect(host, port, timeoutMs = 700)
+                            val done = probed.incrementAndGet()
+                            withContext(Dispatchers.Main) { networkShareScanProgress = done.toFloat() / probes }
+                            if (open) {
+                                val key = "$host:$port"
+                                if (found.add(key)) {
+                                    if (protocol == "SMB") {
+                                        try {
+                                            val shares = enumerateSmbShares(host, port)
+                                            if (shares.isNotEmpty()) {
+                                                shares.forEach { shareName ->
                                                     withContext(Dispatchers.Main) {
-                                                        networkShareScanHits.add(NetworkShareScanHit(host, protocol, port))
+                                                        networkShareScanHits.add(
+                                                            NetworkShareScanHit(
+                                                                address = host,
+                                                                protocol = protocol,
+                                                                port = port,
+                                                                label = "SMB Share: $shareName on $host",
+                                                                sharePath = shareName
+                                                            )
+                                                        )
                                                     }
                                                 }
                                             } else {
@@ -21228,6 +21262,16 @@ class AppViewModel @JvmOverloads constructor(
                                                     networkShareScanHits.add(NetworkShareScanHit(host, protocol, port))
                                                 }
                                             }
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch(e: Exception) {
+                                            withContext(Dispatchers.Main) {
+                                                networkShareScanHits.add(NetworkShareScanHit(host, protocol, port))
+                                            }
+                                        }
+                                    } else {
+                                        withContext(Dispatchers.Main) {
+                                            networkShareScanHits.add(NetworkShareScanHit(host, protocol, port))
                                         }
                                     }
                                 }
@@ -21235,18 +21279,12 @@ class AppViewModel @JvmOverloads constructor(
                         }
                     }
                 }
-                withContext(Dispatchers.Main) {
-                    networkShareScanStatus = "Scan complete: ${networkShareScanHits.size} candidate share service(s)."
-                }
-                succeeded = true
-            } finally {
-                withContext(NonCancellable + Dispatchers.Main) {
-                    networkShareScanRunning = false
-                    if (networkShareScanJob == coroutineContext[Job]) networkShareScanJob = null
-                }
-                LongOperationNotifications.finish(getApplication(), operationId, succeeded)
             }
         }
+        withContext(Dispatchers.Main) {
+            networkShareScanStatus = "Scan complete: " + getApplication<Application>().resources.getQuantityString(R.plurals.count_candidate_share_services, networkShareScanHits.size, networkShareScanHits.size) + "."
+        }
+        return true
     }
 
     /**
@@ -21453,7 +21491,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadShareDir(path: String? = null, clearError: Boolean = true) {
         val share = browsingShare ?: return
         shareJob?.cancel()
-        shareJob = safeScope.launch {
+        launch({ shareJob = it }) {
             shareLoading = true
             if (clearError) shareError = null
             try {
@@ -21709,7 +21747,7 @@ class AppViewModel @JvmOverloads constructor(
             }
             if (browsingShare?.id == share.id) {
                 shareError = firstErr?.let { "Upload failed: $it" }
-                shareStatus = if (firstErr == null) "Uploaded $ok file(s)" else "Uploaded $ok of ${picked.size} file(s) — see error"
+                shareStatus = if (firstErr == null) "Uploaded " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, ok, ok) else "Uploaded $ok of " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, picked.size, picked.size) + " — see error"
                 loadShareDir(destDir, clearError = false)
             }
         }
@@ -21760,7 +21798,7 @@ class AppViewModel @JvmOverloads constructor(
         stageCrossRefs(refs, move)
         clearLocalSftpClipboard()
         val verb = if (move) "Cut" else "Copied"
-        shareStatus = "$verb ${refs.size} item(s) — paste in a folder here, another share, or the SFTP tab"
+        shareStatus = "$verb " + getApplication<Application>().resources.getQuantityString(R.plurals.count_items, refs.size, refs.size) + " — paste in a folder here, another share, or the SFTP tab"
         shareSelected.clear()
     }
 
@@ -21796,7 +21834,7 @@ class AppViewModel @JvmOverloads constructor(
             if (browsingShare?.id == share.id) {
                 shareSelected.clear()
                 shareError = firstErr?.let { "Delete failed: $it" }
-                shareStatus = if (firstErr == null) "Deleted $ok item(s)" else "Deleted $ok of ${targets.size} — see error"
+                shareStatus = if (firstErr == null) "Deleted " + getApplication<Application>().resources.getQuantityString(R.plurals.count_items, ok, ok) else "Deleted $ok of ${targets.size} — see error"
                 loadShareDir(sharePath, clearError = false)
             }
         }
@@ -21841,7 +21879,7 @@ class AppViewModel @JvmOverloads constructor(
             if (browsingShare?.id == share.id) {
                 shareSelected.clear()
                 shareError = firstErr?.let { "Download failed: $it" }
-                shareStatus = if (firstErr == null) "Downloaded $ok file(s)" else "Downloaded $ok of ${files.size} — see error"
+                shareStatus = if (firstErr == null) "Downloaded " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, ok, ok) else "Downloaded $ok of " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, files.size, files.size) + " — see error"
             }
         }
     }
@@ -21893,7 +21931,7 @@ class AppViewModel @JvmOverloads constructor(
         val matcher: (String) -> Boolean =
             if (shareSearchWildcard) { val rx = globToRegexVm(query); { n -> rx.matches(n) } }
             else { { n -> n.contains(query, ignoreCase = true) } }
-        shareSearchJob = safeScope.launch {
+        launch({ shareSearchJob = it }) {
             shareSearchRunning = true
             shareSearchResults = null
             try {
@@ -22604,27 +22642,27 @@ class AppViewModel @JvmOverloads constructor(
                     }
                 }
                 if (skippedUnsafeNames.isNotEmpty() && firstErr == null) {
-                    firstErr = getApplication<Application>().getString(
-                        R.string.cross_paste_skipped_unsafe_names,
+                    firstErr = getApplication<Application>().resources.getQuantityString(
+                        R.plurals.cross_paste_skipped_unsafe_names, skippedUnsafeNames.size,
                         skippedUnsafeNames.joinToString(", "),
                     )
                 }
                 if (skippedLinkPaths.isNotEmpty() && firstErr == null) {
-                    firstErr = "Skipped symbolic link(s) to folders: ${skippedLinkPaths.joinToString(", ")}"
+                    firstErr = getApplication<Application>().resources.getQuantityString(R.plurals.skipped_symbolic_links_to_folders, skippedLinkPaths.size, skippedLinkPaths.joinToString(", "))
                 }
                 val summary = buildString {
                     append(if (isMove) "Moved" else "Copied")
-                    append(" $ok of ${refs.size} item(s) to $destLabel")
-                    if (recurse && copiedFiles > 0) append(" ($copiedFiles file(s) total)")
-                    if (skippedDirs > 0) append(" — $skippedDirs folder(s) skipped (enable \"Include folders\" to copy them)")
+                    append(" " + getApplication<Application>().resources.getQuantityString(R.plurals.items_of_total_to_destination, refs.size, ok, refs.size, destLabel))
+                    if (recurse && copiedFiles > 0) append(" " + getApplication<Application>().resources.getQuantityString(R.plurals.files_total_count, copiedFiles, copiedFiles))
+                    if (skippedDirs > 0) append(" — " + getApplication<Application>().resources.getQuantityString(R.plurals.folders_skipped_enable_include_folders, skippedDirs, skippedDirs))
                     if (skippedUnsafeNames.isNotEmpty()) {
                         append(
-                            " — " + getApplication<Application>().getString(
-                                R.string.cross_paste_unsafe_names_skipped, skippedUnsafeNames.size,
+                            " — " + getApplication<Application>().resources.getQuantityString(
+                                R.plurals.cross_paste_unsafe_names_skipped, skippedUnsafeNames.size, skippedUnsafeNames.size,
                             ),
                         )
                     }
-                    if (skippedLinkPaths.isNotEmpty()) append(" — ${skippedLinkPaths.size} symbolic link(s) to folders skipped")
+                    if (skippedLinkPaths.isNotEmpty()) append(" — " + getApplication<Application>().resources.getQuantityString(R.plurals.symbolic_links_to_folders_skipped_count, skippedLinkPaths.size, skippedLinkPaths.size))
                 }
                 if (destShare != null) {
                     shareError = firstErr
@@ -23323,7 +23361,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadPaneB(path: String?) {
         val srv = servers.value.firstOrNull { it.id == paneBServerId } ?: return
         paneBJob?.cancel()
-        paneBJob = safeScope.launch {
+        launch({ paneBJob = it }) {
             paneBLoading = true
             paneBError = null
             try {
@@ -23379,7 +23417,13 @@ class AppViewModel @JvmOverloads constructor(
 
     private val sftpSessionPaths = mutableMapOf<Int, String>()
 
-    private fun sortSftpEntries(entries: List<SftpFile>): List<SftpFile> = sortEntriesBy(entries, sftpSortOption)
+    private fun sortSftpEntries(entries: List<SftpFile>, sizes: FolderSizes? = null): List<SftpFile> {
+        val sized = if (sizes == null) entries else entries.map { entry ->
+            val bytes = if (entry.isDirectory) sizes.of(entry.name)?.bytes else null
+            if (bytes == null) entry else entry.copy(size = bytes)
+        }
+        return sortEntriesBy(sized, sftpSortOption)
+    }
 
     /**
      * Order a directory listing by [option]. Shared by the SFTP Files tab and the Shares browser.
@@ -23426,6 +23470,7 @@ class AppViewModel @JvmOverloads constructor(
         val srv = selectedServer ?: return
         if (sftpLoadedServerId == srv.id && (sftpPath.isNotBlank() || sftpEntries.isNotEmpty() || sftpLoading)) return
         sftpLoadedServerId = srv.id
+        clearSftpFolderSizes()
         sftpBackFloor = null
         sftpPath = ""
         sftpEntries = emptyList()
@@ -23438,15 +23483,15 @@ class AppViewModel @JvmOverloads constructor(
 
     fun loadSftp(path: String? = null, clearError: Boolean = true, goHome: Boolean = false): Job {
         sftpJob?.cancel()
-        sftpJob = safeScope.launch {
+        return launch({ sftpJob = it }) {
             val targetServerId = selectedServerId
-            val srv = selectedServer ?: return@launch
-            val client = sftpClientFor(srv)
-            sftpLoading = true
-            // Mutating ops (paste/delete/save) manage their own error+status banner and then ask for
-            // a refresh — they pass clearError=false so this reload doesn't wipe the message.
-            if (clearError) sftpError = null
             try {
+                val srv = selectedServer ?: return@launch
+                val client = sftpClientFor(srv)
+                sftpLoading = true
+                // Mutating ops (paste/delete/save) manage their own error+status banner and then ask for
+                // a refresh — they pass clearError=false so this reload doesn't wipe the message.
+                if (clearError) sftpError = null
                 val target = path ?: if (goHome) client.home() else sftpPath.ifBlank { client.home() }
                 val listing = client.list(target)
                 if (selectedServerId != targetServerId) return@launch  // host changed; discard.
@@ -23474,17 +23519,7 @@ class AppViewModel @JvmOverloads constructor(
                 sftpSelected.retainAll { it in names }
                 // Janitor: staging files a dead process left here are swept in the background.
                 sweepStaleStagedFilesAsync(client, target, listing) { selectedServerId == targetServerId }
-                if (showSftpFolderSizes) {
-                    // Enrichment lands on the already-published listing, and only if the user
-                    // is still looking at this exact folder on this exact host.
-                    val serverId = srv.id
-                    safeScope.launch {
-                        val enriched = enrichSftpFolderSizes(srv, target, knownSwept)
-                        if (selectedServerId == serverId && sftpPath == target) {
-                            sftpEntries = withContext(Dispatchers.IO) { sortSftpEntries(enriched) }
-                        }
-                    }
-                }
+                if (showSftpFolderSizes) measureSftpFolderSizes(srv, knownSwept)
             } catch (e: CancellationException) {
                 // A newer navigation cancelled this one (common on high-latency hosts). This is not
                 // an error — swallow it so "StandaloneCoroutine was cancelled" never reaches the UI.
@@ -23496,64 +23531,119 @@ class AppViewModel @JvmOverloads constructor(
                 if (sftpJob == coroutineContext[Job]) sftpLoading = false
             }
         }
-        return requireNotNull(sftpJob)
     }
 
-    private suspend fun enrichSftpFolderSizes(
+    /** The folder sizes of the listing on screen, or null when none were asked for. */
+    val sftpShownFolderSizes: FolderSizes?
+        get() = sftpFolderSizes?.takeIf { it.path == sftpPath && it.serverId == selectedServer?.id }
+
+    /** Measures every folder in [listing] on the host, showing each size as it arrives. */
+    private fun measureSftpFolderSizes(srv: ServerEntity, listing: List<SftpFile>) {
+        sftpFolderSizeJob?.cancel()
+        // A linked folder's contents belong to where the link points: counting them here would double them.
+        val names = listing.filter { it.isDirectory && !it.isSymbolicLink }.map { it.name }
+        val path = sftpPath
+        val sizes = sftpShownFolderSizes?.again(names) ?: FolderSizes(srv.id, path, names)
+        if (names.isEmpty()) {
+            sftpFolderSizes = sizes.copy(state = FolderSizes.State.DONE)
+            return
+        }
+        sftpFolderSizes = sizes
+        val sudo = sftpSudo
+        launch({ sftpFolderSizeJob = it }) {
+            if (!requireUnixShell(srv, "Showing folder sizes") { sftpError = it }) {
+                showSftpFolderSizes = false
+                sftpFolderSizes = null
+                return@launch
+            }
+            val error = streamFolderSizes(srv, names.map { joinPath(path, it) }, FOLDER_SIZE_SECONDS, sudo) { results ->
+                sftpFolderSizes = sftpFolderSizes?.with(results)
+            }
+            endSftpFolderSizes(if (error == null) FolderSizes.State.DONE else FolderSizes.State.FAILED, error)
+        }
+    }
+
+    /** Stops measuring; the sizes found so far stay. */
+    fun stopSftpFolderSizes() {
+        sftpFolderSizeJob?.cancel()
+        safeScope.launch { endSftpFolderSizes(FolderSizes.State.STOPPED, null) }
+    }
+
+    /** Starts the measurement of the folder on screen again, after a stop or a failure. */
+    fun retrySftpFolderSizes() {
+        val srv = selectedServer ?: return
+        if (showSftpFolderSizes && !sftpLoading && sftpPath.isNotBlank()) measureSftpFolderSizes(srv, sftpEntries)
+    }
+
+    private suspend fun endSftpFolderSizes(state: FolderSizes.State, error: String?) {
+        val ended = sftpFolderSizes?.takeIf { it.state == FolderSizes.State.RUNNING } ?: return
+        sftpFolderSizes = ended.copy(state = state, error = error)
+        // Only now, not at every size: rows that change places while someone reads them are worse than a late order.
+        val entries = sftpEntries
+        val sorted = withContext(Dispatchers.IO) { sortSftpEntries(entries, ended) }
+        if (sftpEntries === entries && sftpShownFolderSizes != null) sftpEntries = sorted
+    }
+
+    private fun clearSftpFolderSizes() {
+        sftpFolderSizeJob?.cancel()
+        sftpFolderSizes = null
+    }
+
+    /**
+     * Runs `du` on [paths] and hands each size to [onSizes] on Main as the host prints it. Returns what
+     * went wrong, or null when every folder was answered for. Its connection is the streaming one: a
+     * large folder takes longer than an ordinary command may.
+     */
+    private suspend fun streamFolderSizes(
         srv: ServerEntity,
-        currentPath: String,
-        listing: List<SftpFile>,
-    ): List<SftpFile> {
-        // Bounded whole-pass budget: at most this many directories per listing are sized (the
-        // rest keep their un-enriched size), and the exec below has an overall deadline, so a
-        // host with hundreds of slow/xmount-wedged folders cannot stall the first listing for
-        // minutes (50 × up to 20 s of per-directory `du` timeouts). On timeout the plain
-        // listing is published instead — the existing degradation path.
-        val directories = listing.filter { it.isDirectory }.take(FOLDER_SIZE_MAX_DIRS)
-        if (directories.isEmpty() || !RemoteCommands.hasUnixShell(hostOs(srv))) return listing
+        paths: List<String>,
+        seconds: Int,
+        sudo: Boolean,
+        onSizes: (List<IndexedValue<MeasuredFolder>>) -> Unit,
+    ): String? = try {
+        measureFolders(srv, RemoteCommands.folderSizes(paths, seconds), paths.size, sudo, onSizes)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // Before the first command: the host's tunnel is down, its key cannot be read.
+        e.message ?: e.javaClass.simpleName
+    }
 
-        val paths = directories.map { joinPath(currentPath, it.name) }
-        val script = buildString {
-            // `du` recurses, so one unreachable network mount under a listed directory blocks it
-            // forever and the whole folder-size pass never returns. Per-directory bound: a wedged
-            // subtree costs that one size, and every other directory still gets a number. See
-            // RemoteCommands.OT_HELPER for why `timeout` is guarded rather than assumed.
-            append(RemoteCommands.OT_HELPER)
-            append("for p in ")
-            append(paths.joinToString(" ") { shellQuote(it) })
-            append("; do ")
-            append("b=${'$'}(ot 10 du -sb -- \"${'$'}p\" 2>/dev/null | awk '{print ${'$'}1}'); ")
-            append("if [ -z \"${'$'}b\" ]; then k=${'$'}(ot 10 du -sk -- \"${'$'}p\" 2>/dev/null | awk '{print ${'$'}1}'); ")
-            append("[ -n \"${'$'}k\" ] && b=${'$'}((k * 1024)); fi; ")
-            append("[ -n \"${'$'}b\" ] && printf '%s\\t%s\\n' \"${'$'}b\" \"${'$'}p\"; ")
-            append("done")
-        }
-        val out = withTimeoutOrNull(FOLDER_SIZE_ENRICH_TIMEOUT_MS) { executeSshCommand(srv, script) } ?: return listing
-        if (out.startsWith("SSH Error")) return listing
-
-        val sizesByPath = out
-            .lineSequence()
-            .mapNotNull { line ->
-                val parts = line.split('\t', limit = 2)
-                val bytes = parts.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
-                val remotePath = parts.getOrNull(1)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                remotePath to bytes
+    private suspend fun measureFolders(
+        srv: ServerEntity,
+        scripts: List<String>,
+        count: Int,
+        sudo: Boolean,
+        onSizes: (List<IndexedValue<MeasuredFolder>>) -> Unit,
+    ): String? {
+        var answered = 0
+        for (script in scripts) {
+            val reader = FolderSizeReader()
+            val creds = buildCredentials(srv)
+            val out = sshTransport.execStream(
+                creds,
+                if (sudo) RemoteCommands.sudoShWrap(script, srv.sudoPassword) else script,
+                if (sudo) RemoteCommands.sudoStdin(srv.sudoPassword) else null,
+            ) { chunk ->
+                val sizes = reader.read(chunk)
+                if (sizes.isNotEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        answered += sizes.size
+                        onSizes(sizes)
+                    }
+                }
             }
-            .toMap()
-
-        if (sizesByPath.isEmpty()) return listing
-        return listing.map { file ->
-            if (file.isDirectory) {
-                file.copy(size = sizesByPath[joinPath(currentPath, file.name)] ?: file.size)
-            } else {
-                file
-            }
+            noteCommandsRoute(srv, creds, out)
+            if (!ranOnHost(out)) return cleanSshError(out)
+            if (sudo) RemoteCommands.sudoRefusal(out)?.let { return it }
         }
+        return if (answered < count) "The host stopped answering before every folder was measured." else null
     }
 
     /** Reset to the home directory (used when the selected server changes). */
     fun sftpReset() {
         sftpLoadedServerId = null
+        clearSftpFolderSizes()
         sftpBackFloor = null
         sftpPath = ""
         sftpEntries = emptyList()
@@ -23627,21 +23717,23 @@ class AppViewModel @JvmOverloads constructor(
         val q = sftpSearchQuery.trim()
         if (q.isEmpty()) return
         sftpSearchJob?.cancel()
-        sftpSearchJob = safeScope.launch {
-            if (!requireUnixShell(srv, "Searching files") { sftpError = it }) return@launch
+        launch({ sftpSearchJob = it }) {
             val operationId = "file-search-${UUID.randomUUID()}"
-            LongOperationNotifications.start(
-                getApplication(),
-                operationId,
-                "Searching files for “$q”",
-                destination = "transfers",
-            )
             var succeeded = false
-            sftpSearchRunning = true
-            sftpSearchResults = null
-            sftpSearchTruncated = false
-            sftpError = null
+            var notified = false
             try {
+                if (!requireUnixShell(srv, "Searching files") { sftpError = it }) return@launch
+                LongOperationNotifications.start(
+                    getApplication(),
+                    operationId,
+                    "Searching files for “$q”",
+                    destination = "transfers",
+                )
+                notified = true
+                sftpSearchRunning = true
+                sftpSearchResults = null
+                sftpSearchTruncated = false
+                sftpError = null
                 val base = sftpPath.ifBlank { "/" }
                 val pattern = if (sftpSearchWildcard) q else "*$q*"
                 // NUL-delimited end to end (`find -print0` through sftpFindSearchScript's
@@ -23671,7 +23763,7 @@ class AppViewModel @JvmOverloads constructor(
                 sftpError = e.message ?: "Search failed"
             } finally {
                 if (sftpSearchJob == coroutineContext[Job]) sftpSearchRunning = false
-                LongOperationNotifications.finish(getApplication(), operationId, succeeded)
+                if (notified) LongOperationNotifications.finish(getApplication(), operationId, succeeded)
             }
         }
     }
@@ -24121,8 +24213,16 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** The folder "Measure size" last measured and its result; the dialog shows it until dismissed. */
-    var sftpMeasuredFolder by mutableStateOf<Pair<String, RemoteParsers.FolderSize>?>(null)
+    /** The folder "Measure size" is about and its size, null while it is still being measured. */
+    var sftpMeasuredFolder by mutableStateOf<Pair<String, MeasuredFolder?>?>(null)
+        private set
+    private var sftpMeasureJob: Job? = null
+
+    /** Closes the "Measure size" dialog, stopping a measurement that is still running. */
+    fun closeSftpMeasuredFolder() {
+        sftpMeasureJob?.cancel()
+        sftpMeasuredFolder = null
+    }
 
     /**
      * Measures one folder with `du`. A listing shows a folder's index size ("4.0 KB" for a folder
@@ -24130,29 +24230,35 @@ class AppViewModel @JvmOverloads constructor(
      * network share has no shell to run it on.
      */
     fun measureSftpFolderSize(file: SftpFile) {
-        if (sftpOpRunning) return
         val srv = selectedServer ?: return
-        safeScope.launch {
-            if (!requireUnixShell(srv, "Measuring folder sizes") { sftpError = it }) return@launch
-            sftpOpRunning = true
+        val path = joinPath(sftpPath, file.name)
+        val sudo = sftpSudo
+        sftpMeasureJob?.cancel()
+        sftpError = null
+        sftpMeasuredFolder = file.name to null
+        launch({ sftpMeasureJob = it }) {
             val operationId = "measure-${UUID.randomUUID()}"
-            LongOperationNotifications.start(getApplication(), operationId, "Measuring ${file.name}")
-            var succeeded = false
-            sftpError = null
+            var size: MeasuredFolder? = null
             try {
-                val out = executeSshCommand(srv, RemoteCommands.folderSize(joinPath(sftpPath, file.name)))
-                val size = RemoteParsers.parseFolderSize(out)
-                if (size == null) {
-                    // No number at all: the path is gone, or the host has no `du`. Saying so beats
-                    // reporting zero, which would read as "this folder is empty".
-                    sftpError = "Could not measure \"${file.name}\" — the host refused or has no `du`."
-                    return@launch
+                if (!requireUnixShell(srv, "Measuring folder sizes") { sftpError = it }) return@launch
+                LongOperationNotifications.start(getApplication(), operationId, "Measuring ${file.name}")
+                val error = streamFolderSizes(srv, listOf(path), ONE_FOLDER_SIZE_SECONDS, sudo) { size = it.first().value }
+                // No number at all: the path is gone, or the host has no `du`. Saying so beats
+                // reporting zero, which would read as "this folder is empty".
+                if (size?.bytes == null) {
+                    sftpError = "Could not measure \"${file.name}\": " + when {
+                        error != null -> error
+                        size?.timedOut == true -> "it took too long."
+                        else -> "the host refused or has no `du`."
+                    }
                 }
-                sftpMeasuredFolder = file.name to size
-                succeeded = true
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { sftpError = "Could not measure \"${file.name}\": ${e.message}" }
-            finally { LongOperationNotifications.finish(getApplication(), operationId, succeeded); sftpOpRunning = false }
+            } finally {
+                LongOperationNotifications.finish(getApplication(), operationId, size?.bytes != null)
+                // A cancelled one was closed, or replaced by the next folder.
+                if (sftpMeasureJob == coroutineContext[Job] && isActive) {
+                    sftpMeasuredFolder = size?.takeIf { it.bytes != null }?.let { file.name to it }
+                }
+            }
         }
     }
 
@@ -24333,7 +24439,7 @@ class AppViewModel @JvmOverloads constructor(
             invalidateCrossPasteWarning()
         }
         val verb = if (move) "Cut" else "Copied"
-        sftpStatus = "$verb ${sftpClipboard.size} item(s) — paste in a folder here, on another host, or in a share"
+        sftpStatus = "$verb " + getApplication<Application>().resources.getQuantityString(R.plurals.count_items, sftpClipboard.size, sftpClipboard.size) + " — paste in a folder here, on another host, or in a share"
         sftpSelected.clear()
     }
 
@@ -24590,9 +24696,9 @@ class AppViewModel @JvmOverloads constructor(
                     sftpError = err
                 } else {
                     sftpStatus = if (processedCount == 0) {
-                        "Skipped all ${context.sources.size} item(s)"
+                        "Skipped all " + getApplication<Application>().resources.getQuantityString(R.plurals.count_items, context.sources.size, context.sources.size)
                     } else {
-                        "${if (context.isMove) "Moved" else "Copied"} $processedCount item(s) here" +
+                        "${if (context.isMove) "Moved" else "Copied"} " + getApplication<Application>().resources.getQuantityString(R.plurals.count_items, processedCount, processedCount) + " here" +
                             if (context.sudo) " (sudo)" else ""
                     }
                     // A successful paste consumes the clipboard (copy included — re-copying is one tap).
@@ -24631,7 +24737,7 @@ class AppViewModel @JvmOverloads constructor(
                 if (!stillHere()) return@launch
                 sftpSelected.clear()
                 sftpError = err
-                sftpStatus = if (err == null) "Deleted ${targets.size} item(s) (sudo)" else "Delete failed (sudo) — see error"
+                sftpStatus = if (err == null) "Deleted " + getApplication<Application>().resources.getQuantityString(R.plurals.count_items, targets.size, targets.size) + " (sudo)" else "Delete failed (sudo) — see error"
                 loadSftp(dir, clearError = false)
                 return@launch
             }
@@ -24648,7 +24754,7 @@ class AppViewModel @JvmOverloads constructor(
             if (!stillHere()) return@launch
             sftpSelected.clear()
             sftpError = firstErr
-            sftpStatus = if (firstErr == null) "Deleted $ok item(s)" else "Deleted $ok of ${targets.size} — see error"
+            sftpStatus = if (firstErr == null) "Deleted " + getApplication<Application>().resources.getQuantityString(R.plurals.count_items, ok, ok) else "Deleted $ok of ${targets.size} — see error"
             // Refresh to reflect the removals while keeping the error/status banner intact.
             loadSftp(dir, clearError = false)
             } finally { sftpOpRunning = false }
@@ -24777,7 +24883,7 @@ class AppViewModel @JvmOverloads constructor(
             }
             sftpSelected.removeAll(names.toSet())
             sftpError = firstErr
-            sftpStatus = if (firstErr == null) "Downloaded $ok file(s)" else "Downloaded $ok of ${names.size} file(s) — see error"
+            sftpStatus = if (firstErr == null) "Downloaded " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, ok, ok) else "Downloaded $ok of " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, names.size, names.size) + " — see error"
         }
     }
 
@@ -24837,7 +24943,7 @@ class AppViewModel @JvmOverloads constructor(
                 withContext(NonCancellable + Dispatchers.IO) { runCatching { client.close() } }
             }
             if (selectedServerId == srv.id) sftpError = firstErr?.let { "Upload failed: $it" }
-            sftpStatus = if (firstErr == null) "Uploaded $ok file(s)" else "Uploaded $ok of ${picked.size} file(s) — see error"
+            sftpStatus = if (firstErr == null) "Uploaded " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, ok, ok) else "Uploaded $ok of " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, picked.size, picked.size) + " — see error"
             refreshSftpIfStillViewing(srv.id, remoteDir)
         }
     }
@@ -29762,9 +29868,9 @@ class AppViewModel @JvmOverloads constructor(
                 operationSucceeded = ok
                 val counts = written ?: BackupContents()
                 val historyCounts = listOfNotNull(
-                    counts.fleetRuns.takeIf { it > 0 }?.let { "$it Fleet run(s)" },
-                    counts.monitoringPoints.takeIf { it > 0 }?.let { "$it monitoring point(s)" },
-                    counts.assistantCalls.takeIf { it > 0 }?.let { "$it AI assistant call(s)" },
+                    counts.fleetRuns.takeIf { it > 0 }?.let { getApplication<Application>().resources.getQuantityString(R.plurals.count_fleet_runs, it, it) },
+                    counts.monitoringPoints.takeIf { it > 0 }?.let { getApplication<Application>().resources.getQuantityString(R.plurals.count_monitoring_points, it, it) },
+                    counts.assistantCalls.takeIf { it > 0 }?.let { getApplication<Application>().resources.getQuantityString(R.plurals.count_assistant_calls, it, it) },
                 ).joinToString("") { ", $it" }
                 outcome = ok to if (ok) "$mode backup written: ${counts.servers} servers, ${counts.sshKeys} keys, ${counts.credentialProfiles} profiles, ${counts.scripts} scripts, ${counts.alertRules} rules, ${counts.alertHistory} alert history, ${counts.wolTargets} WoL, ${counts.networkShares} shares, ${counts.portForwards} tunnels, ${counts.settings} settings$historyCounts.$timestampWarning" else tooLarge ?: "Export failed."
                 } // backupRestoreMutex
@@ -30122,23 +30228,23 @@ class AppViewModel @JvmOverloads constructor(
         // exceeds the free Play Store limit never silently drops servers, credentials,
         // or pinned host keys without telling the user why.
         val skippedParts = buildList {
-            if (skippedServersByLimit > 0) add("$skippedServersByLimit server(s)")
-            if (skippedKeysByLimit > 0) add("$skippedKeysByLimit key(s)")
-            if (skippedProfilesByLimit > 0) add("$skippedProfilesByLimit profile(s)")
-            if (skippedHostKeysByLimit > 0) add("$skippedHostKeysByLimit pinned host key(s)")
+            if (skippedServersByLimit > 0) add(getApplication<Application>().resources.getQuantityString(R.plurals.count_servers, skippedServersByLimit, skippedServersByLimit))
+            if (skippedKeysByLimit > 0) add(getApplication<Application>().resources.getQuantityString(R.plurals.count_keys, skippedKeysByLimit, skippedKeysByLimit))
+            if (skippedProfilesByLimit > 0) add(getApplication<Application>().resources.getQuantityString(R.plurals.count_profiles, skippedProfilesByLimit, skippedProfilesByLimit))
+            if (skippedHostKeysByLimit > 0) add(getApplication<Application>().resources.getQuantityString(R.plurals.count_pinned_host_keys, skippedHostKeysByLimit, skippedHostKeysByLimit))
         }
         val skippedSuffix = if (skippedParts.isNotEmpty()) {
             " Skipped ${skippedParts.joinToString(", ")} because the free Play Store build is " +
-                "limited to $freePlayStoreLimit item(s). Unlock OmniTerm to restore everything."
+                getApplication<Application>().resources.getQuantityString(R.plurals.free_build_limited_to_items, freePlayStoreLimit, freePlayStoreLimit)
         } else {
             ""
         }
         val skippedUnreferencedSuffix = buildList {
             if (skippedUnreferencedKeyNames.isNotEmpty()) {
-                add("${skippedUnreferencedKeyNames.size} key(s) not used by any restored host or share (${skippedUnreferencedKeyNames.joinToString(", ")})")
+                add(getApplication<Application>().resources.getQuantityString(R.plurals.keys_not_used_by_restored_host_or_share, skippedUnreferencedKeyNames.size, skippedUnreferencedKeyNames.size, skippedUnreferencedKeyNames.joinToString(", ")))
             }
             if (skippedUnreferencedProfileNames.isNotEmpty()) {
-                add("${skippedUnreferencedProfileNames.size} profile(s) not used by any restored host or share (${skippedUnreferencedProfileNames.joinToString(", ")})")
+                add(getApplication<Application>().resources.getQuantityString(R.plurals.profiles_not_used_by_restored_host_or_share, skippedUnreferencedProfileNames.size, skippedUnreferencedProfileNames.size, skippedUnreferencedProfileNames.joinToString(", ")))
             }
         }.joinToString(", ").let { if (it.isEmpty()) "" else " Skipped $it. They were not restored." }
         // Tokens this phone already had (kept, with their scope), tokens the backup
@@ -30147,23 +30253,20 @@ class AppViewModel @JvmOverloads constructor(
         val automationReportSuffix = buildList {
             if (dedupedGrantLabels.isNotEmpty()) {
                 add(
-                    "${dedupedGrantLabels.size} automation token(s) already on this phone " +
-                        "were kept as they are (${dedupedGrantLabels.joinToString(", ")})",
+                    getApplication<Application>().resources.getQuantityString(R.plurals.automation_tokens_already_on_this_phone, dedupedGrantLabels.size, dedupedGrantLabels.size, dedupedGrantLabels.joinToString(", ")),
                 )
             }
             if (droppedGrantDescriptions.isNotEmpty()) {
-                add("Automation token(s) not restored: ${droppedGrantDescriptions.joinToString(", ")}")
+                add(getApplication<Application>().resources.getQuantityString(R.plurals.automation_tokens_not_restored, droppedGrantDescriptions.size, droppedGrantDescriptions.joinToString(", ")))
             }
             if (assistantUnmappedHosts > 0) {
                 add(
-                    "The AI assistant's token refers to $assistantUnmappedHosts host(s) " +
-                        "that were not restored, so they were left out",
+                    getApplication<Application>().resources.getQuantityString(R.plurals.assistant_token_refers_to_unrestored_hosts, assistantUnmappedHosts, assistantUnmappedHosts),
                 )
             }
             if (omittedUnboundScheduleNames.isNotEmpty()) {
                 add(
-                    "Fleet schedule(s) not restored because their script was not restored: " +
-                        omittedUnboundScheduleNames.joinToString(", "),
+                    getApplication<Application>().resources.getQuantityString(R.plurals.fleet_schedules_not_restored, omittedUnboundScheduleNames.size, omittedUnboundScheduleNames.joinToString(", ")),
                 )
             }
         }.joinToString(". ").let { if (it.isEmpty()) "" else " $it." }
@@ -30173,20 +30276,28 @@ class AppViewModel @JvmOverloads constructor(
             restoredDevices.divergentLines
         return Pair(
             true,
-            "Restored $imported server(s), $importedKeys key(s), $importedProfiles profile(s), " +
-                "$importedScripts script(s), $importedRules rule(s), $importedActiveAlerts active alert(s), $importedHistory alert history, $importedWol WoL, " +
-                (if (importedTelnet > 0) "$importedTelnet Telnet connection(s), " else "") +
-                (if (importedKube > 0) "$importedKube Kubernetes cluster(s), " else "") +
-                (if (restoredDevices.snmp > 0) "${restoredDevices.snmp} SNMP device(s), " else "") +
-                (if (restoredDevices.proxmox > 0) "${restoredDevices.proxmox} Proxmox server(s), " else "") +
-                (if (importedSessions > 0) "$importedSessions tmux session(s), " else "") +
-                (if (importedStacks > 0) "$importedStacks Compose stack(s), " else "") +
-                (if (importedFleetRuns > 0) "$importedFleetRuns Fleet run(s), " else "") +
-                (if (importedMonitoring > 0) "$importedMonitoring monitoring point(s), " else "") +
-                (if (importedAssistantCalls > 0) "$importedAssistantCalls AI assistant call(s), " else "") +
-                (if (importedGrants > 0) "$importedGrants automation token(s), " else "") +
+            "Restored " + getApplication<Application>().resources.getQuantityString(R.plurals.count_servers, imported, imported) + ", " +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_keys, importedKeys, importedKeys) + ", " +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_profiles, importedProfiles, importedProfiles) + ", " +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_scripts, importedScripts, importedScripts) + ", " +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_rules, importedRules, importedRules) + ", " +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_active_alerts, importedActiveAlerts, importedActiveAlerts) + ", " +
+                "$importedHistory alert history, $importedWol WoL, " +
+                (if (importedTelnet > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_telnet_connections, importedTelnet, importedTelnet) + ", " else "") +
+                (if (importedKube > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_kubernetes_clusters, importedKube, importedKube) + ", " else "") +
+                (if (restoredDevices.snmp > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_snmp_devices, restoredDevices.snmp, restoredDevices.snmp) + ", " else "") +
+                (if (restoredDevices.proxmox > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_proxmox_servers, restoredDevices.proxmox, restoredDevices.proxmox) + ", " else "") +
+                (if (importedSessions > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_tmux_sessions, importedSessions, importedSessions) + ", " else "") +
+                (if (importedStacks > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_compose_stacks, importedStacks, importedStacks) + ", " else "") +
+                (if (importedFleetRuns > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_fleet_runs, importedFleetRuns, importedFleetRuns) + ", " else "") +
+                (if (importedMonitoring > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_monitoring_points, importedMonitoring, importedMonitoring) + ", " else "") +
+                (if (importedAssistantCalls > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_assistant_calls, importedAssistantCalls, importedAssistantCalls) + ", " else "") +
+                (if (importedGrants > 0) getApplication<Application>().resources.getQuantityString(R.plurals.count_automation_tokens, importedGrants, importedGrants) + ", " else "") +
                 (if (assistantRestored) "the AI assistant's settings, " else "") +
-                "$importedNetworkShares share(s), $importedPortForwards tunnel(s), $importedSettings setting(s), $importedCrashLogs crash log(s)." +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_shares, importedNetworkShares, importedNetworkShares) + ", " +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_tunnels, importedPortForwards, importedPortForwards) + ", " +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_settings, importedSettings, importedSettings) + ", " +
+                getApplication<Application>().resources.getQuantityString(R.plurals.count_crash_logs, importedCrashLogs, importedCrashLogs) + "." +
                 when {
                     automationForcedOff && assistantRestored -> " Automation and the AI assistant are off until you turn them on in Tools."
                     automationForcedOff -> " Automation is off until you turn it on in Tools."

@@ -107,7 +107,7 @@ class HostScanLayoutRobolectricTest {
 
             composeRule.onNodeWithTag("hostScan.scan").performScrollTo().assertIsDisplayed().performClick()
             composeRule.waitUntil(20_000) {
-                runBlocking { withContext(main) { !model.isLanScanInProgress && model.hostScanResults.isNotEmpty() } }
+                readOnMain(main) { !model.isLanScanInProgress && model.hostScanResults.isNotEmpty() }
             }
             composeRule.onNodeWithTag("hostScan.list").performScrollToNode(hasTestTag("hostScan.result"))
             composeRule.onNodeWithTag("hostScan.result").assertIsDisplayed()

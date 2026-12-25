@@ -530,7 +530,7 @@ class ScriptRefsBackupRobolectricTest {
                     assertNull("$label: a schedule with no matching duplicate is left out", schedule)
                     assertTrue(
                         "$label: and named in the report",
-                        "Nightly case" in message && "their script was not restored" in message,
+                        "Fleet schedule not restored because its script was not restored: Nightly case" in message,
                     )
                     assertTrue("$label: the divergent duplicates are unchanged", "Skipped script \"RefCheck\"" in message)
                 } else {

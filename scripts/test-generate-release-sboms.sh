@@ -51,4 +51,12 @@ calls="$(grep -E '^[^#]*cyclonedxBom ' "$release")"
 [[ "$(grep -cF '"${HTTP_RETRY_ARGS[@]}"' <<<"$calls")" -eq 2 ]] ||
   fail "a cyclonedxBom call in android-release.yml lacks HTTP_RETRY_ARGS"
 
-echo "test-generate-release-sboms: retry settings and both release graphs checked"
+# The SBOM plugin's own dependencies come from the mirror settings.gradle.kts uses, asked before the
+# plugin portal, which would send them to Maven Central.
+mirror="$(grep -oE 'https://maven-central\.[^"]+' "$ROOT/settings.gradle.kts" | sort -u)"
+[[ "$(grep -c . <<<"$mirror")" -eq 1 ]] || fail "expected one Maven Central mirror in settings.gradle.kts"
+repositories="$(grep -oE 'uri\("[^"]+"\)|gradlePluginPortal\(\)|mavenCentral\(\)' "$ROOT/.github/cyclonedx.init.gradle.kts")"
+[[ "$repositories" == "uri(\"$mirror\")"$'\n'"gradlePluginPortal()" ]] ||
+  fail "cyclonedx.init.gradle.kts must ask the Maven Central mirror, then the plugin portal; it asks: $repositories"
+
+echo "test-generate-release-sboms: retry settings, repositories and both release graphs checked"

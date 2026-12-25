@@ -258,8 +258,6 @@ class E2eBackupRestoreSettingsTest {
         composeRule.runOnUiThread { vm.closeShareBrowser(); vm.activeSftpTab = 2; vm.navigateTo(Screen.SFTP) }
         composeRule.waitUntil(15_000) { shows("shares.list") }
         composeRule.onNodeWithTag("shares.list", useUnmergedTree = true).performScrollToKey(share.id)
-        composeRule.waitUntil(15_000) { shows("share.more.${share.id}") }
-        composeRule.onNodeWithTag("share.more.${share.id}").performClick()
         composeRule.waitUntil(15_000) { shows("share.edit.${share.id}") }
         composeRule.onNodeWithTag("share.edit.${share.id}").performClick()
         composeRule.waitUntil(10_000) { shows("share.tunnel.${tunnel.id}") }

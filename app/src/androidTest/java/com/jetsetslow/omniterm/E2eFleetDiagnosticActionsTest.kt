@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm
 
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
@@ -54,9 +55,11 @@ class E2eFleetDiagnosticActionsTest {
             composeRule.waitForIdle()
             for ((label, signature) in listOf("Uptime" to "load average", "DF" to "Filesystem", "PS" to "PID")) {
                 val tag = "fleet.host.${host.id}.${label.lowercase()}"
-                val opener = if (label == "Uptime") tag else "fleet.host.${host.id}.more"
-                composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag(opener))
-                if (opener != tag) composeRule.onNodeWithTag(opener).performClick()
+                composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("fleet.host.${host.id}.uptime"))
+                // On the card where it fits; a narrow screen or large text puts it behind the card's ⋮.
+                if (composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty()) {
+                    composeRule.onNodeWithTag("fleet.host.${host.id}.more").performClick()
+                }
                 composeRule.onNodeWithTag(tag).performClick()
                 assertEquals("A single-host diagnostic must leave the unsent broadcast untouched", draft, vm.broadcastCommandText)
                 assertEquals(FleetTargetMode.Servers, vm.broadcastTargetMode)

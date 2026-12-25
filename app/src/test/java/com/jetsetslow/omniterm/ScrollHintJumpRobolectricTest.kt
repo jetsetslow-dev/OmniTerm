@@ -252,17 +252,18 @@ class ScrollHintJumpRobolectricTest {
         assertEquals("only a tap on the label jumps", 0, scroll.value)
     }
 
+    /** Drags [by] px from [from] and holds still at the end, so that no fling adds to it. */
+    private fun TouchInjectionScope.drag(from: Offset, by: Float) {
+        down(from)
+        repeat(10) { moveBy(Offset(0f, by / 10)) }
+        repeat(10) { advanceEventTime(50); move() }
+        up()
+    }
+
     @Test
     fun aDragFromALabelScrollsAsFarAsTheFingerGoes() {
         val scroll = ScrollState(0)
         showColumn(scroll)
-        // Held at its end, so that no fling adds to it.
-        fun TouchInjectionScope.drag(from: Offset, by: Float) {
-            down(from)
-            repeat(10) { moveBy(Offset(0f, by / 10)) }
-            repeat(10) { advanceEventTime(50); move() }
-            up()
-        }
         // Low on the label and high on it, where the list itself still takes some of the touches.
         for (up in listOf(4f, 10f, 20f, 24f)) {
             scroll.goTo(0)
@@ -272,6 +273,16 @@ class ScrollHintJumpRobolectricTest {
             touch { drag(Offset(width - 10f, height - up), 100f) }
             assertEquals("and back", 100f, scroll.value.toFloat(), 2f)
         }
+    }
+
+    /** The strip is the label's whole width, not just the words: a drag from beside them scrolls too. */
+    @Test
+    fun aDragFromTheStripBesideTheLabelScrolls() {
+        val scroll = ScrollState(0)
+        showColumn(scroll)
+        var slop = 0f
+        touch { slop = viewConfiguration.touchSlop; drag(Offset(centerX, height - 2f), -200f) }
+        assertEquals(200f - slop, scroll.value.toFloat(), 2f)
     }
 
     @Test
@@ -446,9 +457,10 @@ class ScrollHintJumpRobolectricTest {
                 items(200) { Text("$it", Modifier.width((20 + it * 11 % 200).dp)) }
             }
         }
-        touch { click(bottomRight) }
+        touch { click(centerRight - Offset(inset, 0f)) }
         assertFalse(list.canScrollForward)
-        touch { click(bottomLeft) }
+        // Both arrows are in the strip after the content, the left one first.
+        touch { click(centerRight - Offset(30.dp.toPx(), 0f)) }
         assertFalse(list.canScrollBackward)
     }
 

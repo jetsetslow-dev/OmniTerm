@@ -203,7 +203,7 @@ private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
         AlertDialog(
             onDismissRequest = { viewModel.setKubeImportError(srv.id, null) },
             title = { Text(stringResource(R.string.kube_import_title)) },
-            text = { Text(message) },
+            text = { Text(message, Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = { TextButton(onClick = { viewModel.setKubeImportError(srv.id, null) }) { Text(stringResource(R.string.ok)) } },
         )
     }
@@ -402,7 +402,7 @@ private fun KubeCluster(viewModel: AppViewModel, serverId: Int, snapshot: KubeSn
             }
         }
         Row(
-            modifier = Modifier.fillMaxWidth().horizontalScrollWithIndicators(rememberScrollState()).padding(vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().horizontalScrollWithIndicators(rememberScrollState(), arrowStrip = true).padding(vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -566,47 +566,47 @@ private fun PodList(viewModel: AppViewModel, serverId: Int, pods: List<KubePod>,
                         stateColor = color,
                     )
                     KubeLine(stringResource(R.string.kube_pod_line, pod.ready, pod.total, pod.restarts, Kube.age(pod.startedAt, now)))
-                    KubeActions {
-                        OmniActionButton(stringResource(R.string.logs), onClick = { viewModel.kubePodLogs(serverId, pod) }, small = true, enabled = !streaming, modifier = Modifier.testTag("$tag.logs"))
-                        PodShellButton(tag = tag, enabled = pod.status == "Running", containers = pod.containers) { container ->
-                            viewModel.kubeExec(serverId, pod, container)
-                        }
-                        OmniActionButton(stringResource(R.string.kube_describe), onClick = { viewModel.kubeDescribe(serverId, "pod", pod.namespace, pod.name) }, small = true, enabled = !streaming, modifier = Modifier.testTag("$tag.describe"))
-                        var open by remember { mutableStateOf(false) }
-                        Box {
-                            MoreIconButton("$tag.more", stringResource(R.string.more_actions_for, pod.name)) { open = true }
-                            ActionMenu(
-                                expanded = open,
-                                groups = listOf(
-                                    MenuGroup(
-                                        R.string.action_group_view,
-                                        buildList {
-                                            add(MenuAction(stringResource(R.string.follow), "$tag.follow", enabled = !streaming) { viewModel.kubePodLogs(serverId, pod, follow = true) })
-                                            if (pod.restarts > 0) {
-                                                add(MenuAction(stringResource(R.string.kube_previous_logs), "$tag.previous", enabled = !streaming) { viewModel.kubePodLogs(serverId, pod, previous = true) })
-                                            }
+                    // A pod with several containers asks which one the shell opens in.
+                    var choosingShell by remember { mutableStateOf(false) }
+                    Box {
+                        ActionButtonRow(
+                            groups = listOf(
+                                MenuGroup(
+                                    R.string.action_group_view,
+                                    listOfNotNull(
+                                        MenuAction(stringResource(R.string.logs), "$tag.logs", enabled = !streaming) { viewModel.kubePodLogs(serverId, pod) },
+                                        MenuAction(stringResource(R.string.follow), "$tag.follow", enabled = !streaming) { viewModel.kubePodLogs(serverId, pod, follow = true) },
+                                        MenuAction(stringResource(R.string.shell), "$tag.shell", enabled = pod.status == "Running", color = OmniTheme.status.ok) {
+                                            if (pod.containers.size > 1) choosingShell = true else viewModel.kubeExec(serverId, pod, null)
                                         },
-                                    ),
-                                    MenuGroup(
-                                        R.string.action_group_remove,
-                                        listOf(
-                                            MenuAction(stringResource(R.string.delete), "$tag.delete", enabled = !streaming, destructive = true) {
-                                                // Bound to this host+cluster at open, as Scale is (U4-9): a
-                                                // source switch meanwhile refuses instead of deleting a
-                                                // same-named pod on the new source's cluster.
-                                                val boundKey = viewModel.kubeKey(serverId)
-                                                confirm.ask(
-                                                    confirm.str(R.string.kube_delete_pod_title),
-                                                    confirm.str(R.string.kube_delete_pod_message, pod.name, pod.namespace),
-                                                    confirmLabel = confirm.str(R.string.delete),
-                                                ) { viewModel.kubeDeletePod(serverId, pod, expectedServerId = serverId, expectedKubeKey = boundKey) }
-                                            },
-                                        ),
+                                        MenuAction(stringResource(R.string.kube_describe), "$tag.describe", enabled = !streaming) { viewModel.kubeDescribe(serverId, "pod", pod.namespace, pod.name) },
+                                        if (pod.restarts > 0) {
+                                            MenuAction(stringResource(R.string.kube_previous_logs), "$tag.previous", enabled = !streaming) { viewModel.kubePodLogs(serverId, pod, previous = true) }
+                                        } else null,
                                     ),
                                 ),
-                                onDismiss = { open = false },
-                            )
-                        }
+                                MenuGroup(
+                                    R.string.action_group_remove,
+                                    listOf(
+                                        MenuAction(stringResource(R.string.delete), "$tag.delete", enabled = !streaming, destructive = true) {
+                                            // Bound to this host+cluster at open, as Scale is (U4-9): a
+                                            // source switch meanwhile refuses instead of deleting a
+                                            // same-named pod on the new source's cluster.
+                                            val boundKey = viewModel.kubeKey(serverId)
+                                            confirm.ask(
+                                                confirm.str(R.string.kube_delete_pod_title),
+                                                confirm.str(R.string.kube_delete_pod_message, pod.name, pod.namespace),
+                                                confirmLabel = confirm.str(R.string.delete),
+                                            ) { viewModel.kubeDeletePod(serverId, pod, expectedServerId = serverId, expectedKubeKey = boundKey) }
+                                        },
+                                    ),
+                                ),
+                            ),
+                            moreTag = "$tag.more",
+                            modifier = Modifier.padding(top = 6.dp),
+                            description = stringResource(R.string.more_actions_for, pod.name),
+                        )
+                        ContainerChooser(choosingShell, pod.containers, { choosingShell = false }) { viewModel.kubeExec(serverId, pod, it) }
                     }
                 }
             }
@@ -614,35 +614,24 @@ private fun PodList(viewModel: AppViewModel, serverId: Int, pods: List<KubePod>,
     }
 }
 
-/** Opens a shell in a pod; with several containers it asks which first. */
+/** Asks which of a pod's [containers] a shell opens in. */
 @Composable
-private fun PodShellButton(tag: String, enabled: Boolean, containers: List<String>, onOpen: (String?) -> Unit) {
-    var choosing by remember { mutableStateOf(false) }
-    Box {
-        OmniActionButton(
-            stringResource(R.string.shell),
-            onClick = { if (containers.size > 1) choosing = true else onOpen(null) },
-            containerColor = OmniTheme.status.ok,
-            small = true,
-            enabled = enabled,
-            modifier = Modifier.testTag("$tag.shell"),
+private fun ContainerChooser(choosing: Boolean, containers: List<String>, onDismiss: () -> Unit, onOpen: (String) -> Unit) {
+    OverflowDropdownMenu(expanded = choosing, onDismissRequest = onDismiss) {
+        Text(
+            stringResource(R.string.kube_choose_container),
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
         )
-        OverflowDropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
-            Text(
-                stringResource(R.string.kube_choose_container),
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        containers.forEach { container ->
+            DropdownMenuItem(
+                text = { Text(container, fontFamily = OmniFonts.mono, fontSize = 13.sp) },
+                onClick = {
+                    onDismiss()
+                    onOpen(container)
+                },
             )
-            containers.forEach { container ->
-                DropdownMenuItem(
-                    text = { Text(container, fontFamily = OmniFonts.mono, fontSize = 13.sp) },
-                    onClick = {
-                        choosing = false
-                        onOpen(container)
-                    },
-                )
-            }
         }
     }
 }
@@ -691,43 +680,32 @@ private fun DeploymentList(viewModel: AppViewModel, serverId: Int, deployments: 
                             modifier = Modifier.padding(top = 2.dp),
                         )
                     }
-                    KubeActions {
-                        OmniActionButton(stringResource(R.string.logs), onClick = { viewModel.kubeDeploymentLogs(serverId, deployment) }, small = true, enabled = !streaming, modifier = Modifier.testTag("$tag.logs"))
-                        OmniActionButton(
-                            stringResource(R.string.scale),
-                            onClick = { viewModel.beginKubeScale(deployment, serverId) },
-                            containerColor = OmniTheme.status.ok, small = true, enabled = !streaming,
-                            modifier = Modifier.testTag("$tag.scale"),
-                        )
-                        var open by remember { mutableStateOf(false) }
-                        Box {
-                            MoreIconButton("$tag.more", stringResource(R.string.more_actions_for, deployment.name)) { open = true }
-                            ActionMenu(
-                                expanded = open,
-                                groups = listOf(
-                                    MenuGroup(
-                                        R.string.action_group_view,
-                                        listOf(MenuAction(stringResource(R.string.kube_describe), "$tag.describe", enabled = !streaming) { viewModel.kubeDescribe(serverId, "deployment", deployment.namespace, deployment.name) }),
-                                    ),
-                                    MenuGroup(
-                                        R.string.action_group_run,
-                                        listOf(
-                                            MenuAction(stringResource(R.string.restart), "$tag.restart", enabled = !streaming) {
-                                                val boundKey = viewModel.kubeKey(serverId)
-                                                confirm.ask(
-                                                    confirm.str(R.string.kube_restart_title),
-                                                    confirm.str(R.string.kube_restart_message, deployment.name),
-                                                    confirmLabel = confirm.str(R.string.restart),
-                                                    destructive = false,
-                                                ) { viewModel.kubeRestart(serverId, deployment, expectedServerId = serverId, expectedKubeKey = boundKey) }
-                                            },
-                                        ),
-                                    ),
+                    ActionButtonRow(
+                        groups = listOf(
+                            MenuGroup(
+                                null,
+                                listOf(
+                                    MenuAction(stringResource(R.string.logs), "$tag.logs", enabled = !streaming) { viewModel.kubeDeploymentLogs(serverId, deployment) },
+                                    MenuAction(stringResource(R.string.scale), "$tag.scale", enabled = !streaming, color = OmniTheme.status.ok) { viewModel.beginKubeScale(deployment, serverId) },
+                                    MenuAction(stringResource(R.string.kube_describe), "$tag.describe", enabled = !streaming) {
+                                        viewModel.kubeDescribe(serverId, "deployment", deployment.namespace, deployment.name)
+                                    },
+                                    MenuAction(stringResource(R.string.restart), "$tag.restart", enabled = !streaming, color = OmniTheme.status.warn) {
+                                        val boundKey = viewModel.kubeKey(serverId)
+                                        confirm.ask(
+                                            confirm.str(R.string.kube_restart_title),
+                                            confirm.str(R.string.kube_restart_message, deployment.name),
+                                            confirmLabel = confirm.str(R.string.restart),
+                                            destructive = false,
+                                        ) { viewModel.kubeRestart(serverId, deployment, expectedServerId = serverId, expectedKubeKey = boundKey) }
+                                    },
                                 ),
-                                onDismiss = { open = false },
-                            )
-                        }
-                    }
+                            ),
+                        ),
+                        moreTag = "$tag.more",
+                        modifier = Modifier.padding(top = 6.dp),
+                        description = stringResource(R.string.more_actions_for, deployment.name),
+                    )
                 }
             }
         }
@@ -742,20 +720,22 @@ private fun ScaleDialog(deployment: KubeDeployment, streaming: Boolean, onDismis
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.kube_scale_title, deployment.name)) },
         text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it.filter(Char::isDigit).take(4) },
-                label = { Text(stringResource(R.string.kube_replicas)) },
-                singleLine = true,
-                isError = replicas == null,
-                supportingText = if (replicas == null) {
-                    { Text(stringResource(R.string.kube_replicas_error, Kube.MAX_REPLICAS)) }
-                } else {
-                    null
-                },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth().testTag("kube.scale.replicas"),
-            )
+            OverflowDialogBody {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it.filter(Char::isDigit).take(4) },
+                    label = { Text(stringResource(R.string.kube_replicas)) },
+                    singleLine = true,
+                    isError = replicas == null,
+                    supportingText = if (replicas == null) {
+                        { Text(stringResource(R.string.kube_replicas_error, Kube.MAX_REPLICAS)) }
+                    } else {
+                        null
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth().testTag("kube.scale.replicas"),
+                )
+            }
         },
         confirmButton = {
             TextButton(onClick = { replicas?.let(onScale) }, enabled = replicas != null && !streaming, modifier = Modifier.testTag("kube.scale.confirm")) {

@@ -84,6 +84,8 @@ data class ServerEntity(
     // When true, interactive shells launch inside a persistent tmux session so a dropped connection
     // can reconnect and re-attach the SAME session (long-running commands keep running server-side).
     val persistentSession: Boolean = false,
+    // Deprecated: no connect path reads this. Kept, with its backup write and restore read, so
+    // old backups that contain it still restore.
     val proxyCommand: String = "",
     // Proxy used to reach the host. proxyType: "none", "http", "socks5", "ssh" (jump host).
     val proxyType: String = "none",

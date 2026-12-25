@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertTouchHeightIsEqualTo
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onParent
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -183,13 +185,14 @@ class TerminalTouchGesturesRobolectricTest {
         val openBounds = open.getUnclippedBoundsInRoot()
         assertEquals("OPEN is drawn as tall as an extra key", 34f, (openBounds.bottom - openBounds.top).value, 0.5f)
         open.assertTouchHeightIsEqualTo(OmniSpace.minTouch)
-        val actions = QUICK_ACTION_TAGS.map { compose.onNodeWithTag(it) } +
-            compose.onNodeWithContentDescription("Session actions", useUnmergedTree = true).onParent()
-        for (action in actions) {
+        fun isCompactWithAFullTouch(action: SemanticsNodeInteraction) {
             val bounds = action.getUnclippedBoundsInRoot()
             assertEquals("a quick action is drawn compact", OmniSpace.compactControl.value, (bounds.bottom - bounds.top).value, 0.5f)
             action.assertTouchHeightIsEqualTo(OmniSpace.minTouch)
         }
+        // On a narrow screen the last of these are reached by scrolling the row.
+        QUICK_ACTION_TAGS.forEach { isCompactWithAFullTouch(compose.onNodeWithTag(it).performScrollTo()) }
+        isCompactWithAFullTouch(compose.onNodeWithContentDescription("Session actions", useUnmergedTree = true).onParent())
     }
 
     /**

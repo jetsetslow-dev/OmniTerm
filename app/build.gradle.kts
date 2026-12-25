@@ -261,6 +261,7 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
       "**/RunNotifyPermissionRobolectricTest.class",
       "**/TerminalStatesRobolectricTest.class",
       "**/TextFilePickerRobolectricTest.class",
+      "**/LargeTextScrollRobolectricTest.class",
     )
   }
 }

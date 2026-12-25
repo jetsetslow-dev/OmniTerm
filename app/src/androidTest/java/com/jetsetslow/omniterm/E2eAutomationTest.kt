@@ -111,8 +111,7 @@ class E2eAutomationTest {
 
             // Edit the token's scope in place: rename it and re-pick its host. Unpicking the
             // only host disables Save; picking it again re-enables. The token keeps working.
-            composeRule.onNodeWithTag("automation.grant.${grant.id}.more").performClick()
-            composeRule.onNodeWithTag("automation.grant.${grant.id}.edit").performClick()
+            composeRule.onNodeWithTag("automation.grant.${grant.id}.edit").performScrollTo().performClick()
             composeRule.onNodeWithTag("automation.edit.label").performTextReplacement(EDITED_LABEL)
             composeRule.onNodeWithContentDescription("Choose hosts").performClick()
             composeRule.onNodeWithText(HOST).performClick()
@@ -205,8 +204,7 @@ class E2eAutomationTest {
             composeRule.waitUntil(5_000) { composeRule.showsNode(hasTestTag("automation.grant.${grant.id}")) }
 
             // Revoke: the token stops working.
-            composeRule.onNodeWithTag("automation.grant.${grant.id}.more").performScrollTo().performClick()
-            composeRule.onNodeWithTag("automation.grant.${grant.id}.revoke").performClick()
+            composeRule.onNodeWithTag("automation.grant.${grant.id}.revoke").performScrollTo().performClick()
             composeRule.onNodeWithTag("automation.revoke.confirm").performClick()
             composeRule.waitUntil(10_000) { grants().isEmpty() }
             composeRule.waitUntil(5_000) { composeRule.onAllNodes(hasTestTag("automation.grant.${grant.id}")).fetchSemanticsNodes().isEmpty() }

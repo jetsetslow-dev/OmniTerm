@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -154,7 +155,7 @@ fun AutomationToolView(viewModel: AppViewModel) {
         AlertDialog(
             onDismissRequest = { revoking = null },
             title = { Text(stringResource(R.string.automation_revoke_title)) },
-            text = { Text(stringResource(R.string.automation_revoke_text, name)) },
+            text = { Text(stringResource(R.string.automation_revoke_text, name), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(
                     onClick = { viewModel.revokeAutomationGrant(grant.id); revoking = null },
@@ -209,32 +210,22 @@ private fun GrantCard(
     var showUses by rememberSaveable(grant.id) { mutableStateOf(false) }
     var shown by rememberSaveable(grant.id) { mutableIntStateOf(USES_SHOWN) }
     OmniCard(modifier = Modifier.fillMaxWidth().testTag("automation.grant.${grant.id}")) {
-        Row(modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(grant.label, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Text(
-                    stringResource(
-                        R.string.automation_grant_runs,
-                        script?.name ?: stringResource(R.string.automation_grant_missing_script),
-                        hostNames(Automation.parseServerIds(grant.serverIds), servers),
-                    ),
-                    fontSize = 12.sp,
-                )
-                val made = formatShortDateTime(grant.createdAt)
-                Text(
-                    grant.lastUsedAt?.let { stringResource(R.string.automation_grant_used, made, formatShortDateTime(it)) }
-                        ?: stringResource(R.string.automation_grant_never_used, made),
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            ActionMenuButton(
-                listOf(
-                    MenuAction(stringResource(R.string.automation_edit_token), "automation.grant.${grant.id}.edit", onClick = onEdit),
-                    MenuAction(stringResource(R.string.automation_revoke), "automation.grant.${grant.id}.revoke", destructive = true, onClick = onRevoke),
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(grant.label, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text(
+                stringResource(
+                    R.string.automation_grant_runs,
+                    script?.name ?: stringResource(R.string.automation_grant_missing_script),
+                    hostNames(Automation.parseServerIds(grant.serverIds), servers),
                 ),
-                testTag = "automation.grant.${grant.id}.more",
-                description = stringResource(R.string.more_actions_for, grant.label),
+                fontSize = 12.sp,
+            )
+            val made = formatShortDateTime(grant.createdAt)
+            Text(
+                grant.lastUsedAt?.let { stringResource(R.string.automation_grant_used, made, formatShortDateTime(it)) }
+                    ?: stringResource(R.string.automation_grant_never_used, made),
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -251,11 +242,19 @@ private fun GrantCard(
                 testTag = "automation.grant.${grant.id}.notify",
             )
             RunNotifyBlockedNote(grant.notify, permission, "automation.grant.${grant.id}.notify")
-            TextButton(
-                onClick = { showUses = !showUses },
-                modifier = Modifier.testTag("automation.grant.${grant.id}.uses"),
-            ) {
-                Text(if (showUses) stringResource(R.string.automation_uses_hide) else stringResource(R.string.automation_uses_show, uses.size))
+            FlowRow {
+                TextButton(
+                    onClick = { showUses = !showUses },
+                    modifier = Modifier.testTag("automation.grant.${grant.id}.uses"),
+                ) {
+                    Text(if (showUses) stringResource(R.string.automation_uses_hide) else stringResource(R.string.automation_uses_show, uses.size))
+                }
+                TextButton(onClick = onEdit, modifier = Modifier.testTag("automation.grant.${grant.id}.edit")) {
+                    Text(stringResource(R.string.automation_edit_token))
+                }
+                TextButton(onClick = onRevoke, modifier = Modifier.testTag("automation.grant.${grant.id}.revoke")) {
+                    Text(stringResource(R.string.automation_revoke), color = MaterialTheme.colorScheme.error)
+                }
             }
             if (showUses) {
                 if (uses.isEmpty()) {
@@ -309,6 +308,7 @@ private fun EditTokenDialog(
     val script = scripts.find { it.id == grant.scriptId }
     val changed = draft.changed
     val canSave = label.isNotBlank() && hostIds.isNotEmpty() && changed && !draft.saving
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
 
     AlertDialog(
         onDismissRequest = { if (!draft.saving) onDismiss() },
@@ -343,6 +343,7 @@ private fun EditTokenDialog(
                 HostPickerField(
                     label = stringResource(R.string.automation_hosts),
                     servers = servers,
+                    profiles = profiles,
                     selectedIds = hostIds.toSet(),
                     onToggle = { id -> if (!hostIds.remove(id)) hostIds.add(id) },
                     modifier = Modifier.testTag("automation.edit.hosts"),
@@ -408,6 +409,7 @@ private fun NewTokenDialog(
     val problem = viewModel.automationProblem(script)
     val hosts = hostNames(hostIds, servers)
     val canMake = problem == null && hostIds.isNotEmpty() && label.isNotBlank()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
 
     AlertDialog(
         onDismissRequest = { if (!authenticating) onDismiss() },
@@ -440,6 +442,7 @@ private fun NewTokenDialog(
                 HostPickerField(
                     label = stringResource(R.string.automation_hosts),
                     servers = servers,
+                    profiles = profiles,
                     selectedIds = hostIds.toSet(),
                     onToggle = { id -> if (!hostIds.remove(id)) hostIds.add(id) },
                     modifier = Modifier.testTag("automation.new.hosts"),
@@ -503,7 +506,7 @@ internal fun TokenShownOnceDialog(token: String, onDone: () -> Unit, onceText: S
         onDismissRequest = {},
         title = { Text(stringResource(R.string.automation_token_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(onceText, fontSize = 13.sp)
                 SelectionContainer {
                     Text(token, fontFamily = OmniFonts.mono, fontSize = 14.sp, modifier = Modifier.testTag(tag))

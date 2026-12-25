@@ -232,7 +232,10 @@ class E2eRollingFleetTest {
             withTimeout(60_000) { while (!vm.isBroadcastExecuting) delay(20) }
             withTimeout(90_000) { while (vm.isBroadcastExecuting) delay(50) }
             assertEquals(listOf(Triple(host.id, BroadcastStatus.Success, 2)), vm.broadcastResults.map { Triple(it.serverId, it.status, it.attempt) })
-            withTimeout(10_000) { while (repository.fleetRunHosts(taskerRun.id).size < 2) delay(50) }
+            // The attempt is in the history from its start, running; its result is saved just after the run ends.
+            withTimeout(10_000) {
+                while (repository.fleetRunHosts(taskerRun.id).let { rows -> rows.size < 2 || rows.any { it.status == BroadcastStatus.Running.name } }) delay(50)
+            }
             assertEquals(
                 "Tasker's run, with the host's second attempt",
                 listOf("Failure" to 1, "Success" to 2),

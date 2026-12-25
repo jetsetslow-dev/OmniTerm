@@ -22,6 +22,16 @@ internal class E2eAccessibility(private val instrumentation: Instrumentation) {
     fun clickDescription(description: String) =
         click(find { it.contentDescription?.toString() == description }, "description '$description'")
 
+    /** Runs an action the view offers under its own name, such as a Recents card's "Close". */
+    fun performAction(description: String, action: String) {
+        val node = requireNotNull(find { it.contentDescription?.toString() == description }) {
+            "No accessibility node with description '$description'"
+        }
+        val offered = node.actionList.filter { it.label != null }
+        val id = offered.find { it.label.toString() == action }?.id
+        check(id != null && node.performAction(id)) { "Could not $action '$description', which offers ${offered.map { it.label }}" }
+    }
+
     /** Touches the middle of the text, for system screens whose hints only close on a real tap. */
     fun tapTextStartingWith(start: String): Boolean {
         val node = find { it.text?.startsWith(start) == true } ?: return false

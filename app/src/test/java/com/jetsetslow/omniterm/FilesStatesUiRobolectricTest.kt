@@ -298,7 +298,6 @@ class FilesStatesUiRobolectricTest {
             composeTestRule.onNodeWithContentDescription("File options").performClick()
             composeTestRule.onNodeWithTag("sftp.file.edit").assertIsNotEnabled()
             composeTestRule.onNodeWithTag("sftp.file.rename").assertIsNotEnabled()
-            composeTestRule.onNodeWithTag("sftp.file.more").performClick()
             composeTestRule.onNodeWithTag("sftp.file.delete").assertIsNotEnabled()
             composeTestRule.onNodeWithTag("sftp.file.compress").assertIsNotEnabled()
         } finally {

@@ -87,13 +87,13 @@ class E2eKubeTelnetTunnelTest {
 
     @Test fun aTelnetHostIsReachedThroughItsTunnelAndNotDirectly() {
         val id = savedConsole().id
-        openTelnetSheet()
+        openTelnetSheet(id)
         composeRule.onNodeWithTag("telnet.saved.$id").performScrollTo().performClick()
         // An SSH server speaks first, so its version line is in the terminal without a key typed.
         awaitTheGreetingThroughTheTunnel()
 
         // Put back to Direct in its editor: the name does not exist outside the tunnel.
-        openTelnetSheet()
+        openTelnetSheet(id)
         composeRule.onNodeWithTag("telnet.edit.$id").performScrollTo().performClick()
         awaitTag("telnet.edit.tunnel.none")
         composeRule.onNodeWithTag("telnet.edit.tunnel.none").performScrollTo().performClick()
@@ -169,7 +169,7 @@ class E2eKubeTelnetTunnelTest {
     }
 
     private fun telnetScreens(id: Int, theme: String) {
-        openTelnetSheet()
+        openTelnetSheet(id)
         composeRule.onNodeWithTag("telnet.saved.$id").performScrollTo().assertIsDisplayed()
         composeRule.saveScreen("kube-telnet-sheet-$theme")
         fillNewTelnetForm()
@@ -206,6 +206,10 @@ class E2eKubeTelnetTunnelTest {
         composeRule.onNodeWithTag("vpn.users.$tunnelId").performScrollTo()
             .assertTextContains(CLUSTER, substring = true).assertTextContains(CONSOLE, substring = true)
         composeRule.saveScreen("kube-telnet-tunnel-card-$theme")
+        if (shows("vpn.stop.$tunnelId")) {
+            composeRule.onNodeWithTag("vpn.stop.$tunnelId").performScrollTo().performClick()
+            awaitGone("vpn.stop.$tunnelId")
+        }
         composeRule.onNodeWithTag("vpn.delete.$tunnelId").performScrollTo().performClick()
         // Refused, and each one opens in its own editor from the list.
         awaitTag("usage.refused")
@@ -224,8 +228,8 @@ class E2eKubeTelnetTunnelTest {
         composeRule.onNodeWithTag("$prefix.tunnel.$tunnelId").performScrollTo().assertIsSelected()
         picture?.let { composeRule.saveScreen(it) }
         // With the keyboard open, Back would close only that.
-        composeRule.closeKeyboard(hasTestTag("$prefix.save"))
         composeRule.awaitWindowFocus(hasTestTag("$prefix.save"))
+        composeRule.closeKeyboard(hasTestTag("$prefix.save"))
         Espresso.pressBack()
         awaitGone("$prefix.save")
     }
@@ -278,9 +282,10 @@ class E2eKubeTelnetTunnelTest {
     private fun assertHandshake() =
         assertTrue("the tunnel had no handshake", (TunnelManager.statuses.value[tunnelId]?.lastHandshake ?: 0) > 0)
 
-    private fun openTelnetSheet() {
+    /** The form shows at once, the saved hosts when they have been read: with [saved], waits for that one's row. */
+    private fun openTelnetSheet(saved: Int? = null) {
         composeRule.runOnUiThread { vm.navigateTo(Screen.Shell); vm.telnetSheetOpen = true }
-        awaitTag("telnet.host")
+        awaitTag(if (saved == null) "telnet.host" else "telnet.saved.$saved")
     }
 
     /** What a request to [cluster], as the Kubernetes tab makes it, fails with. */

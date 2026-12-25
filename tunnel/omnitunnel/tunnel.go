@@ -409,7 +409,8 @@ func (w *wireGuard) lookup(ctx context.Context, host string) ([]netip.Addr, erro
 }
 
 // isHostName says whether s is a DNS name with at least two labels, such as ssh.example.com, and
-// no IP address, URL, port or path: the only names the phone ever looks up for a tunnel.
+// no IP address, URL, port or path: the only names the phone ever looks up for a tunnel. An
+// underscore is allowed: DNS, Cloudflare and certificates carry names such as my_server.example.com.
 func isHostName(s string) bool {
 	if len(s) > 253 || !strings.Contains(s, ".") || net.ParseIP(s) != nil {
 		return false
@@ -419,7 +420,7 @@ func isHostName(s string) bool {
 			return false
 		}
 		for _, ch := range label {
-			if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '-') {
+			if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '-' || ch == '_') {
 				return false
 			}
 		}

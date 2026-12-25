@@ -24,15 +24,42 @@ class ToolsLabelsSourceTest {
 
     @Test
     fun toolsHeadersComeFromStringResources() {
-        val tools = source("ui/ToolsScreen.kt")
-        assertFalse(
-            "a SectionHeader title is hard-coded English",
-            Regex("""SectionHeader\(\s*"""").containsMatchIn(tools),
-        )
-        assertFalse(
-            "a SettingsCardHeader title is hard-coded English",
-            Regex("""SettingsCardHeader\(\s*"""").containsMatchIn(tools),
-        )
+        for (path in listOf("ui/ToolsScreen.kt", "ui/AlertsScreen.kt")) {
+            val tools = source(path)
+            assertFalse(
+                "a SectionHeader title is hard-coded English",
+                Regex("""SectionHeader\(\s*"""").containsMatchIn(tools),
+            )
+            assertFalse(
+                "a SettingsCardHeader title is hard-coded English",
+                Regex("""SettingsCardHeader\(\s*"""").containsMatchIn(tools),
+            )
+        }
+    }
+
+    /** No count shown to the user is spelled with "(s)": each is a plurals resource with a quantity. */
+    @Test
+    fun noCountIsSpelledWithAnSInBrackets() {
+        val values = Regex("""<(?:string|item)[^>]*>([^<]*)</(?:string|item)>""").findAll(strings)
+            .map { it.groupValues[1] }.toList()
+        assertTrue("no string or plural values were found", values.isNotEmpty())
+        val bad = values.filter { "(s)" in it }
+        assertTrue("a count is spelled with (s): $bad", bad.isEmpty())
+    }
+
+    /** The same rule in the ViewModel and SFTP literals, which no string resource stood behind. */
+    @Test
+    fun noCountInTheViewModelOrSftpLiteralsIsSpelledWithAnSInBrackets() {
+        val literal = Regex(""""([^"\\\n]|\\.)*"""")
+        val bad = mutableListOf<String>()
+        for (path in listOf("ui/AppViewModel.kt", "ui/SftpScreen.kt")) {
+            for (line in source(path).lineSequence()) {
+                for (match in literal.findAll(line)) {
+                    if (Regex("""[A-Za-z]\(s\)""").containsMatchIn(match.value)) bad += match.value
+                }
+            }
+        }
+        assertTrue("a count is spelled with (s) in a literal: $bad", bad.isEmpty())
     }
 
     @Test

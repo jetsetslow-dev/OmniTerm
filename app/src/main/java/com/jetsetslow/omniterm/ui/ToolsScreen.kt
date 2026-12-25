@@ -1,5 +1,9 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Route
+import androidx.compose.material.icons.filled.Search
 import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
@@ -35,11 +39,14 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -71,7 +78,7 @@ import com.jetsetslow.omniterm.R
  * Display unit for an alert metric: thresholds are percentages except latency, temperature, the
  * phone-side checks and the host checks.
  */
-private fun alertMetricUnit(metricName: String, system: MeasurementSystem): String = when (metricName) {
+internal fun alertMetricUnit(metricName: String, system: MeasurementSystem): String = when (metricName) {
     "Latency", EndpointChecks.URL_CHECK, EndpointChecks.PING, EndpointChecks.TCP_PORT, EndpointChecks.DNS_CHECK -> "ms"
     "Temperature" -> temperatureUnit(system)
     EndpointChecks.TLS_EXPIRY, HostChecks.SCRUB_AGE -> "days"
@@ -80,6 +87,29 @@ private fun alertMetricUnit(metricName: String, system: MeasurementSystem): Stri
     DeviceChecks.SNMP_UPS_BATTERY_LOW -> "%"
     in DeviceChecks.ALL -> "count"
     else -> "%"
+}
+
+/** Health-scoring tiers shown beside an alert threshold, in the metric's own unit. */
+internal data class AlertHealthTiers(val highAt: String, val criticalAt: String)
+
+/**
+ * The high and critical tiers at which [metricName] lowers a host's health score, or null when the
+ * metric is not part of that score.
+ */
+internal fun alertHealthTiers(
+    metricName: String,
+    config: HealthScoringConfig,
+    system: MeasurementSystem,
+): AlertHealthTiers? {
+    val tiers = when (metricName) {
+        "CPU Usage" -> config.cpu
+        "Memory Usage" -> config.mem
+        "Disk Usage" -> config.disk
+        "Latency" -> config.latency
+        else -> return null
+    }
+    val unit = alertMetricUnit(metricName, system)
+    return AlertHealthTiers("${tiers.highAt.fmtTier()}$unit", "${tiers.criticalAt.fmtTier()}$unit")
 }
 
 /**
@@ -143,6 +173,16 @@ internal fun alertPingCountError(metricName: String, input: String): String? {
     return EndpointChecks.pingCountProblem(input.trim().toIntOrNull())
 }
 
+/** The mount a rule saves: the entered one trimmed, "/" when blank. Only a Disk rule saves one. */
+internal fun alertMountPoint(metricName: String, input: String): String =
+    if (metricName == "Disk Usage") input.trim().ifEmpty { "/" } else "/"
+
+/** Last-seen mounts offered for [hostIds] (0 is all hosts): trimmed, blank-free, deduped. */
+internal fun alertMountOptions(mountsByHost: Map<Int, List<String>>, hostIds: Collection<Int>): List<String> {
+    val lists = if (0 in hostIds) mountsByHost.values else hostIds.mapNotNull { mountsByHost[it] }
+    return lists.flatMap { it }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+}
+
 internal fun alertTargetError(metricName: String, target: String, hostIds: Collection<Int>): String? {
     if (!EndpointChecks.isEndpointMetric(metricName)) return null
     val trimmed = target.trim()
@@ -183,7 +223,7 @@ internal fun alertTargetError(metricName: String, target: String, hostIds: Colle
  * An alert value as the user reads it. A phone-side reading says what was seen ("12 days left",
  * "HTTP 503", "no reply"); its threshold ([threshold] true) is a plain amount.
  */
-private fun alertMetricDisplay(
+internal fun alertMetricDisplay(
     metricName: String,
     canonicalValue: Float,
     system: MeasurementSystem,
@@ -365,7 +405,7 @@ fun ToolScaffold(
  * of up to a minute late, and a stopped screen ticks never.
  */
 @Composable
-private fun rememberResumedMinuteTick(): State<Long> {
+internal fun rememberResumedMinuteTick(): State<Long> {
     val now = remember { mutableLongStateOf(System.currentTimeMillis()) }
     var resumed by remember { mutableStateOf(false) }
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
@@ -777,6 +817,7 @@ class AlertRuleDraft(val initial: AlertRuleEntity?, measurementSystem: Measureme
     val notesInputState = mutableStateOf(initial?.notes ?: "")
     val targetInputState = mutableStateOf(initial?.target ?: "")
     val pingCountInputState = mutableStateOf((initial?.pingCount ?: 1).toString())
+    val mountInputState = mutableStateOf(initial?.mountPoint ?: "/")
     private val seedCheckScriptId: Int? = initial?.takeIf { it.metricName == HostChecks.SCRIPT_CHECK }?.let(ScriptChecks::scriptId)
     val checkScriptIdState = mutableStateOf(seedCheckScriptId)
     private val seedBackupTarget: BackupChecks.Target =
@@ -803,6 +844,7 @@ class AlertRuleDraft(val initial: AlertRuleEntity?, measurementSystem: Measureme
         notesInputState.value != (initial?.notes ?: "") ||
         targetInputState.value != (initial?.target ?: "") ||
         pingCountInputState.value != (initial?.pingCount ?: 1).toString() ||
+        mountInputState.value != (initial?.mountPoint ?: "/") ||
         checkScriptIdState.value != seedCheckScriptId ||
         backupTargetState.value != seedBackupTarget ||
         backupSecretState.value != initial?.secret.orEmpty() ||
@@ -811,767 +853,6 @@ class AlertRuleDraft(val initial: AlertRuleEntity?, measurementSystem: Measureme
         runbookNotifyState.value != RunNotify.of(initial?.runbookNotify) ||
         deviceSubjectState.value != seedDeviceSubject ||
         pickedItems.toList() != seedPickedItems
-}
-
-@Composable
-fun AlertsToolView(viewModel: AppViewModel) {
-    val confirm = rememberConfirm()
-    ConfirmHost(confirm)
-    // 0: Firing alerts, 1: Rules Config, 2: History — VM-held so the global swipe gesture can page it.
-    val shownTab = viewModel.activeAlertsTab
-    val pages = rememberSubtabPages(shownTab, 3) { viewModel.activeAlertsTab = it }
-    val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
-    val alertHistory by viewModel.alertHistory.collectAsStateWithLifecycle()
-    val rules by viewModel.alertRules.collectAsStateWithLifecycle()
-    val serversList by viewModel.servers.collectAsStateWithLifecycle()
-    val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
-    val snmpDevices by viewModel.snmpDevices.collectAsStateWithLifecycle()
-    val proxmoxServers by viewModel.proxmoxServers.collectAsStateWithLifecycle()
-    val deviceNames = rememberDeviceNames(viewModel)
-    val measurementSystem = viewModel.measurementSystem
-
-    // A runbook's run opens here, over the alerts, rather than on Fleet's screen: [shownRun] keeps
-    // the history open, [runToOpen] opens that run's details once.
-    var shownRun by remember { mutableStateOf<String?>(null) }
-    var runToOpen by remember { mutableStateOf<String?>(null) }
-    if (shownRun != null) {
-        FleetRunHistoryDialog(
-            viewModel, serversList,
-            onDismiss = { shownRun = null; runToOpen = null },
-            onRetry = null,
-            openRunKey = runToOpen,
-            onOpened = { runToOpen = null },
-        )
-    }
-    // Rules still fire with notifications blocked, but nothing reaches the shade — a working feature
-    // the user cannot see. Re-read on every resume so returning from system settings updates it.
-    val context = LocalContext.current
-    val (notificationsAllowed, askForNotifications) = rememberNotificationAccess()
-    // A mute can expire without a database emission (for example while the host is offline), so a
-    // lightweight minute tick keeps the Active/Muted partition honest even with no telemetry.
-    val now by rememberResumedMinuteTick()
-
-
-    ToolScaffold(
-        viewModel = viewModel,
-        title = stringResource(R.string.alerts_center),
-        onAdd = if (shownTab == 1) { { viewModel.openAlertRuleEditor(null) } } else null
-    ) {
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-            ColumnAboveList {
-                // Honest scope: rules are evaluated by the in-app telemetry poller, so alerts only
-                // fire while OmniTerm is open. There is no background/push delivery.
-                OmniCard(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(stringResource(R.string.in_app_monitoring), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(
-                                    if (viewModel.alertsEnabled) stringResource(R.string.global_alerts_are_on) else stringResource(R.string.global_alerts_are_off),
-                                    fontSize = 11.sp,
-                                    color = if (viewModel.alertsEnabled) MaterialTheme.colorScheme.onSurfaceVariant else OmniTheme.status.error,
-                                )
-                            }
-                            Switch(
-                                checked = viewModel.alertsEnabled,
-                                onCheckedChange = { enabled ->
-                                    viewModel.saveAlertsEnabled(enabled)
-                                    // Asked when alerts are turned on, so the system prompt arrives with
-                                    // the context that explains it. Turning alerts off asks nothing.
-                                    if (enabled) askForNotifications()
-                                },
-                            )
-                        }
-                        Text(
-                            stringResource(R.string.rules_are_checked_on_each_metrics),
-                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        AlertForwardingRow(viewModel)
-                    }
-                }
-
-                AlertNotificationBlockedNote(viewModel.alertsEnabled, notificationsAllowed)
-
-                ManualRefreshErrorBanner(viewModel, Modifier.padding(bottom = 8.dp))
-            }
-
-            val visibleAlerts = alerts.filter { OpenAlerts.isFiring(it, now) }
-            val acknowledgedAlerts = alerts.filter { OpenAlerts.isAcknowledged(it, now) }
-            val mutedAlerts = alerts.filter { OpenAlerts.isMuted(it, now) }
-            val pausedAlerts = alerts.filter { OpenAlerts.isPaused(it) }
-
-            SubtabRow(pages) {
-                Tab(selected = shownTab == 0, onClick = { viewModel.activeAlertsTab = 0 }) { Text(stringResource(R.string.active, visibleAlerts.size), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
-                Tab(selected = shownTab == 1, onClick = { viewModel.activeAlertsTab = 1 }) { Text(stringResource(R.string.rules), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
-                Tab(selected = shownTab == 2, onClick = { viewModel.activeAlertsTab = 2 }) { Text(stringResource(R.string.history), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { activeTab ->
-                Column(modifier = Modifier.fillMaxSize()) {
-                    if (activeTab == 0) {
-                        if (visibleAlerts.isEmpty() && mutedAlerts.isEmpty() && pausedAlerts.isEmpty()) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(stringResource(R.string.no_active_alert_incidents), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        } else {
-                            OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                                if (visibleAlerts.isNotEmpty()) {
-                                    item {
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                            TextButton(onClick = { viewModel.acknowledgeAllAlerts() }) { Text(stringResource(R.string.ack_all)) }
-                                        }
-                                    }
-                                }
-                                items(visibleAlerts) { alert ->
-                                    val srv = serversList.find { it.id == alert.serverId }
-                                    val accentColor = if (alert.acknowledged) OmniTheme.status.muted
-                                                      else if (alert.severity == "CRITICAL") OmniTheme.status.error
-                                                      else OmniTheme.status.warn
-                                    OmniCard(modifier = Modifier.fillMaxWidth().alpha(if (alert.acknowledged) 0.6f else 1f), ) {
-                                        Column(modifier = Modifier.padding(12.dp)) {
-                                            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Text(alert.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = if (alert.acknowledged) OmniTheme.status.muted else Color.Unspecified)
-                                                }
-                                                Text(if (alert.acknowledged) stringResource(R.string.acknowledged) else alert.severity,
-                                                    color = if (alert.acknowledged) OmniTheme.status.muted else if (alert.severity == "CRITICAL") OmniTheme.status.error else OmniTheme.status.warn,
-                                                    fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
-                                            }
-                                            Text(
-                                                stringResource(R.string.threshold_current, alertMetricDisplay(alert.metricName, alert.thresholdValue, measurementSystem, threshold = true), alertMetricDisplay(alert.metricName, alert.currentValue, measurementSystem)),
-                                                fontSize = 12.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                            Text(
-                                                deviceNames[alert.serverId]?.let { stringResource(R.string.alert_device_subject, it) } ?: stringResource(R.string.server, srv?.name ?: "server"),
-                                                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                            val runbook = rules.find { it.id == alert.ruleId }?.runbookScriptId
-                                                ?.let { id -> scripts.find { it.id == id } }
-                                            alert.runbookRunKey?.let { runKey ->
-                                                Text(
-                                                    stringResource(R.string.alert_runbook_ran, runbook?.name ?: stringResource(R.string.alert_runbook)),
-                                                    fontSize = 12.sp,
-                                                    color = OmniTheme.status.info,
-                                                    modifier = Modifier
-                                                        .clickable {
-                                                            shownRun = runKey
-                                                            runToOpen = runKey
-                                                        }
-                                                        .padding(vertical = 4.dp)
-                                                        .testTag("alert.runbook.ran"),
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.height(8.dp))
-                                            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                                                if (runbook != null && alert.serverId > 0) {
-                                                    TextButton(
-                                                        onClick = { viewModel.openRunbook(alert.ruleId, alert.serverId) },
-                                                        modifier = Modifier.testTag("alert.runbook"),
-                                                    ) { Text(stringResource(R.string.alert_runbook_run, runbook.name), maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                                                }
-                                                if (!alert.acknowledged) {
-                                                    TextButton(onClick = { viewModel.acknowledgeAlert(alert.id) }) { Text(stringResource(R.string.acknowledge)) }
-                                                }
-                                                TextButton(onClick = { viewModel.muteAlertForOneHour(alert.id) }) { Text(stringResource(R.string.mute_1h)) }
-                                            }
-                                        }
-                                    }
-                                }
-                                if (mutedAlerts.isNotEmpty()) {
-                                    item {
-                                        Text(stringResource(R.string.muted_incidents),
-                                            fontWeight = FontWeight.Bold,
-                                            color = OmniTheme.status.accent,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                                        )
-                                    }
-                                    items(mutedAlerts) { alert ->
-                                        val srv = serversList.find { it.id == alert.serverId }
-                                        OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-                                            Column(modifier = Modifier.padding(12.dp)) {
-                                                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                                    Text(alert.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                                    Text(stringResource(R.string.muted), color = OmniTheme.status.accent, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
-                                                }
-                                                Text(
-                                                    deviceNames[alert.serverId]?.let { stringResource(R.string.alert_device_subject, it) } ?: stringResource(R.string.server_2, srv?.name ?: "server"),
-                                                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                                Text(stringResource(R.string.until, formatShortDateTime(alert.mutedUntil)), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                                                    TextButton(onClick = { viewModel.unmuteAlert(alert.id) }) { Text(stringResource(R.string.unmute)) }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                pausedIncidents(pausedAlerts, serversList, deviceNames, measurementSystem)
-                                if (acknowledgedAlerts.isNotEmpty()) {
-                                    item {
-                                        Text(
-                                            stringResource(R.string.acknowledged_incident_s_hidden_until_recovery, acknowledgedAlerts.size),
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    } else if (activeTab == 1) {
-                        OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                            item {
-                                OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(stringResource(R.string.default_alert_rules), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                            Text(
-                                                stringResource(R.string.cpu_memory_disk_90_latency_250ms, formatTemperature(80f, measurementSystem)),
-                                                fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        Switch(
-                                            checked = viewModel.alertPresetsEnabled,
-                                            onCheckedChange = { on ->
-                                                if (on) {
-                                                    confirm.ask(
-                                                        confirm.str(R.string.enable_default_rules),
-                                                        confirm.str(R.string.this_creates_editable_all_hosts_alert),
-                                                        confirmLabel = confirm.str(R.string.enable),
-                                                        destructive = false,
-                                                    ) {
-                                                        viewModel.toggleAlertPresets(true)
-                                                    }
-                                                } else {
-                                                    confirm.ask(
-                                                        confirm.str(R.string.disable_default_rules),
-                                                        confirm.str(R.string.this_removes_the_default_cpu_memory),
-                                                        confirmLabel = confirm.str(R.string.disable),
-                                                    ) {
-                                                        viewModel.toggleAlertPresets(false)
-                                                    }
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                            if (rules.isEmpty()) item { EmptyState(stringResource(R.string.no_alert_rules)) }
-                            items(rules) { r ->
-                                val srv = serversList.find { it.id == r.serverId }
-                                // A rule for one host carries that host's colour; one for all hosts has none.
-                                OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(r.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                            val targetName = if (r.serverId == 0) "All Hosts" else srv?.name ?: deviceNames[r.serverId] ?: "host"
-                                            val shownThreshold = alertMetricDisplay(r.metricName, r.thresholdValue, measurementSystem, threshold = true)
-                                            Text(
-                                                when (r.metricName) {
-                                                    EndpointChecks.TLS_EXPIRY -> stringResource(R.string.tls_rule_summary, targetName, shownThreshold)
-                                                    // Every timed check alerts the same way: a failure, or a slow reply.
-                                                    EndpointChecks.URL_CHECK, EndpointChecks.PING, EndpointChecks.TCP_PORT, EndpointChecks.DNS_CHECK ->
-                                                        stringResource(R.string.url_rule_summary, targetName, shownThreshold, r.triggerWindow)
-                                                    HostChecks.SCRUB_AGE -> stringResource(R.string.host_check_rule_summary_scrub, targetName, shownThreshold)
-                                                    HostChecks.BACKUP_AGE -> stringResource(R.string.host_check_rule_summary_backup, targetName, shownThreshold)
-                                                    in HostChecks.ALL -> when {
-                                                        !HostChecks.isYesNo(r.metricName) -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
-                                                        r.triggerWindow == "0m" -> stringResource(R.string.host_check_rule_summary_now, targetName)
-                                                        else -> stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
-                                                    }
-                                                    DeviceChecks.SNMP_UPS_BATTERY_LOW -> stringResource(R.string.device_rule_summary_battery, targetName, shownThreshold, r.triggerWindow)
-                                                    in DeviceChecks.ALL ->
-                                                        if (r.triggerWindow == "0m") stringResource(R.string.host_check_rule_summary_now, targetName)
-                                                        else stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
-                                                    else -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
-                                                },
-                                                fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                            if (r.metricName == HostChecks.SCRIPT_CHECK) {
-                                                val name = ScriptChecks.scriptId(r)?.let { id -> scripts.find { it.id == id }?.name }
-                                                Text(
-                                                    stringResource(R.string.script_check_rule_script, name ?: stringResource(R.string.script_check_no_script)),
-                                                    fontSize = 11.sp,
-                                                    color = if (name == null) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                            r.runbookScriptId?.let { id -> scripts.find { it.id == id } }?.let { book ->
-                                                Text(
-                                                    stringResource(if (r.runbookAuto) R.string.alert_rule_runbook_auto else R.string.alert_rule_runbook, book.name),
-                                                    fontSize = 11.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                            if (!r.enabled) {
-                                                Text(stringResource(R.string.alert_rule_off_note), fontSize = 11.sp, color = OmniTheme.status.warn)
-                                            } else if (EndpointChecks.isEndpointMetric(r.metricName)) {
-                                                RuleCheckLines(r, serversList, viewModel.endpointCheckResults) { EndpointChecks.breached(r, it) }
-                                            } else if (HostChecks.isHostCheck(r.metricName)) {
-                                                RuleCheckLines(r, serversList, viewModel.hostCheckResults) { HostChecks.breached(r.metricName, it, r.thresholdValue) }
-                                            } else if (DeviceChecks.isDeviceCheck(r.metricName)) {
-                                                DeviceRuleCheckLine(r, viewModel.hostCheckResults[r.id to r.serverId])
-                                            }
-                                            if (r.notes.isNotBlank()) {
-                                                Text(r.notes, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
-                                            }
-                                        }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            // A rule can be paused, and one restored switched off turned on.
-                                            val onLabel = stringResource(R.string.alert_rule_on)
-                                            Switch(
-                                                checked = r.enabled,
-                                                onCheckedChange = { viewModel.updateAlertRule(r.copy(enabled = it)) },
-                                                modifier = Modifier.testTag("alertRule.enabled.${r.id}").semantics { contentDescription = onLabel },
-                                            )
-                                            IconButton(onClick = { viewModel.openAlertRuleEditor(r) }) {
-                                                Icon(Icons.Filled.Edit, stringResource(R.string.edit_rule_cd), tint = OmniTheme.status.info)
-                                            }
-                                            IconButton(onClick = {
-                                                confirm.ask(confirm.str(R.string.delete_rule), confirm.str(R.string.delete_the_alert_rule_for, r.metricName, srv?.name ?: deviceNames[r.serverId] ?: "this host"), confirmLabel = confirm.str(R.string.delete)) {
-                                                    viewModel.deleteAlertRule(r)
-                                                }
-                                            }) {
-                                                Icon(Icons.Filled.Delete, stringResource(R.string.delete_rule_cd), tint = OmniTheme.status.error)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        if (alertHistory.isEmpty()) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(stringResource(R.string.no_alert_history_yet), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        } else {
-                            OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                                item {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                        TextButton(onClick = {
-                                            confirm.ask(confirm.str(R.string.clear_history_3), confirm.str(R.string.delete_all_alert_history), confirmLabel = confirm.str(R.string.clear)) {
-                                                viewModel.clearAlertHistory()
-                                            }
-                                        }) { Text(stringResource(R.string.clear_history)) }
-                                    }
-                                }
-                                items(alertHistory) { item ->
-                                    val accent = when {
-                                        item.status == "muted" -> OmniTheme.status.accent
-                                        item.status == "resolved" -> OmniTheme.status.ok
-                                        item.severity == "CRITICAL" -> OmniTheme.status.error
-                                        else -> OmniTheme.status.warn
-                                    }
-                                    OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                                Column(Modifier.weight(1f)) {
-                                                    Text(item.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                                    Text(item.serverName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                }
-                                                Text(item.status.uppercase(), color = accent, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                                            }
-                                            Text(
-                                                stringResource(R.string.current_threshold_2, alertMetricDisplay(item.metricName, item.currentValue, measurementSystem), alertMetricDisplay(item.metricName, item.thresholdValue, measurementSystem, threshold = true)) +
-                                                    item.severity,
-                                                fontSize = 12.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                            Text(
-                                                stringResource(R.string.triggered_recorded, formatShortDateTime(item.triggeredTime), formatShortDateTime(item.historyTime)),
-                                                fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                            // When its host's auto refresh paused it, and when the next check after resumed it.
-                                            if (item.pausedAt > 0) {
-                                                Text(
-                                                    if (item.resumedAt >= item.pausedAt) {
-                                                        stringResource(R.string.alert_history_paused_resumed, formatShortDateTime(item.pausedAt), formatShortDateTime(item.resumedAt))
-                                                    } else {
-                                                        stringResource(R.string.alert_history_paused, formatShortDateTime(item.pausedAt))
-                                                    },
-                                                    fontSize = 11.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.testTag("alertHistory.paused.${item.activeAlertId}"),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    viewModel.alertRuleDrafts.current?.let { draft ->
-        val existing = draft.initial
-        // Creating supports multiple hosts (one rule per host, or id 0 = "All hosts"); editing an
-        // existing rule keeps its single-host identity, so the picker becomes single-select.
-        val selectedSrvIds = draft.selectedSrvIds
-        var metricSelect by draft.metricSelectState
-        var threshInput by draft.threshInputState
-        var severitySelect by draft.severitySelectState
-        var windowSelect by draft.windowSelectState
-        var notesInput by draft.notesInputState
-        var targetInput by draft.targetInputState
-        var pingCountInput by draft.pingCountInputState
-        var checkScriptId by draft.checkScriptIdState
-        var backupTarget by draft.backupTargetState
-        var backupSecret by draft.backupSecretState
-        var runbookId by draft.runbookIdState
-        var runbookAuto by draft.runbookAutoState
-        var runbookNotify by draft.runbookNotifyState
-        // A device check is about one SNMP device or Proxmox server ([AlertSubjects]), not a host.
-        var deviceSubject by draft.deviceSubjectState
-        val pickedItems = draft.pickedItems
-        val deviceMetric = DeviceChecks.isDeviceCheck(metricSelect)
-        val deviceError = when {
-            !deviceMetric -> null
-            deviceSubject == null -> stringResource(R.string.alert_rule_pick_device)
-            else -> DeviceChecks.problem(metricSelect, DeviceChecks.encodePicked(pickedItems))
-        }
-        var pickingCheckScript by draft.pickingCheckScriptState
-        var pickingRunbook by draft.pickingRunbookState
-        val sortedScripts = scripts.sortedWith(compareBy<QuickScriptEntity> { it.name.lowercase() }.thenBy { it.id })
-        val checkScript = checkScriptId?.let { id -> scripts.find { it.id == id } }
-        val runbook = runbookId?.let { id -> scripts.find { it.id == id } }
-        // A rule whose threshold silently fell back to a default is a rule that never fires when the
-        // user expects it to, so refuse to save instead of guessing.
-        val thresholdError = alertThresholdError(threshInput, metricSelect, measurementSystem)
-        val targetError = alertTargetError(metricSelect, targetInput, selectedSrvIds)
-        val pingCountError = alertPingCountError(metricSelect, pingCountInput)
-        // A check runs unattended every minute, so only a script that reads can be one. The
-        // danger scan is remembered on the command: it runs on every recomposition otherwise.
-        val checkScriptHits = remember(checkScript?.command) {
-            checkScript?.let { commandDangerHits(it.command) }.orEmpty()
-        }
-        val scriptError = if (metricSelect == HostChecks.SCRIPT_CHECK) {
-            ScriptChecks.problem(checkScript, checkScriptHits)
-        } else {
-            null
-        }
-        val backupError = if (metricSelect == HostChecks.BACKUP_AGE) BackupChecks.problem(backupTarget) else null
-        // Likewise a runbook the alert runs on its own.
-        val runbookHits = remember(runbook?.command) {
-            runbook?.let { commandDangerHits(it.command) }.orEmpty()
-        }
-        val runbookError = runbook?.takeIf { runbookAuto }
-            ?.let { UnattendedScripts.problem(it, runbookHits, UnattendedScripts.Runner.ALERT) }
-        val discardSubject = stringResource(R.string.discard_subject_alert_rule)
-        val alertRuleDirty = draft.isDirty()
-        fun attemptDismissAlertRule() {
-            if (alertRuleDirty) {
-                confirm.askDiscardUnsavedEdits(discardSubject) { viewModel.closeAlertRuleEditor(draft) }
-            } else {
-                viewModel.closeAlertRuleEditor(draft)
-            }
-        }
-
-        AlertDialog(
-            onDismissRequest = { attemptDismissAlertRule() },
-            title = { Text(if (existing == null) stringResource(R.string.add_alert_rule_trigger) else stringResource(R.string.edit_alert_rule)) },
-            text = {
-                // Fourteen metrics, a hint and the fields outgrow a phone screen: scroll, so the
-                // last fields are never cut off.
-                Column(modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!deviceMetric) HostPickerField(
-                        label = if (existing == null) "Hosts" else "Host",
-                        servers = serversList,
-                        selectedIds = selectedSrvIds.toSet(),
-                        singleSelect = existing != null,
-                        allHostsOption = true,
-                        onToggle = { id ->
-                            if (existing != null) {
-                                selectedSrvIds.clear(); selectedSrvIds.add(id)
-                            } else if (id == 0) {
-                                // "All hosts" is exclusive of concrete picks.
-                                selectedSrvIds.clear(); selectedSrvIds.add(0)
-                            } else {
-                                selectedSrvIds.remove(0)
-                                if (!selectedSrvIds.remove(id)) selectedSrvIds.add(id)
-                            }
-                        },
-                    )
-                    fun selectMetric(opt: String) {
-                        if (metricSelect == opt) return
-                        metricSelect = opt
-                        threshInput = when (opt) {
-                            "Latency" -> "250"
-                            "Temperature" ->
-                                celsiusToDisplay(80f, measurementSystem).toString()
-                            EndpointChecks.TLS_EXPIRY -> "14"
-                            EndpointChecks.URL_CHECK -> "2000"
-                            EndpointChecks.PING -> "200"
-                            EndpointChecks.TCP_PORT -> "1000"
-                            EndpointChecks.DNS_CHECK -> "500"
-                            in HostChecks.ALL -> HostChecks.defaultThreshold(opt).roundToInt().toString()
-                            in DeviceChecks.ALL -> DeviceChecks.defaultThreshold(opt).roundToInt().toString()
-                            else -> "90"
-                        }
-                        // A device of the other kind, and its items, do not carry over.
-                        if (DeviceChecks.isSnmp(opt) != (deviceSubject?.let { AlertSubjects.kind(it) } == AlertSubjects.Kind.SNMP)) {
-                            deviceSubject = null
-                        }
-                        if (deviceSubject == null) {
-                            deviceSubject = when {
-                                DeviceChecks.isSnmp(opt) -> snmpDevices.singleOrNull()?.let { AlertSubjects.snmp(it.id) }
-                                DeviceChecks.isDeviceCheck(opt) -> proxmoxServers.singleOrNull()?.let { AlertSubjects.proxmox(it.id) }
-                                else -> null
-                            }
-                        }
-                        pickedItems.clear()
-                        // A certificate's expiry needs no sustained window; host
-                        // checks have their own; the others start from five minutes.
-                        windowSelect = when {
-                            HostChecks.isHostCheck(opt) -> HostChecks.defaultWindow(opt)
-                            DeviceChecks.isDeviceCheck(opt) -> DeviceChecks.defaultWindow(opt)
-                            opt == EndpointChecks.TLS_EXPIRY -> "0m"
-                            windowSelect == "0m" -> "5m"
-                            else -> windowSelect
-                        }
-                    }
-                    AlertMetricPicker(
-                        selected = metricSelect,
-                        hostMetrics = listOf(
-                            "CPU Usage", "Memory Usage", "Disk Usage", "Latency", "Temperature",
-                        ) + HostChecks.ALL,
-                        endpointMetrics = listOf(
-                            EndpointChecks.TLS_EXPIRY, EndpointChecks.URL_CHECK,
-                            EndpointChecks.PING, EndpointChecks.TCP_PORT, EndpointChecks.DNS_CHECK,
-                        ),
-                        // Device checks once there is a device to check (or the rule is one already).
-                        deviceMetrics =
-                            (if (snmpDevices.isNotEmpty() || DeviceChecks.isSnmp(existing?.metricName.orEmpty())) DeviceChecks.SNMP else emptyList()) +
-                                (if (proxmoxServers.isNotEmpty() || DeviceChecks.isProxmox(existing?.metricName.orEmpty())) DeviceChecks.PROXMOX else emptyList()),
-                        onSelect = ::selectMetric,
-                    )
-                    // CPU temperature comes from the host's thermal sensors, which plenty of hosts
-                    // (most VMs and containers) simply don't expose. The rule is harmless there, it
-                    // just never evaluates — say so rather than let it look silently broken.
-                    if (metricSelect == "Temperature") {
-                        Text(
-                            stringResource(R.string.only_triggers_on_hosts_that_report),
-                            fontSize = 11.sp,
-                            color = OmniTheme.status.warn,
-                        )
-                    }
-                    (hostCheckHint(metricSelect) ?: deviceCheckHint(metricSelect))?.let { hint ->
-                        Text(stringResource(hint), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (deviceMetric) {
-                        DeviceRuleFields(
-                            viewModel = viewModel,
-                            metricName = metricSelect,
-                            subject = deviceSubject,
-                            onSubject = { if (it != deviceSubject) { deviceSubject = it; pickedItems.clear() } },
-                            picked = pickedItems,
-                            error = deviceError,
-                        )
-                    }
-                    if (metricSelect == HostChecks.SCRIPT_CHECK) {
-                        ScriptChoiceField(
-                            label = stringResource(R.string.script_check_script),
-                            choice = checkScript?.let { "${it.emoji} ${it.name}" } ?: stringResource(R.string.script_check_pick),
-                            error = scriptError?.takeIf { checkScript != null },
-                            tag = "alertRule.script",
-                            onClick = { pickingCheckScript = true },
-                        )
-                    }
-                    if (metricSelect == HostChecks.BACKUP_AGE) {
-                        BackupTargetFields(backupTarget, { backupTarget = it }, backupSecret, { backupSecret = it }, backupError)
-                    }
-                    if (EndpointChecks.isEndpointMetric(metricSelect)) {
-                        val field = endpointTargetField(metricSelect)
-                        OutlinedTextField(
-                            value = targetInput,
-                            onValueChange = { targetInput = it },
-                            label = { Text(stringResource(field.label)) },
-                            placeholder = { Text(field.placeholder) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("alertRule.target"),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                            isError = targetError != null,
-                            supportingText = (targetError ?: field.hint?.takeIf { targetInput.isBlank() || field.hintAlways }?.let { stringResource(it) })
-                                ?.let { { Text(it) } },
-                        )
-                        if (metricSelect == EndpointChecks.PING) {
-                            CountField(
-                                value = pingCountInput,
-                                onValueChange = { pingCountInput = it },
-                                label = stringResource(R.string.ping_count_check_label),
-                                error = pingCountError,
-                                tag = "alertRule.pingCount",
-                                hint = stringResource(R.string.ping_count_check_hint),
-                                maxDigits = 2,
-                            )
-                        }
-                        Text(
-                            stringResource(R.string.endpoint_checked_from_phone),
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    // A yes-or-no check alerts on "yes"; its threshold is fixed at 0.
-                    if (!HostChecks.isYesNo(metricSelect) && !DeviceChecks.isYesNo(metricSelect)) {
-                        OutlinedTextField(
-                            value = threshInput,
-                            onValueChange = { threshInput = it },
-                            label = { Text(stringResource(R.string.threshold_value, alertMetricUnit(metricSelect, measurementSystem))) },
-                            modifier = Modifier.fillMaxWidth().testTag("alertRule.threshold"),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            isError = thresholdError != null,
-                            supportingText = thresholdError?.let { { Text(it) } },
-                        )
-                    }
-                    // Facts that hold until fixed (an old scrub, a pending reboot) alert at once.
-                    if (metricSelect != EndpointChecks.TLS_EXPIRY && !(HostChecks.isHostCheck(metricSelect) && HostChecks.defaultWindow(metricSelect) == "0m") &&
-                        !(deviceMetric && DeviceChecks.defaultWindow(metricSelect) == "0m")
-                    ) {
-                        AlertWindowPicker(selected = windowSelect, onSelect = { windowSelect = it })
-                    }
-                    Text(stringResource(R.string.alert_severity))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
-                            selected = severitySelect == "CRITICAL",
-                            onClick = { severitySelect = "CRITICAL" },
-                            label = { Text(stringResource(R.string.alert_severity_critical)) },
-                            modifier = Modifier.testTag("alertRule.severity.critical"),
-                        )
-                        FilterChip(
-                            selected = severitySelect == "WARNING",
-                            onClick = { severitySelect = "WARNING" },
-                            label = { Text(stringResource(R.string.alert_severity_warning)) },
-                            modifier = Modifier.testTag("alertRule.severity.warning"),
-                        )
-                    }
-                    // A runbook runs on a host; a device has none to run it on.
-                    if (!deviceMetric) ScriptChoiceField(
-                        label = stringResource(R.string.alert_runbook),
-                        choice = runbook?.let { "${it.emoji} ${it.name}" } ?: stringResource(R.string.alert_runbook_none),
-                        hint = stringResource(R.string.alert_runbook_hint),
-                        tag = "alertRule.runbook",
-                        onClick = { pickingRunbook = true },
-                    )
-                    if (runbook != null && !deviceMetric) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.alert_runbook_auto), fontSize = 13.sp, modifier = Modifier.weight(1f))
-                            Switch(
-                                checked = runbookAuto,
-                                onCheckedChange = { runbookAuto = it },
-                                modifier = Modifier.testTag("alertRule.runbook.auto"),
-                            )
-                        }
-                        if (runbookAuto) {
-                            Text(stringResource(R.string.alert_runbook_auto_help), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            runbookError?.let {
-                                Text(it, fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("alertRule.runbook.problem"))
-                            }
-                            RunNotifyPicker(runbookNotify, { runbookNotify = it }, "alertRule.runbook.notify")
-                        }
-                    }
-                    OutlinedTextField(
-                        value = notesInput,
-                        onValueChange = { notesInput = it },
-                        label = { Text(stringResource(R.string.notes_optional)) },
-                        placeholder = { Text(stringResource(R.string.why_this_rule_exists_what_it)) },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 2,
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = (deviceMetric || selectedSrvIds.isNotEmpty()) && thresholdError == null && targetError == null && scriptError == null &&
-                        runbookError == null && backupError == null && deviceError == null && pingCountError == null,
-                    onClick = {
-                        val enteredThreshold = threshInput.trim().toFloatOrNull() ?: return@Button
-                        val thresh = if (metricSelect == "Temperature") {
-                            displayTemperatureToCelsius(enteredThreshold, measurementSystem)
-                        } else {
-                            enteredThreshold
-                        }
-                        val target = when {
-                            DeviceChecks.picksItems(metricSelect) -> DeviceChecks.encodePicked(pickedItems)
-                            EndpointChecks.isEndpointMetric(metricSelect) -> targetInput.trim()
-                            metricSelect == HostChecks.SCRIPT_CHECK -> checkScriptId?.toString().orEmpty()
-                            metricSelect == HostChecks.BACKUP_AGE -> BackupChecks.encode(backupTarget)
-                            else -> ""
-                        }
-                        // Only a backup check keeps a password; vzdump files need none.
-                        val secret = if (metricSelect == HostChecks.BACKUP_AGE && backupTarget.tool != BackupChecks.Tool.VZDUMP) {
-                            backupSecret.substringBefore('\n')
-                        } else {
-                            ""
-                        }
-                        val pings = if (metricSelect == EndpointChecks.PING) pingCountInput.trim().toIntOrNull() ?: 1 else 1
-                        // A runbook deleted while the dialog was open is not saved.
-                        val runbookToSave = runbook?.id?.takeIf { !deviceMetric }
-                        val autoToSave = runbookAuto && runbookToSave != null
-                        val device = deviceSubject
-                        if (deviceMetric && device != null) {
-                            if (existing == null) {
-                                viewModel.addAlertRule(device, metricSelect, "/", thresh, severitySelect, windowSelect, notesInput.trim(), target)
-                            } else {
-                                viewModel.updateAlertRule(existing.copy(serverId = device, metricName = metricSelect, thresholdValue = thresh, severity = severitySelect, triggerWindow = windowSelect, notes = notesInput.trim(), target = target, runbookScriptId = null, runbookAuto = false, secret = ""))
-                            }
-                        } else if (existing == null) {
-                            // One rule per picked host ("All hosts" collapses to a single id-0 rule).
-                            val targets = if (0 in selectedSrvIds) listOf(0) else selectedSrvIds.toList()
-                            targets.forEach { srvId ->
-                                viewModel.addAlertRule(srvId, metricSelect, "/", thresh, severitySelect, windowSelect, notesInput.trim(), target, runbookToSave, autoToSave, runbookNotify, secret, pings)
-                            }
-                        } else {
-                            viewModel.updateAlertRule(existing.copy(serverId = selectedSrvIds.first(), metricName = metricSelect, thresholdValue = thresh, severity = severitySelect, triggerWindow = windowSelect, notes = notesInput.trim(), target = target, runbookScriptId = runbookToSave, runbookAuto = autoToSave, runbookNotify = runbookNotify, secret = secret, pingCount = pings))
-                        }
-                        viewModel.closeAlertRuleEditor(draft)
-                    }
-                ) {
-                    Text(stringResource(R.string.confirm))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { attemptDismissAlertRule() }) { Text(stringResource(R.string.cancel)) }
-            }
-        )
-        if (pickingCheckScript) {
-            ScriptPickerDialog(
-                title = stringResource(R.string.script_check_pick),
-                scripts = sortedScripts,
-                emptyText = stringResource(R.string.no_scripts_saved_yet),
-                onPick = { picked -> picked?.let { checkScriptId = it.id }; pickingCheckScript = false },
-                onDismiss = { pickingCheckScript = false },
-            )
-        }
-        if (pickingRunbook) {
-            ScriptPickerDialog(
-                title = stringResource(R.string.alert_runbook),
-                scripts = sortedScripts,
-                emptyText = stringResource(R.string.no_scripts_saved_yet),
-                onPick = { picked -> runbookId = picked?.id; pickingRunbook = false },
-                onDismiss = { pickingRunbook = false },
-                noneLabel = stringResource(R.string.alert_runbook_none),
-            )
-        }
-    }
 }
 
 /**
@@ -1643,45 +924,6 @@ internal fun AlertWindowPicker(selected: String, onSelect: (String) -> Unit) {
         })),
         testTag = "alertRule.window",
     )
-}
-
-/**
- * The target field of a phone-side check: its [label], an example as [placeholder], and a [hint]
- * shown while it is blank, or always when [hintAlways].
- */
-private class EndpointTargetField(val label: Int, val placeholder: String, val hint: Int?, val hintAlways: Boolean = false)
-
-private fun endpointTargetField(metricName: String): EndpointTargetField = when (metricName) {
-    EndpointChecks.TLS_EXPIRY -> EndpointTargetField(R.string.tls_target_label, "example.com:443", R.string.tls_target_blank_hint)
-    EndpointChecks.PING -> EndpointTargetField(R.string.ping_target_label, "192.168.1.1", R.string.ping_target_blank_hint)
-    EndpointChecks.TCP_PORT -> EndpointTargetField(R.string.tcp_target_label, "5432 or db.lan:5432", R.string.tcp_target_hint, hintAlways = true)
-    EndpointChecks.DNS_CHECK -> EndpointTargetField(R.string.dns_target_label, "nas.lan or nas.lan@192.168.1.1", R.string.dns_target_hint, hintAlways = true)
-    else -> EndpointTargetField(R.string.url_target_label, "https://example.com/health", null)
-}
-
-/** The hint under the metric picker for a host check, or null for other metrics. */
-private fun hostCheckHint(metricName: String): Int? = when (metricName) {
-    HostChecks.HOST_OFFLINE -> R.string.host_check_hint_offline
-    HostChecks.FAILED_SERVICES -> R.string.host_check_hint_failed_services
-    HostChecks.CONTAINER_PROBLEMS -> R.string.host_check_hint_containers
-    HostChecks.STORAGE_HEALTH -> R.string.host_check_hint_storage
-    HostChecks.SCRUB_AGE -> R.string.host_check_hint_scrub
-    HostChecks.UPS_ON_BATTERY -> R.string.host_check_hint_ups
-    HostChecks.REBOOT_REQUIRED -> R.string.host_check_hint_reboot
-    HostChecks.SCRIPT_CHECK -> R.string.host_check_hint_script
-    HostChecks.BACKUP_AGE -> R.string.host_check_hint_backup
-    HostChecks.IMAGE_UPDATES -> R.string.host_check_hint_images
-    else -> null
-}
-
-/** The hint under the metric picker for a device check, or null for other metrics. */
-private fun deviceCheckHint(metricName: String): Int? = when (metricName) {
-    DeviceChecks.SNMP_INTERFACE_DOWN -> R.string.device_check_hint_interface
-    DeviceChecks.SNMP_UPS_ON_BATTERY -> R.string.device_check_hint_on_battery
-    DeviceChecks.SNMP_UPS_BATTERY_LOW -> R.string.device_check_hint_battery_low
-    DeviceChecks.PROXMOX_BACKUP_FAILED -> R.string.device_check_hint_backup
-    DeviceChecks.PROXMOX_GUEST_STOPPED -> R.string.device_check_hint_guests
-    else -> null
 }
 
 /**
@@ -1757,147 +999,12 @@ internal fun DeviceRuleFields(
     error?.let { Text(it, fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("alertRule.device.problem")) }
 }
 
-/** What a device check last saw, or that it has not been checked yet. A breaching reading shows in amber. */
-@Composable
-private fun DeviceRuleCheckLine(rule: AlertRuleEntity, result: EndpointChecks.Result?) {
-    val picked = DeviceChecks.picked(rule.target)
-    // Guests are kept by VM ID.
-    val watched = picked.joinToString(", ") { if (DeviceChecks.isProxmox(rule.metricName)) "VM $it" else it }.ifEmpty { null }
-    val over = result?.value?.let { DeviceChecks.breached(rule.metricName, it, rule.thresholdValue) } == true
-    Text(
-        listOfNotNull(watched, result?.summary ?: stringResource(R.string.endpoint_not_checked_yet)).joinToString(" · "),
-        fontSize = 11.sp,
-        color = if (over) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.testTag("alertRule.check.${rule.id}"),
-    )
-}
-
 /** What a Backup Age rule reads, as its rule line names it: "restic: /srv/restic". */
 internal fun backupRuleLabel(rule: AlertRuleEntity): String? {
     if (rule.metricName != HostChecks.BACKUP_AGE) return null
     val target = BackupChecks.decode(rule.target) ?: return null
     val where = target.repository.ifBlank { target.settingsFile }
     return listOf(target.tool.label + if (where.isNotBlank()) ": $where" else "", target.filter).filter { it.isNotBlank() }.joinToString(" · ")
-}
-
-/**
- * The fields of a Backup Age rule: the tool, then what it reads and the password, each labelled
- * for that tool. [error] is why the rule cannot be saved yet.
- */
-@Composable
-private fun BackupTargetFields(
-    target: BackupChecks.Target,
-    onTarget: (BackupChecks.Target) -> Unit,
-    secret: String,
-    onSecret: (String) -> Unit,
-    error: String?,
-) {
-    val tool = target.tool
-    Text(stringResource(R.string.backup_tool))
-    @OptIn(ExperimentalLayoutApi::class)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        BackupChecks.Tool.entries.forEach { t ->
-            FilterChip(selected = tool == t, onClick = { onTarget(target.copy(tool = t)) }, label = { Text(t.label) })
-        }
-    }
-    val (placeholder, filterLabel, filterPlaceholder) = when (tool) {
-        BackupChecks.Tool.RESTIC -> Triple("/srv/restic or sftp:nas:/restic", R.string.backup_filter_restic, "nas")
-        BackupChecks.Tool.BORG -> Triple("/srv/borg or ssh://nas/./borg", R.string.backup_filter_borg, "nas-*")
-        BackupChecks.Tool.PBS -> Triple("backup@pbs@pbs.lan:store", R.string.backup_filter_pbs, "vm/100")
-        BackupChecks.Tool.VZDUMP -> Triple("/var/lib/vz/dump", R.string.backup_filter_vzdump, "100")
-    }
-    OutlinedTextField(
-        value = target.repository,
-        onValueChange = { onTarget(target.copy(repository = it.replace("\n", ""))) },
-        label = { Text(stringResource(if (tool == BackupChecks.Tool.VZDUMP) R.string.backup_dump_folder else R.string.backup_repository)) },
-        placeholder = { Text(placeholder) },
-        singleLine = true,
-        isError = error != null,
-        supportingText = (error ?: if (tool == BackupChecks.Tool.VZDUMP) stringResource(R.string.backup_dump_folder_hint) else null)?.let { { Text(it) } },
-        modifier = Modifier.fillMaxWidth().testTag("alertRule.backup.repository"),
-    )
-    OutlinedTextField(
-        value = target.filter,
-        onValueChange = { onTarget(target.copy(filter = it.replace("\n", ""))) },
-        label = { Text(stringResource(filterLabel)) },
-        placeholder = { Text(filterPlaceholder) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().testTag("alertRule.backup.filter"),
-    )
-    if (tool != BackupChecks.Tool.VZDUMP) {
-        OutlinedTextField(
-            value = target.settingsFile,
-            onValueChange = { onTarget(target.copy(settingsFile = it.replace("\n", ""))) },
-            label = { Text(stringResource(R.string.backup_settings_file)) },
-            placeholder = { Text("/etc/restic/env") },
-            singleLine = true,
-            supportingText = { Text(stringResource(R.string.backup_settings_file_hint)) },
-            modifier = Modifier.fillMaxWidth().testTag("alertRule.backup.settings"),
-        )
-    }
-    if (tool == BackupChecks.Tool.PBS) {
-        OutlinedTextField(
-            value = target.fingerprint,
-            onValueChange = { onTarget(target.copy(fingerprint = it.replace("\n", ""))) },
-            label = { Text(stringResource(R.string.backup_fingerprint)) },
-            singleLine = true,
-            supportingText = { Text(stringResource(R.string.backup_fingerprint_hint)) },
-            modifier = Modifier.fillMaxWidth().testTag("alertRule.backup.fingerprint"),
-        )
-    }
-    if (tool != BackupChecks.Tool.VZDUMP) {
-        OmniPasswordField(
-            value = secret,
-            onValueChange = { onSecret(it.replace("\n", "")) },
-            label = stringResource(if (tool == BackupChecks.Tool.PBS) R.string.backup_password_pbs else R.string.backup_password),
-            modifier = Modifier.fillMaxWidth().testTag("alertRule.backup.password"),
-        )
-        Text(stringResource(R.string.backup_password_hint), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-/**
- * What a TLS, URL or host-check rule last saw on each of its hosts, a few hosts at most. A rule
- * for all hosts names each host; a rule for one host just says what it saw. A reading [breached]
- * accepts shows in amber.
- */
-@Composable
-private fun RuleCheckLines(
-    rule: AlertRuleEntity,
-    servers: List<ServerEntity>,
-    results: Map<Pair<Int, Int>, EndpointChecks.Result>,
-    breached: (Float) -> Boolean,
-) {
-    val hosts = servers.filter { rule.serverId == 0 || it.id == rule.serverId }
-    val seen = hosts.mapNotNull { host -> results[rule.id to host.id]?.let { host to it } }
-    Column(Modifier.testTag("alertRule.check.${rule.id}")) {
-        if (seen.isEmpty()) {
-            Text(
-                listOfNotNull(
-                    if (rule.metricName == HostChecks.BACKUP_AGE) backupRuleLabel(rule) else rule.target.ifBlank { null },
-                    stringResource(R.string.endpoint_not_checked_yet),
-                ).joinToString(" · "),
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        seen.take(3).forEach { (host, result) ->
-            val over = result.value?.let(breached) == true
-            Text(
-                (if (rule.serverId == 0) "${host.name}: " else "") +
-                    listOf(result.target, result.summary).filter { it.isNotBlank() }.joinToString(" · "),
-                fontSize = 11.sp,
-                color = if (over) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (seen.size > 3) {
-            Text("+${seen.size - 3}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
 }
 
 /** A preset toggle-off dialog's text: [base], and — only when there are some — the tokens and schedules that use the family's scripts and what happens to them. */
@@ -2050,7 +1157,7 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                 onDismissRequest = { viewModel.cancelPresetOffConfirm() },
                                 title = { Text(stringResource(titleRes)) },
                                 text = {
-                                    Text(presetOffMessage(confirm, confirm.str(baseRes), pending.tokens, pending.schedules))
+                                    Text(presetOffMessage(confirm, confirm.str(baseRes), pending.tokens, pending.schedules), Modifier.verticalScrollWithIndicators(rememberScrollState()))
                                 },
                                 confirmButton = {
                                     TextButton(onClick = { viewModel.confirmPresetOff() }) {
@@ -2609,43 +1716,20 @@ private fun ScannedHostActionsSheet(
                     }
                 }
 
-                val addAs = buildList {
-                    if (networkTools && host.mac.isNotBlank()) add(MenuAction(
-                        label = stringResource(R.string.add_as_wake_on_lan_target),
-                        testTag = "hostScan.add.wol",
-                    ) { act { viewModel.addWolTargetFromScan(host) } })
-                }
-                val diagnose = buildList {
-                    if (networkTools) {
-                        add(MenuAction(
-                            label = stringResource(R.string.traceroute),
-                            testTag = "hostScan.tool.traceroute",
-                        ) { act { viewModel.tracerouteTargetFromScan(host.ip) } })
-                        add(MenuAction(
-                            label = stringResource(R.string.port_scan),
-                            testTag = "hostScan.tool.portScan",
-                        ) { act { viewModel.portScanTargetFromScan(host.ip, host.openPorts) } })
-                        add(MenuAction(
-                            label = stringResource(R.string.dns_lookup),
-                            testTag = "hostScan.tool.dns",
-                        ) { act { viewModel.dnsLookupTargetFromScan(host.displayName) } })
+                if (networkTools) {
+                    if (host.mac.isNotBlank()) {
+                        HostActionRow(Icons.Filled.PowerSettingsNew, stringResource(R.string.add_as_wake_on_lan_target), host.mac, tag = "hostScan.add.wol") {
+                            act { viewModel.addWolTargetFromScan(host) }
+                        }
                     }
-                }
-                if (addAs.isNotEmpty() || diagnose.isNotEmpty()) {
-                    var moreOpen by remember { mutableStateOf(false) }
-                    Box {
-                        HostActionRow(
-                            icon = Icons.Filled.MoreHoriz,
-                            label = stringResource(R.string.more_actions),
-                            tag = "hostScan.more",
-                        ) { moreOpen = true }
-                        ActionMenu(
-                            moreOpen,
-                            listOf(
-                                MenuGroup(R.string.add_as, addAs),
-                                MenuGroup(R.string.diagnose, diagnose),
-                            ),
-                        ) { moreOpen = false }
+                    HostActionRow(Icons.Filled.Route, stringResource(R.string.traceroute), tag = "hostScan.tool.traceroute") {
+                        act { viewModel.tracerouteTargetFromScan(host.ip) }
+                    }
+                    HostActionRow(Icons.Filled.Lan, stringResource(R.string.port_scan), tag = "hostScan.tool.portScan") {
+                        act { viewModel.portScanTargetFromScan(host.ip, host.openPorts) }
+                    }
+                    HostActionRow(Icons.Filled.Search, stringResource(R.string.dns_lookup), tag = "hostScan.tool.dns") {
+                        act { viewModel.dnsLookupTargetFromScan(host.displayName) }
                     }
                 }
             }
@@ -2786,6 +1870,7 @@ private fun SavedHostTargetPicker(
     onPick: (String) -> Unit,
 ) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     if (servers.isEmpty()) return
     // The route now, per saved host ([AppViewModel.effectiveHostAddress] over
     // HostRoute.tunnelNow): the tunnel address only while the tunnel is the way there —
@@ -2807,6 +1892,7 @@ private fun SavedHostTargetPicker(
     HostPickerField(
         label = stringResource(R.string.target_hosts),
         servers = servers,
+        profiles = profiles,
         selectedIds = selectedIds,
         singleSelect = true,
         onToggle = { id ->
@@ -3052,16 +2138,18 @@ private fun WolTab(viewModel: AppViewModel) {
                 onPick = { device -> viewModel.beginWolDialog(null, device) },
             )
         }
-        Row(
+        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+        androidx.compose.foundation.layout.FlowRow(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(stringResource(R.string.saved_targets), fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Button(onClick = { viewModel.beginWolDialog(null, null) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(48.dp)) {
+            Button(onClick = { viewModel.beginWolDialog(null, null) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.wrapContentWidth(unbounded = true).height(48.dp)) {
                 Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.add_target), fontSize = 12.sp)
+                Text(stringResource(R.string.add_target), fontSize = 12.sp, softWrap = false)
             }
         }
         OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
@@ -3529,7 +2617,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
             onDismissRequest = { showAuthOption = false },
             title = { Text(stringResource(R.string.add_authentication_source)) },
             text = {
-                Column {
+                OverflowDialogBody {
                     ListItem(modifier = Modifier.clickable { showAuthOption = false; showCreateProfile = true }) {
                         Text(stringResource(R.string.profile_user_pass))
                     }
@@ -4491,10 +3579,12 @@ internal fun BackupReadProgressDialog(decrypting: Boolean) {
         properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
         title = { Text(if (decrypting) stringResource(R.string.decrypting_backup) else stringResource(R.string.reading_backup)) },
         text = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                CircularProgressIndicator()
-                Spacer(Modifier.height(16.dp))
-                Text(stringResource(R.string.this_may_take_a_little_while))
+            OverflowDialogBody(modifier = Modifier.fillMaxWidth()) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(16.dp))
+                    Text(stringResource(R.string.this_may_take_a_little_while))
+                }
             }
         },
         confirmButton = {},
@@ -5637,7 +4727,15 @@ fun SettingsToolView(viewModel: AppViewModel) {
                     },
                     enabled = dirty && appLockTimeoutValid,
                     modifier = Modifier.weight(1f),
-                ) { Text(stringResource(R.string.save_changes_2)) }
+                ) {
+                    FitNavLabel(
+                        stringResource(R.string.save_changes_2),
+                        color = LocalContentColor.current,
+                        fontFamily = OmniFonts.ui,
+                        fontWeight = FontWeight.Medium,
+                        maxSize = 14.sp,
+                    )
+                }
             }
         }
     }
@@ -5659,7 +4757,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
             onDismissRequest = { closePinDialog() },
             title = { Text(stringResource(R.string.configure_security_pin)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (viewModel.pinStorageUnreadable) {
                         Text(
                             stringResource(R.string.pin_storage_unreadable),
@@ -5759,7 +4857,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
             onDismissRequest = { showPinResetGate = false },
             title = { Text(stringResource(R.string.reset_pin_with_screen_lock)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.pin_storage_unreadable), fontSize = 14.sp)
                     if (!pinResetDeviceAvailable) {
                         Text(stringResource(R.string.pin_reset_no_screen_lock), fontSize = 12.sp)
@@ -5791,7 +4889,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
             onDismissRequest = { showPinResetForm = false },
             title = { Text(stringResource(R.string.reset_pin_with_screen_lock)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PinEntryField(
                         value = newPin,
                         onValueChange = { newPin = it },
@@ -5837,7 +4935,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         AlertDialog(
             onDismissRequest = { viewModel.cancelSettingsDiscard() },
             title = { Text(stringResource(R.string.discard_changes)) },
-            text = { Text(stringResource(R.string.you_have_unsaved_settings_changes_leave)) },
+            text = { Text(stringResource(R.string.you_have_unsaved_settings_changes_leave), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(onClick = { resetDrafts(); viewModel.discardSettingsAndLeave() }) {
                     Text(stringResource(R.string.discard), color = OmniTheme.status.error)
@@ -5925,7 +5023,7 @@ fun AboutToolView(viewModel: AppViewModel) {
                 stringResource(R.string.build, com.jetsetslow.omniterm.BuildConfig.VERSION_CODE),
                 fontSize = 11.sp,
                 fontFamily = OmniFonts.mono,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
                 stringResource(R.string.build_source_available_for_noncommercial_use, com.jetsetslow.omniterm.BuildConfig.DISTRIBUTION_NAME) +
@@ -6332,13 +5430,26 @@ private fun ScoreField(
     error: String? = null,
     onValue: (String) -> Unit,
 ) {
+    val labelStyle = TextStyle(fontSize = OmniTextSize.Tag)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val labelWidth = with(density) { measurer.measure(label, labelStyle).size.width.toDp() }
     OutlinedTextField(
         value = value,
         onValueChange = { onValue(it.filter { ch -> ch.isDigit() || ch == '.' }) },
-        label = { Text(label, fontSize = 10.sp) },
+        label = {
+            androidx.compose.foundation.text.BasicText(
+                label,
+                maxLines = 1,
+                softWrap = false,
+                style = labelStyle,
+            )
+        },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        modifier = modifier.width(82.dp),
+        // The field's 16 dp insets on each side, so a 10 sp label is never cut: the fields that no
+        // longer fit side by side wrap instead.
+        modifier = modifier.width(maxOf(82.dp, labelWidth + 32.dp)),
         isError = error != null,
     )
 }
@@ -6413,15 +5524,16 @@ private fun HealthScoringCard(viewModel: AppViewModel) {
             val scoringOrderError = cpuErrors.order ?: memErrors.order
                 ?: diskErrors.order ?: latErrors.order
 
+            @OptIn(ExperimentalLayoutApi::class)
             @Composable
             fun block(name: String, unit: String, f: TierFields, e: TierErrors) {
                 Text(stringResource(R.string.threshold_then_penalty, name, unit), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), maxItemsInEachRow = 3) {
                     ScoreField("warn ≥", f.warn, error = e.warn?.resolve() ?: e.order) { f.warn = it }
                     ScoreField("high ≥", f.high, error = e.high?.resolve() ?: e.order) { f.high = it }
                     ScoreField("crit ≥", f.crit, error = e.crit?.resolve() ?: e.order) { f.crit = it }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), maxItemsInEachRow = 3) {
                     ScoreField("-pts", f.warnPen, error = e.warnPen?.resolve()) { f.warnPen = it }
                     ScoreField("-pts", f.highPen, error = e.highPen?.resolve()) { f.highPen = it }
                     ScoreField("-pts", f.critPen, error = e.critPen?.resolve()) { f.critPen = it }

@@ -82,7 +82,6 @@ class E2eFilesUiStressTest {
                 composeRule.onNodeWithText(share.name).assertExists()
 
                 // Create through the visible dialog, not by calling the mutation API directly.
-                composeRule.onNodeWithTag("share.header.more").performClick()
                 composeRule.waitUntil(10_000) {
                     composeRule.onAllNodesWithTag("share.header.newFolder").fetchSemanticsNodes().isNotEmpty()
                 }

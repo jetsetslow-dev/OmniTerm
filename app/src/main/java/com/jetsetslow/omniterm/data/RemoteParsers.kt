@@ -1480,11 +1480,33 @@ object RemoteCommands {
             "else echo '7-Zip is not installed on the host' >&2; false; fi"
     }
 
+    /** Starts each line of [folderSizes]: this, then `<index> <KiB, or nothing> <du's exit code>`. */
+    const val FOLDER_SIZE_MARKER = "omniterm_size "
+
+    // One command line holds only so much, and these names are quoted again on the way to the host.
+    private const val FOLDER_SIZE_SCRIPT_CHARS = 16_000
+
     /**
-     * The on-disk size of one folder, staying on its filesystem. stderr is folded in so a partial
-     * total (a subfolder the login cannot read) can be told apart from a complete one.
+     * Scripts that measure [paths] on disk one after the other, printing each size as soon as it is
+     * known (see [FolderSizeReader]). More than one script only for a very long list.
+     *
+     * Disks and shares mounted inside a folder count: they are part of what it holds, and leaving them
+     * out would report a media folder as empty. [seconds] bounds each folder, so a mount that hangs
+     * costs one size only.
      */
-    fun folderSize(path: String): String = "du -shx -- ${shellQuote(path)} 2>&1"
+    fun folderSizes(paths: List<String>, seconds: Int): List<String> {
+        val scripts = mutableListOf<StringBuilder>()
+        paths.forEachIndexed { index, path ->
+            if (scripts.isEmpty() || scripts.last().length > FOLDER_SIZE_SCRIPT_CHARS) {
+                scripts += StringBuilder(OT_HELPER).append(
+                    "sz(){ k=\$(ot $seconds du -sk -- \"\$2\" 2>/dev/null); r=\$?; " +
+                        "printf '$FOLDER_SIZE_MARKER%s %s %s\\n' \"\$1\" \"\${k%%[!0-9]*}\" \"\$r\"; }",
+                )
+            }
+            scripts.last().append("; sz $index ${shellQuote(path)}")
+        }
+        return scripts.map { it.toString() }
+    }
 
     /**
      * Extract [archiveName] (in [dir]) into a subfolder of the same name (minus extension) so a
@@ -2347,32 +2369,6 @@ object RemoteParsers {
     }
 
 
-    /**
-     * What [RemoteCommands.folderSize] reported. [complete] is false when `du` could not read part
-     * of the tree, so [size] is a floor: as an unprivileged user `du -shx /root` prints a warning,
-     * prints `4.0K` and exits non-zero, and `4.0K` alone would be a confident wrong answer.
-     */
-    data class FolderSize(val size: String, val complete: Boolean)
-
-    /**
-     * The size `du` printed, or null when the output carries none. The size comes from the last
-     * `SIZE<tab>PATH` line, because a permission error adds warning lines as well.
-     */
-    fun parseFolderSize(output: String): FolderSize? {
-        var size: String? = null
-        var complete = true
-        val sizeLine = Regex("""^\s*([0-9][0-9.,]*[KMGTPE]?)\s+\S""")
-        output.lineSequence().forEach { line ->
-            val match = sizeLine.find(line)
-            if (match != null) {
-                size = match.groupValues[1]
-            } else if (line.isNotBlank()) {
-                complete = false
-            }
-        }
-        return size?.let { FolderSize(it, complete) }
-    }
-
     /** The login shell [RemoteCommands.OS_PROBE] named on a Unix host, e.g. /usr/local/bin/fish; else blank. */
     fun parseLoginShell(osProbe: String): String =
         osProbe.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.drop(1).firstOrNull { it.startsWith("/") }.orEmpty()
@@ -2406,6 +2402,13 @@ object RemoteParsers {
                 .substringBefore(RemoteCommands.PROCESS_SECTION_PREFIX),
         )
 
+    // ELAPSED as the 8-column producers print it: [days-]hh:mm:ss, with the hours (or the days)
+    // dropped when zero: "01:00", "01:02:03", "10-00:00", "1-12:58:48".
+    private val PROCESS_ETIME_RE = Regex("""(\d+-)?\d+:\d{2}(:\d{2})?""")
+    // First letter of a STAT value: running, sleeping, disk wait, zombie, stopped, traced,
+    // swapping, dead, kernel idle, parked; macOS adds U (uninterruptible), FreeBSD L (lock wait).
+    private const val PROCESS_STAT_FIRST = "RSDZTtWXKIPUL"
+
     /**
      * The processes in [output] with CPU as a share of the whole machine. `ps` and Windows' counters
      * count one core as 100%, so a process on four threads reads 350%: it is divided by [cores]
@@ -2420,15 +2423,26 @@ object RemoteParsers {
             .mapNotNull { line ->
                 val t = line.split(Regex("\\s+"), limit = 8)
                 val pid = t.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
+                val cpu = t.getOrNull(2)?.toFloatOrNull()
+                val mem = t.getOrNull(3)?.toFloatOrNull()
+                val vsz = t.getOrNull(4)?.toLongOrNull()
+                val etime = t.getOrNull(5)
+                val stat = t.getOrNull(6)
                 when {
-                    t.size >= 8 -> UsageShare.cpuShare(t[2].toFloatOrNull() ?: 0f, cores).let { share -> SimProcess(
+                    // The 8-column producers (procps, BSD/macOS, Windows' emulation) put numbers
+                    // in both %CPU and %MEM, a size in VSZ, a clock in ELAPSED and a state in
+                    // STAT; BusyBox puts TIME, or VSZ and STAT, in those columns, and a BusyBox
+                    // command beginning with numbers can fill the first two without the rest.
+                    t.size >= 8 && cpu != null && mem != null && vsz != null &&
+                        etime != null && PROCESS_ETIME_RE.matches(etime) &&
+                        stat != null && stat[0] in PROCESS_STAT_FIRST -> UsageShare.cpuShare(cpu, cores).let { share -> SimProcess(
                         pid = pid,
                         owner = t[1],
                         cpu = share.percent,
                         cpuCores = share.cores,
                         cpuNormalised = share.normalised,
-                        mem = UsageShare.clamp(t[3].toFloatOrNull() ?: 0f),
-                        vms = humanBytes((t[4].toLongOrNull() ?: 0L) * 1024L),
+                        mem = UsageShare.clamp(mem),
+                        vms = humanBytes(vsz * 1024L),
                         uptime = t[5],
                         state = t[6].take(1),
                         name = t[7],
@@ -2630,13 +2644,18 @@ object RemoteParsers {
     /** What a crontab read found: the body, whether it could be read at all, and why not. */
     data class CrontabRead(val text: String, val readable: Boolean, val error: String = "")
 
+    /** BusyBox's answer for a user with no crontab yet: `crontab: can't open 'NAME': No such file or directory`, exit 1. */
+    private val BUSYBOX_NO_CRONTAB_RE = Regex("""^crontab: can't open '[^\s'/]+': No such file or directory$""")
+
     /**
      * Splits [RemoteCommands.CRON_READ_COMMAND]'s output into the crontab and the command's fate.
      *
      * "no crontab for <user>" is cron's own way of saying the file is empty -- every implementation
      * prints it on stderr and exits non-zero -- so it has to be recognised, or a first-time user
-     * could never add their first entry. Everything else non-zero is unreadable, and an unreadable
-     * crontab must not be writable: a save rewrites the whole file.
+     * could never add their first entry. BusyBox says the same with "can't open ... No such file or
+     * directory" and exit 1, but only that exact line: a permission error names the same file and
+     * is a refusal. Everything else non-zero is unreadable, and an unreadable crontab must not be
+     * writable: a save rewrites the whole file.
      */
     fun parseCrontabRead(output: String): CrontabRead {
         val marker = output.lastIndexOf(RemoteCommands.CRON_EXIT_MARKER)
@@ -2649,6 +2668,7 @@ object RemoteParsers {
         val status = output.substring(marker + RemoteCommands.CRON_EXIT_MARKER.length).trim().toIntOrNull() ?: -1
         if (status == 0) return CrontabRead(body.trimEnd('\n'), true)
         if (body.contains("no crontab for", ignoreCase = true)) return CrontabRead("", true)
+        if (status == 1 && BUSYBOX_NO_CRONTAB_RE.matches(body.trim())) return CrontabRead("", true)
         return CrontabRead("", false, body.trim().ifBlank { "crontab exited $status" })
     }
 

@@ -6,8 +6,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -112,13 +114,81 @@ class MetricHistoryCardRobolectricTest {
         }
     }
 
+    /**
+     * The "Keeping N days" button sits below the loading text, the empty text and then below
+     * some 220px of charts, so loading the history shoved it down under a tap aimed at it. Its
+     * position is the same before the charts arrive and after.
+     */
     @Test
-    fun thePruningPopupSavesALongerRetentionAtOnceAndCannotSaveNoChange() = withPruningPopup(savedDays = 5) { saved ->
+    fun theRetentionButtonStaysPutWhenTheChartsLoad() {
+        assumeFalse(
+            "Robolectric native runtime is not available on Linux aarch64 hosts.",
+            System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
+                System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
+        )
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val repo = AppRepository(AppDatabase.getDatabase(application))
+        var server: ServerEntity? = null
+        try {
+            val now = System.currentTimeMillis()
+            val model = runBlocking {
+                val id = repo.insertServer(
+                    ServerEntity(name = "History button fixture", host = "history-button.invalid", username = "fixture", status = "offline"),
+                ).toInt()
+                server = repo.getServerById(id)
+                val model = withContext(main) { AppViewModel(application) }
+                store.put("test", model)
+                model
+            }
+            val host = checkNotNull(server)
+
+            composeTestRule.setContent {
+                MyApplicationTheme {
+                    CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
+                        MetricHistoryCard(model, host, Color.Blue, refreshThrottleMs = 0)
+                    }
+                }
+            }
+            // Loaded and empty: the button's place before any chart exists.
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodesWithTag("history.none").fetchSemanticsNodes().isNotEmpty()
+            }
+            val before = composeTestRule.onNodeWithTag("history.retention").getUnclippedBoundsInRoot()
+
+            runBlocking {
+                repo.insertMetric(sample(host.id, now - 130 * MINUTE, 20f))
+                repo.insertMetric(sample(host.id, now - 70 * MINUTE, 30f))
+                repo.insertMetric(sample(host.id, now - 10 * MINUTE, 40f))
+                withContext(main) { model.noteMetricHistoryChanged(host.id) }
+            }
+            awaitText("3 samples")
+            composeTestRule.waitForIdle()
+            val after = composeTestRule.onNodeWithTag("history.retention").getUnclippedBoundsInRoot()
+
+            assertEquals("the Keeping button moved when the charts loaded", before.top, after.top)
+        } finally {
+            runBlocking {
+                try {
+                    clearViewModelsAndAwaitTerminalJobs(store, main)
+                    server?.let { repo.deleteServer(it) }
+                } finally {
+                    Dispatchers.resetMain()
+                    main.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun thePruningPopupSavesALongerRetentionAtOnceAndCannotSaveNoChange() = withPruningPopup(savedDays = 5) { saved, tapOnMain ->
         composeTestRule.onNodeWithText("Retention Window: 5 days").assertExists()
         composeTestRule.onNodeWithTag("history.pruningSave").assertIsNotEnabled()
 
         chooseDays(12)
-        composeTestRule.onNodeWithTag("history.pruningSave").performClick()
+        tapOnMain("history.pruningSave")
         // A longer window deletes nothing, so it never asks.
         composeTestRule.onNodeWithText("Keep only", substring = true).assertDoesNotExist()
         assertEquals(12, saved())
@@ -129,7 +199,7 @@ class MetricHistoryCardRobolectricTest {
     }
 
     @Test
-    fun aShorterRetentionAsksAndCancelKeepsTheSavedValueAndDraft() = withPruningPopup(savedDays = 10) { saved ->
+    fun aShorterRetentionAsksAndCancelKeepsTheSavedValueAndDraft() = withPruningPopup(savedDays = 10) { saved, _ ->
         chooseDays(1)
         composeTestRule.onNodeWithTag("history.pruningSave").performClick()
 
@@ -144,7 +214,7 @@ class MetricHistoryCardRobolectricTest {
     }
 
     @Test
-    fun rotatingWithTheWarningOpenSavesNothingAndKeepsTheDraft() = withPruningPopup(savedDays = 10) { saved ->
+    fun rotatingWithTheWarningOpenSavesNothingAndKeepsTheDraft() = withPruningPopup(savedDays = 10) { saved, _ ->
         chooseDays(4)
         composeTestRule.onNodeWithTag("history.pruningSave").performClick()
         composeTestRule.onNodeWithText("Keep only 4 days of history?").assertExists()
@@ -162,11 +232,11 @@ class MetricHistoryCardRobolectricTest {
     }
 
     @Test
-    fun confirmingAShorterRetentionSavesIt() = withPruningPopup(savedDays = 10) { saved ->
+    fun confirmingAShorterRetentionSavesIt() = withPruningPopup(savedDays = 10) { saved, tapOnMain ->
         chooseDays(4)
         composeTestRule.onNodeWithTag("history.pruningSave").performClick()
         composeTestRule.onNodeWithText("Keep only 4 days of history?").assertExists()
-        composeTestRule.onNodeWithTag("confirm.ok").performClick()
+        tapOnMain("confirm.ok")
 
         // Waited for: the tap runs beside the test's Main, so a settings list read before the save
         // can still land after it and show the old value until the save is written.
@@ -177,7 +247,7 @@ class MetricHistoryCardRobolectricTest {
     }
 
     @Test
-    fun closingThePruningPopupWithAnUnsavedDraftAsksFirst() = withPruningPopup(savedDays = 10) { saved ->
+    fun closingThePruningPopupWithAnUnsavedDraftAsksFirst() = withPruningPopup(savedDays = 10) { saved, _ ->
         chooseDays(4)
         composeTestRule.onNodeWithTag("history.pruningPopup.close").performClick()
 
@@ -200,14 +270,18 @@ class MetricHistoryCardRobolectricTest {
         composeTestRule.onNodeWithText("Retention Window: $days day", substring = true).assertExists()
     }
 
-    /** Runs [block] with the retention popup open on a phone that keeps [savedDays]; its argument reads the saved value. */
-    private fun withPruningPopup(savedDays: Int, block: (saved: () -> Int) -> Unit) {
+    /**
+     * Runs [block] with the retention popup open on a phone that keeps [savedDays]. Its arguments read the saved value,
+     * and tap a button on the model's Main thread: a tap that saves runs there on a phone, so an older settings list
+     * waiting its turn cannot come between the new value and the note that it is being saved.
+     */
+    private fun withPruningPopup(savedDays: Int, block: (saved: () -> Int, tapOnMain: (tag: String) -> Unit) -> Unit) {
         assumeFalse(
             "Robolectric native runtime is not available on Linux aarch64 hosts.",
             System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
                 System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
         )
-        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val main = PhoneMainDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
         val application = ApplicationProvider.getApplicationContext<Application>()
@@ -237,7 +311,14 @@ class MetricHistoryCardRobolectricTest {
             }
             composeTestRule.onNodeWithText("Keeping $savedDays days", substring = true).performClick()
             composeTestRule.onNodeWithTag("history.pruningPopup").assertExists()
-            block { runBlocking { withContext(main) { model.metricsRetentionDays } } }
+            block(
+                { readOnMain(main) { model.metricsRetentionDays } },
+                { tag ->
+                    val tap = composeTestRule.onNodeWithTag(tag).fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+                    runBlocking { withContext(main) { tap() } }
+                    composeTestRule.waitForIdle()
+                },
+            )
         } finally {
             runBlocking {
                 try {

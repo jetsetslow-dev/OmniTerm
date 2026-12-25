@@ -57,6 +57,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.selected
@@ -95,6 +96,7 @@ import com.jetsetslow.omniterm.data.SshConfigFile
 import com.jetsetslow.omniterm.data.SshConfigParser
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.ui.theme.OmniBlackPane
@@ -180,6 +182,7 @@ fun ServerSelectorBar(
     modifier: Modifier = Modifier
 ) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val selectableServers = if (onlineOnly) servers.filter { viewModel.isPickableHost(it) || alsoOffer(it) } else servers
     val srv = overrideServer
         ?: selectableServers.find { it.id == viewModel.selectedServerId }
@@ -261,14 +264,14 @@ fun ServerSelectorBar(
                     },
                 )
                 // Wrapped, the name and the address took up to half of a very low screen; the picker this opens has them whole.
-                val low = screenIsLow(360f)
+                val low = screenIsLow(400f)
                 val connection: @Composable RowScope.() -> Unit = {
                     // Monitor, Term, Files and Containers: how this host's connection goes, if through a tunnel.
                     TunnelRouteBadge(srv.id, use = routeUse)
                     // Whether OmniTerm checks this host by itself; a terminal that is no saved host has no such choice.
                     if (srv.id > 0 && subtitle == null) AutoRefreshMark(srv.autoRefresh, Modifier.testTag("hostbar.autoRefresh"))
                     Text(
-                        subtitle ?: "${HostDisplay.userAtHost(srv)} · $latency",
+                        subtitle ?: "${HostDisplay.userAtHost(srv, profiles)} · $latency",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = if (low) 1 else Int.MAX_VALUE,
@@ -325,7 +328,7 @@ fun ServerSelectorBar(
                 // The bar's own state: merely unchecked (auto refresh off, never probed) is unknown, not offline.
                 val pausedUnchecked = !s.autoRefresh && s.status != "online" && !viewModel.probedServerIds.containsKey(s.id)
                 DropdownMenuItem(
-                    text = { Text("${HostDisplay.name(s)} — ${HostDisplay.userAtHost(s)}", fontFamily = OmniFonts.mono) },
+                    text = { Text("${HostDisplay.name(s)} — ${HostDisplay.userAtHost(s, profiles)}", fontFamily = OmniFonts.mono) },
                     leadingIcon = { HostStatusMark(identity = getServerColor(s), state = when {
                         s.status == "online" -> DotState.Online
                         pausedUnchecked -> DotState.Unknown
@@ -732,78 +735,6 @@ internal fun hostDeleteMessage(confirm: ConfirmController, lead: String, counts:
         lines.joinToString("\n") { "• $it" } + jumpNote?.let { "\n\n$it" }.orEmpty()
 }
 
-/** Shows the system biometric prompt as the dialog opens, when biometrics unlock the app. */
-@Composable
-internal fun BiometricPromptOnShow(
-    viewModel: AppViewModel,
-    key: Any = Unit,
-    @StringRes title: Int,
-    @StringRes subtitle: Int,
-    onAuthenticated: () -> Unit,
-    onUnavailable: () -> Unit = {},
-    onError: () -> Unit = {},
-) {
-    val context = LocalContext.current
-    SafeLaunchedEffect(key) {
-        if (viewModel.useBiometrics) {
-            context.getActivity()?.let { activity ->
-                BiometricCryptoGate.authenticate(
-                    activity = activity,
-                    title = activity.getString(title),
-                    subtitle = activity.getString(subtitle),
-                    onAuthenticated = onAuthenticated,
-                    onUnavailable = onUnavailable,
-                    onError = onError,
-                )
-            }
-        }
-    }
-}
-
-/**
- * One digit-only PIN entry field with an optional error, for the PIN setup, change and reset
- * dialogs. [onValueChange] receives the filtered value (digits only, at most 8).
- */
-@Composable
-internal fun PinEntryField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    @StringRes label: Int,
-    modifier: Modifier = Modifier,
-    testTagValue: String? = null,
-    isError: Boolean = false,
-    errorText: String? = null,
-) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = { onValueChange(it.filter(Char::isDigit).take(8)) },
-        label = { Text(stringResource(label)) },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-        visualTransformation = PasswordVisualTransformation(),
-        isError = isError,
-        supportingText = if (isError && errorText != null) {
-            { Text(errorText) }
-        } else {
-            null
-        },
-        singleLine = true,
-        modifier = if (testTagValue != null) modifier.testTag(testTagValue) else modifier,
-    )
-}
-
-/** The app PIN field of a confirmation dialog, with why the last PIN was refused beneath it. */
-@Composable
-internal fun AppPinField(pin: String, onPinChange: (String) -> Unit, error: String?) {
-    OmniSecretField(
-        value = pin,
-        onValueChange = onPinChange,
-        label = { Text(stringResource(R.string.pin)) },
-        keyboardType = KeyboardType.NumberPassword,
-        modifier = Modifier.fillMaxWidth(),
-    )
-    error?.let { Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
-}
-
 /**
  * The check before every privileged (sudo) action staged in `viewModel.pendingSudoAction`, then
  * runs or cancels it (see [SensitiveActionDialog]).
@@ -821,60 +752,6 @@ fun SudoAuthDialog(viewModel: AppViewModel) {
         onCancel = { viewModel.cancelPendingSudoAction(pending) },
         onAuthenticated = { viewModel.confirmPendingSudoAction(pending) },
         confirmTag = "sudo.confirm.continue",
-    )
-}
-
-/**
- * App Lock's own check: its biometrics when they are on, or its PIN, with the PIN's attempt limits.
- * [text] says what the check is for.
- */
-@Composable
-internal fun AppLockAuthDialog(
-    viewModel: AppViewModel,
-    key: Any,
-    @StringRes title: Int,
-    text: String,
-    @StringRes biometricTitle: Int,
-    @StringRes biometricSubtitle: Int,
-    onCancel: () -> Unit,
-    onAuthenticated: () -> Unit,
-) {
-    var pin by remember(key) { mutableStateOf("") }
-    var error by remember(key) { mutableStateOf<String?>(null) }
-    val scope = rememberSafeCoroutineScope("AppUi")
-    val unavailableText = stringResource(R.string.device_credential_unavailable)
-    val failedText = stringResource(R.string.authentication_failed)
-    BiometricPromptOnShow(
-        viewModel, key, biometricTitle, biometricSubtitle, onAuthenticated,
-        onUnavailable = { error = unavailableText },
-        onError = { error = failedText },
-    )
-    AlertDialog(
-        onDismissRequest = onCancel,
-        title = { Text(stringResource(title)) },
-        text = {
-            // Capped and scrolling like the neighbouring dialogs: a long question at font
-            // scale 2 would otherwise push the PIN field and buttons off a small screen.
-            Column(Modifier.heightIn(max = 360.dp).verticalScrollWithIndicators(rememberScrollState())) {
-                Text(text, fontSize = 14.sp)
-                Spacer(Modifier.height(8.dp))
-                AppPinField(pin, onPinChange = { pin = it; error = null }, error = error)
-            }
-        },
-        confirmButton = {
-            // The PBKDF2 verify runs off the main thread (see the ViewModel): while it runs the
-            // confirm is disabled, so a double-tap cannot queue a second counted attempt.
-            TextButton(
-                onClick = {
-                    scope.launch {
-                        val err = viewModel.verifyPinForSensitiveAction(pin)
-                        if (err == null) onAuthenticated() else error = err
-                    }
-                },
-                enabled = !viewModel.pinVerificationBusy,
-            ) { Text(stringResource(R.string.confirm)) }
-        },
-        dismissButton = { TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) } },
     )
 }
 
@@ -1022,7 +899,7 @@ fun MainAppScreen(viewModel: AppViewModel) {
         AlertDialog(
             onDismissRequest = { showExitDialog = false },
             title = { Text(stringResource(R.string.exit_omniterm)) },
-            text = { Text(stringResource(R.string.exiting_will_terminate_all_active_background)) },
+            text = { Text(stringResource(R.string.exiting_will_terminate_all_active_background), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1297,7 +1174,7 @@ fun OfflineConnectDialog(viewModel: AppViewModel) {
         onDismissRequest = { viewModel.dismissOfflineConnectPrompt() },
         title = { Text(stringResource(R.string.host_appears_offline)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     stringResource(R.string.didn_t_answer_on_its_ssh, HostDisplay.name(srv), HostDisplay.host(srv), srv.port),
                     fontSize = 13.sp,
@@ -1319,224 +1196,6 @@ fun OfflineConnectDialog(viewModel: AppViewModel) {
             }
         },
     )
-}
-
-@Composable
-fun PinLockGateway(viewModel: AppViewModel) {
-    val context = LocalContext.current
-
-    // Single biometric trigger reused by auto-prompt and the "Use biometrics" button.
-    val triggerBiometric: () -> Unit = {
-        context.getActivity()?.let { activity ->
-            BiometricCryptoGate.authenticate(
-                activity = activity,
-                title = activity.getString(R.string.unlock_omniterm),
-                subtitle = activity.getString(R.string.authenticate_to_continue),
-                onAuthenticated = { viewModel.launchBiometricSuccessUnlock() },
-                onUnavailable = {
-                    viewModel.lockScreenError = activity.getString(R.string.device_credential_unavailable)
-                },
-                onError = {
-                    viewModel.lockScreenError = activity.getString(R.string.authentication_failed)
-                },
-            )
-        }
-    }
-
-    // When biometrics is the chosen method, present the system prompt automatically on entry AND on
-    // every later resume. Entry alone is not enough: leaving the app while the lock screen is up
-    // makes the framework cancel its prompt, but this composable is never disposed (the Activity
-    // only stops), so an entry-keyed effect would not re-fire and the user came back to a bare PIN
-    // screen. Re-prompting is safe against loops — BiometricCryptoGate is single-flight and a
-    // user-cancelled prompt leaves the Activity resumed, so no ON_RESUME follows it.
-    // An unreadable stored PIN (its Keystore key is gone) keeps App Lock on: no PIN entry can ever
-    // match, so the only way forward is the phone's own screen lock, then a fresh PIN.
-    var showPinReset by remember { mutableStateOf(false) }
-    val triggerPinReset: () -> Unit = {
-        context.getActivity()?.let { activity ->
-            DeviceCredentialGate.authenticate(
-                activity,
-                activity.getString(R.string.reset_pin_with_screen_lock),
-                activity.getString(R.string.authenticate_to_reset_pin),
-                onAuthenticated = { showPinReset = true },
-                onUnavailable = {
-                    viewModel.lockScreenError = activity.getString(R.string.device_credential_unavailable)
-                },
-                onError = { message ->
-                    viewModel.lockScreenError = message?.takeIf { it.isNotBlank() }
-                        ?: activity.getString(R.string.authentication_failed)
-                },
-            )
-        }
-    }
-
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, viewModel.useBiometrics) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && viewModel.useBiometrics) {
-                triggerBiometric()
-            }
-        }
-        // Registering below RESUMED replays up to the current state, so this also covers first entry.
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .imePadding(),
-        contentAlignment = Alignment.Center
-    ) {
-        // Scrolls: with the phone sideways the keyboard leaves less than the title, PIN field and
-        // Unlock need, and a fixed column squeezed Unlock, its last child, to no height at all.
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .verticalScrollWithIndicators(rememberScrollState())
-                .padding(24.dp)
-        ) {
-            Text(stringResource(R.string.omniterm),
-                fontSize = 42.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = OmniFonts.mono,
-                color = Color.White,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-            Text(
-                text = viewModel.lockScreenError
-                    ?: if (viewModel.pinStorageUnreadable) {
-                        stringResource(R.string.pin_storage_unreadable)
-                    } else {
-                        "Enter PIN to unlock"
-                    },
-                color = if (viewModel.lockScreenError != null || viewModel.pinStorageUnreadable) {
-                    OmniBlackPane.status.error
-                } else {
-                    OmniBlackPane.muted
-                },
-                fontSize = 16.sp,
-                // A polite live region: a wrong-PIN error or a lockout appearing here is announced
-                // by TalkBack instead of only changing colour on a screen whose focus is the PIN
-                // field. Assertive would interrupt whatever the user is hearing; polite queues.
-                modifier = Modifier
-                    .padding(bottom = 28.dp)
-                    .semantics { liveRegion = LiveRegionMode.Polite }
-            )
-
-            if (viewModel.pinStorageUnreadable) {
-                if (remember { DeviceCredentialGate.isAvailable(context) }) {
-                    Button(
-                        onClick = triggerPinReset,
-                        modifier = Modifier.fillMaxWidth(0.75f),
-                    ) { Text(stringResource(R.string.reset_pin_with_screen_lock)) }
-                } else {
-                    Text(
-                        stringResource(R.string.pin_reset_no_screen_lock),
-                        color = OmniBlackPane.muted,
-                        fontSize = 14.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(0.75f),
-                    )
-                }
-            } else {
-                // System keyboard PIN entry (no custom keypad).
-                OmniSecretField(
-                    value = viewModel.currentPinInput,
-                    onValueChange = { input ->
-                        viewModel.lockScreenError = null
-                        viewModel.currentPinInput = input
-                    },
-                    filter = { input -> input.filter { it.isDigit() }.take(8) },
-                    label = { Text(stringResource(R.string.pin)) },
-                    keyboardType = KeyboardType.NumberPassword,
-                    imeAction = androidx.compose.ui.text.input.ImeAction.Done,
-                    onImeAction = { viewModel.submitPinCode() },
-                    colors = omniTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(0.75f),
-                )
-
-                Spacer(modifier = Modifier.height(20.dp))
-                Button(
-                    onClick = { viewModel.submitPinCode() },
-                    enabled = viewModel.currentPinInput.isNotEmpty() && !viewModel.pinVerificationBusy,
-                    modifier = Modifier.fillMaxWidth(0.75f),
-                ) { Text(stringResource(R.string.unlock)) }
-
-                if (viewModel.useBiometrics) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    BiometricUnlockButton(onClick = triggerBiometric)
-                }
-            }
-        }
-    }
-
-    if (showPinReset) {
-        var newPin by remember { mutableStateOf("") }
-        var confirmPin by remember { mutableStateOf("") }
-        val newPinValid = newPin.length in 4..8
-        val pinMismatch = confirmPin.isNotEmpty() && confirmPin != newPin
-        AlertDialog(
-            onDismissRequest = { showPinReset = false },
-            title = { Text(stringResource(R.string.reset_pin_with_screen_lock)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PinEntryField(
-                        value = newPin,
-                        onValueChange = { newPin = it },
-                        label = R.string.pin_4_8_digits,
-                        modifier = Modifier.fillMaxWidth(),
-                        testTagValue = "lock.reset.newPin",
-                        isError = newPin.isNotEmpty() && !newPinValid,
-                        errorText = stringResource(R.string.pin_setup_error),
-                    )
-                    PinEntryField(
-                        value = confirmPin,
-                        onValueChange = { confirmPin = it },
-                        label = R.string.pin_setup_confirm_label,
-                        modifier = Modifier.fillMaxWidth(),
-                        testTagValue = "lock.reset.confirmPin",
-                        isError = pinMismatch,
-                        errorText = stringResource(R.string.pin_mismatch_error),
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = newPinValid && confirmPin == newPin,
-                    onClick = {
-                        viewModel.launchReplaceUnreadablePin(newPin) { replaced ->
-                            if (replaced) showPinReset = false
-                        }
-                    },
-                ) { Text(stringResource(R.string.save_pin)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPinReset = false }) { Text(stringResource(R.string.cancel)) }
-            },
-        )
-    }
-}
-
-/** High-contrast in-app biometric affordance; the subsequent prompt and its glyph are OS-owned. */
-@Composable
-fun BiometricUnlockButton(onClick: () -> Unit) {
-    OutlinedButton(
-        onClick = onClick,
-        modifier = Modifier.heightIn(min = 48.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, OmniTheme.status.info),
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-    ) {
-        Icon(
-            Icons.Filled.Fingerprint,
-            contentDescription = stringResource(R.string.use_fingerprint_to_unlock),
-            tint = OmniTheme.status.info,
-            modifier = Modifier.size(28.dp),
-        )
-        Spacer(modifier = Modifier.width(10.dp))
-        Text(stringResource(R.string.use_biometrics), color = Color.White, fontWeight = FontWeight.SemiBold)
-    }
 }
 
 @OptIn(ExperimentalMaterialApi::class, ExperimentalLayoutApi::class)
@@ -1779,7 +1438,8 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                             title = { Text(stringResource(R.string.battery_saver_available)) },
                             text = {
                                 Text(
-                                    stringResource(R.string.battery_reached_threshold_omniterm_can_release, viewModel.batterySaverEngagedAtPct, viewModel.batterySaverThresholdPct)
+                                    stringResource(R.string.battery_reached_threshold_omniterm_can_release, viewModel.batterySaverEngagedAtPct, viewModel.batterySaverThresholdPct),
+                                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                                 )
                             },
                             confirmButton = {
@@ -1821,7 +1481,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                         AlertDialog(
                             onDismissRequest = { viewModel.showKeepScreenOnBatteryWarning = false },
                             title = { Text(stringResource(R.string.keep_screen_on)) },
-                            text = { Text(stringResource(R.string.keeping_the_screen_on_prevents_display)) },
+                            text = { Text(stringResource(R.string.keeping_the_screen_on_prevents_display), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
                             confirmButton = {
                                 TextButton(
                                     onClick = {
@@ -1941,7 +1601,8 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                                             R.string.terminal_disconnect_session_body,
                                             session?.serverName ?: stringResource(R.string.this_terminal_session),
                                         )
-                                    }
+                                    },
+                                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                                 )
                             },
                             confirmButton = {
@@ -1964,7 +1625,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                         AlertDialog(
                             onDismissRequest = { viewModel.cancelPendingDisconnect() },
                             title = { Text(stringResource(R.string.disconnect_all_sessions)) },
-                            text = { Text(stringResource(R.string.disconnect_all_active_terminal_sessions_any)) },
+                            text = { Text(stringResource(R.string.disconnect_all_active_terminal_sessions_any), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
                             confirmButton = {
                                 TextButton(
                                     onClick = {
@@ -2102,7 +1763,10 @@ private fun LocalNetworkPermissionDialog(
         onDismissRequest = onNotNow,
         title = { Text(stringResource(R.string.local_network_access)) },
         text = {
-            Text(stringResource(R.string.local_network_access_explanation))
+            Text(
+                stringResource(R.string.local_network_access_explanation),
+                Modifier.verticalScrollWithIndicators(rememberScrollState()),
+            )
         },
         confirmButton = {
             Button(onClick = onGrant) {
@@ -2129,7 +1793,7 @@ private fun SavedSessionRemovalDialog(viewModel: AppViewModel, saved: Persistent
         onDismissRequest = { viewModel.cancelSavedSessionRemoval() },
         title = { Text(stringResource(R.string.remove_saved_session)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     stringResource(
                         R.string.forget_removes_it_from_this_device_only,
@@ -2164,6 +1828,7 @@ private fun SavedSessionRemovalDialog(viewModel: AppViewModel, saved: Persistent
 @Composable
 internal fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val removal = viewModel.hostLimitRemoval
     val running = viewModel.hostLimitRemovalRunning
     val selectedId = viewModel.hostLimitKeepId
@@ -2217,7 +1882,7 @@ internal fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
                         Column(Modifier.weight(1f)) {
                             Text(server.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                "${HostDisplay.userAtHost(server)}:${server.port}",
+                                "${HostDisplay.userAtHost(server, profiles)}:${server.port}",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -2405,9 +2070,12 @@ internal fun FreePlanBanner(state: LicenseState, controller: LicenseController) 
     }
 }
 
+/** The strip above the navigation bar that holds the ad, whatever it shows; without height in a build that has none. */
+internal const val AD_SLOT_TAG = "ad.slot"
+
 @Composable
 private fun AdBanner() {
-    Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+    Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).testTag(AD_SLOT_TAG)) {
         // Just the ad — a single anchored adaptive banner (Play Store build only; nothing in the
         // source-available build). The "Remove ads" purchase lives in the top FreePlanBanner alongside
         // "Unlock unlimited", so the bottom is only the ad + nav with no empty upsell strip.
@@ -2511,7 +2179,7 @@ fun FirstRunDialog(onGrant: () -> Unit, onNotNow: () -> Unit) {
         onDismissRequest = onNotNow,
         title = { Text(stringResource(R.string.keep_sessions_active_in_background)) },
         text = {
-            Column {
+            OverflowDialogBody {
                 Text(stringResource(R.string.notification_access_and_a_battery_optimization))
                 Spacer(Modifier.height(8.dp))
                 Text(stringResource(R.string.please_tap_below_to_grant_them), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3283,6 +2951,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         MenuGroup(null, listOf(
                             MenuAction(
                                 label = stringResource(R.string.open_terminal_console),
+                                icon = Icons.Filled.Terminal,
                                 testTag = "hosts.open_terminal",
                                 onClick = {
                                     viewModel.selectedServerId = srv.id
@@ -3294,6 +2963,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                             ),
                             MenuAction(
                                 label = stringResource(R.string.edit_server_configuration),
+                                icon = Icons.Filled.Edit,
                                 testTag = "hosts.edit",
                                 onClick = { editingServerId = srv.id },
                             ),
@@ -3301,6 +2971,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         MenuGroup(R.string.action_group_view, listOf(
                             MenuAction(
                                 label = stringResource(R.string.monitor_live_metrics),
+                                icon = Icons.Filled.Speed,
                                 onClick = {
                                     viewModel.selectedServerId = srv.id
                                     viewModel.navigateTo(Screen.Monitor)
@@ -3308,11 +2979,13 @@ fun ServersMainView(viewModel: AppViewModel) {
                             ),
                             MenuAction(
                                 label = stringResource(R.string.history),
+                                icon = Icons.Filled.Timeline,
                                 testTag = "hosts.history",
                                 onClick = { historyFor = srv },
                             ),
                             MenuAction(
                                 label = stringResource(R.string.infrastructure_containers),
+                                icon = Icons.Filled.Layers,
                                 onClick = {
                                     viewModel.selectedServerId = srv.id
                                     viewModel.navigateTo(Screen.Infra)
@@ -3320,6 +2993,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                             ),
                             MenuAction(
                                 label = stringResource(R.string.system_specs),
+                                icon = Icons.Filled.DeveloperBoard,
                                 enabled = viewModel.isPickableHost(srv),
                                 onClick = { viewModel.openSystemSpecs(srv) },
                             ),
@@ -3327,12 +3001,14 @@ fun ServersMainView(viewModel: AppViewModel) {
                         MenuGroup(R.string.connect, listOfNotNull(
                             if (unixShell) MenuAction(
                                 label = stringResource(R.string.attach_existing_tmux),
+                                icon = Icons.Filled.Terminal,
                                 testTag = "hosts.attach_tmux",
                                 enabled = viewModel.isPickableHost(srv),
                                 onClick = { viewModel.openAttachTmux(srv) },
                             ) else null,
                             MenuAction(
                                 label = stringResource(if (wolAction is HostWolMenuAction.Wake) R.string.wake_wake_on_lan else R.string.set_up_wake_on_lan),
+                                icon = Icons.Filled.PowerSettingsNew,
                                 testTag = "hosts.wake_on_lan",
                                 onClick = {
                                     when (wolAction) {
@@ -3343,6 +3019,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                             ),
                             if (unixShell) MenuAction(
                                 label = stringResource(R.string.key_install_on_this_host),
+                                icon = Icons.Filled.VpnKey,
                                 testTag = "hosts.install_key",
                                 onClick = { viewModel.openKeyInstall(serverId = srv.id) },
                             ) else null,
@@ -3350,6 +3027,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         MenuGroup(R.string.diagnose, listOf(
                             MenuAction(
                                 label = stringResource(R.string.ping_from_this_device),
+                                icon = Icons.Filled.NetworkCheck,
                                 onClick = {
                                     dismissKeyboard()
                                     viewModel.runHostCheck(srv, HostCheck.Ping)
@@ -3357,6 +3035,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                             ),
                             MenuAction(
                                 label = stringResource(R.string.traceroute_from_this_device),
+                                icon = Icons.Filled.Route,
                                 onClick = {
                                     dismissKeyboard()
                                     viewModel.runHostCheck(srv, HostCheck.Traceroute)
@@ -3368,19 +3047,23 @@ fun ServersMainView(viewModel: AppViewModel) {
                             // reconnects) until the user reaches it; for a host known to be off.
                             MenuAction(
                                 label = stringResource(if (srv.autoRefresh) R.string.auto_refresh_turn_off else R.string.auto_refresh_turn_on),
+                                icon = if (srv.autoRefresh) Icons.Filled.SyncDisabled else Icons.Filled.Sync,
                                 testTag = "hosts.auto_refresh",
                                 onClick = { viewModel.setAutoRefresh(srv.id, !srv.autoRefresh) },
                             ),
                             MenuAction(
                                 label = stringResource(R.string.copy_ssh_command),
+                                icon = Icons.Filled.ContentPaste,
                                 onClick = { viewModel.copySshCommand(srv, copyWithConfirmation) },
                             ),
                             MenuAction(
                                 label = stringResource(R.string.pin_to_home_screen),
+                                icon = Icons.Filled.PushPin,
                                 onClick = { ShortcutHelper.pinServerShortcut(context, srv) },
                             ),
                             MenuAction(
                                 label = stringResource(R.string.duplicate_host_reuse_credentials),
+                                icon = Icons.Filled.ContentCopy,
                                 // Opens a new-host draft from this host's non-secret fields, never its passwords.
                                 // Nothing is saved until the user confirms.
                                 onClick = { duplicatingFromId = srv.id },
@@ -3389,6 +3072,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         MenuGroup(R.string.action_group_remove, listOf(
                             MenuAction(
                                 label = stringResource(R.string.delete_server_host_connection),
+                                icon = Icons.Filled.Delete,
                                 testTag = "hosts.delete",
                                 destructive = true,
                                 onClick = {
@@ -3420,8 +3104,8 @@ fun ServersMainView(viewModel: AppViewModel) {
                 onDismissRequest = { showBulkGroupDialog = false },
                 title = { Text(stringResource(R.string.assign_group)) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(stringResource(R.string.selected_server_s_will_be_moved, viewModel.selectedServerIdsForBulk.size))
+                    OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(pluralStringResource(R.plurals.selected_server_s_will_be_moved, viewModel.selectedServerIdsForBulk.size, viewModel.selectedServerIdsForBulk.size))
                         Box {
                             OutlinedTextField(
                                 value = bulkGroupName,
@@ -3744,7 +3428,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                             // report dialog follows), or from Cancel below.
                         },
                         modifier = Modifier.testTag("bulk.apply"),
-                    ) { Text(stringResource(R.string.bulk_edit_apply, viewModel.selectedServerIdsForBulk.size)) }
+                    ) { Text(viewModel.selectedServerIdsForBulk.size.let { pluralStringResource(R.plurals.bulk_edit_apply, it, it) }) }
                 },
                 dismissButton = {
                     TextButton(onClick = { attemptDismiss() }) { Text(stringResource(R.string.cancel)) }
@@ -3768,7 +3452,7 @@ fun ServersMainView(viewModel: AppViewModel) {
             AlertDialog(
                 onDismissRequest = { viewModel.bulkEditSkippedNames = emptyList() },
                 title = { Text(stringResource(R.string.bulk_edit_skipped_title)) },
-                text = { Text(stringResource(R.string.bulk_edit_skipped_body, bulkEditSkipped.joinToString(", "))) },
+                text = { Text(stringResource(R.string.bulk_edit_skipped_body, bulkEditSkipped.joinToString(", ")), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
                 confirmButton = {
                     TextButton(onClick = { viewModel.bulkEditSkippedNames = emptyList() }) {
                         Text(stringResource(R.string.ok))
@@ -4304,7 +3988,6 @@ fun AddServerSheet(
                     persistentSession = persistentSession,
                     tmuxControlMode = if (persistentSession && tmuxControlModeTouched) tmuxControlMode else serverToEdit.tmuxControlMode,
                     agentForwarding = agentForwarding,
-                    proxyCommand = "",
                     sudoPassword = effectiveSudoPassword(),
                     proxyType = proxyType,
                     proxyHost = proxyHost,
@@ -4342,7 +4025,6 @@ fun AddServerSheet(
                 compression = compression,
                 persistentSession = persistentSession,
                 agentForwarding = agentForwarding,
-                proxy = "",
                 password = if (authType == "password") password else null,
                 keyAlias = selectedKey,
                 profileId = selectedProfileId,
@@ -4469,8 +4151,12 @@ fun AddServerSheet(
         saveAfterVerification()
     }
 
+    val editorTitle =
+        if (isDuplicate) stringResource(R.string.duplicate_host)
+        else if (serverToEdit == null) stringResource(R.string.add_linux_remote_host)
+        else stringResource(R.string.edit_linux_remote_host)
     EditorDialog(
-        title = if (isDuplicate) stringResource(R.string.duplicate_host) else if (serverToEdit == null) stringResource(R.string.add_linux_remote_host) else stringResource(R.string.edit_linux_remote_host),
+        title = null,
         hasChanges = hasChanges,
         saving = savingServer,
         onClose = onDismiss,
@@ -4496,6 +4182,7 @@ fun AddServerSheet(
                     .heightIn(max = 560.dp)
                     .verticalScrollWithIndicators(rememberScrollState())
             ) {
+                Text(editorTitle, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(bottom = 8.dp).semantics { heading() })
                 if (onImportSshConfig != null && serverToEdit == null && prefillFrom == null && prefillAddress == null) {
                     TextButton(onClick = onImportSshConfig, modifier = Modifier.testTag("addHost.importSshConfig")) {
                         Icon(Icons.Filled.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -4598,7 +4285,7 @@ fun AddServerSheet(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         // Username lives with credentials; a selected profile overrides it.
                         OutlinedTextField(
-                            value = user,
+                            value = if (authType == "profile") savedProfiles.firstOrNull { it.id == selectedProfileId }?.username.orEmpty() else user,
                             onValueChange = { user = it },
                             label = { Text(stringResource(R.string.ssh_username)) },
                             modifier = Modifier.fillMaxWidth(),
@@ -4806,6 +4493,7 @@ fun AddServerSheet(
                             SavedJumpHostPicker(
                                 servers = allServers,
                                 candidates = proxyHostCandidates,
+                                profiles = savedProfiles,
                                 linkedId = linkedJump(),
                                 onPick = { candidate ->
                                     // Resolve through the candidate's credential profile. An SSH jump
@@ -4972,6 +4660,7 @@ fun AddServerSheet(
                         "This connection has not been tested. You can still save it and try SSH directly. " +
                             "OmniTerm will ask you to approve the host key when an SSH server answers."
                     },
+                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 )
             },
             confirmButton = {
@@ -4996,7 +4685,8 @@ fun AddServerSheet(
                         R.string.duplicate_host_body,
                         HostDisplay.name(duplicate),
                         HostDisplay.host(duplicate),
-                    )
+                    ),
+                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 )
             },
             confirmButton = {
@@ -5058,7 +4748,7 @@ internal fun screenHost(
         // An empty list right after a start is one still being read, not "no hosts".
         if (servers.isEmpty() && viewModel.hasSavedHosts()) return@SafeLaunchedEffect
         if (srv != null && explicitlySelected == null && viewModel.selectedServerId != srv.id) {
-            viewModel.selectedServerId = srv.id
+            viewModel.selectServerAutomatically(srv.id)
         }
         if (srv != null) shownHostId = srv.id
         onHostChange(srv)

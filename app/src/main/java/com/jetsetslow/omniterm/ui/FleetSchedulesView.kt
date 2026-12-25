@@ -115,7 +115,7 @@ internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEn
         AlertDialog(
             onDismissRequest = { viewModel.cancelFleetScheduleDelete() },
             title = { Text(stringResource(R.string.fleet_schedule_delete_title)) },
-            text = { Text(stringResource(R.string.fleet_schedule_delete_body, schedule.name)) },
+            text = { Text(stringResource(R.string.fleet_schedule_delete_body, schedule.name), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(
                     onClick = { viewModel.confirmFleetScheduleDelete() },
@@ -172,28 +172,16 @@ private fun FleetScheduleCard(
                 modifier = Modifier.testTag("$tag.toggle").semantics { contentDescription = toggleLabel },
             )
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        FlowRow {
             TextButton(
                 onClick = onRunNow,
                 enabled = !runNowBusy && script != null,
                 modifier = Modifier.testTag("$tag.run"),
             ) { Text(stringResource(R.string.fleet_schedule_run_now)) }
-            GroupedActionMenuButton(
-                groups = listOf(
-                    MenuGroup(
-                        null,
-                        listOf(MenuAction(stringResource(R.string.edit), "$tag.edit", onClick = onEdit)),
-                    ),
-                    MenuGroup(
-                        R.string.action_group_remove,
-                        listOf(
-                            MenuAction(stringResource(R.string.delete), "$tag.delete", destructive = true, onClick = onDelete),
-                        ),
-                    ),
-                ),
-                testTag = "$tag.more",
-                description = stringResource(R.string.more_actions_for, schedule.name),
-            )
+            TextButton(onClick = onEdit, modifier = Modifier.testTag("$tag.edit")) { Text(stringResource(R.string.edit)) }
+            TextButton(onClick = onDelete, modifier = Modifier.testTag("$tag.delete")) {
+                Text(stringResource(R.string.delete), color = OmniTheme.status.error)
+            }
         }
         if (runNowBusy) {
             Text(stringResource(R.string.fleet_schedule_running), fontSize = 12.sp, color = OmniTheme.status.info, modifier = Modifier.testTag("$tag.running"))
@@ -263,6 +251,7 @@ private fun FleetScheduleEditor(
     onDismiss: () -> Unit,
 ) {
     val sets by viewModel.fleetTargetSets.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     // Every field below is the draft's own state (see FleetScheduleDraft): rotation
     // rebuilds this editor around the same unsaved picks instead of seeding afresh.
     var name by draft.nameState
@@ -376,6 +365,7 @@ private fun FleetScheduleEditor(
                         targets = targets,
                         onTargetsChange = { targets = it },
                         srvList = allHosts,
+                        profiles = profiles,
                         groups = targetGroups,
                         tags = targetTags,
                         offlinePicks = emptyList(),

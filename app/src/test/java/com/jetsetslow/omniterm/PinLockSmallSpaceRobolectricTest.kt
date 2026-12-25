@@ -96,7 +96,7 @@ class PinLockSmallSpaceRobolectricTest {
                 }
             }
 
-            check(model, repo) { condition -> runBlocking { withContext(main) { condition() } } }
+            check(model, repo) { condition -> readOnMain(main, condition) }
         } finally {
             runBlocking {
                 try {

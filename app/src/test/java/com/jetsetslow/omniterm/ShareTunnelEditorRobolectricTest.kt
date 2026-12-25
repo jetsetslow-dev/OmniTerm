@@ -204,7 +204,14 @@ class ShareTunnelEditorRobolectricTest {
      */
     @Test
     @Config(qualifiers = "w411dp-h891dp")
-    fun aShareCardShowsItsNameAndStatusInFullBesideTheBadge() {
+    fun aShareCardShowsItsNameAndStatusInFullBesideTheBadge() = namesAndStatusesShowInFull()
+
+    /** On a 320 dp phone the four buttons left the name about 40 dp ("M…"): they take their own line there. */
+    @Test
+    @Config(qualifiers = "w320dp-h640dp")
+    fun onANarrowPhoneAShareCardStillShowsItsNameAndStatusInFull() = namesAndStatusesShowInFull()
+
+    private fun namesAndStatusesShowInFull() {
         TunnelManager.start(HOME)
         LiveRoutes.record(LiveRoutes.share(THROUGH), LiveRoutes.CHECK, HOME)
         compose.setContent {

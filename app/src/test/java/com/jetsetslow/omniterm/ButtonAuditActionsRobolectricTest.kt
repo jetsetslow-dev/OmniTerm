@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -19,6 +20,9 @@ import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Rule
@@ -29,8 +33,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * The button-audit rows BT-41 and BT-42: each card shows only the actions that fit its
- * state, every other action is still reachable in its menu, and a destructive one asks first.
+ * Pod and deployment cards show every action their state allows as a button while there is room, keep
+ * only the rest in the ⋮, and ask before a destructive one.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -91,43 +95,79 @@ class ButtonAuditActionsRobolectricTest {
         images = listOf("nginx:1.27"), createdAt = null,
     )
 
-    @Test
-    fun aPodShowsLogsShellAndDescribeAndKeepsFollowAndDeleteInItsMenu() = withModel { model ->
-        showKubernetes(model, pods = listOf(pod("web-0", restarts = 0)), view = KubeView.Pods)
-        val tag = "kube.pod.shop.web-0"
-        for (hidden in listOf("Follow", "Previous", "Delete")) compose.onNodeWithText(hidden).assertDoesNotExist()
-        for (visible in listOf("logs", "shell", "describe")) compose.onNodeWithTag("$tag.$visible").assertExists()
-        compose.onNodeWithTag("$tag.more").performClick()
-        compose.onNodeWithTag("$tag.follow").assertExists()
-        compose.onNodeWithTag("$tag.previous").assertDoesNotExist()
-        compose.onNodeWithTag("$tag.delete").performClick()
+    private fun shown(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+
+    /** Every one of [actions] is a button when [allFit]; else the first is, and the ⋮ holds what did not fit. */
+    private fun assertReachable(tag: String, actions: List<String>, allFit: Boolean) {
+        val buttons = actions.filter { shown("$tag.$it") }
+        assertEquals("the ⋮ is there only for what does not fit", !allFit, shown("$tag.more"))
+        if (allFit) {
+            assertEquals(actions, buttons)
+        } else {
+            // In order of use, so what is missing is the end of the list.
+            assertEquals(actions.take(buttons.size), buttons)
+            assertTrue("only $buttons are buttons", buttons.size >= 3)
+            compose.onNodeWithTag("$tag.more").performClick()
+            assertEquals(actions, actions.filter { shown("$tag.$it") })
+        }
+    }
+
+    private fun podActions(restarts: Int, allFit: Boolean) = withModel { model ->
+        showKubernetes(model, pods = listOf(pod("web-0", restarts = restarts)), view = KubeView.Pods)
+        val actions = listOf("logs", "follow", "shell", "describe") + (if (restarts > 0) listOf("previous") else emptyList()) + "delete"
+        assertReachable("kube.pod.shop.web-0", actions, allFit)
+        if (restarts == 0) assertFalse("no earlier run to read", shown("kube.pod.shop.web-0.previous"))
+        compose.onNodeWithTag("kube.pod.shop.web-0.delete").performClick()
         compose.onNodeWithText("Delete pod?").assertExists()
         compose.onNodeWithTag("confirm.cancel").performClick()
         compose.onNodeWithText("Delete pod?").assertDoesNotExist()
     }
 
-    @Test
-    fun aPodWithRestartsAlsoOffersPreviousLogsInItsMenu() = withModel { model ->
-        showKubernetes(model, pods = listOf(pod("web-1", restarts = 3)), view = KubeView.Pods)
-        val tag = "kube.pod.shop.web-1"
-        compose.onNodeWithText("Previous").assertDoesNotExist()
-        compose.onNodeWithTag("$tag.more").performClick()
-        compose.onNodeWithTag("$tag.previous").assertExists()
-    }
-
-    @Test
-    fun aDeploymentShowsLogsAndScaleAndKeepsRestartAndDescribeInItsMenu() = withModel { model ->
+    private fun deploymentActions() = withModel { model ->
         showKubernetes(model, deployments = listOf(deployment("web")), view = KubeView.Deployments)
         val tag = "kube.deployment.shop.web"
-        for (hidden in listOf("Restart", "Describe")) compose.onNodeWithText(hidden).assertDoesNotExist()
-        compose.onNodeWithTag("$tag.logs").assertExists()
-        compose.onNodeWithTag("$tag.scale").assertExists()
-        compose.onNodeWithTag("$tag.more").performClick()
-        compose.onNodeWithTag("$tag.restart").assertExists()
-        compose.onNodeWithTag("$tag.describe").assertExists()
+        assertReachable(tag, listOf("logs", "scale", "describe", "restart"), allFit = true)
         compose.onNodeWithTag("$tag.restart").performClick()
         compose.onNodeWithText("Restart deployment?").assertExists()
         compose.onNodeWithTag("confirm.cancel").performClick()
         compose.onNodeWithText("Restart deployment?").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w411dp-h914dp")
+    fun aPodShowsEveryActionOnAUsualPhone() = podActions(restarts = 0, allFit = true)
+
+    @Test
+    fun aPodKeepsOnlyWhatDoesNotFitInItsMenuOnASmallPhone() = podActions(restarts = 0, allFit = false)
+
+    @Test
+    fun aPodWithRestartsAlsoOffersPreviousLogs() = podActions(restarts = 3, allFit = false)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w411dp-h914dp")
+    fun aDeploymentShowsEveryActionOnAUsualPhone() = deploymentActions()
+
+    @Test
+    fun aDeploymentShowsEveryActionOnASmallPhone() = deploymentActions()
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w411dp-h914dp")
+    fun aPodWithSeveralContainersAsksWhichOneTheShellOpensIn() = withModel { model ->
+        showKubernetes(model, pods = listOf(pod("web-0", restarts = 0).copy(containers = listOf("web", "sidecar"))), view = KubeView.Pods)
+        compose.onNodeWithTag("kube.pod.shop.web-0.shell").performClick()
+        compose.onNodeWithText("sidecar").assertExists()
+    }
+
+    /** A button may be short of room only with very large text, and then no word on it is cut. */
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h800dp", fontScale = 2f)
+    fun podButtonsKeepTheirWordsWholeWithLargeText() = withModel { model ->
+        showKubernetes(model, pods = listOf(pod("web-0", restarts = 0)), view = KubeView.Pods)
+        val shown = listOf("logs", "follow", "shell", "describe", "delete").filter { shown("kube.pod.shop.web-0.$it") }
+        assertTrue("nothing is shown", shown.isNotEmpty())
+        val cut = shown.filter { name ->
+            compose.onNodeWithTag("kube.pod.shop.web-0.$name").fetchSemanticsNode().textLayouts().let { all -> all.isEmpty() || all.any { it.isCut() } }
+        }
+        assertEquals("cut buttons", emptyList<String>(), cut)
     }
 }

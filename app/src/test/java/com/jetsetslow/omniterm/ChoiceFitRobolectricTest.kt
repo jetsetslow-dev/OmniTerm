@@ -2,7 +2,8 @@ package com.jetsetslow.omniterm
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
@@ -18,6 +19,8 @@ import com.jetsetslow.omniterm.ui.ChoiceRow
 import com.jetsetslow.omniterm.ui.FleetTargetMode
 import com.jetsetslow.omniterm.ui.FleetTargetPicker
 import com.jetsetslow.omniterm.ui.FleetTargets
+import com.jetsetslow.omniterm.ui.MenuAction
+import com.jetsetslow.omniterm.ui.MenuGroup
 import com.jetsetslow.omniterm.ui.SelectionBar
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import org.junit.Assert.assertEquals
@@ -76,6 +79,7 @@ class ChoiceFitRobolectricTest {
                 targets = FleetTargets(FleetTargetMode.Servers),
                 onTargetsChange = {},
                 srvList = emptyList(),
+                profiles = emptyList(),
                 groups = emptyList(),
                 tags = emptyList(),
                 offlinePicks = emptyList(),
@@ -93,9 +97,12 @@ class ChoiceFitRobolectricTest {
     @Test
     fun theSelectionBarKeepsItsCountWholeWithLargeText() {
         show(widthDp = 260, fontScale = 2f) {
-            SelectionBar("1 selected", onClear = {}) {
-                repeat(3) { IconButton(onClick = {}, Modifier.testTag("action.$it")) {} }
-            }
+            SelectionBar(
+                "1 selected",
+                onClear = {},
+                moreTag = "more",
+                groups = listOf(MenuGroup(null, List(3) { MenuAction("Action $it", "action.$it", icon = Icons.Filled.Home) {} })),
+            )
         }
         assertNoSplitWord()
         repeat(3) { compose.onNodeWithTag("action.$it").assertTouchWidthIsEqualTo(48.dp).assertIsDisplayed() }

@@ -51,6 +51,7 @@ fun McpToolView(viewModel: AppViewModel) {
     val config by viewModel.mcpConfig.collectAsStateWithLifecycle()
     val state by viewModel.mcpState.collectAsStateWithLifecycle()
     val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val calls by viewModel.mcpCalls.collectAsStateWithLifecycle()
     var turningOn by remember { mutableStateOf(false) }
     var makingToken by remember { mutableStateOf(false) }
@@ -132,6 +133,7 @@ fun McpToolView(viewModel: AppViewModel) {
                         HostPickerField(
                             label = stringResource(R.string.mcp_hosts_header),
                             servers = servers,
+                            profiles = profiles,
                             selectedIds = config.hostIds,
                             onToggle = { id ->
                                 viewModel.saveMcpHosts(if (id in config.hostIds) config.hostIds - id else config.hostIds + id)
@@ -273,7 +275,7 @@ fun McpToolView(viewModel: AppViewModel) {
         AlertDialog(
             onDismissRequest = { revoking = false },
             title = { Text(stringResource(R.string.mcp_revoke_title)) },
-            text = { Text(stringResource(R.string.mcp_revoke_text)) },
+            text = { Text(stringResource(R.string.mcp_revoke_text), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
             confirmButton = {
                 TextButton(onClick = { viewModel.revokeMcpToken(); revoking = false }, modifier = Modifier.testTag("mcp.revoke.confirm")) {
                     Text(stringResource(R.string.automation_revoke), color = MaterialTheme.colorScheme.error)

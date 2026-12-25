@@ -108,7 +108,8 @@ class E2eUxScreensTest {
                     composeRule.runOnUiThread { if (vm.pendingHostKeyApproval != null) vm.approveHostKey(true) }
                     runCatching { composeRule.onNodeWithTag("sftp.toolbar.more").assertExists() }.isSuccess
                 }
-                composeRule.onNodeWithTag("sftp.toolbar.more").performClick()
+                // Its own button where the screen is wide enough for it, else in the More menu.
+                composeRule.onNodeWithTag(if (shows("sftp.toolbar.sort")) "sftp.toolbar.sort" else "sftp.toolbar.more").performClick()
                 composeRule.waitUntil(5_000) { shows("sftp.sort.name.up") }
                 composeRule.saveScreen("ux-files-sort-$theme")
                 Espresso.pressBack()

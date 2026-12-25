@@ -151,8 +151,7 @@ class DataSafetyRobolectricTest {
         val model = app.openScreen().model
         model.navigateTo(Screen.SFTP)
         model.activeSftpTab = 2
-        waitForTag("share.more.$id")
-        compose.onNodeWithTag("share.more.$id").performClick()
+        waitForTag("share.delete.$id")
         compose.onNodeWithTag("share.delete.$id").performClick()
         waitForTag("confirm.ok")
 

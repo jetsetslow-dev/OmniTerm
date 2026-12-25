@@ -179,7 +179,7 @@ fun SecurityKeyDialog(viewModel: AppViewModel) {
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (val job = pending.job) {
                     is SecurityKeyJob.SignIn -> Text(job.destination, fontWeight = FontWeight.Bold)
                     is SecurityKeyJob.Forwarded -> Text(

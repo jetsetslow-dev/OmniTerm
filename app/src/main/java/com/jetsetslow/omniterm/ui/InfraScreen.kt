@@ -581,7 +581,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
             onDismissRequest = { viewModel.cancelStackDown() },
             title = { Text(stringResource(R.string.run_compose_down)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         stringResource(R.string.this_will_stop_and_remove_the, pending.project),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -628,16 +628,18 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
             onDismissRequest = { viewModel.cancelStackScale() },
             title = { Text(stringResource(R.string.scale_2, target.service)) },
             text = {
-                OutlinedTextField(
-                    value = replicas,
-                    onValueChange = { replicas = it.filter(Char::isDigit).take(3) },
-                    label = { Text(stringResource(R.string.replicas)) },
-                    singleLine = true,
-                    colors = omniTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                    isError = replicasError != null,
-                    supportingText = replicasError?.let { { Text(it.resolve()) } },
-                )
+                OverflowDialogBody {
+                    OutlinedTextField(
+                        value = replicas,
+                        onValueChange = { replicas = it.filter(Char::isDigit).take(3) },
+                        label = { Text(stringResource(R.string.replicas)) },
+                        singleLine = true,
+                        colors = omniTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                        isError = replicasError != null,
+                        supportingText = replicasError?.let { { Text(it.resolve()) } },
+                    )
+                }
             },
             confirmButton = {
                 TextButton(
@@ -657,9 +659,13 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
             title = { Text(stringResource(R.string.ports, ports.project)) },
             text = {
                 if (ports.rows.isEmpty()) {
-                    Text(stringResource(R.string.no_published_ports_were_reported_for), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        stringResource(R.string.no_published_ports_were_reported_for),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
+                    )
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         ports.rows.forEach { detail ->
                             Column {
                                 Text("${detail.service} · ${detail.container}", fontWeight = FontWeight.Bold, fontSize = 12.sp)

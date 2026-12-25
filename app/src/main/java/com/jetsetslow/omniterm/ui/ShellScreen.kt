@@ -1,6 +1,10 @@
 package com.jetsetslow.omniterm.ui
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.graphics.vector.ImageVector
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -48,6 +52,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.filled.Splitscreen
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -105,12 +110,14 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import com.jetsetslow.omniterm.data.ssh.HostKeyApprovalRequest
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -127,11 +134,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.compose.runtime.rememberUpdatedState
+import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
@@ -143,6 +153,7 @@ import com.jetsetslow.omniterm.data.term.TerminalSnapshot
 import com.jetsetslow.omniterm.ui.theme.OmniShapes
 import com.jetsetslow.omniterm.ui.theme.OmniSpace
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -276,18 +287,12 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                                     SessionAgeLine(s.createdAt, s.backgroundedAt, ageNowMs, fontSize = 12.sp, color = chrome.mutedText)
                                     Text(stringResource(R.string.tap_to_reattach_tmux_session), fontSize = 12.sp, color = OmniTheme.status.warn)
                                 }
-                                ActionMenuButton(
-                                    actions = listOf(
-                                        MenuAction(
-                                            label = stringResource(R.string.remove_saved_session),
-                                            testTag = "term.savedSession.remove.${s.serverId}.${s.tmuxName}",
-                                            destructive = true,
-                                            onClick = { viewModel.requestRemoveSavedSession(s.serverId, s.tmuxName) },
-                                        ),
-                                    ),
-                                    testTag = "term.savedSession.actions.${s.serverId}.${s.tmuxName}",
-                                    description = stringResource(R.string.more_actions_for, displayTmuxSessionName(s.tmuxName)),
-                                )
+                                IconButton(
+                                    onClick = { viewModel.requestRemoveSavedSession(s.serverId, s.tmuxName) },
+                                    modifier = Modifier.size(48.dp).testTag("term.savedSession.remove.${s.serverId}.${s.tmuxName}"),
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.remove_saved_session), tint = OmniTheme.status.error, modifier = Modifier.size(20.dp))
+                                }
                             }
                         }
                     }
@@ -304,6 +309,21 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
         }
     }
     if (showHostPicker) NewSessionHostPicker(viewModel) { showHostPicker = false }
+}
+
+/** A quiet action with its icon, for a list of them in a dialog. */
+@Composable
+private fun IconTextButton(icon: ImageVector, label: String, tag: String, enabled: Boolean = true, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        contentPadding = PaddingValues(horizontal = 8.dp),
+        modifier = Modifier.heightIn(min = 48.dp).testTag(tag),
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label)
+    }
 }
 
 /** Term's choice of whose sessions its list shows: All hosts or This host ([TermSessionScope]). */
@@ -404,8 +424,8 @@ fun ShellScreen(viewModel: AppViewModel) {
     val scheme = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-    val compactIme = typingInLandscape()
     val currentSession = viewModel.currentSession
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     // OSC 10/11 color queries (TerminalEmulator.colorQueryResponder): every active session's
     // emulator answers with the colors this theme actually draws, so a background session (not
     // just the visible pane) replies correctly. Keyed on the palette's resolved background /
@@ -461,20 +481,25 @@ fun ShellScreen(viewModel: AppViewModel) {
     }
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val onlineServers = servers.filter { viewModel.isPickableHost(it) }
-    // Offline hosts are hidden here like on the other live tabs — new connects only ever offer
-    // online hosts. Forcing SSH to an offline host is done from the Hosts tab's connect button,
-    // which warns first. A host with an active/connecting session stays visible even if its
-    // probe drops to offline (reconnect UX), and existing sessions keep the screen alive so the
-    // session picker stays reachable when every host is offline at once.
+    // Offline hosts are hidden here like on the other live tabs, except the one the user picked
+    // themselves: it keeps its connect card, whose Connect offers "Connect anyway", and the host
+    // bar marks it offline. Forcing SSH to any other offline host is done from the Hosts tab's
+    // connect button, which warns first. A host with an active/connecting session stays visible
+    // even if its probe drops to offline (reconnect UX), and existing sessions keep the screen
+    // alive so the session picker stays reachable when every host is offline at once.
     // A Quick connect, Telnet or serial session is no saved host; it stands for itself, and keeps
     // the session picker reachable when no saved host is online (or none exists).
     // The host shown stays when it goes offline: Connect must never quietly point at another host.
     var shownHostId by rememberSaveable { mutableStateOf<Int?>(null) }
+    // The user's pick outlives the app's fallbacks on other screens (Monitor, Files), so coming back
+    // here shows it again rather than whichever host those screens moved to.
+    val picked = servers.find { it.id == viewModel.userPickedServerId }
     val srv = headerSession?.let { s -> servers.find { it.id == s.serverId } ?: s.unsavedHost }
-        ?: servers.find { it.id == viewModel.selectedServerId && (viewModel.isPickableHost(it) || it.id == shownHostId) }
         // A failed connect shows on its own host's card, offline as such a host often is, not on
         // the first online host's view in its place.
         ?: viewModel.selectedServer?.takeIf { viewModel.hasOwnConnectError(it.id) }
+        ?: picked
+        ?: servers.find { it.id == viewModel.selectedServerId && (viewModel.isPickableHost(it) || it.id == shownHostId) }
         ?: onlineServers.firstOrNull()
         ?: viewModel.selectedServer.takeIf {
             viewModel.activeSessions.isNotEmpty() ||
@@ -528,7 +553,7 @@ fun ShellScreen(viewModel: AppViewModel) {
     SafeLaunchedEffect(srv.id, headerSession?.id) {
         shownHostId = srv.id
         if (headerSession == null && !viewModel.isTerminalConnecting && srv.id > 0 && viewModel.selectedServerId != srv.id) {
-            viewModel.selectedServerId = srv.id
+            viewModel.selectServerAutomatically(srv.id)
         }
     }
 
@@ -545,6 +570,9 @@ fun ShellScreen(viewModel: AppViewModel) {
         else -> TermBody.ConnectCard
     }
 
+    // A keyboard on a low screen leaves the terminal no room for a line of output: the host bar
+    // steps aside as it already does in landscape while typing.
+    val compactIme = typingInLandscape() || (WindowInsets.isImeVisible && screenIsLow())
     Column(
         Modifier
             .fillMaxSize()
@@ -609,10 +637,12 @@ fun ShellScreen(viewModel: AppViewModel) {
                 }
                 if (!compactIme) ServerSelectorBar(
                     viewModel = viewModel,
-                    // Offline hosts are hidden from the picker — force-connect lives on the Hosts tab.
+                    // Offline hosts are hidden from the picker, except the one shown here, marked
+                    // offline: force-connect is otherwise on the Hosts tab.
                     onlineOnly = true,
+                    alsoOffer = { it.id == srv.id },
                     overrideServer = headerSession?.let { s -> servers.find { it.id == s.serverId } ?: s.unsavedHost } ?: srv,
-                    subtitle = headerSession?.let { unsavedSessionSubtitle(it) },
+                    subtitle = headerSession?.let { unsavedSessionSubtitle(it, profiles) },
                     // The shown terminal's own way, not the host's other connections'.
                     routeUse = headerSession?.let { LiveRoutes.terminal(it.id) },
                     onServerChange = {
@@ -700,7 +730,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                         )
                         TerminalOpenPicker(viewModel, actionSession, modifier = Modifier.widthIn(min = 56.dp, max = 120.dp))
                         Row(
-                            modifier = Modifier.weight(1f).horizontalScrollWithIndicators(rememberScrollState()),
+                            modifier = Modifier.weight(1f).horizontalScrollWithIndicators(rememberScrollState(), arrowStrip = true),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             CompactIconButton(
@@ -887,6 +917,7 @@ fun ShellScreen(viewModel: AppViewModel) {
             text = {
                 Text(
                     stringResource(R.string.the_ssh_host_key_for_has, HostDisplay.host(changedSrv)),
+                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 )
             },
             confirmButton = {
@@ -907,19 +938,44 @@ fun ShellScreen(viewModel: AppViewModel) {
     // or any other tab are visible no matter which screen is on top.
 }
 
+/** How long a question that took another's place on screen cannot be agreed to. */
+private const val REPLACED_QUESTION_MS = 1_000L
+
+/**
+ * False for a moment when [question] appears where another was less than that moment ago: a tap on its
+ * way to the one that left (its time was up, its connection was cancelled) must not agree to this one.
+ * Call it also while there is no question.
+ */
+@Composable
+private fun canAnswer(question: Any?): Boolean {
+    var nothingBefore by remember { mutableStateOf(true) }
+    var settled by remember { mutableStateOf<Any?>(null) }
+    SafeLaunchedEffect(question) {
+        if (question == null || !nothingBefore) delay(REPLACED_QUESTION_MS)
+        settled = question
+        nothingBefore = question == null
+    }
+    return nothingBefore || settled === question
+}
+
 /**
  * First-connect SSH host key approval. Hosted by MainAppScreen so it appears over every screen
  * and dialog — a connection blocked on approval would otherwise spin forever whenever the user
  * isn't on the terminal tab (e.g. Test Connection inside the Add Server sheet).
  */
 @Composable
-fun HostKeyApprovalDialog(viewModel: AppViewModel) {
-    val req = viewModel.pendingHostKeyApproval ?: return
+fun HostKeyApprovalDialog(viewModel: AppViewModel) =
+    HostKeyApprovalDialog(viewModel.pendingHostKeyApproval) { approved, request -> viewModel.approveHostKey(approved, request) }
+
+@Composable
+internal fun HostKeyApprovalDialog(request: HostKeyApprovalRequest?, onAnswer: (Boolean, HostKeyApprovalRequest) -> Unit) {
+    val canTrust = canAnswer(request)
+    val req = request ?: return
     AlertDialog(
-        onDismissRequest = { viewModel.approveHostKey(false) },
+        onDismissRequest = { onAnswer(false, req) },
         title = { Text(stringResource(R.string.trust_this_server)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.a_new_ssh_host_key_was))
                 // Deliberately NOT routed through HostDisplay: the user is authenticating this
                 // specific host against its fingerprint, so masking the identity would defeat the
@@ -962,12 +1018,12 @@ fun HostKeyApprovalDialog(viewModel: AppViewModel) {
             }
         },
         confirmButton = {
-            TextButton(onClick = { viewModel.approveHostKey(true) }) {
+            TextButton(onClick = { onAnswer(true, req) }, enabled = canTrust) {
                 Text(stringResource(R.string.trust_connect))
             }
         },
         dismissButton = {
-            TextButton(onClick = { viewModel.approveHostKey(false) }) {
+            TextButton(onClick = { onAnswer(false, req) }) {
                 Text(stringResource(R.string.reject))
             }
         },
@@ -991,7 +1047,7 @@ fun InteractiveAuthDialog(viewModel: AppViewModel) {
         onDismissRequest = { viewModel.answerInteractiveAuth(null) },
         title = { Text(stringResource(R.string.sign_in_to, pending.hostName)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OverflowDialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 pending.request.name.takeIf { it.isNotBlank() }?.let { Text(it, fontWeight = FontWeight.Bold) }
                 pending.request.instruction.takeIf { it.isNotBlank() }?.let {
                     Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1280,6 +1336,7 @@ internal fun TerminalOpenPicker(
 private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit) {
     val chrome = shellChromePalette()
     val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val hosts = servers.filter { it.id > 0 }
     // An optional typed tmux name for the new session: blank keeps today's automatic name.
     // Rotation-safe (not a secret); a refused name is explained here and nothing is created.
@@ -1403,7 +1460,7 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
                             Column(Modifier.weight(1f)) {
                                 Text(srv.name, fontFamily = OmniFonts.mono, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 Text(
-                                    HostDisplay.userAtHost(srv),
+                                    HostDisplay.userAtHost(srv, profiles),
                                     fontSize = 11.sp,
                                     color = chrome.mutedText,
                                     maxLines = 1,
@@ -1461,10 +1518,10 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
  * Null for a saved host, whose header shows its user, address and latency.
  */
 @Composable
-private fun unsavedSessionSubtitle(session: ShellSession): String? {
+private fun unsavedSessionSubtitle(session: ShellSession, profiles: List<CredentialProfileEntity>): String? {
     val shown = session.unsavedHost ?: return null
     return when (session.transport) {
-        TerminalTransport.Ssh -> "${HostDisplay.userAtHost(shown)} · ${stringResource(R.string.not_saved)}"
+        TerminalTransport.Ssh -> "${HostDisplay.userAtHost(shown, profiles)} · ${stringResource(R.string.not_saved)}"
         TerminalTransport.Telnet, TerminalTransport.Kubernetes -> "${session.transport.label} · ${HostDisplay.sensitive("${shown.host}:${shown.port}")}"
         // A serial session's "host" is its line settings.
         TerminalTransport.Serial -> "${session.transport.label} · ${shown.host}"
@@ -1474,6 +1531,7 @@ private fun unsavedSessionSubtitle(session: ShellSession): String? {
 @Composable
 private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
     val chrome = shellChromePalette()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1488,11 +1546,19 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
             Spacer(Modifier.height(14.dp))
             Text(srv.name, color = chrome.text, fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = OmniFonts.mono)
             Text(
-                "${HostDisplay.userAtHost(srv)}:${srv.port}",
+                "${HostDisplay.userAtHost(srv, profiles)}:${srv.port}",
                 color = chrome.mutedText,
                 fontSize = 14.sp,
                 modifier = Modifier.padding(vertical = 4.dp),
             )
+            if (srv.id > 0 && viewModel.probedServerIds[srv.id] == true && srv.status == "offline") {
+                Text(
+                    viewModel.offlineLabel(srv.id),
+                    color = chrome.mutedText,
+                    fontSize = 12.sp,
+                    fontFamily = OmniFonts.mono,
+                )
+            }
             (viewModel.terminalConnectError ?: viewModel.terminalDisconnectError)?.let {
                 Spacer(Modifier.height(12.dp))
                 Column(
@@ -1530,8 +1596,14 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                     if (viewModel.terminalConnectError == null) R.string.connect else R.string.retry,
                 ),
                 onClick = {
-                    if (viewModel.terminalConnectError != null) viewModel.retryTerminalConnectError()
-                    else viewModel.connectTerminal()
+                    if (viewModel.terminalConnectError != null) {
+                        viewModel.retryTerminalConnectError()
+                    } else {
+                        // The card names the host: select it first, as the Hosts tab does, so Connect
+                        // cannot reach another one the app's fallback moved the selection to.
+                        if (srv.id > 0) viewModel.selectedServerId = srv.id
+                        viewModel.connectTerminal()
+                    }
                 },
                 modifier = Modifier.testTag("terminal.connectCard.connect"),
             )
@@ -1660,14 +1732,14 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                 )
 
                 Text(stringResource(R.string.authentication), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("password" to R.string.password, "key" to R.string.ssh_key, "profile" to R.string.profile)
                         .forEach { (key, labelRes) ->
                             FilterChip(
                                 selected = authType == key,
                                 onClick = { authType = key },
-                                label = { Text(stringResource(labelRes), fontSize = 11.sp) },
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                label = { Text(stringResource(labelRes), fontSize = 11.sp, softWrap = false) },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp).wrapContentWidth(unbounded = true),
                             )
                         }
                 }
@@ -1767,8 +1839,8 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                             FilterChip(
                                 selected = proxyType == key,
                                 onClick = { proxyType = key },
-                                label = { Text(stringResource(labelRes), fontSize = 11.sp) },
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                label = { Text(stringResource(labelRes), fontSize = 11.sp, softWrap = false) },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp).wrapContentWidth(unbounded = true),
                             )
                         }
                 }
@@ -1777,6 +1849,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                     SavedJumpHostPicker(
                         servers = servers,
                         candidates = jumpCandidates,
+                        profiles = savedProfiles,
                         linkedId = linkedJump,
                         onPick = { candidate ->
                             // The jump signs in as the saved host does, read when connecting; no
@@ -2204,6 +2277,7 @@ private fun MultiSshPanePicker(
     modifier: Modifier = Modifier,
 ) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val scheme = MaterialTheme.colorScheme
     val onlineServers = servers.filter { it.status == "online" }
     val otherSessionId = if (paneIndex == 1) viewModel.multiSshSessionId2 else viewModel.multiSshSessionId1
@@ -2296,7 +2370,7 @@ private fun MultiSshPanePicker(
                             Column {
                                 Text(server.name, fontFamily = OmniFonts.mono, fontSize = 12.sp)
                                 Text(
-                                    HostDisplay.userAtHost(server),
+                                    HostDisplay.userAtHost(server, profiles),
                                     fontSize = 10.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -2454,7 +2528,7 @@ private fun PaneTerminalContent(
         // Round-2 N11: the job lives on the session in the process scope, not in this pane's
         // composition scope — rotation recreating the pane must not cancel a capture the user
         // asked for and then silently leave the dialog showing stale text.
-        currentSession.copyCaptureJob = TerminalSessionManager.scope.launch {
+        val captureJob = TerminalSessionManager.scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val capture = viewModel.terminalBufferTextFullAsync(currentSession)
                 withContext(Dispatchers.Main) {
@@ -2493,6 +2567,8 @@ private fun PaneTerminalContent(
                 }
             }
         }
+        currentSession.copyCaptureJob = captureJob
+        captureJob.start()
     }
 
     /** The capture failure, where a capture can be asked for; empty when there is none. */
@@ -3554,6 +3630,8 @@ private fun PaneTerminalContent(
         } // end if (isFocused) — hidden input sink
 
         if (currentSession.copyOptionsOpen) {
+            // The window covers text and buttons; the keyboard would lie over them both.
+            SafeLaunchedEffect(Unit) { keyboard?.hide() }
             val wideLayout = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
             fun openSelectableText(kind: CopyDialogKind, text: String) {
                 currentSession.copyCaptureError = null
@@ -3676,6 +3754,61 @@ private fun PaneTerminalContent(
                                 Text(message, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                             }
                         }
+                        /** What else the host's clipboard can do: in the scrolled part, so it never squeezes the copy actions. */
+                        @Composable
+                        fun MoreHostClipboardActions() {
+                            val busy = currentSession.remoteClipboardBusy
+                            val persistent = currentSession.persistent
+                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                IconTextButton(
+                                    Icons.Filled.ContentPaste,
+                                    when {
+                                        currentSession.inputLocked -> stringResource(R.string.paste_unavailable_in_read_only_mode)
+                                        persistent -> stringResource(R.string.paste_tmux_buffer)
+                                        else -> stringResource(R.string.paste_host_clipboard)
+                                    },
+                                    "terminal.clipboard.pasteHost",
+                                    enabled = !busy && !currentSession.inputLocked && currentSession.pasteFeedback?.busy != true,
+                                ) {
+                                    viewModel.pasteRemoteClipboardIntoSession(currentSession) {
+                                        currentSession.copyOptionsOpen = false
+                                        if (persistent) {
+                                            android.widget.Toast.makeText(
+                                                linkContext,
+                                                linkResources.getString(R.string.tmux_buffer_pasted),
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    }
+                                }
+                                if (persistent) {
+                                    IconTextButton(
+                                        Icons.AutoMirrored.Filled.Send,
+                                        stringResource(R.string.send_clipboard_to_tmux_buffer),
+                                        "terminal.clipboard.sendToTmux",
+                                        enabled = !busy,
+                                    ) {
+                                        val text = phoneClipboardText()
+                                        if (text.isNullOrEmpty()) {
+                                            android.widget.Toast.makeText(
+                                                linkContext,
+                                                linkResources.getString(R.string.clipboard_has_no_text_to_paste),
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        } else {
+                                            viewModel.sendPhoneClipboardToTmuxBuffer(currentSession, text) {
+                                                currentSession.copyOptionsOpen = false
+                                                android.widget.Toast.makeText(
+                                                    linkContext,
+                                                    linkResources.getString(R.string.clipboard_sent_to_tmux_buffer),
+                                                    android.widget.Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         @Composable
                         fun SessionOptions(modifier: Modifier) {
                             Column(
@@ -3687,12 +3820,17 @@ private fun PaneTerminalContent(
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                MoreHostClipboardActions()
                                 HorizontalDivider()
                                 // ── Session-scoped options (runtime only, not saved to settings) ──
                                 // Rendered as Switch rows: the switch shows current state at a glance, and
                                 // flipping it acts immediately. Unlike the copy actions, these stay on the
                                 // menu after toggling so the user can adjust both without re-opening it.
                                 Text(stringResource(R.string.this_session), fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                IconTextButton(Icons.Filled.Keyboard, stringResource(R.string.type_to_terminals), "terminal.typing.options") {
+                                    currentSession.copyOptionsOpen = false
+                                    viewModel.showTerminalTypingPicker = true
+                                }
                                 TerminalToggleRow(
                                     title = stringResource(R.string.swipe_typing),
                                     subtitle = if (viewModel.smartSwipeInput) "On — text streams as you swipe/autocorrect"
@@ -3735,97 +3873,26 @@ private fun PaneTerminalContent(
                         }
                         @Composable
                         fun RowScope.ClosingActions() {
-                            val busy = currentSession.remoteClipboardBusy
-                            val persistent = currentSession.persistent
-                            GroupedActionMenuButton(
-                                listOf(
-                                    MenuGroup(R.string.term_group_host_clipboard, buildList {
-                                        add(
-                                            MenuAction(
-                                                label = when {
-                                                    currentSession.inputLocked -> stringResource(R.string.paste_unavailable_in_read_only_mode)
-                                                    persistent -> stringResource(R.string.paste_tmux_buffer)
-                                                    else -> stringResource(R.string.paste_host_clipboard)
-                                                },
-                                                testTag = "terminal.clipboard.pasteHost",
-                                                enabled = !busy && !currentSession.inputLocked && currentSession.pasteFeedback?.busy != true,
-                                                onClick = {
-                                                    viewModel.pasteRemoteClipboardIntoSession(currentSession) {
-                                                        currentSession.copyOptionsOpen = false
-                                                        if (persistent) {
-                                                            android.widget.Toast.makeText(
-                                                                linkContext,
-                                                                linkResources.getString(R.string.tmux_buffer_pasted),
-                                                                android.widget.Toast.LENGTH_SHORT,
-                                                            ).show()
-                                                        }
-                                                    }
-                                                },
-                                            ),
-                                        )
-                                        if (persistent) {
-                                            add(
-                                                MenuAction(
-                                                    label = stringResource(R.string.send_clipboard_to_tmux_buffer),
-                                                    testTag = "terminal.clipboard.sendToTmux",
-                                                    enabled = !busy,
-                                                    onClick = {
-                                                        val text = phoneClipboardText()
-                                                        if (text.isNullOrEmpty()) {
-                                                            android.widget.Toast.makeText(
-                                                                linkContext,
-                                                                linkResources.getString(R.string.clipboard_has_no_text_to_paste),
-                                                                android.widget.Toast.LENGTH_SHORT,
-                                                            ).show()
-                                                        } else {
-                                                            viewModel.sendPhoneClipboardToTmuxBuffer(currentSession, text) {
-                                                                currentSession.copyOptionsOpen = false
-                                                                android.widget.Toast.makeText(
-                                                                    linkContext,
-                                                                    linkResources.getString(R.string.clipboard_sent_to_tmux_buffer),
-                                                                    android.widget.Toast.LENGTH_SHORT,
-                                                                ).show()
-                                                            }
-                                                        }
-                                                    },
-                                                ),
-                                            )
-                                        }
-                                    }),
-                                    MenuGroup(R.string.term_group_session, listOf(
-                                        MenuAction(
-                                            label = stringResource(R.string.type_to_terminals),
-                                            testTag = "terminal.typing.options",
-                                            onClick = {
-                                                currentSession.copyOptionsOpen = false
-                                                viewModel.showTerminalTypingPicker = true
-                                            },
-                                        ),
-                                    )),
-                                    MenuGroup(R.string.action_group_remove, listOf(
-                                        MenuAction(
-                                            label = stringResource(R.string.clear_scrollback),
-                                            testTag = "terminal.clipboard.clearScrollback",
-                                            destructive = true,
-                                            onClick = {
-                                                currentSession.copyOptionsOpen = false
-                                                confirm.ask(
-                                                    confirm.str(R.string.clear_scrollback_2),
-                                                    confirm.str(R.string.clear_the_current_terminal_scrollback_buffer),
-                                                    confirmLabel = confirm.str(R.string.clear),
-                                                ) {
-                                                    viewModel.clearTerminalScrollbackFor(currentSession)
-                                                }
-                                            },
-                                        ),
-                                    )),
-                                ),
-                                testTag = "terminal.copyOptions.more",
-                                description = stringResource(R.string.more_actions),
-                            )
-                            Spacer(Modifier.weight(1f))
+                            OutlinedButton(
+                                onClick = {
+                                    currentSession.copyOptionsOpen = false
+                                    confirm.ask(
+                                        confirm.str(R.string.clear_scrollback_2),
+                                        confirm.str(R.string.clear_the_current_terminal_scrollback_buffer),
+                                        confirmLabel = confirm.str(R.string.clear),
+                                    ) {
+                                        viewModel.clearTerminalScrollbackFor(currentSession)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("terminal.clipboard.clearScrollback"),
+                                // Narrow sides, so the longest word stays whole beside Cancel with large text.
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            ) {
+                                Text(stringResource(R.string.clear_scrollback), color = OmniTheme.status.error)
+                            }
                             TextButton(
                                 onClick = { currentSession.copyOptionsOpen = false },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             ) {
                                 Text(stringResource(R.string.cancel))
                             }
@@ -3996,6 +4063,7 @@ private fun PaneTerminalContent(
         }
 
         currentSession.copyDialogKind?.let { kind ->
+            SafeLaunchedEffect(kind) { keyboard?.hide() }
             val title = stringResource(
                 when (kind) {
                     CopyDialogKind.Visible -> R.string.visible_screen
@@ -4837,6 +4905,18 @@ private fun ModifierKeyCap(
     }
 }
 
+/**
+ * The space beside a cap: 2.dp each side, 1.dp where eleven columns leave a cap too little room
+ * for a four-letter label (a bar narrower than about 350.dp).
+ */
+private fun Modifier.keyGap(): Modifier = layout { measurable, constraints ->
+    val gap = (if (constraints.maxWidth < 31.dp.roundToPx()) 1.dp else 2.dp).roundToPx()
+    val placeable = measurable.measure(constraints.offset(horizontal = -2 * gap))
+    layout(constraints.constrainWidth(placeable.width + 2 * gap), placeable.height) {
+        placeable.place(gap, 0)
+    }
+}
+
 @Composable
 private fun KeyCap(
     label: String,
@@ -4862,7 +4942,7 @@ private fun KeyCap(
     // 2026-12-14: "a huge gap between the mini keyboard lines"); the rows are OmniSpace.xs apart.
     Box(
         modifier = modifier
-            .padding(horizontal = 2.dp)
+            .keyGap()
             .then(
                 if (repeatable) {
                     // The clickable supplies focus and a Button semantics click (one press)
@@ -4930,8 +5010,9 @@ private fun KeyCap(
     ) {
         // The drawn cap: 34.dp visual height, the whole clickable above. Its label stays at a
         // fixed size (fontScale 1f): the app Text-size and system font scales must not push it
-        // past the cap, and a label that still does not fit shrinks to a 9.sp floor, never an
-        // ellipsis (owner, 2026-12-15: labels truncated after the compact caps).
+        // past the cap. A label that still does not fit shrinks until it does, never an ellipsis
+        // (owner, 2026-12-15 and 2026-12-24): four letters are 10.sp on a 320.dp phone, and only
+        // a narrower split-screen window goes below that.
         CompositionLocalProvider(
             LocalDensity provides Density(LocalDensity.current.density, fontScale = 1f),
         ) {
@@ -4961,10 +5042,10 @@ private fun KeyCap(
                 val fontWeight = if (latched) FontWeight.Bold else FontWeight.Medium
                 val style = TextStyle(fontFamily = OmniFonts.mono, fontWeight = fontWeight, fontSize = baseFs)
                 val measurer = rememberTextMeasurer()
-                val inset = 2.dp
+                val inset = if (maxWidth < 28.dp) 1.dp else 2.dp
                 val availablePx = with(LocalDensity.current) { (maxWidth - inset * 2).toPx() }
                 var fs = baseFs
-                while (fs > 9.sp && measurer.measure(label, style.copy(fontSize = fs)).size.width > availablePx) {
+                while (fs > 6.sp && measurer.measure(label, style.copy(fontSize = fs)).size.width > availablePx) {
                     fs = (fs.value - 1f).sp
                 }
                 Text(

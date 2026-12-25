@@ -91,6 +91,8 @@ class E2eCloudflareAccessTunnelTest {
             rule.onNodeWithTag("vpn.access.secret").performTextReplacement("wrong-fixture-value")
             testEditor(access, "rejected the service token for $access")
             rule.onNodeWithTag("vpn.access.secret").performTextReplacement(settings.clientSecret)
+            // An underscore is a valid name: it is asked for (the fixture has no such server), not refused as typed.
+            testEditor("my_server.example.test", "Cloudflare could not be reached at my_server.example.test")
             testEditor(access, "Connected to $access through Cloudflare Access")
             rule.onNodeWithTag("vpn.save").performClick()
             rule.waitUntil(15_000) { vm.tunnels.value.any { it.name == label } }

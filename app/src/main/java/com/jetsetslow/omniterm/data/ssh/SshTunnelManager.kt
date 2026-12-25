@@ -116,11 +116,11 @@ object SshTunnelManager {
                 }
             }
             try {
-                val builtJumped = if (isJumpHost(creds)) buildJumpedJschSession(creds, CONNECT_TIMEOUT_MS) else null
+                val builtJumped = if (isJumpHost(creds)) askingHostKeysAsCaller { buildJumpedJschSession(creds, CONNECT_TIMEOUT_MS) } else null
                 jumped = builtJumped
                 val builtSession = builtJumped?.target ?: buildJschSession(creds)
                 session = builtSession
-                builtSession.connect(CONNECT_TIMEOUT_MS)
+                builtSession.connectAsCaller(CONNECT_TIMEOUT_MS)
                 val bound = when (kind) {
                     "remote" -> {
                         builtSession.setPortForwardingR(bindHost, bindPort, destHost, destPort)

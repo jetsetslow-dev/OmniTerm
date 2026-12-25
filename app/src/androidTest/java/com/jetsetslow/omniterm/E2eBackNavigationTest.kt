@@ -119,9 +119,7 @@ class E2eBackNavigationTest {
         // Folders the user went down are climbed first, and never past the one they came in on.
         openFolder("/etc")
         openFolder("/etc/ssh")
-        composeRule.onNodeWithTag("sftp.toolbar.more").performClick()
-        await("the toolbar's menu") { shows(hasTestTag("sftp.toolbar.search")) }
-        composeRule.onNodeWithTag("sftp.toolbar.search").performScrollTo().performClick()
+        composeRule.onNodeWithTag("sftp.toolbar.search").performClick()
         await("the search field") { vm.sftpSearchActive }
         composeRule.onAllNodes(hasSetTextAction()).onFirst().performClick()
         repeat(2) { if (vm.sftpSearchActive) back() } // the keyboard first, when it is up

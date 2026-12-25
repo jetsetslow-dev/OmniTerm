@@ -72,6 +72,31 @@ func accessServerWith(t *testing.T, host string, handler http.HandlerFunc, trust
 	return tunnel, calls
 }
 
+// A hostname with an underscore is saved, asked for and matched to its certificate as it is.
+func TestAccessHostnameWithUnderscore(t *testing.T) {
+	const host = "my_server.example.com"
+	tunnel, calls := accessServerFor(t, host, func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != host {
+			t.Errorf("asked for %s", r.Host)
+		}
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = c.CloseNow()
+	}, true)
+	tunnel.carrier.(*cloudflareAccess).client.Transport.(*http.Transport).TLSClientConfig.ServerName = host
+	fd, err := tunnel.DialFd("My_Server.example.com", 22, 3000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.NewFile(uintptr(fd), "access-underscore").Close()
+	if calls.Load() != 1 {
+		t.Errorf("%d connections", calls.Load())
+	}
+}
+
 func TestAccessBinaryStreamAndDialFdLifetime(t *testing.T) {
 	tunnel, _ := accessServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.URL.String() != "/" || r.Host != "example.com" || r.Proto != "HTTP/1.1" {
@@ -237,7 +262,7 @@ func TestAccessSettingsGuard(t *testing.T) {
 	if got := CheckCloudflareAccess(`{"hostname":"example.com","clientId":"fixture-id","clientSecret":"fixture-secret"}`); got != "" {
 		t.Error(got)
 	}
-	for _, host := range []string{"", "localhost", "127.0.0.1", "::1", "https://example.com", "example.com:443", "example.com/a", "example.com?query", "a..example", "-a.example", "a_.example", "a.example\r\n"} {
+	for _, host := range []string{"", "localhost", "127.0.0.1", "::1", "https://example.com", "example.com:443", "example.com/a", "example.com?query", "a..example", "-a.example", "a b.example", "a.example\r\n"} {
 		// Leading/trailing whitespace is deliberately normalized.
 		if host == "a.example\r\n" {
 			continue
@@ -247,6 +272,11 @@ func TestAccessSettingsGuard(t *testing.T) {
 		}
 		if CheckCloudflareAccess(accessText("example.com", host)) == "" {
 			t.Errorf("accepted invalid further hostname %q", host)
+		}
+	}
+	for _, host := range []string{"my_server.example.com", "_ssh.example.com", "a_.example"} {
+		if got := CheckCloudflareAccess(accessText(host, "b_"+host)); got != "" {
+			t.Errorf("%q: %s", host, got)
 		}
 	}
 	for _, v := range []string{"", "a\r\nX-Evil: y", "a b", strings.Repeat("a", 4097)} {

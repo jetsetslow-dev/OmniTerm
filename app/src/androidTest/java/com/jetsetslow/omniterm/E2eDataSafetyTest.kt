@@ -129,7 +129,7 @@ class E2eDataSafetyTest {
             open(vm, Screen.SFTP)
             find(hasText("ds share"))
             save("ds-shares")
-            fromMenu("share.more.$share", "share.delete.$share")
+            composeRule.onNode(hasTestTag("share.delete.$share")).performClick()
             await("the share question") { shows(inDialog("Folder bookmarks deleted with it: 2")) }
             yes("ds-share-delete")
             await("share deleted") { runBlocking { repository.getAllNetworkShares().none { it.id == share } } }
@@ -211,9 +211,9 @@ class E2eDataSafetyTest {
         try {
             composeRule.runOnUiThread { vm.fleetTabIndex = 1 }
             open(vm, Screen.Fleet)
-            fromMenu("fleet.broadcast.more", "broadcast.targets.saved")
-            await("saved targets") { shows(hasTestTag("saved_targets.$set.more")) }
-            fromMenu("saved_targets.$set.more", "saved_targets.$set.delete")
+            composeRule.onNode(hasTestTag("broadcast.targets.saved")).performScrollTo().performClick()
+            await("saved targets") { shows(hasTestTag("saved_targets.$set.delete")) }
+            composeRule.onNode(hasTestTag("saved_targets.$set.delete")).performClick()
             // A delete without a question would have finished by now.
             SystemClock.sleep(1_000)
             assertEquals("nothing is deleted by the first tap", 1, left())
