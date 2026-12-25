@@ -1,29 +1,43 @@
 package com.jetsetslow.omniterm.ui
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -42,7 +56,8 @@ import com.jetsetslow.omniterm.ui.theme.OmniTheme
 
 /**
  * One action in a card's or row's menu. [destructive] prints it in the error colour. [selected] marks an
- * entry that is one of several choices: the one in use has a tick and says so to a screen reader.
+ * entry that is one of several choices: the one in use has a tick and says so to a screen reader. An
+ * [icon] lets a [ShortcutRow] show the action as a button; [active] tints it while what it turns on is on.
  */
 internal data class MenuAction(
     val label: String,
@@ -50,11 +65,21 @@ internal data class MenuAction(
     val enabled: Boolean = true,
     val destructive: Boolean = false,
     val selected: Boolean? = null,
+    val icon: ImageVector? = null,
+    val active: Boolean = false,
     val onClick: () -> Unit,
 )
 
-/** Actions that belong together in a menu, under [titleRes] when the menu has more than one kind. */
-internal data class MenuGroup(@param:StringRes val titleRes: Int?, val actions: List<MenuAction>)
+/**
+ * Actions that belong together in a menu, under [titleRes] when the menu has more than one kind. With an
+ * [icon] a [ShortcutRow] shows the group as one button that opens these actions, e.g. the sort fields.
+ */
+internal data class MenuGroup(
+    @param:StringRes val titleRes: Int?,
+    val actions: List<MenuAction>,
+    val icon: ImageVector? = null,
+    val testTag: String? = null,
+)
 
 /** The ⋮ menu holding a card's secondary actions, so the row keeps its name and primary action only. */
 @Composable
@@ -69,6 +94,114 @@ internal fun GroupedActionMenuButton(groups: List<MenuGroup>, testTag: String, d
     Box {
         MoreIconButton(testTag, description) { open = true }
         ActionMenu(open, groups) { open = false }
+    }
+}
+
+/** What a [ShortcutRow] shows as buttons, in order, and what is left for its ⋮. */
+internal data class ShortcutSplit(val shown: List<Shortcut>, val rest: List<MenuGroup>)
+
+/** One button of a [ShortcutRow]: an action, or a group that opens as its own menu. */
+internal sealed interface Shortcut {
+    data class Single(val action: MenuAction) : Shortcut
+    data class Menu(val group: MenuGroup) : Shortcut
+}
+
+/**
+ * Fills [slots] button places with [groups] in the order given. Everything is shown when it all fits;
+ * otherwise the last place is the ⋮ for the rest. An action without an icon can only be in the ⋮.
+ */
+internal fun splitShortcuts(groups: List<MenuGroup>, slots: Int): ShortcutSplit {
+    val filled = groups.filter { it.actions.isNotEmpty() }
+    val wanted = filled.sumOf { group -> if (group.icon != null) 1 else group.actions.count { it.icon != null } }
+    val menuOnly = filled.any { group -> group.icon == null && group.actions.any { it.icon == null } }
+    var free = if (menuOnly || wanted > slots) (slots - 1).coerceAtLeast(0) else slots
+    val shown = mutableListOf<Shortcut>()
+    val rest = filled.mapNotNull { group ->
+        if (group.icon != null) {
+            if (free == 0) return@mapNotNull group
+            free--
+            shown += Shortcut.Menu(group)
+            return@mapNotNull null
+        }
+        val left = group.actions.filter { action ->
+            val fits = action.icon != null && free > 0
+            if (fits) {
+                free--
+                shown += Shortcut.Single(action)
+            }
+            !fits
+        }
+        if (left.isEmpty()) null else group.copy(actions = left)
+    }
+    return ShortcutSplit(shown, rest)
+}
+
+/**
+ * A toolbar that shows as many of [groups]' actions as icon buttons as the width has room for, most used
+ * first, and keeps only what does not fit in the ⋮. Holding a button names it.
+ */
+@Composable
+internal fun ShortcutRow(
+    groups: List<MenuGroup>,
+    moreTag: String,
+    modifier: Modifier = Modifier,
+    description: String = stringResource(R.string.actions),
+) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val split = splitShortcuts(groups, (maxWidth / SHORTCUT_SIZE).toInt())
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = if (split.rest.isEmpty()) Arrangement.Start else Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            split.shown.forEach { shortcut ->
+                when (shortcut) {
+                    is Shortcut.Single -> key(shortcut.action.testTag ?: shortcut.action.label) {
+                        ShortcutButton(shortcut.action)
+                    }
+                    is Shortcut.Menu -> key(shortcut.group.titleRes) { ShortcutMenuButton(shortcut.group) }
+                }
+            }
+            if (split.rest.isNotEmpty()) GroupedActionMenuButton(split.rest, moreTag, description)
+        }
+    }
+}
+
+private val SHORTCUT_SIZE = 48.dp
+
+@Composable
+private fun ShortcutMenuButton(group: MenuGroup) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        ShortcutButton(MenuAction(group.titleRes?.let { stringResource(it) }.orEmpty(), group.testTag, icon = group.icon) { open = true })
+        ActionMenu(open, listOf(group)) { open = false }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ShortcutButton(action: MenuAction) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = { PlainTooltip { Text(action.label) } },
+        state = rememberTooltipState(),
+    ) {
+        IconButton(
+            onClick = action.onClick,
+            enabled = action.enabled,
+            modifier = Modifier.size(SHORTCUT_SIZE).then(action.testTag?.let { Modifier.testTag(it) } ?: Modifier),
+        ) {
+            Icon(
+                action.icon ?: Icons.Filled.MoreVert,
+                contentDescription = action.label,
+                tint = when {
+                    !action.enabled -> LocalContentColor.current
+                    action.destructive -> OmniTheme.status.error
+                    action.active -> OmniTheme.status.info
+                    else -> LocalContentColor.current
+                },
+            )
+        }
     }
 }
 
@@ -118,6 +251,7 @@ internal fun ActionMenuItems(groups: List<MenuGroup>, onDismiss: () -> Unit) {
                     action.onClick()
                 },
                 enabled = action.enabled,
+                leadingIcon = action.icon?.let { icon -> { Icon(icon, contentDescription = null) } },
                 trailingIcon = if (action.selected == true) {
                     { Icon(Icons.Filled.Check, contentDescription = null) }
                 } else {
