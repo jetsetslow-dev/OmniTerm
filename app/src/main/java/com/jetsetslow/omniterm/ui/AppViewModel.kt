@@ -6375,7 +6375,7 @@ class AppViewModel @JvmOverloads constructor(
             // NonCancellable: a probe cancelled here would leave a row a refresh marked "connecting".
             val (before, wasOnline) = withContext(NonCancellable) {
                 val row = repository.getServerById(srv.id)
-                row to (row?.status == "connecting" && withContext(Dispatchers.Main) { srv.id in recheckingOnlineIds })
+                row to (row?.status == "connecting" && withContext(Dispatchers.Main) { !recheckingTokensByHost[srv.id].isNullOrEmpty() })
             }
             if (before == null || (!manual && !before.autoRefresh)) return@withLock
             var completed = false
@@ -6773,16 +6773,18 @@ class AppViewModel @JvmOverloads constructor(
     /**
      * Hosts a manual refresh is re-checking that were online when it began. The Hosts list shows
      * them as being checked, but the tabs that pick from online hosts keep them: dropping them moved
-     * Monitor and Terminal to another host and cleared Fleet's targets on every pull.
+     * Monitor and Terminal to another host and cleared Fleet's targets on every pull. Each refresh
+     * holds its own token per host, so one ending or cancelled cannot drop another's claim.
      */
-    private val recheckingOnlineIds = mutableStateListOf<Int>()
+    private val recheckingTokensByHost = mutableStateMapOf<Int, Set<Long>>()
+    private var nextRecheckToken = 0L
 
     /**
      * Whether a tab that only offers online hosts (Monitor, Terminal, SFTP, Containers, Fleet
      * targets) offers [server]: online, or online until a manual refresh began re-checking it.
      */
     fun isPickableHost(server: ServerEntity): Boolean =
-        server.status == "online" || (server.status == "connecting" && server.id in recheckingOnlineIds)
+        server.status == "online" || (server.status == "connecting" && !recheckingTokensByHost[server.id].isNullOrEmpty())
 
     /**
      * Whether Fleet lets the user pick [server] by name: online, or with auto refresh off, whose
@@ -6822,13 +6824,13 @@ class AppViewModel @JvmOverloads constructor(
                 // A check under way stops, and what the automatic checks found stops showing:
                 // the row shows the last known state instead, until the user checks it.
                 activeProbes.remove(serverId)?.cancel()
-                val wasOnline = withContext(Dispatchers.Main) { serverId in recheckingOnlineIds }
+                val wasOnline = withContext(Dispatchers.Main) { !recheckingTokensByHost[serverId].isNullOrEmpty() }
                 if (repository.getServerById(serverId)?.status == "connecting") {
                     repository.updateReachability(serverId, if (wasOnline) "online" else "offline", 0)
                 }
                 withContext(Dispatchers.Main) {
                     probedServerIds.remove(serverId)
-                    recheckingOnlineIds.remove(serverId)
+                    recheckingTokensByHost.remove(serverId)
                     tunnelDownReasons.remove(serverId)
                 }
                 repository.getServerById(serverId)?.let { markHostChecksSkipped(it) }
@@ -6870,17 +6872,33 @@ class AppViewModel @JvmOverloads constructor(
         withContext(Dispatchers.Main) { rules.forEach { hostCheckResults[it.id to srv.id] = skipped } }
     }
 
-    /** Shows [list] as being checked, remembering which of them were online. */
-    private suspend fun markChecking(list: List<ServerEntity>) {
+    /** Shows [list] as being checked, remembering which of them were online, under a fresh token. */
+    private suspend fun markChecking(list: List<ServerEntity>): Long {
+        var token = 0L
         withContext(Dispatchers.Main) {
-            list.filter { it.status == "online" && it.id !in recheckingOnlineIds }.forEach { recheckingOnlineIds.add(it.id) }
+            token = ++nextRecheckToken
+            list.filter {
+                it.status == "online" ||
+                    (it.status == "connecting" && !recheckingTokensByHost[it.id].isNullOrEmpty())
+            }.forEach { recheckingTokensByHost[it.id] = recheckingTokensByHost[it.id].orEmpty() + token }
         }
-        list.forEach { repository.updateReachability(it.id, "connecting", 0) }
+        try {
+            list.forEach { repository.updateReachability(it.id, "connecting", 0) }
+        } catch (e: CancellationException) {
+            doneRechecking(list.map { it.id }, token)
+            throw e
+        }
+        return token
     }
 
-    private suspend fun doneRechecking(ids: List<Int>) {
+    private suspend fun doneRechecking(ids: List<Int>, token: Long) {
         if (ids.isEmpty()) return
-        withContext(Dispatchers.Main) { recheckingOnlineIds.removeAll(ids) }
+        withContext(NonCancellable + Dispatchers.Main) {
+            ids.forEach { id ->
+                val remaining = recheckingTokensByHost[id].orEmpty() - token
+                if (remaining.isEmpty()) recheckingTokensByHost.remove(id) else recheckingTokensByHost[id] = remaining
+            }
+        }
     }
 
     /**
@@ -6888,39 +6906,45 @@ class AppViewModel @JvmOverloads constructor(
      * it lists only online hosts, so a host marked as being checked left its selector and Monitor
      * switched to another host on every pull.
      */
-    fun refreshServer(serverId: Int, markChecking: Boolean = true) {
-        safeScope.launch(Dispatchers.IO) {
+    fun refreshServer(serverId: Int, markChecking: Boolean = true): Job {
+        return safeScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { manualRefreshError = null }
-            if (markChecking) repository.getServerById(serverId)?.let { markChecking(listOf(it)) }
-            val srv = repository.getAllServers().find { it.id == serverId }
-            if (srv == null) {
-                doneRechecking(listOf(serverId))
-                withContext(Dispatchers.Main) { manualRefreshError = "Refresh failed: host was removed." }
-                return@launch
-            }
-            allowHostKeyPromptAgain(srv)
-            // The user's own refresh of this host: it reaches the host even with its auto
-            // refresh off, and records the reading (alert evaluation still raises nothing).
-            // The "Updated … ago" label tracks manual probes too, so stamp the probe start
-            // here, as the automatic cycle does at its start. The probe is async, so the
-            // label may lead completion by seconds — the same approximation already made.
-            withContext(Dispatchers.Main) { lastTelemetryStartMs = System.currentTimeMillis() }
-            probeServer(srv, manual = true)
-            // Without a mark of its own, one that is there belongs to a refresh that began meanwhile.
-            if (markChecking) doneRechecking(listOf(serverId))
-            val refreshed = repository.getServerById(serverId)
-            val failure = when {
-                refreshed == null -> "Refresh failed: host was removed."
-                refreshed.status == "offline" ->
-                    "Refresh failed for ${srv.name}: the host did not respond on its configured SSH route."
-                refreshed.authStatus == "failed" ->
-                    "Refresh failed for ${srv.name}: ${refreshed.authError ?: "SSH authentication failed."}"
-                refreshed.healthScore < 0 -> withContext(Dispatchers.Main) {
-                    "Refresh failed for ${srv.name}: ${metricsErrorsById[serverId] ?: "Current metrics could not be verified."}"
+            val token = if (markChecking) {
+                repository.getServerById(serverId)?.let { markChecking(listOf(it)) }
+            } else null
+            try {
+                val srv = repository.getAllServers().find { it.id == serverId }
+                if (srv == null) {
+                    token?.let { doneRechecking(listOf(serverId), it) }
+                    withContext(Dispatchers.Main) { manualRefreshError = "Refresh failed: host was removed." }
+                    return@launch
                 }
-                else -> null
+                allowHostKeyPromptAgain(srv)
+                // The user's own refresh of this host: it reaches the host even with its auto
+                // refresh off, and records the reading (alert evaluation still raises nothing).
+                // The "Updated … ago" label tracks manual probes too, so stamp the probe start
+                // here, as the automatic cycle does at its start. The probe is async, so the
+                // label may lead completion by seconds — the same approximation already made.
+                withContext(Dispatchers.Main) { lastTelemetryStartMs = System.currentTimeMillis() }
+                probeServer(srv, manual = true)
+                // Without a mark of its own, one that is there belongs to a refresh that began meanwhile.
+                if (markChecking) token?.let { doneRechecking(listOf(serverId), it) }
+                val refreshed = repository.getServerById(serverId)
+                val failure = when {
+                    refreshed == null -> "Refresh failed: host was removed."
+                    refreshed.status == "offline" ->
+                        "Refresh failed for ${srv.name}: the host did not respond on its configured SSH route."
+                    refreshed.authStatus == "failed" ->
+                        "Refresh failed for ${srv.name}: ${refreshed.authError ?: "SSH authentication failed."}"
+                    refreshed.healthScore < 0 -> withContext(Dispatchers.Main) {
+                        "Refresh failed for ${srv.name}: ${metricsErrorsById[serverId] ?: "Current metrics could not be verified."}"
+                    }
+                    else -> null
+                }
+                withContext(Dispatchers.Main) { manualRefreshError = failure }
+            } finally {
+                token?.let { doneRechecking(listOf(serverId), it) }
             }
-            withContext(Dispatchers.Main) { manualRefreshError = failure }
         }
     }
 
@@ -8830,12 +8854,12 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // PULL TO REFRESH INITIATION
-    fun refreshAllServers() {
+    fun refreshAllServers(): Job {
         // An explicit refresh while battery saver has polling paused is the user overriding the
         // saver — resume it fully rather than restarting polling behind the saver's back.
         if (batterySaverActive) resumeFromBatterySaver()
         val generation = ++refreshGeneration
-        safeScope.launch(Dispatchers.IO) {
+        return safeScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) {
                 isRefreshing = true
                 manualRefreshError = null
@@ -8844,10 +8868,11 @@ class AppViewModel @JvmOverloads constructor(
                 // "Updated … ago" label would otherwise lag this manual refresh.
                 lastTelemetryStartMs = System.currentTimeMillis()
             }
+            // Hosts with auto refresh off are left as they are: a pull refreshes the others.
+            val list = repository.getAllServers().filter { it.autoRefresh }
+            var token: Long? = null
             try {
-                // Hosts with auto refresh off are left as they are: a pull refreshes the others.
-                val list = repository.getAllServers().filter { it.autoRefresh }
-                markChecking(list)
+                token = markChecking(list)
                 startTelemetryPolling() // Restart polling immediately
                 // A pull is manual work, so it probes even while the lifecycle pause holds the
                 // automatic loop back — without lifting that pause for later cycles.
@@ -8857,14 +8882,12 @@ class AppViewModel @JvmOverloads constructor(
                 // pull that ended in failure reported nothing at all -- and a host marked
                 // "connecting" just above whose probe never completed simply stayed on
                 // "Checking host…" forever, with no error and nothing to retry.
-                val failure = awaitRefreshOutcome(list)
+                val failure = awaitRefreshOutcome(list, token)
                 withContext(Dispatchers.Main) { if (generation == refreshGeneration) manualRefreshError = failure }
             } finally {
+                token?.let { doneRechecking(list.map { it.id }, it) }
                 withContext(NonCancellable + Dispatchers.Main) {
-                    if (generation == refreshGeneration) {
-                        recheckingOnlineIds.clear()
-                        isRefreshing = false
-                    }
+                    if (generation == refreshGeneration) isRefreshing = false
                 }
             }
         }
@@ -8880,12 +8903,12 @@ class AppViewModel @JvmOverloads constructor(
      * makes a stuck host reportable at all: a host still "connecting" at the deadline is precisely
      * the "Checking host…" spinner that used to be silent.
      */
-    private suspend fun awaitRefreshOutcome(list: List<ServerEntity>): String? {
+    private suspend fun awaitRefreshOutcome(list: List<ServerEntity>, token: Long?): String? {
         if (list.isEmpty()) return null
         val deadline = System.currentTimeMillis() + REFRESH_REPORT_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
             // A host that has answered is judged by its answer again, not by its old status.
-            doneRechecking(list.filter { repository.getServerById(it.id)?.status != "connecting" }.map { it.id })
+            token?.let { doneRechecking(list.filter { repository.getServerById(it.id)?.status != "connecting" }.map { it.id }, it) }
             if (currentRefreshStates(list).none { RefreshOutcome.isStillChecking(it) }) break
             delay(REFRESH_POLL_MS)
         }
@@ -14579,11 +14602,13 @@ class AppViewModel @JvmOverloads constructor(
         return generateUniqueTmuxSessionName(existingNames)
     }
 
-    private suspend fun forgetPersistentSession(serverId: Int, tmuxName: String) {
+    internal suspend fun forgetPersistentSession(serverId: Int, tmuxName: String) {
         persistentSessionMutationMutex.withLock {
             repository.deletePersistentSession(serverId, tmuxName)
-            restorablePersistentSessions =
-                restorablePersistentSessions.filterNot { it.serverId == serverId && it.tmuxName == tmuxName }
+            withContext(Dispatchers.Main) {
+                restorablePersistentSessions =
+                    restorablePersistentSessions.filterNot { it.serverId == serverId && it.tmuxName == tmuxName }
+            }
         }
     }
 
@@ -18815,17 +18840,21 @@ class AppViewModel @JvmOverloads constructor(
                     else -> null
                 }
                 if (failure != null) {
-                    showActionMessage("Copy k3s config", failure, cancelRunningStream = false)
+                    withContext(Dispatchers.Main) {
+                        showActionMessage("Copy k3s config", failure, cancelRunningStream = false)
+                    }
                 } else {
                     val kept = out.lineSequence().firstOrNull { it.startsWith(Kube.K3S_BACKUP_MARKER) }
                         ?.removePrefix(Kube.K3S_BACKUP_MARKER)?.trim()?.takeIf { it.isNotEmpty() }
                     val done = "Copied k3s's config to ~/.kube/config for this user."
-                    showActionMessage(
-                        "Copy k3s config",
-                        if (kept == null) done else done + "\n" + getApplication<Application>().getString(R.string.kube_k3s_previous_kept, kept),
-                        cancelRunningStream = false,
-                    )
-                    loadKubernetes(srv)
+                    withContext(Dispatchers.Main) {
+                        showActionMessage(
+                            "Copy k3s config",
+                            if (kept == null) done else done + "\n" + getApplication<Application>().getString(R.string.kube_k3s_previous_kept, kept),
+                            cancelRunningStream = false,
+                        )
+                    }
+                    withContext(Dispatchers.Main) { loadKubernetes(srv) }
                 }
             }
         }
@@ -22132,7 +22161,7 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    private fun loadImagePreview(
+    internal fun loadImagePreview(
         name: String,
         sizeBytes: Long,
         download: suspend (java.io.OutputStream, (Long, Long) -> Unit) -> Unit,
@@ -22161,9 +22190,13 @@ class AppViewModel @JvmOverloads constructor(
                     )
                     download(out) { done, total ->
                         val denominator = if (total > 0) total else sizeBytes
-                        val current = imagePreview
-                        if (denominator > 0 && imagePreviewGeneration == generation && current?.name == name && current.bitmap == null) {
-                            imagePreview = current.copy(progress = (done.toFloat() / denominator).coerceIn(0f, 1f))
+                        if (denominator > 0) {
+                            safeScope.launch(Dispatchers.Main.immediate) {
+                                val current = imagePreview
+                                if (current != null && imagePreviewGeneration == generation && current.name == name && current.bitmap == null) {
+                                    imagePreview = current.copy(progress = (done.toFloat() / denominator).coerceIn(0f, 1f))
+                                }
+                            }
                         }
                     }
                     decodeSampledBitmap(out.toByteArray()) // raw bytes go out of scope right here
@@ -28179,7 +28212,9 @@ class AppViewModel @JvmOverloads constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showActionMessage("Tunnel start failed", e.message ?: e.javaClass.simpleName, cancelRunningStream = false)
+                withContext(Dispatchers.Main) {
+                    showActionMessage("Tunnel start failed", e.message ?: e.javaClass.simpleName, cancelRunningStream = false)
+                }
             }
         }
     }
@@ -28259,12 +28294,15 @@ class AppViewModel @JvmOverloads constructor(
     private suspend fun recheckHostsOf(tunnelIds: Set<Int>) {
         val hosts = repository.getAllServers().filter { it.tunnelId in tunnelIds && it.autoRefresh }
         if (hosts.isEmpty()) return
-        markChecking(hosts)
+        val token = markChecking(hosts)
         coroutineScope {
             for (host in hosts) {
                 launch {
-                    repository.getServerById(host.id)?.let { probeServer(it) }
-                    doneRechecking(listOf(host.id))
+                    try {
+                        repository.getServerById(host.id)?.let { probeServer(it) }
+                    } finally {
+                        doneRechecking(listOf(host.id), token)
+                    }
                 }
             }
         }
