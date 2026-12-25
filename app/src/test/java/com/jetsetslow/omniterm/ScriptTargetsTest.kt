@@ -77,6 +77,21 @@ class ScriptTargetsTest {
         assertTrue(quickScriptMatchesHost(updates.copy(command = "winget upgrade"), metrics("Windows", "windows")))
     }
 
+    /** A Fleet run leaves a known Windows host out of the POSIX updates preset, naming why. */
+    @Test
+    fun theUpdatesPresetIsSkippedOnKnownWindowsHostsInFleetToo() {
+        val updates = homelabPresetScripts.single { it.presetKey == "homelab.updates" }
+        val hosts = listOf(host(1), host(2), host(3))
+        val metricsById = mapOf(
+            1 to metrics("Linux", "linux"),
+            2 to metrics("Windows", "windows"),
+            // Host 3 has not been probed yet: it is tried, not skipped on a guess.
+        )
+        assertEquals(listOf(2), fleetHostsScriptSkips(updates, hosts, metricsById).map { it.id })
+        assertEquals("Linux, macOS or BSD", scriptTargetLabel(updates))
+        assertTrue(fleetHostsScriptSkips(updates.copy(command = "winget upgrade"), hosts, metricsById).isEmpty())
+    }
+
     /** What is left is a plain docker or podman command, or falls back to one. */
     @Test
     fun onlyTheBuiltInScriptsWindowsCanRunAreOfferedThere() {
