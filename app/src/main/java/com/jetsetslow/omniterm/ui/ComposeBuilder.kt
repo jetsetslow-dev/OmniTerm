@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -468,76 +469,82 @@ private fun ComposeServiceDraft.dependencyNames(): List<String> =
     if ("depends_on" in unmodeledArrayKeys) dependsOnRefs else dependsOn
 
 // What a reference under [via] is called in a message: "<service> <phrase> <name>".
-private fun serviceRefPhrase(via: String): String = when (via) {
-    "links" -> "links to"
-    "volumes_from" -> "takes volumes from"
-    "network_mode" -> "uses the network of"
-    "ipc" -> "shares the IPC namespace of"
-    "pid" -> "shares the process namespace of"
-    "extends" -> "extends"
-    else -> "depends on"
+private fun serviceRefPhrase(via: String): UiText = when (via) {
+    "links" -> UiText.Res(R.string.compose_validation_links_to)
+    "volumes_from" -> UiText.Res(R.string.compose_validation_takes_volumes_from)
+    "network_mode" -> UiText.Res(R.string.compose_validation_uses_network_of)
+    "ipc" -> UiText.Res(R.string.compose_validation_shares_ipc_of)
+    "pid" -> UiText.Res(R.string.compose_validation_shares_process_of)
+    "extends" -> UiText.Res(R.string.compose_validation_extends)
+    else -> UiText.Res(R.string.compose_validation_depends_on)
 }
+
+private fun profileList(names: List<String>): UiText =
+    names.map<String, UiText> { UiText.Raw(it) }
+        .reduce { joined, name -> UiText.Res(R.string.compose_validation_profile_or, listOf(joined, name)) }
 
 /**
  * What would stop [draft] from deploying. [baseline] is the draft as parsed from the file, so a
  * renamed service's references count as following it, the way the saved file writes them.
  */
-fun validateComposeDraft(draft: ComposeStackDraft, baseline: ComposeStackDraft? = null): List<String> {
-    val issues = mutableListOf<String>()
+fun validateComposeDraft(draft: ComposeStackDraft, baseline: ComposeStackDraft? = null): List<UiText> {
+    val issues = mutableListOf<UiText>()
     // Compose file format v1 (services at the top level, no `services:` key) is the one version
     // neither Docker Compose V2 nor podman-compose can run, and the visual editor cannot show it.
     // Say so instead of presenting an empty stack the user might then save over the real file.
     if (!draft.hasServicesSection) {
-        issues += "No services: section. This looks like the Compose v1 format, " +
-            "which current Docker/Podman Compose cannot run — convert it in Raw YAML."
+        issues += UiText.Res(R.string.compose_validation_no_services_section)
     }
     if (draft.hasMultipleDocuments) {
-        issues += "This file has more than one YAML document. The visual editor cannot edit " +
-            "across documents — use Raw YAML."
+        issues += UiText.Res(R.string.compose_validation_multiple_documents)
     }
     draft.flowStyleServices.forEach {
-        issues += "$it uses flow-style YAML, which the visual editor cannot show. Edit it in Raw YAML."
+        issues += UiText.Res(R.string.compose_validation_flow_style, listOf(it))
     }
     val activeServices = draft.services.filterNot { it.isCommentedOut }
     // Compose has nothing to run once every service is deleted or commented out, and the file it
     // is left with (`services:` holding only comments) is one it refuses to read.
     if (draft.hasServicesSection && activeServices.isEmpty()) {
-        issues += "No active services. Compose needs at least one — add a service or uncomment one."
+        issues += UiText.Res(R.string.compose_validation_no_active_services)
     }
     val names = activeServices.map { it.serviceName.trim() }
     val duplicates = names.filter { it.isNotBlank() }.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
     for ((idx, svc) in draft.services.withIndex()) {
         if (svc.isCommentedOut) continue
-        val label = svc.serviceName.ifBlank { "Service ${idx + 1}" }
-        if (svc.serviceName.isBlank()) issues += "$label needs a service name."
+        val label: Any = if (svc.serviceName.isBlank()) {
+            UiText.Res(R.string.compose_validation_service_number, listOf(idx + 1))
+        } else {
+            svc.serviceName
+        }
+        if (svc.serviceName.isBlank()) issues += UiText.Res(R.string.compose_validation_service_name_required, listOf(label))
         if (svc.serviceName.isNotBlank() && !isValidComposeName(svc.serviceName)) {
-            issues += "$label has an invalid service name. Use letters, numbers, dots, dashes, or underscores."
+            issues += UiText.Res(R.string.compose_validation_service_name_invalid, listOf(label))
         }
         // A service can legitimately have no `image:` line: `build:` produces one, `extends:` and a
         // `<<: *base` merge inherit one. Demanding a literal image failed every anchor-based file
         // (Airflow, Sentry, netbox) on services Compose itself accepts.
         if (svc.image.isBlank() && !svc.inheritsImage) {
-            issues += "$label needs an image in the visual editor. Use Raw YAML for build-only services."
+            issues += UiText.Res(R.string.compose_validation_image_required, listOf(label))
         }
         svc.ports.filter { it.isNotBlank() && !isValidPortMapping(it) }.forEach {
-            issues += "$label has an invalid port mapping: $it"
+            issues += UiText.Res(R.string.compose_validation_port_mapping_invalid, listOf(label, it))
         }
         if (listOf(svc.ports, svc.environment, svc.volumes, svc.networks, svc.dependsOn).any { list -> list.any { it.isBlank() } }) {
-            issues += "$label has empty list rows. Remove or fill them before deploy."
+            issues += UiText.Res(R.string.compose_validation_empty_list_rows, listOf(label))
         }
         // Compose refuses a networks or depends_on list that names something twice, and a map
         // cannot hold one environment variable twice.
         listOf("networks" to svc.networks, "depends_on" to svc.dependsOn).forEach { (key, list) ->
             list.map { it.trim() }.filter { it.isNotBlank() }.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
-                .forEach { issues += "$label lists $it twice under $key." }
+                .forEach { issues += UiText.Res(R.string.compose_validation_list_duplicate, listOf(label, it, key)) }
         }
         if (svc.environmentIsMap) {
             svc.environment.filter { it.isNotBlank() }.map { it.substringBefore("=").trim() }
                 .groupingBy { it }.eachCount().filterValues { it > 1 }.keys
-                .forEach { issues += "$label sets $it twice under environment." }
+                .forEach { issues += UiText.Res(R.string.compose_validation_environment_duplicate, listOf(label, it)) }
         }
         if (svc.networkMode.isNotBlank() && (svc.networks.any { it.isNotBlank() } || "networks" in svc.unmodeledArrayKeys)) {
-            issues += "$label sets both network_mode and networks. Compose allows only one of them."
+            issues += UiText.Res(R.string.compose_validation_network_mode_and_networks, listOf(label))
         }
         // Rows typed into a list the file expresses as a map/long syntax are dropped on save
         // rather than written, because writing them would strand the original entries.
@@ -550,10 +557,10 @@ fun validateComposeDraft(draft: ComposeStackDraft, baseline: ComposeStackDraft? 
                 else -> svc.dependsOn
             }.any { it.isNotBlank() }
         }.forEach {
-            issues += "$label declares $it in map or long syntax. Edit it in Raw YAML — rows added here are not saved."
+            issues += UiText.Res(R.string.compose_validation_unmodeled_array, listOf(label, it))
         }
     }
-    duplicates.forEach { issues += "Duplicate active service name: $it" }
+    duplicates.forEach { issues += UiText.Res(R.string.compose_validation_duplicate_service, listOf(it)) }
 
     // Commenting a service out silently breaks whatever still points at it. Both references are
     // resolved against services the file actually defines, so a merge of an anchor declared by a
@@ -569,7 +576,11 @@ fun validateComposeDraft(draft: ComposeStackDraft, baseline: ComposeStackDraft? 
     // that a name is missing rather than defined elsewhere.
     val singleFile = !draft.composeConfigFiles.contains(",")
     fun missing(name: String) = name.isNotBlank() && name !in liveNames && (singleFile || name in commentedNames)
-    fun reason(name: String) = if (name in commentedNames) "which is commented out" else "which this file does not define"
+    fun reason(name: String) = if (name in commentedNames) {
+        UiText.Res(R.string.compose_validation_commented_out)
+    } else {
+        UiText.Res(R.string.compose_validation_not_defined)
+    }
     val byName = activeServices.associateBy { it.serviceName.trim() }
     val declaredVolumes = draft.topVolumes.filterNot { it.isCommentedOut }.map { it.name.trim() }.toSet()
     val declaredNetworks = draft.topNetworks.filterNot { it.isCommentedOut }.map { it.name.trim() }.toSet()
@@ -583,63 +594,74 @@ fun validateComposeDraft(draft: ComposeStackDraft, baseline: ComposeStackDraft? 
         (dependencyNames() + serviceRefs.filter { it.via != "depends_on" && it.via != "extends" }.map { it.name } +
             base()?.takeIf { it !== this }?.dependencyNames().orEmpty()).map(::followed)
     for (svc in activeServices) {
-        val label = svc.serviceName.ifBlank { "A service" }
+        val label: Any = if (svc.serviceName.isBlank()) UiText.Res(R.string.compose_validation_a_service) else svc.serviceName
         svc.aliasRefs.mapNotNull { commentedByAnchor[it] }.forEach {
-            issues += "$label merges &${it.anchorName} from ${it.serviceName}, which is commented out."
+            issues += UiText.Res(
+                R.string.compose_validation_merge_commented,
+                listOf(label, it.anchorName, it.serviceName, reason(it.serviceName)),
+            )
         }
         svc.dependencyNames().map(::followed).filter(::missing).distinct()
-            .forEach { issues += "$label depends on $it, ${reason(it)}." }
+            .forEach { issues += UiText.Res(R.string.compose_validation_dependency, listOf(label, it, reason(it))) }
         svc.serviceRefs.filter { it.via != "depends_on" }.map { it.via to followed(it.name) }.distinct()
             .filter { missing(it.second) }
-            .forEach { (via, name) -> issues += "$label ${serviceRefPhrase(via)} $name, ${reason(name)}." }
+            .forEach { (via, name) ->
+                issues += UiText.Res(
+                    R.string.compose_validation_service_reference,
+                    listOf(label, serviceRefPhrase(via), name, reason(name)),
+                )
+            }
         // A service with no profiles starts by default; one it waits for that has profiles does not,
         // and Compose then reports it as undefined.
         if (svc.profiles.isEmpty()) {
             svc.startsAfter().distinct().mapNotNull { byName[it] }.filter { it.profiles.isNotEmpty() }.forEach {
-                issues += "$label depends on ${it.serviceName}, which starts only with the profile " +
-                    "${it.profiles.joinToString(" or ")}."
+                issues += UiText.Res(
+                    R.string.compose_validation_profile_dependency,
+                    listOf(label, it.serviceName, profileList(it.profiles)),
+                )
             }
         }
         // Compose refuses a named volume or network that the top level does not declare.
         if (singleFile) {
             svc.volumes.mapNotNull(::namedVolumeFrom).filter { it !in declaredVolumes }.distinct()
-                .forEach { issues += "$label uses the volume $it, which the volumes: section does not declare." }
+                .forEach { issues += UiText.Res(R.string.compose_validation_volume_undeclared, listOf(label, it)) }
             svc.networks.map { it.trim() }.filter { it.isNotBlank() && it != "default" && it !in declaredNetworks }.distinct()
-                .forEach { issues += "$label joins the network $it, which the networks: section does not declare." }
+                .forEach { issues += UiText.Res(R.string.compose_validation_network_undeclared, listOf(label, it)) }
         }
         val containerName = svc.containerName.ifBlank { svc.base()?.containerName.orEmpty() }
         val replicas = if (svc.replicas != 1) svc.replicas else svc.base()?.replicas ?: 1
         if (containerName.isNotBlank() && replicas > 1) {
-            issues += "$label sets container_name, so it cannot run $replicas replicas. Container names must be unique."
+            issues += UiText.Plural(R.plurals.compose_validation_container_replicas, replicas, listOf(label))
         }
     }
     activeServices.mapNotNull { svc -> svc.containerName.ifBlank { svc.base()?.containerName.orEmpty() }.takeIf { it.isNotBlank() } }
         .groupingBy { it }.eachCount().filterValues { it > 1 }.keys
-        .forEach { issues += "More than one service uses the container name $it." }
+        .forEach { issues += UiText.Res(R.string.compose_validation_duplicate_container, listOf(it)) }
     composeDependencyCycle(activeServices.associate { svc ->
         svc.serviceName.trim() to svc.startsAfter().filter { it in liveNames }
-    })?.let { issues += "Dependency cycle: ${it.joinToString(" → ")}. Compose cannot start any of these services." }
+    })?.let { issues += UiText.Res(R.string.compose_validation_dependency_cycle, listOf(it.joinToString(" → "))) }
     val topVolumeNames = draft.topVolumes.filterNot { it.isCommentedOut }.map { it.name.trim() }
     val topNetworkNames = draft.topNetworks.filterNot { it.isCommentedOut }.map { it.name.trim() }
-    topVolumeNames.filter { it.isBlank() }.forEach { _ -> issues += "Top-level volumes cannot have blank names." }
-    topNetworkNames.filter { it.isBlank() }.forEach { _ -> issues += "Top-level networks cannot have blank names." }
+    topVolumeNames.filter { it.isBlank() }.forEach { _ -> issues += UiText.Res(R.string.compose_validation_top_volume_blank) }
+    topNetworkNames.filter { it.isBlank() }.forEach { _ -> issues += UiText.Res(R.string.compose_validation_top_network_blank) }
     topVolumeNames.filter { it.isNotBlank() && !isValidComposeName(it) }.forEach {
-        issues += "Top-level volume has an invalid name: $it"
+        issues += UiText.Res(R.string.compose_validation_top_volume_invalid, listOf(it))
     }
     topNetworkNames.filter { it.isNotBlank() && !isValidComposeName(it) }.forEach {
-        issues += "Top-level network has an invalid name: $it"
+        issues += UiText.Res(R.string.compose_validation_top_network_invalid, listOf(it))
     }
     topNetworkNames.filter { it.isNotBlank() }.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
-        .forEach { issues += "Duplicate top-level network name: $it" }
+        .forEach { issues += UiText.Res(R.string.compose_validation_duplicate_network, listOf(it)) }
     topVolumeNames.filter { it.isNotBlank() }.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
-        .forEach { issues += "Duplicate top-level volume name: $it" }
+        .forEach { issues += UiText.Res(R.string.compose_validation_duplicate_volume, listOf(it)) }
     draft.topNetworks.filter { !it.isCommentedOut && it.external && it.driver.isNotBlank() }.forEach {
-        issues += "${it.name.ifBlank { "Network" }} cannot set both external: true and driver."
+        val label: Any = if (it.name.isBlank()) UiText.Res(R.string.compose_validation_network_name) else it.name
+        issues += UiText.Res(R.string.compose_validation_external_driver, listOf(label))
     }
     if (draft.runtime == "podman" && draft.podmanPodEnabled &&
         draft.podmanPodName.isNotBlank() && !isValidComposeName(draft.podmanPodName)
     ) {
-        issues += "Pod name has invalid characters. Use letters, numbers, dots, dashes, or underscores."
+        issues += UiText.Res(R.string.compose_validation_pod_name_invalid)
     }
     // Compose project and stack names are lowercase-led words; an existing file's names
     // (its name: and usually its directory's) are left alone, but a new stack's are chosen
@@ -647,15 +669,15 @@ fun validateComposeDraft(draft: ComposeStackDraft, baseline: ComposeStackDraft? 
     val composeProjectName = Regex("""^[a-z0-9][a-z0-9_-]*$""")
     val stackName = draft.stackName.trim()
     if (baseline == null && stackName.isNotEmpty() && !composeProjectName.matches(stackName)) {
-        issues += "Stack name $stackName is invalid. Use lowercase letters, numbers, dashes, or underscores, starting with a letter or number."
+        issues += UiText.Res(R.string.compose_validation_stack_name_invalid, listOf(stackName))
     }
     if (baseline == null) {
         val projectName = draft.projectName.trim()
         if (!composeProjectName.matches(projectName)) {
             issues += if (projectName.isEmpty()) {
-                "A new stack needs a project name. Use lowercase letters, numbers, dashes, or underscores, starting with a letter or number."
+                UiText.Res(R.string.compose_validation_project_name_required)
             } else {
-                "Project name $projectName is invalid. Use lowercase letters, numbers, dashes, or underscores, starting with a letter or number."
+                UiText.Res(R.string.compose_validation_project_name_invalid, listOf(projectName))
             }
         }
     }
@@ -1852,6 +1874,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
     val validationIssues = remember(draft, rawMode, parsedBaseline) {
         if (rawMode) emptyList() else validateComposeDraft(draft, parsedBaseline)
     }
+    val context = LocalContext.current
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     // On a screen too low for the form and a pinned Deploy (a small phone with large text), Deploy is the form's last line.
@@ -1967,7 +1990,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                         onClick = {
                             if (viewModel.selectedServer == null) { viewModel.recordComposeDeployResult(draftServerId, false to "No host selected.", deployFilePath, deployProject); return@OmniActionButton }
                             if (!rawMode && validationIssues.isNotEmpty()) {
-                                viewModel.recordComposeDeployResult(draftServerId, false to validationIssues.joinToString("\n"), deployFilePath, deployProject)
+                                viewModel.recordComposeDeployResult(draftServerId, false to validationIssues.joinToString("\n") { it.resolve(context) }, deployFilePath, deployProject)
                                 return@OmniActionButton
                             }
                             val yaml = yamlToDeploy()
@@ -2151,7 +2174,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                         ) {
                             Text(pluralStringResource(R.plurals.issue_s_before_deploy, validationIssues.size, validationIssues.size), fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
                             validationIssues.take(5).forEach {
-                                Text("• $it", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
+                                Text("• ${it.resolve()}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
                             }
                         }
                     }

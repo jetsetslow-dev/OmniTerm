@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.ui.ComposeServiceDraft
 import com.jetsetslow.omniterm.ui.ComposeStackDraft
+import com.jetsetslow.omniterm.ui.UiText
 import com.jetsetslow.omniterm.ui.composeRawEditsDiffer
 import com.jetsetslow.omniterm.ui.parseDockerComposeYaml
 import com.jetsetslow.omniterm.ui.reconcileTopLevelVolumes
@@ -37,7 +38,7 @@ class ComposeCorpusRegressionTest {
         val services: List<String>,
         val runtime: String = "",
         /** Validation issues that are CORRECT for this file as it stands. */
-        val expectedIssues: List<String> = emptyList(),
+        val expectedIssues: List<UiText> = emptyList(),
     )
 
     private val fixtures = listOf(
@@ -55,23 +56,21 @@ class ComposeCorpusRegressionTest {
             "crlf-and-flow.yml",
             listOf("normal"),
             expectedIssues = listOf(
-                "flowy uses flow-style YAML, which the visual editor cannot show. Edit it in Raw YAML.",
+                UiText.Res(R.string.compose_validation_flow_style, listOf("flowy")),
             ),
         ),
         Fixture(
             "multi-doc.yml",
             listOf("web", "worker"),
             expectedIssues = listOf(
-                "This file has more than one YAML document. The visual editor cannot edit " +
-                    "across documents — use Raw YAML.",
+                UiText.Res(R.string.compose_validation_multiple_documents),
             ),
         ),
         Fixture(
             "v1-legacy.yml",
             emptyList(),
             expectedIssues = listOf(
-                "No services: section. This looks like the Compose v1 format, " +
-                    "which current Docker/Podman Compose cannot run — convert it in Raw YAML.",
+                UiText.Res(R.string.compose_validation_no_services_section),
             ),
         ),
     )
@@ -141,7 +140,7 @@ class ComposeCorpusRegressionTest {
     fun profiles_are_read_from_flow_and_block_forms() {
         val draft = parse(fixtures.first { it.file == "profiles.yml" })
         val byName = draft.services.associate { it.serviceName to it.profiles }
-        assertEquals(emptyList<String>(), byName["app"])
+        assertEquals(emptyList<UiText>(), byName["app"])
         assertEquals(listOf("debug", "tools"), byName["debug-tools"])
         assertEquals(listOf("observability"), byName["metrics"])
         assertEquals(listOf("debug"), byName["sidecar"])
@@ -239,7 +238,7 @@ class ComposeCorpusRegressionTest {
             assertFalse("SECRET_KEY must never become live YAML: $it", it.trimStart().startsWith("- SECRET_KEY"))
         }
         val journal = parseDockerComposeYaml(onText, "x").services.first { it.serviceName == "journal" }
-        assertEquals(emptyList<String>(), journal.environment)
+        assertEquals(emptyList<UiText>(), journal.environment)
         assertEquals(listOf("8000:8000"), journal.ports)
     }
 
@@ -253,7 +252,12 @@ class ComposeCorpusRegressionTest {
         )
         // `api` reaches `database` through the MAP form of depends_on, which the editable list
         // cannot hold — the dependency is still real and Compose still refuses to start.
-        assertTrue(validateComposeDraft(edited).contains("api depends on database, which is commented out."))
+        assertTrue(
+            UiText.Res(
+                R.string.compose_validation_dependency,
+                listOf("api", "database", UiText.Res(R.string.compose_validation_commented_out)),
+            ) in validateComposeDraft(edited),
+        )
     }
 
     @Test
@@ -265,8 +269,10 @@ class ComposeCorpusRegressionTest {
                 .toMutableList(),
         )
         assertTrue(
-            validateComposeDraft(edited)
-                .contains("netbox-worker merges &netbox from netbox, which is commented out."),
+            UiText.Res(
+                R.string.compose_validation_merge_commented,
+                listOf("netbox-worker", "netbox", "netbox", UiText.Res(R.string.compose_validation_commented_out)),
+            ) in validateComposeDraft(edited),
         )
     }
 
@@ -325,7 +331,7 @@ class ComposeCorpusRegressionTest {
         val database = baseline.services.first { it.serviceName == "database" }
         // Long-syntax ports are surfaced as empty, not as bogus rows. A map-form environment is
         // shown as its KEY=value rows.
-        assertEquals(emptyList<String>(), database.ports)
+        assertEquals(emptyList<UiText>(), database.ports)
         assertEquals(listOf("POSTGRES_PASSWORD=example", "POSTGRES_DB=app"), database.environment)
 
         // Rows typed into long-syntax ports are reported and dropped, rather than spliced over the
@@ -340,8 +346,8 @@ class ComposeCorpusRegressionTest {
             }.toMutableList(),
         )
         val issues = validateComposeDraft(edited)
-        assertFalse(issues.any { it.startsWith("database declares environment") })
-        assertTrue(issues.any { it.startsWith("database declares ports in map or long syntax") })
+        assertFalse(UiText.Res(R.string.compose_validation_unmodeled_array, listOf("database", "environment")) in issues)
+        assertTrue(UiText.Res(R.string.compose_validation_unmodeled_array, listOf("database", "ports")) in issues)
         val out = renderComposeYaml(edited, baseline)
         assertEquals(
             load(f.file).replace("      POSTGRES_DB: app\n", "      POSTGRES_DB: app\n      EXTRA: \"1\"\n"),
@@ -404,7 +410,7 @@ class ComposeCorpusRegressionTest {
     fun a_file_without_a_services_section_gains_no_phantom_service() {
         val f = fixtures.first { it.file == "v1-legacy.yml" }
         val baseline = parse(f)
-        assertEquals(emptyList<String>(), baseline.services.map { it.serviceName })
+        assertEquals(emptyList<UiText>(), baseline.services.map { it.serviceName })
         assertFalse(baseline.hasServicesSection)
         assertEquals(load(f.file), renderComposeYaml(baseline.copy(), baseline))
     }

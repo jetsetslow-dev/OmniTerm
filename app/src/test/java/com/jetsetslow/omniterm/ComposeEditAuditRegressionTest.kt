@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.ui.ComposeServiceDraft
 import com.jetsetslow.omniterm.ui.ComposeStackDraft
+import com.jetsetslow.omniterm.ui.UiText
 import com.jetsetslow.omniterm.ui.composeDeployDropsServices
 import com.jetsetslow.omniterm.ui.parseDockerComposeYaml
 import com.jetsetslow.omniterm.ui.reconcileTopLevelVolumes
@@ -49,7 +50,7 @@ class ComposeEditAuditRegressionTest {
         """.trimIndent()
         val baseline = parse(yaml)
         val renamed = baseline.editing("db") { it.copy(serviceName = "database") }
-        assertEquals(emptyList<String>(), validateComposeDraft(renamed, baseline))
+        assertEquals(emptyList<UiText>(), validateComposeDraft(renamed, baseline))
 
         val out = renderComposeYaml(renamed, baseline)
         assertTrue(out, out.contains("\n  database: &db\n"))
@@ -61,7 +62,7 @@ class ComposeEditAuditRegressionTest {
 
         val saved = parse(out)
         assertEquals(listOf("database", "web", "worker", "sidecar", "replica"), saved.services.map { it.serviceName })
-        assertEquals(emptyList<String>(), validateComposeDraft(saved))
+        assertEquals(emptyList<UiText>(), validateComposeDraft(saved))
     }
 
     @Test
@@ -223,25 +224,47 @@ class ComposeEditAuditRegressionTest {
                 extends: base
         """.trimIndent()
         val issues = validateComposeDraft(parse(yaml))
-        assertTrue(issues.toString(), "web lists front twice under networks." in issues)
-        assertTrue(issues.toString(), "api sets both network_mode and networks. Compose allows only one of them." in issues)
-        assertTrue(issues.toString(), "cache uses the network of vpn, which this file does not define." in issues)
-        assertTrue(issues.toString(), "child extends base, which this file does not define." in issues)
-        assertTrue(issues.toString(), issues.any { it.startsWith("Dependency cycle: web → api → web.") })
+        assertTrue(issues.toString(), UiText.Res(R.string.compose_validation_list_duplicate, listOf("web", "front", "networks")) in issues)
+        assertTrue(issues.toString(), UiText.Res(R.string.compose_validation_network_mode_and_networks, listOf("api")) in issues)
+        assertTrue(
+            issues.toString(),
+            UiText.Res(
+                R.string.compose_validation_service_reference,
+                listOf("cache", UiText.Res(R.string.compose_validation_uses_network_of), "vpn", UiText.Res(R.string.compose_validation_not_defined)),
+            ) in issues,
+        )
+        assertTrue(
+            issues.toString(),
+            UiText.Res(
+                R.string.compose_validation_service_reference,
+                listOf("child", UiText.Res(R.string.compose_validation_extends), "base", UiText.Res(R.string.compose_validation_not_defined)),
+            ) in issues,
+        )
+        assertTrue(issues.toString(), UiText.Res(R.string.compose_validation_dependency_cycle, listOf("web → api → web")) in issues)
     }
 
     @Test
     fun validation_catches_a_dependency_left_dangling_and_a_stack_left_empty() {
         val baseline = parse("services:\n  db:\n    image: postgres\n  web:\n    image: nginx\n    depends_on:\n      db:\n        condition: service_healthy\n")
         val withoutDb = baseline.copy(services = baseline.services.filterNot { it.serviceName == "db" }.toMutableList())
-        assertTrue("web depends on db, which this file does not define." in validateComposeDraft(withoutDb, baseline))
+        assertTrue(
+            UiText.Res(
+                R.string.compose_validation_dependency,
+                listOf("web", "db", UiText.Res(R.string.compose_validation_not_defined)),
+            ) in validateComposeDraft(withoutDb, baseline),
+        )
 
         val allCommented = baseline.copy(services = baseline.services.map { it.copy(isCommentedOut = true) }.toMutableList())
-        assertTrue(validateComposeDraft(allCommented, baseline).any { it.startsWith("No active services.") })
+        assertTrue(UiText.Res(R.string.compose_validation_no_active_services) in validateComposeDraft(allCommented, baseline))
 
         // Another -f file of the stack may define the service, so a multi-file stack is not flagged.
         val multiFile = withoutDb.copy(composeConfigFiles = "/srv/audit/compose.yml,/srv/audit/compose.override.yml")
-        assertFalse(validateComposeDraft(multiFile, baseline).any { "does not define" in it })
+        assertFalse(
+            UiText.Res(
+                R.string.compose_validation_dependency,
+                listOf("web", "db", UiText.Res(R.string.compose_validation_not_defined)),
+            ) in validateComposeDraft(multiFile, baseline),
+        )
     }
 
     @Test
@@ -264,22 +287,37 @@ class ComposeEditAuditRegressionTest {
         """.trimIndent()
         val baseline = parse(yaml)
         val renamed = baseline.editing("service") { it.copy(serviceName = "postgres") }
-        assertEquals(emptyList<String>(), validateComposeDraft(renamed, baseline))
+        assertEquals(emptyList<UiText>(), validateComposeDraft(renamed, baseline))
         val out = renderComposeYaml(renamed, baseline)
         assertTrue(out, out.contains("      - postgres:db\n"))
         assertTrue(out, out.contains("      - postgres:ro\n      - container:legacy\n"))
         assertTrue(out, out.contains("    ipc: service:postgres\n    pid: \"service:postgres\"\n"))
         assertTrue(out, out.contains("    extends: { service: postgres }"))
-        assertEquals(emptyList<String>(), validateComposeDraft(parse(out)))
+        assertEquals(emptyList<UiText>(), validateComposeDraft(parse(out)))
 
         val commented = baseline.editing("service") { it.copy(isCommentedOut = true) }
         val issues = validateComposeDraft(commented, baseline)
         for (expected in listOf(
-            "app links to service, which is commented out.",
-            "app takes volumes from service, which is commented out.",
-            "app shares the IPC namespace of service, which is commented out.",
-            "app shares the process namespace of service, which is commented out.",
-            "copy extends service, which is commented out.",
+            UiText.Res(
+                R.string.compose_validation_service_reference,
+                listOf("app", UiText.Res(R.string.compose_validation_links_to), "service", UiText.Res(R.string.compose_validation_commented_out)),
+            ),
+            UiText.Res(
+                R.string.compose_validation_service_reference,
+                listOf("app", UiText.Res(R.string.compose_validation_takes_volumes_from), "service", UiText.Res(R.string.compose_validation_commented_out)),
+            ),
+            UiText.Res(
+                R.string.compose_validation_service_reference,
+                listOf("app", UiText.Res(R.string.compose_validation_shares_ipc_of), "service", UiText.Res(R.string.compose_validation_commented_out)),
+            ),
+            UiText.Res(
+                R.string.compose_validation_service_reference,
+                listOf("app", UiText.Res(R.string.compose_validation_shares_process_of), "service", UiText.Res(R.string.compose_validation_commented_out)),
+            ),
+            UiText.Res(
+                R.string.compose_validation_service_reference,
+                listOf("copy", UiText.Res(R.string.compose_validation_extends), "service", UiText.Res(R.string.compose_validation_commented_out)),
+            ),
         )) assertTrue(issues.toString(), expected in issues)
     }
 
@@ -297,7 +335,7 @@ class ComposeEditAuditRegressionTest {
         """.trimIndent()
         val baseline = parse(yaml)
         assertEquals(listOf("EULA=TRUE", "MEMORY=2G", "discovery.type=single-node", "PASSTHROUGH"), baseline.service("mc").environment)
-        assertEquals(emptyList<String>(), validateComposeDraft(baseline))
+        assertEquals(emptyList<UiText>(), validateComposeDraft(baseline))
 
         val edited = baseline.editing("mc") {
             it.copy(environment = mutableListOf("EULA=TRUE", "MEMORY=4G", "discovery.type=single-node", "PASSTHROUGH", "TZ=Europe/Berlin"))
@@ -310,7 +348,7 @@ class ComposeEditAuditRegressionTest {
         assertEquals(edited.service("mc").environment, parse(out).service("mc").environment)
 
         val twice = baseline.editing("mc") { it.copy(environment = (it.environment + "MEMORY=8G").toMutableList()) }
-        assertTrue("mc sets MEMORY twice under environment." in validateComposeDraft(twice))
+        assertTrue(UiText.Res(R.string.compose_validation_environment_duplicate, listOf("mc", "MEMORY")) in validateComposeDraft(twice))
     }
 
     @Test
@@ -336,9 +374,19 @@ class ComposeEditAuditRegressionTest {
                 profiles: [debug, tools]
         """.trimIndent()
         val issues = validateComposeDraft(parse(yaml))
-        assertTrue(issues.toString(), "worker sets container_name, so it cannot run 3 replicas. Container names must be unique." in issues)
-        assertTrue(issues.toString(), "More than one service uses the container name shared." in issues)
-        assertTrue(issues.toString(), "api depends on debug, which starts only with the profile debug or tools." in issues)
+        assertTrue(issues.toString(), UiText.Plural(R.plurals.compose_validation_container_replicas, 3, listOf("worker")) in issues)
+        assertTrue(issues.toString(), UiText.Res(R.string.compose_validation_duplicate_container, listOf("shared")) in issues)
+        assertTrue(
+            issues.toString(),
+            UiText.Res(
+                R.string.compose_validation_profile_dependency,
+                listOf(
+                    "api",
+                    "debug",
+                    UiText.Res(R.string.compose_validation_profile_or, listOf(UiText.Raw("debug"), UiText.Raw("tools"))),
+                ),
+            ) in issues,
+        )
     }
 
     @Test
@@ -365,7 +413,7 @@ class ComposeEditAuditRegressionTest {
 
         val edited = baseline.editing("backend") { it.copy(dependsOn = mutableListOf("db", "proxy")) }
             .editing("db") { it.copy(serviceName = "postgres") }
-        assertEquals(emptyList<String>(), validateComposeDraft(edited, baseline))
+        assertEquals(emptyList<UiText>(), validateComposeDraft(edited, baseline))
         val out = renderComposeYaml(edited, baseline)
         assertTrue(
             out,
@@ -430,8 +478,8 @@ class ComposeEditAuditRegressionTest {
                   - back
         """.trimIndent()
         val issues = validateComposeDraft(parse(yaml))
-        assertTrue(issues.toString(), "app uses the volume data, which the volumes: section does not declare." in issues)
-        assertTrue(issues.toString(), "app joins the network back, which the networks: section does not declare." in issues)
+        assertTrue(issues.toString(), UiText.Res(R.string.compose_validation_volume_undeclared, listOf("app", "data")) in issues)
+        assertTrue(issues.toString(), UiText.Res(R.string.compose_validation_network_undeclared, listOf("app", "back")) in issues)
         assertEquals(issues.toString(), 2, issues.size)
     }
 
