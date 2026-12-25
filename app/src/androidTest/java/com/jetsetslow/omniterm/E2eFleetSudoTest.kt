@@ -75,19 +75,9 @@ class E2eFleetSudoTest {
             withTimeout(15_000) { while (repository.getServerById(host.id)?.sudoPassword != password) delay(20) }
         }
 
-        // Every sudo run asks first: nothing has started while the question is up.
-        suspend fun answerAndWait(): BroadcastResultItem {
-            composeRule.waitUntil(15_000) { has("sudo.confirm.continue") }
-            assertFalse("nothing runs before the answer", vm.isBroadcastExecuting)
-            composeRule.onNodeWithTag("sudo.confirm.continue").performClick()
-            withTimeout(60_000) { while (!vm.isBroadcastExecuting) delay(20) }
-            withTimeout(120_000) { while (vm.isBroadcastExecuting) delay(50) }
-            return vm.broadcastResults.single { it.serverId == host.id }
-        }
-
         suspend fun asRoot(command: String): BroadcastResultItem {
             composeRule.runOnUiThread { vm.runFleetBroadcast(command, listOf(host.id), sudo = true) }
-            return answerAndWait()
+            return composeRule.answerSudoBroadcast(vm, host.id)
         }
 
         try {
@@ -121,7 +111,7 @@ class E2eFleetSudoTest {
             composeRule.onNodeWithText("# id -u", substring = true).assertIsDisplayed()
             composeRule.onNodeWithText("Run").performClick()
             // The lab host's sudo asks its login for no password, so with none saved it runs as root.
-            val unasked = answerAndWait()
+            val unasked = composeRule.answerSudoBroadcast(vm, host.id)
             assertEquals(unasked.output + unasked.note.orEmpty(), BroadcastStatus.Success, unasked.status)
             assertEquals("root is user 0: ${unasked.output}", "0", unasked.output.trim().lines().last().trim())
 
@@ -152,7 +142,7 @@ class E2eFleetSudoTest {
                 vm.fleetPushDestination = "/etc/"
                 vm.runFleetPush(listOf(host.id))
             }
-            val pushed = answerAndWait()
+            val pushed = composeRule.answerSudoBroadcast(vm, host.id)
             assertEquals("Push: ${pushed.output} ${pushed.note}", BroadcastStatus.Success, pushed.status)
             assertTrue(pushed.output, pushed.output.endsWith("to /etc/$name"))
             val placed = asRoot("cat /etc/$name; stat -c 'owner=%U' /etc/$name; echo left=\$(ls -a ~${original.username} | grep -c omniterm-push)")

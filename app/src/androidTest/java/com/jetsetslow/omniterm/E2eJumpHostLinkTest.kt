@@ -77,12 +77,12 @@ class E2eJumpHostLinkTest {
                 "user" to { b: ServerEntity -> b.copy(username = "$user-not-a-user") },
             )) {
                 val original = vm.servers.value.single { it.id == bastion.id }
-                update(vm, edited(original))
+                E2eLabHosts.update(vm, edited(original))
                 val creds = HostCredentials.build(repository, repository.getServerById(dependent.id)!!, posixShell = false)
                 if (label == "port") assertEquals(CLOSED_PORT, creds.proxyPort) else assertEquals("$user-not-a-user", creds.proxyUser)
                 val out = runCatching { vm.executeSshCommand(repository.getServerById(dependent.id)!!, "printf 'OT-READY\\n'") }
                 assertFalse("the dependent still connected after the bastion's $label changed", out.getOrNull().orEmpty().contains("OT-READY"))
-                update(vm, original)
+                E2eLabHosts.update(vm, original)
                 E2eLabHosts.connectOnce(vm, repository.getServerById(dependent.id)!!)
             }
 
@@ -92,7 +92,7 @@ class E2eJumpHostLinkTest {
             val manual = repository.getServerById(dependent.id)!!
             assertEquals(listOf("ssh", network, BASTION_PORT.toString(), user, ""), listOf(manual.proxyType, manual.proxyHost, manual.proxyPort.toString(), manual.proxyUser, manual.proxyPassword))
             // With the password typed there it connects again, still through the bastion.
-            update(vm, manual.copy(proxyPassword = pass))
+            E2eLabHosts.update(vm, manual.copy(proxyPassword = pass))
             E2eLabHosts.connectOnce(vm, repository.getServerById(dependent.id)!!)
         } finally {
             E2eLabHosts.remove(vm, DEPENDENT)
@@ -141,13 +141,6 @@ class E2eJumpHostLinkTest {
             upgraded.close()
             app.deleteDatabase(UPGRADED)
         }
-    }
-
-    private suspend fun update(vm: AppViewModel, server: ServerEntity) {
-        var result: String? = "pending"
-        InstrumentationRegistry.getInstrumentation().runOnMainSync { vm.updateServer(server) { result = it } }
-        await("${server.name} updated") { result != "pending" }
-        assertNull("updateServer refused: $result", result)
     }
 
     private suspend fun await(label: String, predicate: () -> Boolean) {

@@ -1971,6 +1971,23 @@ private fun shareProtocolColor(protocol: String): Color = when (protocol.upperca
     else -> OmniTheme.status.info
 }
 
+/**
+ * The Files tab's column. What stands above the list grows with the text size, and on a short screen
+ * it left no room for the list or for an error's button: below that height the whole page scrolls.
+ */
+@Composable
+private fun FilesPage(onHeight: (Int) -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val scroll = rememberScrollState()
+    val needed = 320.dp * LocalDensity.current.fontScale.coerceIn(1f, 2f)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        Column(
+            (if (maxHeight < needed) Modifier.fillMaxWidth().verticalScrollWithIndicators(scroll).height(needed) else Modifier.fillMaxSize())
+                .onSizeChanged { onHeight(it.height) },
+            content = content,
+        )
+    }
+}
+
 @OptIn(
     androidx.compose.foundation.ExperimentalFoundationApi::class,
     androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
@@ -2085,10 +2102,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         it.serverId == srvId && it.status == SftpTransferStatus.InProgress
     }
 
-    Column(
-        modifier = Modifier.fillMaxSize()
-            .onSizeChanged { columnHeightPx = it.height.toFloat() },
-    ) {
+    FilesPage(onHeight = { columnHeightPx = it.toFloat() }) {
         // Files another app shared wait here for the folder the user opens.
         SharedFilesBar(viewModel) { uploadFromDevice(viewModel.takeSharedUploads()) }
         // Breadcrumb / selection toolbar

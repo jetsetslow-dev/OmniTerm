@@ -298,6 +298,13 @@ fixtures = ["omniterm-test-nebula", "omniterm-test-shares"]
 lab_host = true
 seconds = 12
 
+[suite.linked-share]
+run = "E2eLinkedShareTest"
+args = ["omniterm_e2e_linked_share=yes", "host", "second_port", "user", "pass"]
+fixtures = ["omniterm-test-direct", "omniterm-test-bastion", "omniterm-test-internal-a"]
+lab_host = false
+seconds = 145
+
 [suite.access]
 run = "E2eCloudflareAccessTunnelTest"
 args = ["omniterm_e2e_access=yes", "access_config", "access_ca", "user", "pass"]
@@ -782,7 +789,7 @@ seconds = 60
 suites = ["vpn", "kube-telnet-tunnel", "tailscale", "nebula", "access", "share-wireguard", "share-tailscale", "share-nebula", "proxmox-tailnet", "incoming", "direct-ssh-failure-feedback"]
 
 [area.shares]
-suites = ["share-wireguard", "share-tailscale", "share-nebula", "crash-smoke", "file-transfer-lifecycle-stress", "files-ui-stress", "remote-files-stress"]
+suites = ["linked-share", "share-wireguard", "share-tailscale", "share-nebula", "crash-smoke", "file-transfer-lifecycle-stress", "files-ui-stress", "remote-files-stress"]
 
 [area.discovery]
 suites = ["discovery", "crash-smoke"]
@@ -812,7 +819,7 @@ suites = ["applock-window", "crash-smoke", "app-lock-biometric-cancel-pin", "bio
 suites = ["colours", "app-surfaces", "theme-tour", "terminal-theme-matrix", "crash-smoke"]
 
 [area.fleet]
-suites = ["fleet-tags", "host-sort", "bulk-host-edit", "ux-screens", "crash-smoke", "automation", "automation-broadcast", "tasker-edit-activity", "fleet-diagnostic-actions", "fleet-push", "fleet-schedule", "fleet-sudo", "key-install", "mcp", "rolling-fleet", "script-check", "script-params-fleet"]
+suites = ["fleet-tags", "host-sort", "bulk-host-edit", "ux-screens", "crash-smoke", "automation", "automation-broadcast", "tasker-edit-activity", "fleet-diagnostic-actions", "fleet-push", "fleet-schedule", "fleet-sudo", "linked-share", "key-install", "mcp", "rolling-fleet", "script-check", "script-params-fleet"]
 
 [area.alerts]
 suites = ["alert-pause", "crash-smoke", "alert-forwarding", "alert-lifecycle-stress", "alert-runbook"]

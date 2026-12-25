@@ -171,7 +171,7 @@ class E2eShareTunnelTest {
             sftpAddress?.let { share("SFTP", it, sftpPort, "/") },
         ).map(::addShare)
         for (share in shares) {
-            val message = check(vm, share)
+            val message = composeRule.testShare(vm, share)
             assertEquals(
                 "${share.name}: online through tunnel \"$tunnelName\" on ${share.address}:${share.port}.",
                 message,
@@ -214,23 +214,14 @@ class E2eShareTunnelTest {
         return share.copy(id = id)
     }
 
-    /** Tests [share] as its card's Test button does: the message it shows. */
-    private fun check(vm: AppViewModel, share: NetworkShareEntity, timeoutMs: Long = 60_000): String {
-        composeRule.runOnUiThread { vm.dismissNetworkShareMessage(); vm.testNetworkShare(share) }
-        var message: String? = null
-        // An SFTP share whose host key is not known yet waits for the user's answer.
-        composeRule.waitUntil(timeoutMs) { composeRule.runOnUiThread { acceptFixtureHostKey(vm); message = vm.networkShareMessage }; message != null }
-        return message!!
-    }
-
     /** Tests [share] again every 20 s until [done], within [timeoutMs]: the last message. */
     private fun checkUntil(vm: AppViewModel, share: NetworkShareEntity, timeoutMs: Long, done: () -> Boolean): String {
         val until = System.currentTimeMillis() + timeoutMs
-        var message = check(vm, share)
+        var message = composeRule.testShare(vm, share)
         while (!done()) {
             assertTrue("not yet: $message", System.currentTimeMillis() < until)
             Thread.sleep(20_000)
-            message = check(vm, share)
+            message = composeRule.testShare(vm, share)
         }
         return message
     }

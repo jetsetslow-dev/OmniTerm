@@ -271,6 +271,15 @@ internal fun AppRule.assertNoShareTunnelBadge(vm: AppViewModel, shareId: Int, tu
     }
 }
 
+/** Tests [share] as its card's Test button does: the message it shows. */
+internal fun AppRule.testShare(vm: AppViewModel, share: NetworkShareEntity, timeoutMs: Long = 60_000): String {
+    runOnUiThread { vm.dismissNetworkShareMessage(); vm.testNetworkShare(share) }
+    var message: String? = null
+    // An SFTP share whose host key is not known yet waits for the user's answer.
+    waitUntil(timeoutMs) { runOnUiThread { acceptFixtureHostKey(vm); message = vm.networkShareMessage }; message != null }
+    return message!!
+}
+
 /**
  * Opens [share] in Files and waits for its listing, approving an SFTP share's disposable host key:
  * the listing's names, or the browser's error. With [tunnelName], the open share's header shows the
