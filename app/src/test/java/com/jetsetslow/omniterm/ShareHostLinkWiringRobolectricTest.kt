@@ -129,9 +129,9 @@ class ShareHostLinkWiringRobolectricTest {
         HostDisplay.hideSensitiveInfo = true
         try {
             withContext(main) { model.testNetworkShare(share(repo)) }
-            var said: String? = null
-            withTimeout(30_000) { while (said == null) { delay(20); said = withContext(main) { model.networkShareMessage } } }
-            assertTrue(said!!, "127.0.0.1" !in said!! && "media" in said!!)
+            waitWhileOnMain(main, 30_000) { model.networkShareMessage == null }
+            val said = withContext(main) { model.networkShareMessage }.orEmpty()
+            assertTrue(said, "127.0.0.1" !in said && "media" in said)
         } finally {
             HostDisplay.hideSensitiveInfo = false
         }
