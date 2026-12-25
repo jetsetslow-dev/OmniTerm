@@ -27,6 +27,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.triStateToggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -154,6 +155,12 @@ const val HOST_BAR_NAME_TAG = "hostbar.name"
 /** A host name wraps this far on the host bar and the Fleet card; one longer still must not fill the screen. */
 internal const val HOST_NAME_MAX_LINES = 3
 
+/** What the bar spends before the name: its padding, the score, the status mark and the gaps. */
+private val HOST_BAR_LEAD = 84.dp
+
+/** The room a host name needs beside other controls, at normal text. */
+private val HOST_BAR_NAME_MIN = 150.dp
+
 /** The host bar's user@host line under the name. */
 const val HOST_BAR_DETAIL_TAG = "hostbar.detail"
 
@@ -170,6 +177,9 @@ fun ServerSelectorBar(
     onOpenSplit: (List<Int>) -> Unit = {},
     leadingContent: (@Composable RowScope.() -> Unit)? = null,
     trailingContent: (@Composable RowScope.() -> Unit)? = null,
+    // How wide [trailingContent] is, when it may move under the picker: it does where it would
+    // leave the name too little room beside it.
+    trailingWidth: Dp? = null,
     // Rendered on its own row under the host info so action chips never squeeze out the
     // name/user@host/latency text (used by the terminal's SPLIT/OPEN/BG/DISC actions).
     secondRowContent: (@Composable RowScope.() -> Unit)? = null,
@@ -226,95 +236,110 @@ fun ServerSelectorBar(
             .padding(horizontal = 8.dp, vertical = 4.dp)
             .onGloballyPositioned { anchorWidth = with(density) { it.size.width.toDp() } },
     ) {
-        Column {
-            // Outlined, chevroned control so it clearly reads as a host picker. The name has the
-            // first line to itself, so it is always readable (owner, 2026-12-14: on a tunnel host
-            // it was cut to a few letters, worst on Monitor); the tunnel, auto refresh and
-            // user@host sit on the lines under it, wrapping at large text sizes rather than
-            // cutting the name or the host line.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
-                    .clickable {
-                        if (allowSplitSelection && splitSelection.isEmpty()) {
-                            listOfNotNull(viewModel.multiSshSession1, viewModel.multiSshSession2)
-                                .map { it.serverId }
-                                .distinct()
-                                .take(2)
-                                .forEach(splitSelection::add)
-                            if (splitSelection.isEmpty()) splitSelection.add(srv.id)
-                        }
-                        expanded = true
-                    }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (leadingContent != null) {
-                    leadingContent()
-                }
-                HostStatusMark(
-                    identity = accent,
-                    state = when {
-                        viewModel.isPickableHost(srv) -> DotState.Online
-                        pausedUnchecked -> DotState.Unknown
-                        else -> DotState.Offline
-                    },
-                )
-                // Wrapped, the name and the address took up to half of a very low screen; the picker this opens has them whole.
-                val low = screenIsLow(400f)
-                val connection: @Composable RowScope.() -> Unit = {
-                    // Monitor, Term, Files and Containers: how this host's connection goes, if through a tunnel.
-                    TunnelRouteBadge(srv.id, use = routeUse)
-                    // Whether OmniTerm checks this host by itself; a terminal that is no saved host has no such choice.
-                    if (srv.id > 0 && subtitle == null) AutoRefreshMark(srv.autoRefresh, Modifier.testTag("hostbar.autoRefresh"))
-                    Text(
-                        subtitle ?: "${HostDisplay.userAtHost(srv, profiles)} · $latency",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = if (low) 1 else Int.MAX_VALUE,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = (if (low) Modifier.weight(1f, fill = false) else Modifier).testTag(HOST_BAR_DETAIL_TAG),
-                    )
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        srv.name,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = OmniFonts.mono,
-                        fontSize = 16.sp,
-                        maxLines = if (low) 1 else HOST_NAME_MAX_LINES,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag(HOST_BAR_NAME_TAG),
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically,
-                        maxLines = if (low) 1 else Int.MAX_VALUE,
-                    ) {
-                        // One item on a very low screen: cut to the line, and what follows is shown only where it still fits.
-                        if (low) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { connection() } else connection()
-                        if (detailContent != null) detailContent()
-                    }
-                }
-                if (trailingContent != null) {
-                    trailingContent()
-                } else {
-                    Text(stringResource(R.string.host), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = accent, letterSpacing = 1.sp)
-                    Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.switch_host), tint = accent)
-                }
-            }
-            if (secondRowContent != null) {
-                // Action chips span the full bar width (each weights itself) — no dead space.
+        BoxWithConstraints {
+            val moveTrailing = trailingWidth != null &&
+                maxWidth - HOST_BAR_LEAD - trailingWidth < HOST_BAR_NAME_MIN * LocalDensity.current.fontScale
+            Column {
+                // Outlined, chevroned control so it clearly reads as a host picker. The name has the
+                // first line to itself, so it is always readable (owner, 2026-12-14: on a tunnel host
+                // it was cut to a few letters, worst on Monitor); the tunnel, auto refresh and
+                // user@host sit on the lines under it, wrapping at large text sizes rather than
+                // cutting the name or the host line.
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
+                        .clickable {
+                            if (allowSplitSelection && splitSelection.isEmpty()) {
+                                listOfNotNull(viewModel.multiSshSession1, viewModel.multiSshSession2)
+                                    .map { it.serverId }
+                                    .distinct()
+                                    .take(2)
+                                    .forEach(splitSelection::add)
+                                if (splitSelection.isEmpty()) splitSelection.add(srv.id)
+                            }
+                            expanded = true
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    secondRowContent()
+                    if (leadingContent != null) {
+                        leadingContent()
+                    }
+                    HostStatusMark(
+                        identity = accent,
+                        state = when {
+                            viewModel.isPickableHost(srv) -> DotState.Online
+                            pausedUnchecked -> DotState.Unknown
+                            else -> DotState.Offline
+                        },
+                    )
+                    // Wrapped, the name and the address took up to half of a very low screen; the picker this opens has them whole.
+                    val low = screenIsLow(400f)
+                    val connection: @Composable RowScope.() -> Unit = {
+                        // Monitor, Term, Files and Containers: how this host's connection goes, if through a tunnel.
+                        TunnelRouteBadge(srv.id, use = routeUse)
+                        // Whether OmniTerm checks this host by itself; a terminal that is no saved host has no such choice.
+                        if (srv.id > 0 && subtitle == null) AutoRefreshMark(srv.autoRefresh, Modifier.testTag("hostbar.autoRefresh"))
+                        Text(
+                            subtitle ?: "${HostDisplay.userAtHost(srv, profiles)} · $latency",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = if (low) 1 else Int.MAX_VALUE,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = (if (low) Modifier.weight(1f, fill = false) else Modifier).testTag(HOST_BAR_DETAIL_TAG),
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            srv.name,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = OmniFonts.mono,
+                            fontSize = 16.sp,
+                            maxLines = if (low) 1 else HOST_NAME_MAX_LINES,
+                            // On one line beside nothing else, smaller letters say more than a cut name does.
+                            autoSize = if (low && moveTrailing) TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = 16.sp) else null,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag(HOST_BAR_NAME_TAG),
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                            maxLines = if (low) 1 else Int.MAX_VALUE,
+                        ) {
+                            // One item on a very low screen: cut to the line, and what follows is shown only where it still fits.
+                            if (low) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { connection() } else connection()
+                            if (detailContent != null) detailContent()
+                        }
+                    }
+                    if (trailingContent != null) {
+                        if (!moveTrailing) trailingContent()
+                    } else {
+                        Text(stringResource(R.string.host), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = accent, letterSpacing = 1.sp)
+                        Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.switch_host), tint = accent)
+                    }
+                }
+                if (moveTrailing && trailingContent != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        trailingContent()
+                    }
+                }
+                if (secondRowContent != null) {
+                    // Action chips span the full bar width (each weights itself) — no dead space.
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        secondRowContent()
+                    }
                 }
             }
         }

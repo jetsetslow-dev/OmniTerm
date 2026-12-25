@@ -35,6 +35,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import androidx.compose.ui.test.onNodeWithContentDescription
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
@@ -99,7 +100,42 @@ class HostBarNameRobolectricTest {
         assertTrue(layout.isLineEllipsized(2))
     }
 
-    private fun withScreen(name: String, terminal: Boolean, check: (TextLayoutResult) -> Unit) = runBlocking {
+    /** 320 dp: beside Reboot and Shut down the name took two lines, so those go under the picker. */
+    @Test
+    fun atNarrowWidthMonitorsPowerButtonsLeaveTheNameItsLine() = withScreen(SHORT_NAME, terminal = false, width = 320, fontScale = 1f) { layout ->
+        assertEquals("the name is one line", 1, layout.lineCount)
+        assertTrue("the power buttons are not under the name", rebootTop() >= nameBounds().bottom)
+    }
+
+    /** 320 dp at text 2.0 showed "E2E …": the name is whole. */
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h640dp")
+    fun atNarrowWidthAndTwiceTheTextTheNameIsWhole() = withScreen(SHORT_NAME, terminal = false, width = 320, fontScale = 2f) { layout ->
+        assertFalse("the name is cut", (0 until layout.lineCount).any { layout.isLineEllipsized(it) })
+        assertEquals("a low screen gives the name one line", 1, layout.lineCount)
+        compose.onNodeWithContentDescription("Reboot host").assertExists()
+        compose.onNodeWithContentDescription("Shut down host").assertExists()
+    }
+
+    /** At 411 dp and normal text the buttons stay beside the name. */
+    @Test
+    @Config(sdk = [35], qualifiers = "w411dp-h891dp")
+    fun atFullWidthThePowerButtonsStayBesideTheName() = withScreen(SHORT_NAME, terminal = false, width = 411, fontScale = 1f) { layout ->
+        assertEquals(1, layout.lineCount)
+        assertTrue("the power buttons moved under the name", rebootTop() < nameBounds().bottom)
+    }
+
+    private fun nameBounds() = compose.onNodeWithTag(HOST_BAR_NAME_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+
+    private fun rebootTop() = compose.onNodeWithContentDescription("Reboot host").fetchSemanticsNode().boundsInRoot.top
+
+    private fun withScreen(
+        name: String,
+        terminal: Boolean,
+        width: Int = 360,
+        fontScale: Float = 1.3f,
+        check: (TextLayoutResult) -> Unit,
+    ) = runBlocking {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
@@ -124,9 +160,9 @@ class HostBarNameRobolectricTest {
                 MyApplicationTheme {
                     CompositionLocalProvider(
                         LocalLifecycleOwner provides AnyThreadLifecycle,
-                        LocalDensity provides Density(density.density, fontScale = 1.3f),
+                        LocalDensity provides Density(density.density, fontScale = fontScale),
                     ) {
-                        Box(Modifier.width(360.dp).height(720.dp)) {
+                        Box(Modifier.width(width.dp).height(720.dp)) {
                             if (terminal) ShellScreen(model) else MonitorScreen(model)
                         }
                     }
@@ -153,6 +189,7 @@ class HostBarNameRobolectricTest {
     private companion object {
         /** Fourteen characters: a common host name length, too long for the old shared line. */
         const val NAME = "nas-tailscale1"
+        const val SHORT_NAME = "E2E docker host"
         const val LONG_NAME = "prod-database-primary-eu-west-1"
     }
 }

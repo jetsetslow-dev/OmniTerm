@@ -78,6 +78,8 @@ fun MonitorScreen(viewModel: AppViewModel) {
             detailContent = {
                 UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true, intervalMs = viewModel.telemetryIntervalMs)
             },
+            // Two 36 dp buttons and the space between them.
+            trailingWidth = 96.dp,
             trailingContent = {
                 HostPowerButtons(
                     srv = srv,
