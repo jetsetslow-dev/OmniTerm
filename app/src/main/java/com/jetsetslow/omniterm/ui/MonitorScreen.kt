@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.IconButton
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
@@ -1348,12 +1349,9 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
             if (!viewModel.servicesLoading && simServices.isEmpty()) item { EmptyState(stringResource(R.string.no_services_returned)) }
             uniqueItems(simServices, key = { it.name }) { svc ->
                 OmniCard(modifier = Modifier.fillMaxWidth().animateItem(fadeInSpec = OmniMotion.effects(), placementSpec = OmniMotion.listPlacement, fadeOutSpec = OmniMotion.effects())) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
+                        // Beside the name and description while there is room for both; else under them.
+                        val name: @Composable (Modifier) -> Unit = { modifier ->
+                            Column(modifier) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     StatusDot(online = svc.status == "running", size = 8.dp, contentDescription = svc.status)
                                     Spacer(modifier = Modifier.width(8.dp))
@@ -1361,7 +1359,8 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                                 }
                                 Text(svc.desc, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-
+                        }
+                        val state: @Composable () -> Unit = {
                             OmniBadge(
                                 svc.subState,
                                 color = when(svc.subState) {
@@ -1370,6 +1369,19 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
                             )
+                        }
+                        BoxWithConstraints {
+                            if (maxWidth >= 240.dp * LocalDensity.current.fontScale) {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    name(Modifier.weight(1f))
+                                    state()
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    name(Modifier.fillMaxWidth())
+                                    state()
+                                }
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))
