@@ -3410,7 +3410,7 @@
         <item quantity="other">"%1$d settings"</item>
     </plurals>
     <string name="share_uses_host">"Uses host %1$s"</string>
-    <string name="share_uses_host_detail">"The address, login and route come from the host, so a change to the host applies here too. Unlink to type your own: the address, port and user name are copied, the password and key are not."</string>
+    <string name="share_uses_host_detail">"The address, login and route come from the host, so a change to the host applies here too. Unlink to type your own: the address, port, user name and credential profile are kept, a password or key saved on the host is not."</string>
     <string name="share_host_missing">"The host this share uses no longer exists. Choose another host or unlink it."</string>
     <string name="share_needs_login">"needs a login"</string>
     <string name="linked_shares_need_login">"Network shares that use the address and login of what you delete: %1$s. They keep the address, but need a login of their own before they connect again."</string>
