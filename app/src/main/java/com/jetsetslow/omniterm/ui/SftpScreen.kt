@@ -232,7 +232,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                 Text(stringResource(R.string.network_shares), fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 Text(stringResource(R.string.saved_smb_ftp_sftp_nfs_webdav),
                     fontSize = 12.sp,
@@ -479,6 +479,11 @@ private fun shareDraftFromScan(hit: NetworkShareScanHit, anonymous: Boolean): Ne
         lastStatus = "unknown",
     )
 
+/** What a share row needs before its name (swatch, folder icon, gaps), per button, and for the name itself. */
+private val SHARE_ROW_LEAD = 52.dp
+private val SHARE_ROW_BUTTON = 48.dp
+private val SHARE_NAME_MIN = 110.dp
+
 /**
  * One saved share in the list. Its tunnel badge shows while its last check or its open browser went
  * through a tunnel; [tunnelDown] is why its tunnel carries nothing, shown as a host's is.
@@ -503,44 +508,7 @@ internal fun NetworkShareCard(
     val availability = shareAvailabilityUi(share.lastStatus, tunnelDown != null)
     Column(modifier = Modifier.fillMaxWidth().testTag("share.card.${share.id}")) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IdentitySwatch(accent)
-                Spacer(Modifier.width(8.dp))
-                Icon(Icons.Filled.FolderShared, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
-                    // The name has its line to itself (and the tunnel badge): beside the action
-                    // buttons, a status such as "Offline (tunnel down)" left it no room at all.
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            share.name,
-                            modifier = Modifier.weight(1f, fill = false).testTag("share.name.${share.id}"),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        ShareTunnelRouteBadge(share.id, modifier = Modifier.padding(start = 6.dp), compact = true)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(availability.color),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            availability.label,
-                            fontSize = 11.sp,
-                            color = availability.color,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("share.status.${share.id}"),
-                        )
-                    }
-                    Text(hostLabel, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+            val actions: @Composable () -> Unit = {
                 Row {
                     if (browsable) {
                         IconButton(onClick = onBrowse) {
@@ -560,6 +528,54 @@ internal fun NetworkShareCard(
                     IconButton(onClick = onDelete, modifier = Modifier.testTag("share.delete.${share.id}")) {
                         Icon(Icons.Filled.Delete, stringResource(R.string.delete_share), tint = OmniTheme.status.error)
                     }
+                }
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                // Beside the buttons only while the name keeps a readable width; else they get their own line.
+                val nameRoom = maxWidth - SHARE_ROW_LEAD - SHARE_ROW_BUTTON * (if (browsable) 4 else 3)
+                val beside = nameRoom >= SHARE_NAME_MIN * LocalDensity.current.fontScale
+                Column(Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IdentitySwatch(accent)
+                        Spacer(Modifier.width(8.dp))
+                        Icon(Icons.Filled.FolderShared, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            // The name has its line to itself (and the tunnel badge): beside the action
+                            // buttons, a status such as "Offline (tunnel down)" left it no room at all.
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    share.name,
+                                    modifier = Modifier.weight(1f, fill = false).testTag("share.name.${share.id}"),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                ShareTunnelRouteBadge(share.id, modifier = Modifier.padding(start = 6.dp), compact = true)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(availability.color),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    availability.label,
+                                    fontSize = 11.sp,
+                                    color = availability.color,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("share.status.${share.id}"),
+                                )
+                            }
+                            Text(hostLabel, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (beside) actions()
+                    }
+                    if (!beside) Box(Modifier.align(Alignment.End)) { actions() }
                 }
             }
             Text(
