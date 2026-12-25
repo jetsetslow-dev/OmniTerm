@@ -24,15 +24,17 @@ class ToolsLabelsSourceTest {
 
     @Test
     fun toolsHeadersComeFromStringResources() {
-        val tools = source("ui/ToolsScreen.kt")
-        assertFalse(
-            "a SectionHeader title is hard-coded English",
-            Regex("""SectionHeader\(\s*"""").containsMatchIn(tools),
-        )
-        assertFalse(
-            "a SettingsCardHeader title is hard-coded English",
-            Regex("""SettingsCardHeader\(\s*"""").containsMatchIn(tools),
-        )
+        for (path in listOf("ui/ToolsScreen.kt", "ui/AlertsScreen.kt")) {
+            val tools = source(path)
+            assertFalse(
+                "a SectionHeader title is hard-coded English",
+                Regex("""SectionHeader\(\s*"""").containsMatchIn(tools),
+            )
+            assertFalse(
+                "a SettingsCardHeader title is hard-coded English",
+                Regex("""SettingsCardHeader\(\s*"""").containsMatchIn(tools),
+            )
+        }
     }
 
     /** No count shown to the user is spelled with "(s)": each is a plurals resource with a quantity. */

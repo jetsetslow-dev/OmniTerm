@@ -161,16 +161,17 @@ class SelectionRowSemanticsTest {
     @Test
     fun sensitiveActionDialogQuestionsAreCappedAndScrollable() {
         val appUi = File(mainSources(), "com/jetsetslow/omniterm/ui/AppUi.kt").readText()
+        val appLockScreen = File(mainSources(), "com/jetsetslow/omniterm/ui/AppLockScreen.kt").readText()
         val capped = "heightIn(max = 360.dp).verticalScrollWithIndicators(rememberScrollState())"
-        fun region(from: String, until: String): String {
-            val start = appUi.indexOf(from)
-            val end = appUi.indexOf(until, start)
-            assertWithMessage("region $from..$until not found in AppUi.kt").that(start >= 0 && end > start).isTrue()
-            return appUi.substring(start, end)
+        fun region(source: String, from: String, until: String): String {
+            val start = source.indexOf(from)
+            val end = source.indexOf(until, start)
+            assertWithMessage("region $from..$until not found").that(start >= 0 && end > start).isTrue()
+            return source.substring(start, end)
         }
 
-        val appLock = region("fun AppLockAuthDialog", "fun SensitiveActionDialog")
-        val sensitive = region("internal fun SensitiveActionDialog", "fun MainAppScreen")
+        val appLock = region(appLockScreen, "fun AppLockAuthDialog", "fun PinLockGateway")
+        val sensitive = region(appUi, "internal fun SensitiveActionDialog", "fun MainAppScreen")
         assertWithMessage("AppLockAuthDialog's question column must be capped and scrollable")
             .that(appLock.contains(capped)).isTrue()
         assertWithMessage("SensitiveActionDialog's question column must be capped and scrollable")
