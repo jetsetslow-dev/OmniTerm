@@ -228,8 +228,8 @@ class E2eKubeTelnetTunnelTest {
         composeRule.onNodeWithTag("$prefix.tunnel.$tunnelId").performScrollTo().assertIsSelected()
         picture?.let { composeRule.saveScreen(it) }
         // With the keyboard open, Back would close only that.
-        composeRule.closeKeyboard(hasTestTag("$prefix.save"))
         composeRule.awaitWindowFocus(hasTestTag("$prefix.save"))
+        composeRule.closeKeyboard(hasTestTag("$prefix.save"))
         Espresso.pressBack()
         awaitGone("$prefix.save")
     }

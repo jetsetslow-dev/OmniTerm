@@ -6,8 +6,10 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -65,15 +67,25 @@ internal fun AndroidComposeTestRule<*, *>.pickChoice(row: String, option: String
 internal fun AndroidComposeTestRule<*, *>.pickAlertMetric(metric: String) = pickChoice("alertRule.metric", metric)
 
 /**
- * Closes the keyboard if it is open over the window that shows [matcher], and waits until it is gone:
- * typing in a field opens it, and Back then closes the keyboard and not the screen under it.
+ * Closes the keyboard over the window that shows [matcher] and waits until it is gone: Back would
+ * close the keyboard and not the screen under it. Call it once that window has the focus. A field
+ * with the cursor in it opens the keyboard a moment later, so with such a field a keyboard that is
+ * not there yet is waited for: closed too early, it opens after this returned and takes the Back.
  */
-internal fun AndroidComposeTestRule<*, *>.closeKeyboard(matcher: SemanticsMatcher) =
+internal fun AndroidComposeTestRule<*, *>.closeKeyboard(matcher: SemanticsMatcher) {
+    var closed = false
     waitUntil(10_000) {
-        val views = onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes().mapNotNull { (it.root as? ViewRootForTest)?.view }
+        fun views(of: SemanticsMatcher) =
+            onAllNodes(of, useUnmergedTree = true).fetchSemanticsNodes().mapNotNull { (it.root as? ViewRootForTest)?.view }
+        val views = views(matcher)
+        val coming = !closed && views(isFocused() and hasSetTextAction()).any { it in views }
         val open = runOnUiThread {
             views.any { ViewCompat.getRootWindowInsets(it)?.isVisible(WindowInsetsCompat.Type.ime()) == true }
         }
-        if (open) Espresso.closeSoftKeyboard()
-        views.isNotEmpty() && !open
+        if (open) {
+            Espresso.closeSoftKeyboard()
+            closed = true
+        }
+        views.isNotEmpty() && !open && !coming
     }
+}
