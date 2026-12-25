@@ -146,9 +146,13 @@ private fun FleetScheduleCard(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(schedule.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Text(
-                    script?.name ?: stringResource(R.string.fleet_schedule_script_gone),
+                    script?.name ?: if (viewModel.quickScriptsRead) {
+                        stringResource(R.string.fleet_schedule_script_gone)
+                    } else {
+                        stringResource(R.string.billing_checking)
+                    },
                     fontSize = 12.sp,
-                    color = if (script == null) OmniTheme.status.error else MaterialTheme.colorScheme.onSurface,
+                    color = if (script == null && viewModel.quickScriptsRead) OmniTheme.status.error else MaterialTheme.colorScheme.onSurface,
                 )
                 Text(scheduleTiming(schedule), fontSize = 12.sp, modifier = Modifier.testTag("$tag.timing"))
                 Text(
