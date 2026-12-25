@@ -77,14 +77,14 @@ fun fleetHostsScriptSkips(
     }
 }
 
-/** The target a script names, such as "Linux · Proxmox", for a skipped-hosts note. */
-fun scriptTargetLabel(script: QuickScriptEntity): String {
+/** The target a script names, such as "Linux · Proxmox", for a skipped-hosts note; [unixOnly] names a preset that only runs on those systems. */
+fun scriptTargetLabel(script: QuickScriptEntity, unixOnly: String): String {
     val label = listOfNotNull(
         script.targetOs.takeUnless { it.isBlank() || it.equals("Any", ignoreCase = true) },
         script.targetSystem.takeUnless { it.isBlank() || it.equals("Any", ignoreCase = true) },
         script.category.takeIf { legacyCategoryPlatformKey(it) != null },
     ).distinct().joinToString(" · ")
-    return label.ifEmpty { if (isUnixOnlyPreset(script)) "Linux, macOS or BSD" else label }
+    return label.ifEmpty { if (isUnixOnlyPreset(script)) unixOnly else label }
 }
 
 /** Whether [script]'s target OS and system allow a host with [metrics], whatever screen runs it. */

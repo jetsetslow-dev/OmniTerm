@@ -369,7 +369,7 @@ class AutomationRunner(
         if (Automation.skipsOs(script, os) || scriptSkippedOnWindows(script, os)) {
             return Automation.HostResult(
                 srv.id, srv.name, null, "",
-                context.getString(R.string.broadcast_skipped_target, scriptTargetLabel(script), srv.name),
+                context.getString(R.string.broadcast_skipped_target, scriptTargetLabel(script, context.getString(R.string.script_target_unix_only)), srv.name),
             )
         }
         // Asked again here, after this host's probe and before its command goes out: hosts run

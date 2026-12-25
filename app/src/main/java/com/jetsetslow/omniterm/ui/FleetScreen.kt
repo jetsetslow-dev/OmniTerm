@@ -443,7 +443,7 @@ fun FleetBroadcastView(
                     appendLine(
                         confirm.str(
                             R.string.broadcast_skipped_target,
-                            scriptTargetLabel(mismatchedScript),
+                            scriptTargetLabel(mismatchedScript, confirm.str(R.string.script_target_unix_only)),
                             mismatched.joinToString(", ") { HostDisplay.name(it) },
                         ),
                     )
@@ -453,7 +453,7 @@ fun FleetBroadcastView(
                     appendLine(
                         confirm.str(
                             R.string.broadcast_unchecked_hosts,
-                            scriptTargetLabel(mismatchedScript),
+                            scriptTargetLabel(mismatchedScript, confirm.str(R.string.script_target_unix_only)),
                             unprobed.joinToString(", ") { HostDisplay.name(it) },
                         ),
                     )
@@ -558,7 +558,7 @@ fun FleetBroadcastView(
                 message = confirm.str(
                     R.string.broadcast_no_matching_hosts,
                     activePreset?.name.orEmpty(),
-                    activePreset?.let(::scriptTargetLabel).orEmpty(),
+                    activePreset?.let { scriptTargetLabel(it, confirm.str(R.string.script_target_unix_only)) }.orEmpty(),
                 ),
                 confirmLabel = confirm.str(R.string.close),
                 destructive = false,

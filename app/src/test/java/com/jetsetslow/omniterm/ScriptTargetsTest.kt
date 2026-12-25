@@ -57,8 +57,8 @@ class ScriptTargetsTest {
 
     @Test
     fun theTargetLabelNamesWhatTheScriptIsFor() {
-        assertEquals("Linux · Proxmox", scriptTargetLabel(script(os = "Linux", system = "Proxmox")))
-        assertEquals("Proxmox", scriptTargetLabel(script(category = "Proxmox")))
+        assertEquals("Linux · Proxmox", scriptTargetLabel(script(os = "Linux", system = "Proxmox"), "Unix"))
+        assertEquals("Proxmox", scriptTargetLabel(script(category = "Proxmox"), "Unix"))
         assertTrue(scriptTargetsAnyHost(script()))
         assertFalse(scriptTargetsAnyHost(script(os = "Windows")))
     }
@@ -88,7 +88,7 @@ class ScriptTargetsTest {
             // Host 3 has not been probed yet: it is tried, not skipped on a guess.
         )
         assertEquals(listOf(2), fleetHostsScriptSkips(updates, hosts, metricsById).map { it.id })
-        assertEquals("Linux, macOS or BSD", scriptTargetLabel(updates))
+        assertEquals("Unix", scriptTargetLabel(updates, "Unix"))
         assertTrue(fleetHostsScriptSkips(updates.copy(command = "winget upgrade"), hosts, metricsById).isEmpty())
     }
 

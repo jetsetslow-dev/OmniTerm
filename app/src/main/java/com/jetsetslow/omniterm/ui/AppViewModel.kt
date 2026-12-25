@@ -6881,18 +6881,20 @@ class AppViewModel @JvmOverloads constructor(
     /** Shows [list] as being checked, remembering which of them were online, under a fresh token. */
     private suspend fun markChecking(list: List<ServerEntity>): Long {
         var token = 0L
-        withContext(Dispatchers.Main) {
-            token = ++nextRecheckToken
-            list.filter {
-                it.status == "online" ||
-                    (it.status == "connecting" && !recheckingTokensByHost[it.id].isNullOrEmpty())
-            }.forEach { recheckingTokensByHost[it.id] = recheckingTokensByHost[it.id].orEmpty() + token }
-        }
+        var marked = false
+        // The caller never gets the token of a mark that ends early, so it is taken back here.
         try {
+            withContext(Dispatchers.Main) {
+                token = ++nextRecheckToken
+                list.filter {
+                    it.status == "online" ||
+                        (it.status == "connecting" && !recheckingTokensByHost[it.id].isNullOrEmpty())
+                }.forEach { recheckingTokensByHost[it.id] = recheckingTokensByHost[it.id].orEmpty() + token }
+            }
             list.forEach { repository.updateReachability(it.id, "connecting", 0) }
-        } catch (e: CancellationException) {
-            doneRechecking(list.map { it.id }, token)
-            throw e
+            marked = true
+        } finally {
+            if (!marked) doneRechecking(list.map { it.id }, token)
         }
         return token
     }
@@ -7677,7 +7679,7 @@ class AppViewModel @JvmOverloads constructor(
         ScriptChecks.problem(script, script?.let { commandDangerHits(it.command) }.orEmpty())?.let { return unknown(it) }
         script!!
         if (fleetHostsScriptSkips(script, listOf(srv), hostMetricsById).isNotEmpty()) {
-            return unknown(app.getString(R.string.script_check_wrong_target, scriptTargetLabel(script)))
+            return unknown(app.getString(R.string.script_check_wrong_target, scriptTargetLabel(script, app.getString(R.string.script_target_unix_only))))
         }
         val raw = try {
             withTimeoutOrNull(ScriptChecks.TIMEOUT_MS) {
@@ -8866,18 +8868,19 @@ class AppViewModel @JvmOverloads constructor(
         if (batterySaverActive) resumeFromBatterySaver()
         val generation = ++refreshGeneration
         return safeScope.launch(Dispatchers.IO) {
-            withContext(Dispatchers.Main) {
-                isRefreshing = true
-                manualRefreshError = null
-                // Stamp the pull itself: the restarted poller's first cycle is not due yet
-                // (and may be held back entirely while probing is stopped), so the
-                // "Updated … ago" label would otherwise lag this manual refresh.
-                lastTelemetryStartMs = System.currentTimeMillis()
-            }
-            // Hosts with auto refresh off are left as they are: a pull refreshes the others.
-            val list = repository.getAllServers().filter { it.autoRefresh }
+            var list = emptyList<ServerEntity>()
             var token: Long? = null
             try {
+                withContext(Dispatchers.Main) {
+                    isRefreshing = true
+                    manualRefreshError = null
+                    // Stamp the pull itself: the restarted poller's first cycle is not due yet
+                    // (and may be held back entirely while probing is stopped), so the
+                    // "Updated … ago" label would otherwise lag this manual refresh.
+                    lastTelemetryStartMs = System.currentTimeMillis()
+                }
+                // Hosts with auto refresh off are left as they are: a pull refreshes the others.
+                list = repository.getAllServers().filter { it.autoRefresh }
                 token = markChecking(list)
                 startTelemetryPolling() // Restart polling immediately
                 // A pull is manual work, so it probes even while the lifecycle pause holds the

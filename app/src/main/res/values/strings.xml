@@ -1323,6 +1323,7 @@
     <string name="image_section_updates">"Updates available"</string>
     <string name="image_section_other">"Other images"</string>
     <string name="script_check_unknown">"Not checked: %1$s"</string>
+    <string name="script_target_unix_only">Linux, macOS or BSD</string>
     <string name="script_check_wrong_target">"the script is for %1$s"</string>
     <string name="script_check_timed_out">"did not finish within %1$d seconds"</string>
     <string name="script_check_script">"Script"</string>
