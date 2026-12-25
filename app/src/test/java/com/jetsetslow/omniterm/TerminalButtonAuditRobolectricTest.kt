@@ -41,6 +41,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
@@ -103,7 +104,7 @@ class TerminalButtonAuditRobolectricTest {
     }
 
     @Test
-    fun copyDialogKeepsFrequentActionsVisibleAndPutsTheRestInItsMenu() = withTerminal { _, shell, main ->
+    fun copyDialogShowsEveryActionAsAButton() = withTerminal { _, shell, main ->
         withContext(main) { shell.copyOptionsOpen = true }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Paste from clipboard").assertExists()
@@ -112,16 +113,9 @@ class TerminalButtonAuditRobolectricTest {
         composeRule.onNodeWithText("Visible screen").assertExists()
         composeRule.onNodeWithTag("terminal.clipboard.fullBuffer").assertExists()
         composeRule.onNodeWithText("Cancel").assertExists()
-        assertTrue("paste host starts in the menu", texts("Paste host clipboard").isEmpty())
-        assertTrue("clear starts in the menu", texts("Clear scrollback").isEmpty())
-        composeRule.onNodeWithTag("terminal.typing.options").assertDoesNotExist()
-        composeRule.onNodeWithTag("terminal.copyOptions.more").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Host clipboard").assertExists()
-        composeRule.onNodeWithText("Session").assertExists()
-        composeRule.onNodeWithText("Remove").assertExists()
-        composeRule.onNodeWithTag("terminal.clipboard.pasteHost").assertExists()
-        composeRule.onNodeWithTag("terminal.typing.options").assertExists()
+        for (tag in listOf("terminal.clipboard.pasteHost", "terminal.typing.options")) {
+            composeRule.onNodeWithTag(tag, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        }
         composeRule.onNodeWithText("Clear scrollback").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Clear scrollback?").assertExists()
@@ -131,15 +125,13 @@ class TerminalButtonAuditRobolectricTest {
     }
 
     @Test
-    fun copyDialogOnATmuxSessionShowsTmuxLabelsAndSendToTmuxInItsMenu() = withTerminal { _, shell, main ->
+    fun copyDialogOnATmuxSessionShowsTmuxLabelsAndSendToTmux() = withTerminal { _, shell, main ->
         withContext(main) {
             shell.persistent = true
             shell.copyOptionsOpen = true
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Copy tmux buffer").assertExists()
-        composeRule.onNodeWithTag("terminal.copyOptions.more").performClick()
-        composeRule.waitForIdle()
         composeRule.onNodeWithText("Paste tmux buffer").assertExists()
         composeRule.onNodeWithTag("terminal.clipboard.sendToTmux").assertExists()
     }
@@ -151,33 +143,22 @@ class TerminalButtonAuditRobolectricTest {
             shell.copyOptionsOpen = true
         }
         composeRule.waitForIdle()
-        assertTrue(
-            "phone paste stays visible with its reason",
-            texts("Paste unavailable in read-only mode").size == 1,
-        )
-        composeRule.onNodeWithTag("terminal.copyOptions.more").performClick()
-        composeRule.waitForIdle()
         composeRule.onNodeWithTag("terminal.clipboard.pasteHost").assertIsNotEnabled()
-        assertTrue(
-            "host paste keeps the same reason in the menu",
-            texts("Paste unavailable in read-only mode").size == 2,
-        )
+        assertEquals("phone paste and host paste both give the reason", 2, texts("Paste unavailable in read-only mode").size)
     }
 
     @Test
     // Short enough that the buttons alone are taller than the window.
     @Config(sdk = [35], qualifiers = "w320dp-h520dp", fontScale = 2f)
-    fun copyDialogKeepsItsMenuAndCancelOnScreenWithLargeText() = withTerminal { _, shell, main ->
+    fun copyDialogKeepsItsLastRowOnScreenWithLargeText() = withTerminal { _, shell, main ->
         withContext(main) { shell.copyOptionsOpen = true }
         composeRule.waitForIdle()
         // A squeezed button still counts as displayed, so its height on screen is what tells.
-        val heights = listOf(composeRule.onNodeWithTag("terminal.copyOptions.more"), composeRule.onNodeWithText("Cancel"))
+        val heights = listOf(composeRule.onNodeWithTag("terminal.clipboard.clearScrollback"), composeRule.onNodeWithText("Cancel"))
             .map { it.fetchSemanticsNode().boundsInWindow.height / composeRule.density.density }
-        assertTrue("menu and Cancel are cut, heights on screen: $heights dp", heights.all { it >= 36f })
+        assertTrue("Clear scrollback and Cancel are cut, heights on screen: $heights dp", heights.all { it >= 36f })
         // Unmerged: the card takes taps, so in the merged tree it stands in for the list inside it.
         composeRule.onNodeWithTag("terminal.clipboard.fullBuffer", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("terminal.copyOptions.more").performClick()
-        composeRule.waitForIdle()
         composeRule.onNodeWithTag("terminal.clipboard.pasteHost").assertExists()
         val split = composeRule.onNodeWithTag("terminal.clipboard.fullBuffer", useUnmergedTree = true).fetchSemanticsNode().textLayouts().filter { it.splitsAWord() }
         assertTrue("split: ${split.map { it.layoutInput.text.text }}", split.isEmpty())
@@ -243,7 +224,7 @@ class TerminalButtonAuditRobolectricTest {
     fun copyDialogIsWholeAt320x711Text20() = assertCopyDialogWhole()
 
     /**
-     * The menu and Cancel stand whole on screen at once; every copy action does too, or after a scroll
+     * Clear scrollback and Cancel stand whole on screen at once; every copy action does too, or after a scroll
      * unless [copyActionsWithoutScroll]. A squeezed button still counts as displayed, so heights decide.
      */
     private fun assertCopyDialogWhole(copyActionsWithoutScroll: Boolean = false) = withTerminal { _, shell, main ->
@@ -263,7 +244,7 @@ class TerminalButtonAuditRobolectricTest {
             useUnmergedTree = true,
         )
         val faults = listOfNotNull(
-            fault("menu", composeRule.onNodeWithTag("terminal.copyOptions.more", useUnmergedTree = true)),
+            fault("Clear scrollback", composeRule.onNodeWithTag("terminal.clipboard.clearScrollback", useUnmergedTree = true)),
             fault("Cancel", button("Cancel")),
         ) + listOf("Paste from clipboard", "Copy host clipboard", "Find in terminal", "Visible screen", "Full buffer").mapNotNull { label ->
             val action = button(label)

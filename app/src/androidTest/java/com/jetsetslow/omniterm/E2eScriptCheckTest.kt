@@ -203,9 +203,8 @@ class E2eScriptCheckTest {
                 vm.broadcastTargetServerIds.clear()
             }
             val ranBefore = runbookRuns().size
-            // Use again is in the details' menu and waits for the run's hosts and for no
-            // broadcast to be running: a tap a frame early would land on a disabled item.
-            composeRule.onNodeWithTag("fleet.history.details.more").performClick()
+            // Use again waits for the run's hosts and for no broadcast to be running: a tap a
+            // frame early would land on a disabled button.
             composeRule.waitUntil(10_000) {
                 composeRule.onAllNodes(hasTestTag("fleet.history.load") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
             }
@@ -218,7 +217,6 @@ class E2eScriptCheckTest {
 
             composeRule.onNodeWithTag("fleet.history").performClick()
             composeRule.onNodeWithTag("fleet.history.run.${kept.run.id}").performClick()
-            composeRule.onNodeWithTag("fleet.history.details.more").performClick()
             composeRule.onNodeWithTag("fleet.history.delete").performClick()
             composeRule.onNodeWithTag("fleet.history.delete.confirm").performClick()
             composeRule.waitUntil(10_000) { runbookRuns().isEmpty() }

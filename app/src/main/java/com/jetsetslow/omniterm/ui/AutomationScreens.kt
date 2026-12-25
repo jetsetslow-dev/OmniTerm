@@ -1,5 +1,8 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -366,27 +369,22 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                             }
                             .testTag("automation.playbook.${playbook.id}"),
                     ) {
-                        Row(
-                            Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(playbook.name, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
-                                Text(
-                                    stringResource(R.string.automation_control_host) + ": " + controlName +
-                                        if (playbook.targetGroup.isNotBlank()) " · " + playbook.targetGroup else "",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            TextButton(
-                                onClick = { viewModel.beginAnsibleRunConfirm(playbook, false) },
-                                enabled = !viewModel.automationBusy,
-                                modifier = Modifier.testTag("automation.playbook.run.${playbook.id}"),
-                            ) { Text(stringResource(R.string.automation_run)) }
-                            ActionMenuButton(
-                                testTag = "automation.playbook.actions.${playbook.id}",
-                                actions = listOf(
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(playbook.name, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
+                            Text(
+                                stringResource(R.string.automation_control_host) + ": " + controlName +
+                                    if (playbook.targetGroup.isNotBlank()) " · " + playbook.targetGroup else "",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            ActionButtonRow(
+                                listOf(MenuGroup(null, listOf(
+                                    MenuAction(
+                                        label = stringResource(R.string.automation_run),
+                                        testTag = "automation.playbook.run.${playbook.id}",
+                                        enabled = !viewModel.automationBusy,
+                                        onClick = { viewModel.beginAnsibleRunConfirm(playbook, false) },
+                                        ),
                                     MenuAction(
                                         label = stringResource(R.string.automation_check_mode),
                                         testTag = "automation.playbook.check.${playbook.id}",
@@ -402,10 +400,13 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                                     MenuAction(
                                         label = stringResource(R.string.delete),
                                         testTag = "automation.playbook.delete.${playbook.id}",
+                                        destructive = true,
                                         enabled = viewModel.runningAnsiblePlaybookId != playbook.id,
                                         onClick = { viewModel.beginAnsibleDelete(playbook) },
                                     ),
-                                ),
+                                ))),
+                                moreTag = "automation.playbook.actions.${playbook.id}",
+                                description = stringResource(R.string.more_actions_for, playbook.name),
                             )
                         }
                     }
@@ -1073,7 +1074,29 @@ private fun TaskEditorRow(
                 ),
             )
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        val taskActions = buildList {
+            onMoveUp?.let {
+                add(MenuAction(stringResource(R.string.automation_move_task_up, index + 1), "$testTagPrefix.moveUp", icon = Icons.Filled.ArrowUpward, onClick = it))
+            }
+            onMoveDown?.let {
+                add(MenuAction(stringResource(R.string.automation_move_task_down, index + 1), "$testTagPrefix.moveDown", icon = Icons.Filled.ArrowDownward, onClick = it))
+            }
+            add(
+                MenuAction(
+                    label = stringResource(R.string.automation_delete_task, index + 1),
+                    testTag = "$testTagPrefix.delete",
+                    destructive = true,
+                    icon = Icons.Filled.Delete,
+                ) {
+                    confirm.ask(
+                        confirm.str(R.string.automation_delete_task_title, index + 1),
+                        confirm.str(R.string.automation_delete_task_text),
+                        confirmLabel = confirm.str(R.string.delete),
+                    ) { onRemove() }
+                },
+            )
+        }
+        TitledShortcuts(listOf(MenuGroup(null, taskActions)), "$testTagPrefix.more", titleWidth = 180.dp) {
             Box(Modifier.weight(1f)) {
                 OutlinedButton(
                     onClick = { pickingModule = true },
@@ -1095,29 +1118,6 @@ private fun TaskEditorRow(
                     }
                 }
             }
-            val moveActions = buildList {
-                onMoveUp?.let {
-                    add(MenuAction(stringResource(R.string.automation_move_task_up, index + 1), "$testTagPrefix.moveUp", onClick = it))
-                }
-                onMoveDown?.let {
-                    add(MenuAction(stringResource(R.string.automation_move_task_down, index + 1), "$testTagPrefix.moveDown", onClick = it))
-                }
-            }
-            ActionMenuButton(
-                moveActions + MenuAction(
-                    label = stringResource(R.string.automation_delete_task, index + 1),
-                    testTag = "$testTagPrefix.delete",
-                    destructive = true,
-                ) {
-                    confirm.ask(
-                        confirm.str(R.string.automation_delete_task_title, index + 1),
-                        confirm.str(R.string.automation_delete_task_text),
-                        confirmLabel = confirm.str(R.string.delete),
-                    ) { onRemove() }
-                },
-                testTag = "$testTagPrefix.more",
-                description = stringResource(R.string.more_actions_for, stringResource(R.string.automation_task_n, index + 1)),
-            )
         }
         if (expanded) {
             OutlinedTextField(
@@ -1265,29 +1265,22 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                             }
                             .testTag("automation.terraform.${config.id}"),
                     ) {
-                        Row(
-                            Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(config.name, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
-                                Text(
-                                    stringResource(R.string.automation_control_host) + ": " + controlName,
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            TextButton(
-                                onClick = {
-                                    // View-model scope, not this screen's (see the Ansible run button).
-                                    viewModel.runTerraformPlanNow(config.id)
-                                },
-                                enabled = !viewModel.automationBusy,
-                                modifier = Modifier.testTag("automation.terraform.plan.${config.id}"),
-                            ) { Text(stringResource(R.string.automation_plan)) }
-                            ActionMenuButton(
-                                testTag = "automation.terraform.actions.${config.id}",
-                                actions = listOf(
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(config.name, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
+                            Text(
+                                stringResource(R.string.automation_control_host) + ": " + controlName,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            ActionButtonRow(
+                                listOf(MenuGroup(null, listOf(
+                                    MenuAction(
+                                        label = stringResource(R.string.automation_plan),
+                                        testTag = "automation.terraform.plan.${config.id}",
+                                        enabled = !viewModel.automationBusy,
+                                        // View-model scope, not this screen's (see the Ansible run button).
+                                        onClick = { viewModel.runTerraformPlanNow(config.id) },
+                                    ),
                                     MenuAction(
                                         label = stringResource(R.string.automation_apply),
                                         testTag = "automation.terraform.apply.${config.id}",
@@ -1303,10 +1296,13 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                                     MenuAction(
                                         label = stringResource(R.string.delete),
                                         testTag = "automation.terraform.delete.${config.id}",
+                                        destructive = true,
                                         enabled = viewModel.runningTerraformConfigId != config.id,
                                         onClick = { viewModel.beginTerraformDelete(config) },
                                     ),
-                                ),
+                                ))),
+                                moreTag = "automation.terraform.actions.${config.id}",
+                                description = stringResource(R.string.more_actions_for, config.name),
                             )
                         }
                     }

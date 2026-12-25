@@ -1,6 +1,10 @@
 package com.jetsetslow.omniterm.ui
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.graphics.vector.ImageVector
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -48,6 +52,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.filled.Splitscreen
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -282,18 +287,12 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                                     SessionAgeLine(s.createdAt, s.backgroundedAt, ageNowMs, fontSize = 12.sp, color = chrome.mutedText)
                                     Text(stringResource(R.string.tap_to_reattach_tmux_session), fontSize = 12.sp, color = OmniTheme.status.warn)
                                 }
-                                ActionMenuButton(
-                                    actions = listOf(
-                                        MenuAction(
-                                            label = stringResource(R.string.remove_saved_session),
-                                            testTag = "term.savedSession.remove.${s.serverId}.${s.tmuxName}",
-                                            destructive = true,
-                                            onClick = { viewModel.requestRemoveSavedSession(s.serverId, s.tmuxName) },
-                                        ),
-                                    ),
-                                    testTag = "term.savedSession.actions.${s.serverId}.${s.tmuxName}",
-                                    description = stringResource(R.string.more_actions_for, displayTmuxSessionName(s.tmuxName)),
-                                )
+                                IconButton(
+                                    onClick = { viewModel.requestRemoveSavedSession(s.serverId, s.tmuxName) },
+                                    modifier = Modifier.size(48.dp).testTag("term.savedSession.remove.${s.serverId}.${s.tmuxName}"),
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.remove_saved_session), tint = OmniTheme.status.error, modifier = Modifier.size(20.dp))
+                                }
                             }
                         }
                     }
@@ -310,6 +309,21 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
         }
     }
     if (showHostPicker) NewSessionHostPicker(viewModel) { showHostPicker = false }
+}
+
+/** A quiet action with its icon, for a list of them in a dialog. */
+@Composable
+private fun IconTextButton(icon: ImageVector, label: String, tag: String, enabled: Boolean = true, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        contentPadding = PaddingValues(horizontal = 8.dp),
+        modifier = Modifier.heightIn(min = 48.dp).testTag(tag),
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label)
+    }
 }
 
 /** Term's choice of whose sessions its list shows: All hosts or This host ([TermSessionScope]). */
@@ -3740,6 +3754,61 @@ private fun PaneTerminalContent(
                                 Text(message, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                             }
                         }
+                        /** What else the host's clipboard can do: in the scrolled part, so it never squeezes the copy actions. */
+                        @Composable
+                        fun MoreHostClipboardActions() {
+                            val busy = currentSession.remoteClipboardBusy
+                            val persistent = currentSession.persistent
+                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                IconTextButton(
+                                    Icons.Filled.ContentPaste,
+                                    when {
+                                        currentSession.inputLocked -> stringResource(R.string.paste_unavailable_in_read_only_mode)
+                                        persistent -> stringResource(R.string.paste_tmux_buffer)
+                                        else -> stringResource(R.string.paste_host_clipboard)
+                                    },
+                                    "terminal.clipboard.pasteHost",
+                                    enabled = !busy && !currentSession.inputLocked && currentSession.pasteFeedback?.busy != true,
+                                ) {
+                                    viewModel.pasteRemoteClipboardIntoSession(currentSession) {
+                                        currentSession.copyOptionsOpen = false
+                                        if (persistent) {
+                                            android.widget.Toast.makeText(
+                                                linkContext,
+                                                linkResources.getString(R.string.tmux_buffer_pasted),
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    }
+                                }
+                                if (persistent) {
+                                    IconTextButton(
+                                        Icons.AutoMirrored.Filled.Send,
+                                        stringResource(R.string.send_clipboard_to_tmux_buffer),
+                                        "terminal.clipboard.sendToTmux",
+                                        enabled = !busy,
+                                    ) {
+                                        val text = phoneClipboardText()
+                                        if (text.isNullOrEmpty()) {
+                                            android.widget.Toast.makeText(
+                                                linkContext,
+                                                linkResources.getString(R.string.clipboard_has_no_text_to_paste),
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        } else {
+                                            viewModel.sendPhoneClipboardToTmuxBuffer(currentSession, text) {
+                                                currentSession.copyOptionsOpen = false
+                                                android.widget.Toast.makeText(
+                                                    linkContext,
+                                                    linkResources.getString(R.string.clipboard_sent_to_tmux_buffer),
+                                                    android.widget.Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         @Composable
                         fun SessionOptions(modifier: Modifier) {
                             Column(
@@ -3751,12 +3820,17 @@ private fun PaneTerminalContent(
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                MoreHostClipboardActions()
                                 HorizontalDivider()
                                 // ── Session-scoped options (runtime only, not saved to settings) ──
                                 // Rendered as Switch rows: the switch shows current state at a glance, and
                                 // flipping it acts immediately. Unlike the copy actions, these stay on the
                                 // menu after toggling so the user can adjust both without re-opening it.
                                 Text(stringResource(R.string.this_session), fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                IconTextButton(Icons.Filled.Keyboard, stringResource(R.string.type_to_terminals), "terminal.typing.options") {
+                                    currentSession.copyOptionsOpen = false
+                                    viewModel.showTerminalTypingPicker = true
+                                }
                                 TerminalToggleRow(
                                     title = stringResource(R.string.swipe_typing),
                                     subtitle = if (viewModel.smartSwipeInput) "On — text streams as you swipe/autocorrect"
@@ -3799,97 +3873,26 @@ private fun PaneTerminalContent(
                         }
                         @Composable
                         fun RowScope.ClosingActions() {
-                            val busy = currentSession.remoteClipboardBusy
-                            val persistent = currentSession.persistent
-                            GroupedActionMenuButton(
-                                listOf(
-                                    MenuGroup(R.string.term_group_host_clipboard, buildList {
-                                        add(
-                                            MenuAction(
-                                                label = when {
-                                                    currentSession.inputLocked -> stringResource(R.string.paste_unavailable_in_read_only_mode)
-                                                    persistent -> stringResource(R.string.paste_tmux_buffer)
-                                                    else -> stringResource(R.string.paste_host_clipboard)
-                                                },
-                                                testTag = "terminal.clipboard.pasteHost",
-                                                enabled = !busy && !currentSession.inputLocked && currentSession.pasteFeedback?.busy != true,
-                                                onClick = {
-                                                    viewModel.pasteRemoteClipboardIntoSession(currentSession) {
-                                                        currentSession.copyOptionsOpen = false
-                                                        if (persistent) {
-                                                            android.widget.Toast.makeText(
-                                                                linkContext,
-                                                                linkResources.getString(R.string.tmux_buffer_pasted),
-                                                                android.widget.Toast.LENGTH_SHORT,
-                                                            ).show()
-                                                        }
-                                                    }
-                                                },
-                                            ),
-                                        )
-                                        if (persistent) {
-                                            add(
-                                                MenuAction(
-                                                    label = stringResource(R.string.send_clipboard_to_tmux_buffer),
-                                                    testTag = "terminal.clipboard.sendToTmux",
-                                                    enabled = !busy,
-                                                    onClick = {
-                                                        val text = phoneClipboardText()
-                                                        if (text.isNullOrEmpty()) {
-                                                            android.widget.Toast.makeText(
-                                                                linkContext,
-                                                                linkResources.getString(R.string.clipboard_has_no_text_to_paste),
-                                                                android.widget.Toast.LENGTH_SHORT,
-                                                            ).show()
-                                                        } else {
-                                                            viewModel.sendPhoneClipboardToTmuxBuffer(currentSession, text) {
-                                                                currentSession.copyOptionsOpen = false
-                                                                android.widget.Toast.makeText(
-                                                                    linkContext,
-                                                                    linkResources.getString(R.string.clipboard_sent_to_tmux_buffer),
-                                                                    android.widget.Toast.LENGTH_SHORT,
-                                                                ).show()
-                                                            }
-                                                        }
-                                                    },
-                                                ),
-                                            )
-                                        }
-                                    }),
-                                    MenuGroup(R.string.term_group_session, listOf(
-                                        MenuAction(
-                                            label = stringResource(R.string.type_to_terminals),
-                                            testTag = "terminal.typing.options",
-                                            onClick = {
-                                                currentSession.copyOptionsOpen = false
-                                                viewModel.showTerminalTypingPicker = true
-                                            },
-                                        ),
-                                    )),
-                                    MenuGroup(R.string.action_group_remove, listOf(
-                                        MenuAction(
-                                            label = stringResource(R.string.clear_scrollback),
-                                            testTag = "terminal.clipboard.clearScrollback",
-                                            destructive = true,
-                                            onClick = {
-                                                currentSession.copyOptionsOpen = false
-                                                confirm.ask(
-                                                    confirm.str(R.string.clear_scrollback_2),
-                                                    confirm.str(R.string.clear_the_current_terminal_scrollback_buffer),
-                                                    confirmLabel = confirm.str(R.string.clear),
-                                                ) {
-                                                    viewModel.clearTerminalScrollbackFor(currentSession)
-                                                }
-                                            },
-                                        ),
-                                    )),
-                                ),
-                                testTag = "terminal.copyOptions.more",
-                                description = stringResource(R.string.more_actions),
-                            )
-                            Spacer(Modifier.weight(1f))
+                            OutlinedButton(
+                                onClick = {
+                                    currentSession.copyOptionsOpen = false
+                                    confirm.ask(
+                                        confirm.str(R.string.clear_scrollback_2),
+                                        confirm.str(R.string.clear_the_current_terminal_scrollback_buffer),
+                                        confirmLabel = confirm.str(R.string.clear),
+                                    ) {
+                                        viewModel.clearTerminalScrollbackFor(currentSession)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("terminal.clipboard.clearScrollback"),
+                                // Narrow sides, so the longest word stays whole beside Cancel with large text.
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            ) {
+                                Text(stringResource(R.string.clear_scrollback), color = OmniTheme.status.error)
+                            }
                             TextButton(
                                 onClick = { currentSession.copyOptionsOpen = false },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             ) {
                                 Text(stringResource(R.string.cancel))
                             }

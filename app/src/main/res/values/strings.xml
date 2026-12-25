@@ -312,6 +312,7 @@
     <string name="hosts_sort_label">Sort: %1$s</string>
     <string name="host_density_comfortable">Comfortable</string>
     <string name="host_density_compact">Compact</string>
+    <string name="host_density_toggle">Switch to %1$s cards</string>
     <string name="host_density_title">Host list density</string>
     <string name="host_density_detail">How much room each host card takes on the Servers screen.</string>
     <string name="host_density_menu">Card size</string>
@@ -1662,8 +1663,6 @@
     <string name="paste_host_clipboard">"Paste host clipboard"</string>
     <string name="paste_tmux_buffer">"Paste tmux buffer"</string>
     <string name="send_clipboard_to_tmux_buffer">"Send clipboard to tmux buffer"</string>
-    <string name="term_group_host_clipboard">"Host clipboard"</string>
-    <string name="term_group_session">"Session"</string>
     <string name="remote_clipboard_working">"Working with the host clipboard…"</string>
     <string name="clipboard_sent_to_tmux_buffer">"Clipboard sent to the tmux buffer"</string>
     <string name="tmux_buffer_pasted">"Tmux buffer pasted into the session"</string>
@@ -3027,7 +3026,6 @@
     <string name="delete_key_cd">"Delete key"</string>
     <string name="delete_script_cd">"Delete script"</string>
     <string name="remove_trusted_key_cd">"Remove trusted key"</string>
-    <string name="delete_service_cd">"Delete service"</string>
     <string name="pick_existing_category_cd">"Pick existing category"</string>
     <string name="pick_os_cd">"Pick OS"</string>
     <string name="pick_system_cd">"Pick system"</string>
@@ -3110,12 +3108,11 @@
     <string name="action_group_run">"Run"</string>
     <string name="action_group_remove">"Remove"</string>
     <string name="action_group_manage">"Manage"</string>
-    <string name="action_group_command">"Command"</string>
-    <string name="action_group_targets">"Targets"</string>
     <string name="container_pause">"Pause"</string>
     <string name="container_unpause">"Unpause"</string>
     <string name="container_action_title">"%1$s %2$s?"</string>
     <string name="more_actions">"More"</string>
+    <string name="delete_named">"Delete %1$s"</string>
     <string name="more_actions_for">"More actions for %1$s"</string>
     <string name="action_group_archive">"Archive"</string>
     <string name="action_group_clipboard">"Clipboard"</string>
@@ -3190,7 +3187,6 @@
     <string name="sftp_transfer_warnings">"SFTP transfer warnings"</string>
     <string name="sftp_transfer_warnings_summary">"Warn before large multi-file uploads or downloads."</string>
     <string name="crash_history">"Crash history"</string>
-    <string name="add_as">"Add as"</string>
     <string name="diagnose">"Diagnose"</string>
     <string name="alert_metric_group_endpoint">"Endpoint"</string>
     <string name="low_battery_saver_threshold">"Battery saver threshold"</string>

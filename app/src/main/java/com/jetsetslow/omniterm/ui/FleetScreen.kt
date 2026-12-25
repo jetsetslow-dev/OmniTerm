@@ -271,43 +271,32 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
     }
 }
 
-/** One host's quick checks: Uptime on the card, Disk space and Processes in its menu. */
+/** One host's quick checks: Uptime, Disk space and Processes on the card, as many as fit. */
 @Composable
 private fun FleetHostQuickChecks(viewModel: AppViewModel, s: ServerEntity) {
     // One tap runs one check: a second tap superseded the running one, so they wait for it.
     val busy = viewModel.actionStreamRunning
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        OmniActionButton(
-            label = stringResource(R.string.uptime_label),
-            modifier = Modifier.testTag("fleet.host.${s.id}.uptime"),
-            onClick = { viewModel.runQuickCheck(s, RemoteCommands.QuickCheck.Uptime) },
-            small = true,
-            enabled = !busy,
-        )
-        GroupedActionMenuButton(
-            groups = listOf(
-                MenuGroup(
-                    R.string.action_group_view,
-                    listOf(
-                        MenuAction(stringResource(R.string.fleet_quick_check_disk), "fleet.host.${s.id}.df", enabled = !busy) {
-                            viewModel.runQuickCheck(s, RemoteCommands.QuickCheck.Disk)
-                        },
-                        MenuAction(stringResource(R.string.fleet_quick_check_processes), "fleet.host.${s.id}.ps", enabled = !busy) {
-                            viewModel.runQuickCheck(s, RemoteCommands.QuickCheck.Processes)
-                        },
-                    ),
+    ActionButtonRow(
+        groups = listOf(
+            MenuGroup(
+                R.string.action_group_view,
+                listOf(
+                    MenuAction(stringResource(R.string.uptime_label), "fleet.host.${s.id}.uptime", enabled = !busy) {
+                        viewModel.runQuickCheck(s, RemoteCommands.QuickCheck.Uptime)
+                    },
+                    MenuAction(stringResource(R.string.fleet_quick_check_disk), "fleet.host.${s.id}.df", enabled = !busy) {
+                        viewModel.runQuickCheck(s, RemoteCommands.QuickCheck.Disk)
+                    },
+                    MenuAction(stringResource(R.string.fleet_quick_check_processes), "fleet.host.${s.id}.ps", enabled = !busy) {
+                        viewModel.runQuickCheck(s, RemoteCommands.QuickCheck.Processes)
+                    },
                 ),
             ),
-            testTag = "fleet.host.${s.id}.more",
-            description = stringResource(R.string.more_actions_for, s.name),
-        )
-    }
+        ),
+        moreTag = "fleet.host.${s.id}.more",
+        modifier = Modifier.padding(top = 8.dp),
+        description = stringResource(R.string.more_actions_for, s.name),
+    )
 }
 
 @Composable
@@ -625,51 +614,6 @@ fun FleetBroadcastView(
                     contentDescription = if (controlsExpanded) stringResource(R.string.collapse_controls) else stringResource(R.string.expand_controls),
                 )
             }
-            GroupedActionMenuButton(
-                groups = listOf(
-                    MenuGroup(
-                        R.string.action_group_command,
-                        listOf(
-                            MenuAction(stringResource(R.string.presets), "fleet.broadcast.presets") { showPresetPicker = true },
-                            MenuAction(
-                                stringResource(R.string.save_command),
-                                "fleet.broadcast.save_command",
-                                enabled = viewModel.broadcastCommandText.isNotBlank(),
-                            ) { openPresetEditor() },
-                        ),
-                    ),
-                    MenuGroup(
-                        R.string.action_group_targets,
-                        listOf(MenuAction(stringResource(R.string.broadcast_saved_targets), "broadcast.targets.saved") { showSaved = true }),
-                    ),
-                    MenuGroup(
-                        R.string.action_group_run,
-                        listOf(
-                            MenuAction(
-                                stringResource(R.string.fleet_push_button),
-                                "fleet.broadcast.push",
-                                enabled = !viewModel.isBroadcastExecuting && selectedTargetCount > 0,
-                            ) {
-                                dismissKeyboard()
-                                viewModel.openFleetPushDialog(viewModel.fleetRunHosts(viewModel.broadcastTargets, allHosts))
-                            },
-                        ),
-                    ),
-                    MenuGroup(
-                        R.string.action_group_remove,
-                        listOf(
-                            MenuAction(
-                                stringResource(R.string.clear_outputs),
-                                "fleet.broadcast.clear_outputs",
-                                enabled = viewModel.broadcastResults.isNotEmpty() && !viewModel.isBroadcastExecuting,
-                                destructive = true,
-                            ) { viewModel.beginClearBroadcastOutputs() },
-                        ),
-                    ),
-                ),
-                testTag = "fleet.broadcast.more",
-                description = stringResource(R.string.more_actions_for, stringResource(R.string.broadcast_controls)),
-            )
         }
     }
     val inputs = @Composable {
@@ -709,7 +653,36 @@ fun FleetBroadcastView(
             shape = RoundedCornerShape(8.dp),
             colors = omniTextFieldColors()
         )
-        BroadcastTargetPicker(viewModel, srvList, groups, tags, offlinePicks)
+        // What can be done with the command: words that wrap on a narrow screen, none behind a menu.
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            OmniActionButton(
+                label = stringResource(R.string.presets),
+                onClick = { showPresetPicker = true },
+                modifier = Modifier.testTag("fleet.broadcast.presets"),
+                small = true,
+            )
+            OmniActionButton(
+                label = stringResource(R.string.save_command),
+                onClick = { openPresetEditor() },
+                modifier = Modifier.testTag("fleet.broadcast.save_command"),
+                small = true,
+                enabled = viewModel.broadcastCommandText.isNotBlank(),
+            )
+            OmniActionButton(
+                label = stringResource(R.string.fleet_push_button),
+                onClick = {
+                    dismissKeyboard()
+                    viewModel.openFleetPushDialog(viewModel.fleetRunHosts(viewModel.broadcastTargets, allHosts))
+                },
+                modifier = Modifier.testTag("fleet.broadcast.push"),
+                small = true,
+                enabled = !viewModel.isBroadcastExecuting && selectedTargetCount > 0,
+            )
+        }
+        BroadcastTargetPicker(viewModel, srvList, groups, tags, offlinePicks, onSavedTargets = { showSaved = true })
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -782,45 +755,35 @@ fun FleetBroadcastView(
     val outputsHeader = @Composable {
         Column {
         // Once a run ends: retry the hosts that did not succeed, share every card as text, or clear.
-        Row(
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.execution_outputs), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                val historyLabel = stringResource(R.string.fleet_history)
-                Text(
-                    historyLabel,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
-                        .clickable(role = Role.Button, onClickLabel = historyLabel) { viewModel.openFleetRunHistory() }
-                        .padding(vertical = 4.dp).testTag("fleet.history"),
-                )
-            if (viewModel.broadcastResults.isNotEmpty() && !viewModel.isBroadcastExecuting) {
+        // The links go under the title where they do not fit beside it, so none is ever cut.
+        FlowRow(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                stringResource(R.string.execution_outputs),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                FleetTextLink(stringResource(R.string.fleet_history), "fleet.history") { viewModel.openFleetRunHistory() }
+                if (viewModel.broadcastResults.isNotEmpty() && !viewModel.isBroadcastExecuting) {
                     val retryable = viewModel.broadcastRetryableIds.size
                     if (retryable > 0) {
-                        val retryLabel = stringResource(R.string.broadcast_retry_failed, retryable)
-                        Text(
-                            retryLabel,
-                            fontSize = 11.sp,
+                        FleetTextLink(
+                            stringResource(R.string.broadcast_retry_failed, retryable),
+                            "fleet.broadcast.retry",
                             color = OmniTheme.status.warn,
-                            modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
-                                .clickable(role = Role.Button, onClickLabel = retryLabel) { confirmRetryFailed() }
-                                .padding(vertical = 4.dp).testTag("fleet.broadcast.retry"),
-                        )
+                        ) { confirmRetryFailed() }
                     }
-                    val shareLabel = stringResource(R.string.broadcast_share_output)
-                    Text(
-                        shareLabel,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
-                            .clickable(role = Role.Button, onClickLabel = shareLabel) { shareFailure = shareFleetReport(context, viewModel.broadcastReport()) }
-                            .padding(vertical = 4.dp).testTag("fleet.broadcast.share"),
-                    )
-            }
+                    FleetTextLink(stringResource(R.string.broadcast_share_output), "fleet.broadcast.share") {
+                        shareFailure = shareFleetReport(context, viewModel.broadcastReport())
+                    }
+                    FleetTextLink(
+                        stringResource(R.string.clear_outputs),
+                        "fleet.broadcast.clear_outputs",
+                        color = OmniTheme.status.error,
+                    ) { viewModel.beginClearBroadcastOutputs() }
+                }
             }
         }
         shareFailure?.let { message ->
@@ -1145,6 +1108,7 @@ private fun BroadcastTargetPicker(
     groups: List<String>,
     tags: List<String>,
     offlinePicks: List<ServerEntity>,
+    onSavedTargets: () -> Unit,
 ) {
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     FleetTargetPicker(
@@ -1172,6 +1136,27 @@ private fun BroadcastTargetPicker(
         offlinePicks = offlinePicks,
         pickable = viewModel::isFleetPickable,
         onlineHosts = viewModel::allOnlineHosts,
+        onSavedTargets = onSavedTargets,
+    )
+}
+
+/** A small word that acts, for a line of them beside a title. */
+@Composable
+private fun FleetTextLink(
+    label: String,
+    testTag: String?,
+    color: Color = MaterialTheme.colorScheme.primary,
+    bold: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Text(
+        label,
+        fontSize = 11.sp,
+        fontWeight = if (bold) FontWeight.Bold else null,
+        color = color,
+        modifier = (if (testTag == null) Modifier else Modifier.testTag(testTag))
+            .heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick),
     )
 }
 
@@ -1180,8 +1165,8 @@ private fun BroadcastTargetPicker(
  * could not pick hosts at all — only take Broadcast's picks or a saved set, so picking meant
  * leaving Schedules for Broadcast and coming back). Controlled: it renders [targets] and
  * reports every change through [onTargetsChange]; Broadcast backs it with its ViewModel
- * lists, a schedule with its editor state. Broadcast offers its saved sets from its
- * header menu; a schedule takes a set through its own quick-pick chips instead.
+ * lists, a schedule with its editor state. Broadcast offers its saved sets beside
+ * the picks ([onSavedTargets]); a schedule takes a set through its own quick-pick chips instead.
  * [pickable] decides which hosts a tap may newly pick: Broadcast only online-known
  * ones, a schedule every host, since it runs later.
  */
@@ -1197,6 +1182,7 @@ internal fun FleetTargetPicker(
     offlinePicks: List<ServerEntity>,
     pickable: (ServerEntity) -> Boolean,
     onlineHosts: (List<ServerEntity>) -> List<ServerEntity>,
+    onSavedTargets: (() -> Unit)? = null,
 ) {
     val mode = targets.mode
     Column(
@@ -1230,45 +1216,27 @@ internal fun FleetTargetPicker(
             }
         }
 
-        if (mode != FleetTargetMode.Tags || !targets.isEmpty) {
-            Row(
+        if (onSavedTargets != null || mode != FleetTargetMode.Tags || !targets.isEmpty) {
+            FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
             ) {
-                if (mode != FleetTargetMode.Tags) {
-                    val allLabel = if (mode == FleetTargetMode.Servers) {
-                        stringResource(R.string.all_online)
-                    } else {
-                        stringResource(R.string.all_groups)
+                onSavedTargets?.let {
+                    FleetTextLink(stringResource(R.string.broadcast_saved_targets), "broadcast.targets.saved", bold = true, onClick = it)
+                }
+                if (mode == FleetTargetMode.Servers) {
+                    FleetTextLink(stringResource(R.string.all_online), testTag = null, bold = true) {
+                        onTargetsChange(targets.copy(serverIds = onlineHosts(srvList).map { it.id }.toSet()))
                     }
-                    Text(
-                        allLabel,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
-                            .clickable(role = Role.Button, onClickLabel = allLabel) {
-                                if (mode == FleetTargetMode.Servers) {
-                                    onTargetsChange(targets.copy(serverIds = onlineHosts(srvList).map { it.id }.toSet()))
-                                } else {
-                                    onTargetsChange(targets.copy(groups = groups.toSet()))
-                                }
-                            }
-                    )
+                } else if (mode == FleetTargetMode.Groups) {
+                    FleetTextLink(stringResource(R.string.all_groups), testTag = null, bold = true) {
+                        onTargetsChange(targets.copy(groups = groups.toSet()))
+                    }
                 }
                 if (!targets.isEmpty) {
-                    val clearLabel = stringResource(R.string.clear)
-                    Text(
-                        clearLabel,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = OmniTheme.status.error,
-                        modifier = Modifier.testTag("fleet.targets.clear")
-                            .heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
-                            .clickable(role = Role.Button, onClickLabel = clearLabel) {
-                                onTargetsChange(targets.copy(serverIds = emptySet(), groups = emptySet(), tags = emptyList()))
-                            },
-                    )
+                    FleetTextLink(stringResource(R.string.clear), "fleet.targets.clear", color = OmniTheme.status.error, bold = true) {
+                        onTargetsChange(targets.copy(serverIds = emptySet(), groups = emptySet(), tags = emptyList()))
+                    }
                 }
             }
         }
@@ -1483,23 +1451,13 @@ private fun SavedTargetsDialog(viewModel: AppViewModel, onDismiss: () -> Unit) {
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            ActionMenuButton(
-                                actions = listOf(
-                                    MenuAction(
-                                        stringResource(R.string.delete),
-                                        "saved_targets.${set.id}.delete",
-                                        destructive = true,
-                                    ) {
-                                        confirm.ask(
-                                            confirm.str(R.string.saved_targets_delete_title),
-                                            confirm.str(R.string.saved_targets_delete_body, set.name),
-                                            confirmLabel = confirm.str(R.string.delete),
-                                        ) { viewModel.deleteFleetTargetSet(set.id) }
-                                    },
-                                ),
-                                testTag = "saved_targets.${set.id}.more",
-                                description = stringResource(R.string.more_actions_for, set.name),
-                            )
+                            DeleteIconButton(stringResource(R.string.delete_named, set.name), "saved_targets.${set.id}.delete") {
+                                confirm.ask(
+                                    confirm.str(R.string.saved_targets_delete_title),
+                                    confirm.str(R.string.saved_targets_delete_body, set.name),
+                                    confirmLabel = confirm.str(R.string.delete),
+                                ) { viewModel.deleteFleetTargetSet(set.id) }
+                            }
                         }
                     }
                 }
@@ -2124,15 +2082,10 @@ internal fun FleetRunHistoryDialog(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.fleet_history_title), modifier = Modifier.weight(1f))
                 if (runs.isNotEmpty()) {
-                    ActionMenuButton(
-                        actions = listOf(
-                            MenuAction(stringResource(R.string.fleet_history_clear), "fleet.history.clear", destructive = true) {
-                                viewModel.beginFleetHistoryClear()
-                            },
-                        ),
-                        testTag = "fleet.history.more",
-                        description = stringResource(R.string.more_actions_for, stringResource(R.string.fleet_history_title)),
-                    )
+                    TextButton(
+                        onClick = { viewModel.beginFleetHistoryClear() },
+                        modifier = Modifier.testTag("fleet.history.clear"),
+                    ) { Text(stringResource(R.string.fleet_history_clear), color = OmniTheme.status.error) }
                 }
             }
         },
@@ -2370,45 +2323,26 @@ private fun FleetRunDetailsDialog(
             ) { Text(stringResource(R.string.share)) }
         },
         dismissButton = {
-            Row {
-                GroupedActionMenuButton(
-                    groups = listOf(
-                        MenuGroup(
-                            R.string.action_group_run,
-                            buildList {
-                                // A push's file is not kept, so only a command can be used again.
-                                if (run.pushedFile == null) {
-                                    add(
-                                        MenuAction(
-                                            stringResource(R.string.fleet_history_load),
-                                            "fleet.history.load",
-                                            enabled = hosts != null && !viewModel.isBroadcastExecuting,
-                                        ) {
-                                            viewModel.loadFleetRunIntoBroadcast(run, hosts.orEmpty().map { it.serverId })
-                                            onDone()
-                                        },
-                                    )
-                                }
-                            },
-                        ),
-                        MenuGroup(
-                            R.string.action_group_remove,
-                            listOf(
-                                // A run still going would only save itself again; it can go once it ends.
-                                MenuAction(
-                                    stringResource(R.string.delete),
-                                    "fleet.history.delete",
-                                    enabled = !running,
-                                    destructive = true,
-                                ) { viewModel.beginFleetRunDelete(run.id) },
-                            ),
-                        ),
-                    ),
-                    testTag = "fleet.history.details.more",
-                    description = stringResource(R.string.more_actions_for, run.scriptName ?: stringResource(R.string.fleet_history_run_title)),
-                )
-                TextButton(onClick = onBack) { Text(stringResource(R.string.back)) }
+            // Each button on its own, not in a Row: the dialog then wraps those that do not fit in one line.
+            // A push's file is not kept, so only a command can be used again.
+            if (run.pushedFile == null) {
+                TextButton(
+                    onClick = {
+                        viewModel.loadFleetRunIntoBroadcast(run, hosts.orEmpty().map { it.serverId })
+                        onDone()
+                    },
+                    enabled = hosts != null && !viewModel.isBroadcastExecuting,
+                    modifier = Modifier.testTag("fleet.history.load"),
+                ) { Text(stringResource(R.string.fleet_history_load)) }
             }
+            // A run still going would only save itself again; it can go once it ends.
+            TextButton(
+                onClick = { viewModel.beginFleetRunDelete(run.id) },
+                enabled = !running,
+                colors = ButtonDefaults.textButtonColors(contentColor = OmniTheme.status.error),
+                modifier = Modifier.testTag("fleet.history.delete"),
+            ) { Text(stringResource(R.string.delete)) }
+            TextButton(onClick = onBack) { Text(stringResource(R.string.back)) }
         },
     )
     shareFailure?.let { message ->

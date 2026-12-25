@@ -113,42 +113,41 @@ class MonitorActionsRobolectricTest {
         }
     }
 
-    @Test
-    fun serviceRowKeepsRestartAndStopOrStartAndMovesTheRestIntoTheMenu() {
+    private fun assertServiceRowsShowEveryAction() {
         transport.execHook = { command -> if (command == RemoteCommands.SERVICES) SERVICE_TABLE else null }
         setContent { ServicesTab(model, server) }
         composeTestRule.waitUntil(10_000) {
             composeTestRule.onAllNodesWithText("monitor-web.service").fetchSemanticsNodes().isNotEmpty()
         }
+        fun action(service: String, name: String) =
+            composeTestRule.onNodeWithTag("monitor.service.$service.service.$name", useUnmergedTree = true)
 
-        // Running and enabled: Restart and Stop are on the row; Disable moved into the menu.
-        composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.stop", useUnmergedTree = true).assertExists()
-        composeTestRule.onNodeWithText("Disable").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.restart", useUnmergedTree = true).performClick()
-        composeTestRule.onNodeWithText("Restart monitor-web.service?").assertExists()
-        composeTestRule.onNodeWithTag("confirm.cancel").performClick()
-        composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.stop", useUnmergedTree = true).performClick()
-        composeTestRule.onNodeWithText("Stop monitor-web.service?").assertExists()
-        composeTestRule.onNodeWithTag("confirm.cancel").performClick()
+        // Running and enabled, then stopped and disabled: all of what applies is on the row, with no ⋮.
+        for (name in listOf("restart", "stop", "logs", "disable")) action("monitor-web", name).assertExists()
+        for (name in listOf("start", "enable", "menu")) action("monitor-web", name).assertDoesNotExist()
+        for (name in listOf("start", "restart", "logs", "enable")) action("monitor-api", name).assertExists()
+        for (name in listOf("stop", "disable", "menu")) action("monitor-api", name).assertDoesNotExist()
 
-        composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.menu", useUnmergedTree = true).performClick()
-        composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.disable", useUnmergedTree = true).assertExists()
-        composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.enable", useUnmergedTree = true).assertDoesNotExist()
-        // A destructive menu action still asks first.
-        composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.disable", useUnmergedTree = true).performClick()
-        composeTestRule.onNodeWithText("Disable monitor-web.service?").assertExists()
-        composeTestRule.onNodeWithTag("confirm.cancel").performClick()
-
-        // Stopped and disabled: Start is on the row; Restart, which still asks, and Enable are in the menu.
-        composeTestRule.onNodeWithTag("monitor.service.monitor-api.service.start", useUnmergedTree = true).assertExists()
-        composeTestRule.onNodeWithTag("monitor.service.monitor-api.service.restart", useUnmergedTree = true).assertDoesNotExist()
-        composeTestRule.onNodeWithTag("monitor.service.monitor-api.service.menu", useUnmergedTree = true).performClick()
-        composeTestRule.onNodeWithTag("monitor.service.monitor-api.service.enable", useUnmergedTree = true).assertExists()
-        composeTestRule.onNodeWithTag("monitor.service.monitor-api.service.disable", useUnmergedTree = true).assertDoesNotExist()
-        composeTestRule.onNodeWithTag("monitor.service.monitor-api.service.restart", useUnmergedTree = true).performClick()
-        composeTestRule.onNodeWithText("Restart monitor-api.service?").assertExists()
-        composeTestRule.onNodeWithTag("confirm.cancel").performClick()
+        // What interrupts a service, or keeps it from starting, asks first.
+        for ((service, name, title) in listOf(
+            Triple("monitor-web", "restart", "Restart monitor-web.service?"),
+            Triple("monitor-web", "stop", "Stop monitor-web.service?"),
+            Triple("monitor-web", "disable", "Disable monitor-web.service?"),
+            Triple("monitor-api", "restart", "Restart monitor-api.service?"),
+        )) {
+            action(service, name).performClick()
+            composeTestRule.onNodeWithText(title).assertExists()
+            composeTestRule.onNodeWithTag("confirm.cancel").performClick()
+        }
     }
+
+    @Test
+    @Config(qualifiers = "w411dp-h914dp")
+    fun aServiceRowShowsEveryActionOnAUsualPhone() = assertServiceRowsShowEveryAction()
+
+    @Test
+    @Config(qualifiers = "w360dp-h780dp")
+    fun aServiceRowShowsEveryActionOnANarrowPhone() = assertServiceRowsShowEveryAction()
 
     @Test
     fun aServiceCommandInFlightDisablesItsActions() {
@@ -171,7 +170,6 @@ class MonitorActionsRobolectricTest {
         // While the command streams, the row offers nothing that would cancel and restart it.
         composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.stop", useUnmergedTree = true).assertIsNotEnabled()
         composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.restart", useUnmergedTree = true).assertIsNotEnabled()
-        composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.menu", useUnmergedTree = true).performClick()
         composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.disable", useUnmergedTree = true).assertIsNotEnabled()
 
         gate.complete(Unit)
@@ -186,7 +184,6 @@ class MonitorActionsRobolectricTest {
         }
         runBlocking { waitWhileOnMain(main, 10_000) { model.services.isEmpty() } }
 
-        composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.menu", useUnmergedTree = true).performClick()
         composeTestRule.onNodeWithTag("monitor.service.monitor-web.service.logs", useUnmergedTree = true).performClick()
         composeTestRule.onNodeWithText("Logs for monitor-web.service").assertExists()
 
@@ -243,18 +240,16 @@ class MonitorActionsRobolectricTest {
     }
 
     @Test
-    fun aCronLineKeepsEditAndPutsDeleteInTheMenu() {
+    fun aCronLineShowsEditAndDelete() {
         transport.execHook = { command ->
             if (command == RemoteCommands.CRON_READ_COMMAND) "0 2 * * * /usr/bin/backup\n${RemoteCommands.CRON_EXIT_MARKER}0\n" else null
         }
         setContent { CronMonitorTab(model, server) }
         runBlocking { waitWhileOnMain(main, 10_000) { model.cronText.isEmpty() } }
 
-        // Edit stays on the row; Delete is not a second icon beside it any more.
         composeTestRule.onNodeWithContentDescription("Edit cron entry").assertExists()
-        composeTestRule.onNodeWithContentDescription("Delete cron entry").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Delete cron entry").assertExists()
 
-        composeTestRule.onNodeWithTag("monitor.cron.0.menu", useUnmergedTree = true).performClick()
         composeTestRule.onNodeWithTag("monitor.cron.0.delete", useUnmergedTree = true).performClick()
         // It still asks before deleting.
         composeTestRule.onNodeWithText("Delete cron entry?").assertExists()
@@ -278,7 +273,7 @@ class MonitorActionsRobolectricTest {
     }
 
     @Test
-    fun anExpandedProcessKeepsOneEndButtonAndPutsForceKillInTheMenu() {
+    fun anExpandedProcessShowsEndProcessAndForceKill() {
         transport.execHook = { command -> if (command == RemoteCommands.PROCESSES) PROCESSES_WITH_DISK_USE else null }
         setContent { ProcessesTab(model, server) }
         composeTestRule.waitUntil(10_000) {
@@ -287,12 +282,11 @@ class MonitorActionsRobolectricTest {
         composeTestRule.onNodeWithText("rsync").performClick()
 
         composeTestRule.onNodeWithText("End process").assertExists()
-        composeTestRule.onNodeWithText("Force kill").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Force kill").assertExists()
         composeTestRule.onNodeWithText("End process").performClick()
         composeTestRule.onNodeWithText("Send SIGTERM?").assertExists()
         composeTestRule.onNodeWithTag("confirm.cancel").performClick()
 
-        composeTestRule.onNodeWithTag("monitor.process.101.menu", useUnmergedTree = true).performClick()
         composeTestRule.onNodeWithTag("monitor.process.101.force", useUnmergedTree = true).performClick()
         composeTestRule.onNodeWithText("Force kill (SIGKILL)?").assertExists()
         composeTestRule.onNodeWithTag("confirm.cancel").performClick()

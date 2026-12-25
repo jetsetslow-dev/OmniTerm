@@ -1,5 +1,10 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.material.icons.filled.ViewStream
+import androidx.compose.material.icons.filled.ViewAgenda
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -32,8 +37,8 @@ import com.jetsetslow.omniterm.ui.theme.OmniTheme
 
 /**
  * The Hosts control row: Filter and Sort as labelled chips (the state shown on them), multi-select,
- * and Add at the right end. Card density is in the Sort menu. It uses the whole width and wraps at
- * large font sizes; nothing in it is ellipsized.
+ * and Add at the right end. The card size has its own button where that fits on the same line, and is always
+ * in the Sort menu. It uses the whole width and wraps at large font sizes; nothing in it is ellipsized.
  */
 @Composable
 internal fun HostsToolbar(viewModel: AppViewModel, addEnabled: Boolean, onFilter: () -> Unit, onAdd: () -> Unit) {
@@ -51,6 +56,8 @@ internal fun HostsToolbar(viewModel: AppViewModel, addEnabled: Boolean, onFilter
             viewModel.selectedServerIdsForBulk.clear()
         },
         sortMenuExtra = { close -> HostDensityMenuItems(viewModel, close) },
+        density = viewModel.hostDensity,
+        onDensity = viewModel::updateHostDensity,
     )
 }
 
@@ -67,24 +74,35 @@ internal fun <F> HostsToolbarRow(
     onAdd: () -> Unit,
     onMultiSelect: () -> Unit,
     sortMenuExtra: (@Composable (close: () -> Unit) -> Unit)? = null,
+    density: HostListDensity = HostListDensity.Comfortable,
+    onDensity: ((HostListDensity) -> Unit)? = null,
 ) {
-    run {
+    val filterLabel = if (filters > 0) stringResource(R.string.hosts_filter_active, filters) else stringResource(R.string.hosts_filter_label)
+    val current = sortFields.fields.firstOrNull { sortFields.arrowUp(it) != null }
+    val arrow = when (current?.let { sortFields.arrowUp(it) }) { true -> " \u2191"; false -> " \u2193"; null -> "" }
+    val sortLabel = stringResource(R.string.hosts_sort_label, sortName) + arrow
+    val measurer = rememberTextMeasurer()
+    val chipText = MaterialTheme.typography.labelLarge
+    BoxWithConstraints {
+        val words = with(LocalDensity.current) {
+            listOf(filterLabel, sortLabel).sumOf { measurer.measure(it, chipText, maxLines = 1).size.width }.toDp()
+        }
+        // Two chips (the first with its own extra gap), three icon buttons and the gaps between the five;
+        // padding is 12 dp each side.
+        val roomForDensity = words + CHIP_CHROME * 2 + 48.dp * 3 + ICON_GAP * 5 + 24.dp <= maxWidth
         FlowRow(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(ICON_GAP),
             verticalArrangement = Arrangement.spacedBy(0.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             FilterChip(
                 selected = filters > 0,
                 onClick = onFilter,
-                label = { Text(if (filters > 0) stringResource(R.string.hosts_filter_active, filters) else stringResource(R.string.hosts_filter_label), maxLines = Int.MAX_VALUE) },
+                label = { Text(filterLabel, maxLines = Int.MAX_VALUE) },
                 leadingIcon = { Icon(Icons.Filled.FilterList, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                modifier = Modifier.testTag("servers.filter"),
+                modifier = Modifier.padding(end = ICON_GAP).testTag("servers.filter"),
             )
-            val current = sortFields.fields.firstOrNull { sortFields.arrowUp(it) != null }
-            val arrow = when (current?.let { sortFields.arrowUp(it) }) { true -> " \u2191"; false -> " \u2193"; null -> "" }
-            val sortLabel = stringResource(R.string.hosts_sort_label, sortName) + arrow
             SortMenu(
                 fields = sortFields,
                 contentDescription = stringResource(R.string.sort_hosts),
@@ -99,6 +117,17 @@ internal fun <F> HostsToolbarRow(
                     )
                 },
             )
+            if (onDensity != null && roomForDensity) {
+                val compact = density == HostListDensity.Compact
+                val other = if (compact) HostListDensity.Comfortable else HostListDensity.Compact
+                IconButton(onClick = { onDensity(other) }, modifier = Modifier.testTag("servers.density")) {
+                    Icon(
+                        if (compact) Icons.Filled.ViewAgenda else Icons.Filled.ViewStream,
+                        contentDescription = stringResource(R.string.host_density_toggle, stringResource(other.label)),
+                        tint = if (compact) MaterialTheme.colorScheme.primary else OmniTheme.status.muted,
+                    )
+                }
+            }
             IconButton(onClick = onMultiSelect, modifier = Modifier.testTag("servers.multi_select")) {
                 Icon(
                     if (multiSelect) Icons.Filled.Checklist else Icons.Outlined.Checklist,
@@ -113,3 +142,9 @@ internal fun <F> HostsToolbarRow(
         }
     }
 }
+
+/** What a chip adds around its words: the 18 dp icon, the gap after it and the padding. */
+private val CHIP_CHROME = 50.dp
+
+/** The icon buttons bring their own space around the icon, so little is needed between them. */
+private val ICON_GAP = 4.dp

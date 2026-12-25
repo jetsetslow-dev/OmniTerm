@@ -148,16 +148,14 @@ class E2eProxmoxTest {
             composeRule.onNode(hasTestTag("proxmox.result") and hasText("Done."), useUnmergedTree = true).assertExists()
 
             // Stop asks first and names the guest; Cancel sends nothing.
-            composeRule.onNodeWithTag("proxmox.power.more").performClick()
-            composeRule.onNodeWithTag("proxmox.power.stop").performClick()
+            composeRule.onNodeWithTag("proxmox.power.stop").performScrollTo().performClick()
             composeRule.onNodeWithText("Stop VM 101 (db)?").assertExists()
             composeRule.onNodeWithTag("confirm.cancel").performClick()
             composeRule.waitForIdle()
             assertEquals(null, vm.proxmoxBusy)
             delay(2_000)
             assertTrue("still running after Cancel", api.overview().guests.single { it.vmid == 101 }.running)
-            composeRule.onNodeWithTag("proxmox.power.more").performClick()
-            composeRule.onNodeWithTag("proxmox.power.stop").performClick()
+            composeRule.onNodeWithTag("proxmox.power.stop").performScrollTo().performClick()
             composeRule.onNodeWithText("Stop VM 101 (db)?").assertExists()
             composeRule.onNodeWithTag("confirm.ok").performClick()
             await("VM 101 stopped", 30_000, { vm.proxmoxBusy to guest(lab.id, 101) }) { guest(lab.id, 101)?.running == false }
@@ -169,13 +167,11 @@ class E2eProxmoxTest {
             composeRule.onNodeWithTag("proxmox.snap.description").performTextReplacement("from the device suite")
             composeRule.onNodeWithTag("proxmox.snap.take").performClick()
             await("snapshot listed", 30_000) { composeRule.onAllNodesWithTagCount("proxmox.snap.$SNAP") == 1 }
-            composeRule.onNodeWithTag("proxmox.snap.more.$SNAP").performScrollTo().performClick()
-            composeRule.onNodeWithTag("proxmox.snap.rollback.$SNAP").performClick()
+            composeRule.onNodeWithTag("proxmox.snap.rollback.$SNAP").performScrollTo().performClick()
             composeRule.onNodeWithText("Roll VM 101 (db) back to $SNAP?").assertExists()
             composeRule.onNodeWithTag("confirm.ok").performClick()
             await("rolled back", 30_000, { vm.proxmoxBusy }) { vm.proxmoxBusy == null && composeRule.resultIs("Done.") }
-            composeRule.onNodeWithTag("proxmox.snap.more.$SNAP").performScrollTo().performClick()
-            composeRule.onNodeWithTag("proxmox.snap.delete.$SNAP").performClick()
+            composeRule.onNodeWithTag("proxmox.snap.delete.$SNAP").performScrollTo().performClick()
             composeRule.onNodeWithText("Delete snapshot $SNAP of VM 101 (db)?").assertExists()
             composeRule.onNodeWithTag("confirm.ok").performClick()
             await("snapshot deleted", 30_000) { composeRule.onAllNodesWithTagCount("proxmox.snap.$SNAP") == 0 && vm.proxmoxBusy == null }
@@ -205,12 +201,8 @@ class E2eProxmoxTest {
             composeRule.onNodeWithTag("proxmox.status.$moved", useUnmergedTree = true).performScrollTo()
             composeRule.onNode(hasTestTag("proxmox.status.$moved") and hasText("is not the one you trusted", substring = true), useUnmergedTree = true).assertExists()
 
-            // Removing asks first, through the card's overflow menu.
-            composeRule.onNodeWithTag("proxmox.actions.$moved").performScrollTo().performClick()
-            await("delete in the overflow menu", 10_000) {
-                composeRule.onAllNodes(hasTestTag("proxmox.delete.$moved")).fetchSemanticsNodes().isNotEmpty()
-            }
-            composeRule.onNodeWithTag("proxmox.delete.$moved").performClick()
+            // Removing asks first.
+            composeRule.onNodeWithTag("proxmox.delete.$moved").performScrollTo().performClick()
             composeRule.onNodeWithText("Remove $PREFIX changed?").assertExists()
             composeRule.onNodeWithTag("confirm.ok").performClick()
             await("server removed", 10_000) { vm.proxmoxServers.value.none { it.id == moved } }

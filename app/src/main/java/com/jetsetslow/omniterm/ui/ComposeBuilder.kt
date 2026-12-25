@@ -2562,24 +2562,13 @@ private fun ComposeServiceEditorCard(
                         Text(stringResource(R.string.comment_out), fontSize = 12.sp, color = OmniTheme.status.muted, modifier = Modifier.weight(1f))
                         Switch(checked = svc.isCommentedOut, onCheckedChange = { v -> onUpdate { it.copy(isCommentedOut = v) } })
                     }
-                    ActionMenuButton(
-                        testTag = "compose-service-${svc.id}-more",
-                        description = stringResource(R.string.more_actions_for, label),
-                        actions = listOf(
-                            MenuAction(
-                                label = stringResource(R.string.delete_service_cd),
-                                testTag = "compose-service-${svc.id}-delete",
-                                destructive = true,
-                                onClick = {
-                                    confirm.ask(
-                                        confirm.str(R.string.delete_2, label),
-                                        confirm.str(R.string.compose_delete_service_message),
-                                        confirmLabel = confirm.str(R.string.delete),
-                                    ) { onRemove() }
-                                },
-                            ),
-                        ),
-                    )
+                    DeleteIconButton(stringResource(R.string.delete_named, label), "compose-service-${svc.id}-delete") {
+                        confirm.ask(
+                            confirm.str(R.string.delete_2, label),
+                            confirm.str(R.string.compose_delete_service_message),
+                            confirmLabel = confirm.str(R.string.delete),
+                        ) { onRemove() }
+                    }
                 }
                 Field(stringResource(R.string.compose_service_name), svc.serviceName, "web, db, api") { v -> onUpdate { it.copy(serviceName = v) } }
                 Field(stringResource(R.string.compose_image), svc.image, "nginx:latest") { v -> onUpdate { it.copy(image = v) } }

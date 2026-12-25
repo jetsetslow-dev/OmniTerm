@@ -1,5 +1,9 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Route
+import androidx.compose.material.icons.filled.Search
 import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
@@ -1712,43 +1716,20 @@ private fun ScannedHostActionsSheet(
                     }
                 }
 
-                val addAs = buildList {
-                    if (networkTools && host.mac.isNotBlank()) add(MenuAction(
-                        label = stringResource(R.string.add_as_wake_on_lan_target),
-                        testTag = "hostScan.add.wol",
-                    ) { act { viewModel.addWolTargetFromScan(host) } })
-                }
-                val diagnose = buildList {
-                    if (networkTools) {
-                        add(MenuAction(
-                            label = stringResource(R.string.traceroute),
-                            testTag = "hostScan.tool.traceroute",
-                        ) { act { viewModel.tracerouteTargetFromScan(host.ip) } })
-                        add(MenuAction(
-                            label = stringResource(R.string.port_scan),
-                            testTag = "hostScan.tool.portScan",
-                        ) { act { viewModel.portScanTargetFromScan(host.ip, host.openPorts) } })
-                        add(MenuAction(
-                            label = stringResource(R.string.dns_lookup),
-                            testTag = "hostScan.tool.dns",
-                        ) { act { viewModel.dnsLookupTargetFromScan(host.displayName) } })
+                if (networkTools) {
+                    if (host.mac.isNotBlank()) {
+                        HostActionRow(Icons.Filled.PowerSettingsNew, stringResource(R.string.add_as_wake_on_lan_target), host.mac, tag = "hostScan.add.wol") {
+                            act { viewModel.addWolTargetFromScan(host) }
+                        }
                     }
-                }
-                if (addAs.isNotEmpty() || diagnose.isNotEmpty()) {
-                    var moreOpen by remember { mutableStateOf(false) }
-                    Box {
-                        HostActionRow(
-                            icon = Icons.Filled.MoreHoriz,
-                            label = stringResource(R.string.more_actions),
-                            tag = "hostScan.more",
-                        ) { moreOpen = true }
-                        ActionMenu(
-                            moreOpen,
-                            listOf(
-                                MenuGroup(R.string.add_as, addAs),
-                                MenuGroup(R.string.diagnose, diagnose),
-                            ),
-                        ) { moreOpen = false }
+                    HostActionRow(Icons.Filled.Route, stringResource(R.string.traceroute), tag = "hostScan.tool.traceroute") {
+                        act { viewModel.tracerouteTargetFromScan(host.ip) }
+                    }
+                    HostActionRow(Icons.Filled.Lan, stringResource(R.string.port_scan), tag = "hostScan.tool.portScan") {
+                        act { viewModel.portScanTargetFromScan(host.ip, host.openPorts) }
+                    }
+                    HostActionRow(Icons.Filled.Search, stringResource(R.string.dns_lookup), tag = "hostScan.tool.dns") {
+                        act { viewModel.dnsLookupTargetFromScan(host.displayName) }
                     }
                 }
             }

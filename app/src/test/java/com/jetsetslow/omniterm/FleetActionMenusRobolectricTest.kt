@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -62,8 +63,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * Fleet's crowded rows after the button audit: each state keeps its frequent actions visible and
- * the rest are reached through the row's own menu, with destructive ones still asking first.
+ * Fleet's rows of actions: everything a state offers is on the screen, in rows that wrap, and only what
+ * a narrow card has no room for is in its ⋮. Destructive actions still ask first.
  * Covers BT-25 to BT-31.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -88,22 +89,33 @@ class FleetActionMenusRobolectricTest {
     // ---- BT-25: the broadcast view ----
 
     @Test
-    fun theBroadcastHeaderKeepsRunHistoryAndRunOptionsAndGroupsTheRestInItsMenu() = withModel { model, _ ->
+    fun theBroadcastViewShowsEveryActionWithoutAMenu() = broadcastActionsAreAllShown()
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w411dp-h891dp")
+    fun theBroadcastViewShowsEveryActionWithoutAMenuOnANormalPhone() = broadcastActionsAreAllShown()
+
+    private fun broadcastActionsAreAllShown() = withModel { model, main ->
         val host = addHost()
         show { FleetBroadcastView(model, listOf(host), allHosts = listOf(host)) }
-        compose.onNodeWithTag("fleet.broadcast.run").assertExists()
-        compose.onNodeWithTag("fleet.history").assertExists()
-        compose.onNodeWithTag("broadcast.targets.servers").assertExists()
-        compose.onNodeWithTag("fleet.broadcast.tmux").assertExists()
-        compose.onNodeWithTag("fleet.broadcast.sudo").assertExists()
-
-        val menu = listOf(
-            "fleet.broadcast.presets", "fleet.broadcast.save_command", "broadcast.targets.saved",
-            "fleet.broadcast.push", "fleet.broadcast.clear_outputs",
+        val actions = listOf(
+            "fleet.broadcast.run", "fleet.history", "broadcast.targets.servers", "fleet.broadcast.tmux", "fleet.broadcast.sudo",
+            "fleet.broadcast.presets", "fleet.broadcast.save_command", "broadcast.targets.saved", "fleet.broadcast.push",
         )
-        menu.forEach { assertNotShown(it) }
-        compose.onNodeWithTag("fleet.broadcast.more").performClick()
-        menu.forEach { compose.onNodeWithTag(it).assertExists() }
+        actions.forEach { compose.onNodeWithTag(it).assertExists() }
+        assertNotShown("fleet.broadcast.more")
+        // Nothing to clear yet.
+        assertNotShown("fleet.broadcast.clear_outputs")
+
+        runBlocking { withContext(main) { model.runFleetBroadcast("uptime", listOf(host.id)) } }
+        runBlocking { waitWhileOnMain(main, 10_000) { model.isBroadcastExecuting } }
+        awaitTag("fleet.broadcast.clear_outputs")
+        compose.onNodeWithTag("fleet.broadcast.share").assertExists()
+        compose.onNodeWithTag("fleet.history").assertExists()
+        // Results fold the inputs away; one tap brings them all back.
+        compose.onNodeWithContentDescription(activityString(R.string.expand_controls)).performClick()
+        compose.waitForIdle()
+        actions.forEach { compose.onNodeWithTag(it).assertExists() }
     }
 
     @Test
@@ -121,7 +133,7 @@ class FleetActionMenusRobolectricTest {
 
         runBlocking { withContext(main) { model.runFleetBroadcast("uptime", listOf(host.id)) } }
         runBlocking { waitWhileOnMain(main, 10_000) { model.isBroadcastExecuting } }
-        compose.onNodeWithTag("fleet.broadcast.more").performClick()
+        awaitTag("fleet.broadcast.clear_outputs")
         compose.onNodeWithTag("fleet.broadcast.clear_outputs").performClick()
         compose.onNodeWithText(activityString(R.string.clear_broadcast_output)).assertExists()
         compose.onNodeWithText(activityString(R.string.cancel)).performClick()
@@ -132,7 +144,7 @@ class FleetActionMenusRobolectricTest {
     // ---- BT-26: saved target sets ----
 
     @Test
-    fun aSavedTargetSetDeletesOnlyFromItsMenuAfterConfirmation() = withModel { model, main ->
+    fun aSavedTargetSetDeletesOnlyAfterConfirmation() = withModel { model, main ->
         val host = addHost()
         onMain(main) {
             model.broadcastTargetMode = FleetTargetMode.Servers
@@ -143,18 +155,15 @@ class FleetActionMenusRobolectricTest {
             repository.fleetTargetSetsFlow.first { sets -> sets.any { it.name == SET_NAME } }.single { it.name == SET_NAME }
         }
         show { FleetBroadcastView(model, listOf(host), allHosts = listOf(host)) }
-        compose.onNodeWithTag("fleet.broadcast.more").performClick()
         compose.onNodeWithTag("broadcast.targets.saved").performClick()
         awaitTag("saved_targets.${set.id}")
-        assertNotShown("saved_targets.${set.id}.delete")
+        assertNotShown("saved_targets.${set.id}.more")
 
-        compose.onNodeWithTag("saved_targets.${set.id}.more").performClick()
         compose.onNodeWithTag("saved_targets.${set.id}.delete").performClick()
         compose.onNodeWithTag("confirm.cancel").performClick()
         compose.waitForIdle()
         assertTrue("cancelling keeps the set", runBlocking { repository.fleetTargetSetsFlow.first().any { it.id == set.id } })
 
-        compose.onNodeWithTag("saved_targets.${set.id}.more").performClick()
         compose.onNodeWithTag("saved_targets.${set.id}.delete").performClick()
         compose.onNodeWithTag("confirm.ok").performClick()
         await("the deleted set is gone") { repository.fleetTargetSetsFlow.first().none { it.id == set.id } }
@@ -163,13 +172,12 @@ class FleetActionMenusRobolectricTest {
     // ---- BT-27 and BT-28: the history and a run's details ----
 
     @Test
-    fun theHistoryKeepsCloseAndClearsFromItsMenuOnlyAfterTheConfirmation() = withModel { model, _ ->
+    fun theHistoryClearsOnlyAfterTheConfirmation() = withModel { model, _ ->
         seedRun(command = "uptime", status = BroadcastStatus.Success, server = addHost())
         show { FleetRunHistoryDialog(model, emptyList(), onDismiss = {}, onRetry = { _, _ -> }) }
         compose.onNodeWithText(activityString(R.string.close)).assertExists()
-        assertNotShown("fleet.history.clear")
-        awaitTag("fleet.history.more")
-        compose.onNodeWithTag("fleet.history.more").performClick()
+        awaitTag("fleet.history.clear")
+        assertNotShown("fleet.history.more")
         compose.onNodeWithTag("fleet.history.clear").performClick()
         compose.onNodeWithTag("fleet.history.clear.confirm").assertExists()
         compose.onNodeWithTag("fleet.history.clear.confirm").performClick()
@@ -179,15 +187,17 @@ class FleetActionMenusRobolectricTest {
     // ---- BT-29: the dashboard host card ----
 
     @Test
-    fun theDashboardHostCardKeepsUptimeAndPutsDiskAndProcessesInItsMenu() = withModel { model, _ ->
+    fun theDashboardHostCardShowsEveryQuickCheckOnANarrowScreen() = quickChecksAreAllShown()
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w411dp-h891dp")
+    fun theDashboardHostCardShowsEveryQuickCheckOnANormalPhone() = quickChecksAreAllShown()
+
+    private fun quickChecksAreAllShown() = withModel { model, _ ->
         val host = addHost()
         show { FleetDashboardView(model, listOf(host), allHosts = listOf(host)) }
-        compose.onNodeWithTag("fleet.host.${host.id}.uptime").assertExists()
-        assertNotShown("fleet.host.${host.id}.df")
-        assertNotShown("fleet.host.${host.id}.ps")
-        compose.onNodeWithTag("fleet.host.${host.id}.more").performClick()
-        compose.onNodeWithTag("fleet.host.${host.id}.df").assertExists()
-        compose.onNodeWithTag("fleet.host.${host.id}.ps").assertExists()
+        listOf("uptime", "df", "ps").forEach { compose.onNodeWithTag("fleet.host.${host.id}.$it").assertExists() }
+        assertNotShown("fleet.host.${host.id}.more")
     }
 
     /** A second quick check superseded the first, so every check waits while one runs. */
@@ -203,7 +213,6 @@ class FleetActionMenusRobolectricTest {
             assertTrue("the check started", hosts.started.await(10, TimeUnit.SECONDS))
             compose.waitForIdle()
             compose.onNodeWithTag("fleet.host.${host.id}.uptime").assertIsNotEnabled()
-            compose.onNodeWithTag("fleet.host.${host.id}.more").performClick()
             compose.onNodeWithTag("fleet.host.${host.id}.df").assertIsNotEnabled()
             compose.onNodeWithTag("fleet.host.${host.id}.ps").assertIsNotEnabled()
 
@@ -255,17 +264,14 @@ class FleetActionMenusRobolectricTest {
     // ---- BT-30 and BT-31: schedules ----
 
     @Test
-    fun aScheduleCardKeepsItsSwitchAndRunNowAndDeletesFromItsMenuAfterConfirmation() = withModel { model, _ ->
+    fun aScheduleCardShowsItsActionsAndDeletesOnlyAfterConfirmation() = withModel { model, _ ->
         val script = addScript()
         val id = addSchedule(script.id)
         show { FleetSchedulesView(model, allHosts = emptyList()) }
         awaitTag("fleet.schedule.$id")
         compose.onNodeWithTag("fleet.schedule.$id.toggle").assertExists()
         awaitEnabled("fleet.schedule.$id.run")
-        assertNotShown("fleet.schedule.$id.edit")
-        assertNotShown("fleet.schedule.$id.delete")
-
-        compose.onNodeWithTag("fleet.schedule.$id.more").performClick()
+        assertNotShown("fleet.schedule.$id.more")
         compose.onNodeWithTag("fleet.schedule.$id.edit").assertExists()
         compose.onNodeWithTag("fleet.schedule.$id.delete").performClick()
         compose.onNodeWithTag("fleet.schedule.delete.confirm").assertExists()

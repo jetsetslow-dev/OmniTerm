@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.ui.graphics.Color
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
@@ -401,31 +402,12 @@ internal fun TunnelCard(
                 if (status != null) {
                     TextButton(onClick = onStop, modifier = Modifier.testTag("vpn.stop.${tunnel.id}")) { Text(stringResource(R.string.vpn_stop)) }
                 }
-                var moreOpen by remember(tunnel.id) { mutableStateOf(false) }
-                Box {
-                    MoreIconButton("vpn.more.${tunnel.id}", stringResource(R.string.more_actions_for, tunnel.name)) { moreOpen = true }
-                    ActionMenu(
-                        expanded = moreOpen,
-                        groups = listOf(
-                            MenuGroup(
-                                null,
-                                listOf(
-                                    MenuAction(
-                                        label = stringResource(R.string.vpn_delete),
-                                        testTag = "vpn.delete.${tunnel.id}",
-                                        enabled = status == null,
-                                        destructive = true,
-                                        onClick = onDelete,
-                                    ),
-                                ),
-                            ),
-                        ),
-                        details = if (status == null) null else {
-                            { Text(stringResource(R.string.vpn_delete_running), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                        },
-                        onDismiss = { moreOpen = false },
-                    )
+                TextButton(onClick = onDelete, enabled = status == null, modifier = Modifier.testTag("vpn.delete.${tunnel.id}")) {
+                    Text(stringResource(R.string.vpn_delete), color = if (status == null) OmniTheme.status.error else Color.Unspecified)
                 }
+            }
+            if (status != null) {
+                Text(stringResource(R.string.vpn_delete_running), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             signInError?.let {
                 Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("vpn.signinError.${tunnel.id}"))

@@ -2951,6 +2951,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         MenuGroup(null, listOf(
                             MenuAction(
                                 label = stringResource(R.string.open_terminal_console),
+                                icon = Icons.Filled.Terminal,
                                 testTag = "hosts.open_terminal",
                                 onClick = {
                                     viewModel.selectedServerId = srv.id
@@ -2962,6 +2963,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                             ),
                             MenuAction(
                                 label = stringResource(R.string.edit_server_configuration),
+                                icon = Icons.Filled.Edit,
                                 testTag = "hosts.edit",
                                 onClick = { editingServerId = srv.id },
                             ),
@@ -2969,6 +2971,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         MenuGroup(R.string.action_group_view, listOf(
                             MenuAction(
                                 label = stringResource(R.string.monitor_live_metrics),
+                                icon = Icons.Filled.Speed,
                                 onClick = {
                                     viewModel.selectedServerId = srv.id
                                     viewModel.navigateTo(Screen.Monitor)
@@ -2976,11 +2979,13 @@ fun ServersMainView(viewModel: AppViewModel) {
                             ),
                             MenuAction(
                                 label = stringResource(R.string.history),
+                                icon = Icons.Filled.Timeline,
                                 testTag = "hosts.history",
                                 onClick = { historyFor = srv },
                             ),
                             MenuAction(
                                 label = stringResource(R.string.infrastructure_containers),
+                                icon = Icons.Filled.Layers,
                                 onClick = {
                                     viewModel.selectedServerId = srv.id
                                     viewModel.navigateTo(Screen.Infra)
@@ -2988,6 +2993,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                             ),
                             MenuAction(
                                 label = stringResource(R.string.system_specs),
+                                icon = Icons.Filled.DeveloperBoard,
                                 enabled = viewModel.isPickableHost(srv),
                                 onClick = { viewModel.openSystemSpecs(srv) },
                             ),
@@ -2995,12 +3001,14 @@ fun ServersMainView(viewModel: AppViewModel) {
                         MenuGroup(R.string.connect, listOfNotNull(
                             if (unixShell) MenuAction(
                                 label = stringResource(R.string.attach_existing_tmux),
+                                icon = Icons.Filled.Terminal,
                                 testTag = "hosts.attach_tmux",
                                 enabled = viewModel.isPickableHost(srv),
                                 onClick = { viewModel.openAttachTmux(srv) },
                             ) else null,
                             MenuAction(
                                 label = stringResource(if (wolAction is HostWolMenuAction.Wake) R.string.wake_wake_on_lan else R.string.set_up_wake_on_lan),
+                                icon = Icons.Filled.PowerSettingsNew,
                                 testTag = "hosts.wake_on_lan",
                                 onClick = {
                                     when (wolAction) {
@@ -3011,6 +3019,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                             ),
                             if (unixShell) MenuAction(
                                 label = stringResource(R.string.key_install_on_this_host),
+                                icon = Icons.Filled.VpnKey,
                                 testTag = "hosts.install_key",
                                 onClick = { viewModel.openKeyInstall(serverId = srv.id) },
                             ) else null,
@@ -3018,6 +3027,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         MenuGroup(R.string.diagnose, listOf(
                             MenuAction(
                                 label = stringResource(R.string.ping_from_this_device),
+                                icon = Icons.Filled.NetworkCheck,
                                 onClick = {
                                     dismissKeyboard()
                                     viewModel.runHostCheck(srv, HostCheck.Ping)
@@ -3025,6 +3035,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                             ),
                             MenuAction(
                                 label = stringResource(R.string.traceroute_from_this_device),
+                                icon = Icons.Filled.Route,
                                 onClick = {
                                     dismissKeyboard()
                                     viewModel.runHostCheck(srv, HostCheck.Traceroute)
@@ -3036,19 +3047,23 @@ fun ServersMainView(viewModel: AppViewModel) {
                             // reconnects) until the user reaches it; for a host known to be off.
                             MenuAction(
                                 label = stringResource(if (srv.autoRefresh) R.string.auto_refresh_turn_off else R.string.auto_refresh_turn_on),
+                                icon = if (srv.autoRefresh) Icons.Filled.SyncDisabled else Icons.Filled.Sync,
                                 testTag = "hosts.auto_refresh",
                                 onClick = { viewModel.setAutoRefresh(srv.id, !srv.autoRefresh) },
                             ),
                             MenuAction(
                                 label = stringResource(R.string.copy_ssh_command),
+                                icon = Icons.Filled.ContentPaste,
                                 onClick = { viewModel.copySshCommand(srv, copyWithConfirmation) },
                             ),
                             MenuAction(
                                 label = stringResource(R.string.pin_to_home_screen),
+                                icon = Icons.Filled.PushPin,
                                 onClick = { ShortcutHelper.pinServerShortcut(context, srv) },
                             ),
                             MenuAction(
                                 label = stringResource(R.string.duplicate_host_reuse_credentials),
+                                icon = Icons.Filled.ContentCopy,
                                 // Opens a new-host draft from this host's non-secret fields, never its passwords.
                                 // Nothing is saved until the user confirms.
                                 onClick = { duplicatingFromId = srv.id },
@@ -3057,6 +3072,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         MenuGroup(R.string.action_group_remove, listOf(
                             MenuAction(
                                 label = stringResource(R.string.delete_server_host_connection),
+                                icon = Icons.Filled.Delete,
                                 testTag = "hosts.delete",
                                 destructive = true,
                                 onClick = {

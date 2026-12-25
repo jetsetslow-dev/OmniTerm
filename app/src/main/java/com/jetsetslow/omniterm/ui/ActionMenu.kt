@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.material.icons.filled.Delete
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -39,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
@@ -51,6 +54,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -62,6 +66,7 @@ import com.jetsetslow.omniterm.ui.theme.OmniTheme
  * One action in a card's or row's menu. [destructive] prints it in the error colour. [selected] marks an
  * entry that is one of several choices: the one in use has a tick and says so to a screen reader. An
  * [icon] lets a [ShortcutRow] show the action as a button; [active] tints it while what it turns on is on.
+ * [color] is the action's colour as a word button in an [ActionButtonRow].
  */
 internal data class MenuAction(
     val label: String,
@@ -71,6 +76,7 @@ internal data class MenuAction(
     val selected: Boolean? = null,
     val icon: ImageVector? = null,
     val active: Boolean = false,
+    val color: Color? = null,
     val onClick: () -> Unit,
 )
 
@@ -171,6 +177,68 @@ internal fun ShortcutRow(
     }
 }
 
+/** How many of the buttons, [widths] wide with [gap] between them, fit in [room] beside a [more] button for the rest. */
+internal fun fittingButtons(widths: List<Int>, gap: Int, more: Int, room: Int): Int {
+    if (widths.sum() + gap * (widths.size - 1).coerceAtLeast(0) <= room) return widths.size
+    var used = more
+    // At least one is always shown: a card with only a ⋮ says nothing about what it can do.
+    return widths.takeWhile { width -> used += width + gap; used <= room }.size.coerceAtLeast(1)
+}
+
+/**
+ * A card's actions as word buttons on one line, most used first: as many as fit, and a ⋮ only for the
+ * rest. The counterpart of [ShortcutRow] for cards, where a word says more than an icon.
+ */
+@Composable
+internal fun ActionButtonRow(
+    groups: List<MenuGroup>,
+    moreTag: String,
+    modifier: Modifier = Modifier,
+    description: String = stringResource(R.string.actions),
+    alignment: Alignment.Horizontal = Alignment.Start,
+) {
+    val actions = groups.flatMap { it.actions }
+    val measurer = rememberTextMeasurer()
+    val style = omniActionTextStyle(small = true)
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val shown = with(LocalDensity.current) {
+            val widths = actions.map { action ->
+                val label = measurer.measure(action.label, style, maxLines = 1).size.width.toDp() + OMNI_SMALL_BUTTON_PADDING * 2
+                // One pixel for rounding: a button short of it would cut its word.
+                maxOf(label, ButtonDefaults.MinWidth).roundToPx() + 1
+            }
+            fittingButtons(widths, BUTTON_GAP.roundToPx(), SHORTCUT_SIZE.roundToPx(), constraints.maxWidth)
+        }
+        val inMenu = actions.drop(shown)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(BUTTON_GAP, alignment),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            actions.take(shown).forEach { action ->
+                key(action.testTag ?: action.label) {
+                    OmniActionButton(
+                        label = action.label,
+                        onClick = action.onClick,
+                        containerColor = action.color ?: if (action.destructive) OmniTheme.status.error else OmniTheme.status.info,
+                        small = true,
+                        enabled = action.enabled,
+                        // Alone beside the ⋮ it may be wider than the room left, with very large text.
+                        modifier = (if (shown == 1) Modifier.weight(1f, fill = false) else Modifier)
+                            .then(action.testTag?.let { Modifier.testTag(it) } ?: Modifier),
+                    )
+                }
+            }
+            if (inMenu.isNotEmpty()) {
+                val rest = groups.map { group -> group.copy(actions = group.actions.filter { left -> inMenu.any { it === left } }) }
+                GroupedActionMenuButton(rest, moreTag, description)
+            }
+        }
+    }
+}
+
+private val BUTTON_GAP = 6.dp
+
 /**
  * [title] with a [ShortcutRow] beside it where [titleWidth] and every shortcut fit in one line, and
  * under it on a narrower screen, so neither takes room from the other.
@@ -232,6 +300,14 @@ private fun ShortcutButton(action: MenuAction) {
     }
 }
 
+/** The red bin at the end of a row. [description] names what it deletes; the caller asks first. */
+@Composable
+internal fun DeleteIconButton(description: String, testTag: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = modifier.size(SHORTCUT_SIZE).testTag(testTag)) {
+        Icon(Icons.Filled.Delete, contentDescription = description, tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
+    }
+}
+
 /** The ⋮ that opens an [ActionMenu]. [description] names what it acts on when rows repeat. */
 @Composable
 internal fun MoreIconButton(testTag: String, description: String = stringResource(R.string.actions), onClick: () -> Unit) {
@@ -272,7 +348,7 @@ internal fun ActionMenuItems(groups: List<MenuGroup>, onDismiss: () -> Unit) {
         }
         group.actions.forEach { action ->
             DropdownMenuItem(
-                text = { Text(action.label, color = if (action.destructive && action.enabled) OmniTheme.status.error else androidx.compose.ui.graphics.Color.Unspecified) },
+                text = { Text(action.label, color = if (action.destructive && action.enabled) OmniTheme.status.error else Color.Unspecified) },
                 onClick = {
                     onDismiss()
                     action.onClick()

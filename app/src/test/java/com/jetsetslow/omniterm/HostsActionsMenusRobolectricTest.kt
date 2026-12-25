@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.test.core.app.ApplicationProvider
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -62,8 +63,7 @@ class HostsActionsMenusRobolectricTest {
     /** BT-1: the sheet is one grouped list, so every action is still one tap after the card's menu. */
     @Test
     fun hostActionsSheetListsEveryActionUnderItsHeading() = withHostsScreen(compose, fixtureHost(), RecordingShellTransport()) {
-        compose.onNodeWithTag("server.actions.$hostId").performClick()
-        compose.waitForIdle()
+        compose.pressTag("server.actions.$hostId")
         listOf("View", "Connect", "Diagnose", "Manage", "Remove").forEach { compose.onNodeWithText(it).assertExists() }
         listOf(
             "Open Terminal Console",
@@ -124,20 +124,28 @@ class HostsActionsMenusRobolectricTest {
         assertTrue("a word is split in $split", split.isEmpty())
     }
 
-    /** BT-4: card density is only in Sort's menu; multi-select stays one tap away. */
+    /** The card size is its own button where the toolbar has room for it. */
     @Test
-    fun hostsToolbarKeepsMultiSelectAndLeavesDensityToTheSortMenu() = withHostsScreen(compose, fixtureHost(), RecordingShellTransport()) {
-        compose.onNodeWithTag("servers.filter").assertExists()
-        compose.onNodeWithContentDescription("Switch to", substring = true).assertDoesNotExist()
+    @Config(sdk = [35], qualifiers = "w411dp-h891dp")
+    fun hostsToolbarSwitchesTheCardSizeInOneTapOnANormalPhone() = withHostsScreen(compose, fixtureHost(), RecordingShellTransport()) {
+        compose.onNodeWithContentDescription("Switch to Compact cards").assertExists()
+        compose.pressTag("servers.density")
+        compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Switch to Comfortable cards").fetchSemanticsNodes().isNotEmpty() }
+    }
 
-        compose.onNodeWithTag("servers.sort").performClick()
-        compose.waitForIdle()
+    /** BT-4: with no room beside the others, the card size is in Sort's menu; multi-select stays one tap away. */
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h640dp")
+    fun hostsToolbarKeepsMultiSelectAndLeavesDensityToTheSortMenuWhenNarrow() = withHostsScreen(compose, fixtureHost(), RecordingShellTransport()) {
+        compose.onNodeWithTag("servers.filter").assertExists()
+        compose.onNodeWithTag("servers.density").assertDoesNotExist()
+
+        compose.pressTag("servers.sort")
         compose.onNodeWithText("Card size").assertExists()
         compose.onNodeWithTag("hosts.density.compact").performClick()
         compose.waitForIdle()
 
-        compose.onNodeWithTag("servers.multi_select").performClick()
-        compose.waitForIdle()
+        compose.pressTag("servers.multi_select")
         assertTrue("multi-select mode did not turn on", withContext(main) { model.isMultiSelectMode })
     }
 

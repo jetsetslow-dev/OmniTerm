@@ -565,6 +565,13 @@ fun CompactIconButton(
 /** The roles a labelled action can take (Direction A button roles); icon-only actions stay [IconButton]s. */
 enum class OmniButtonRole { Filled, Tonal, Text, Destructive }
 
+internal val OMNI_SMALL_BUTTON_PADDING = 10.dp
+
+/** The text of an [OmniActionButton]; [ActionButtonRow] measures with it to know how many fit. */
+@Composable
+internal fun omniActionTextStyle(small: Boolean): TextStyle =
+    MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = if (small) 11.sp else 13.sp)
+
 /**
  * A labelled action as a Material button in the given [role]. [small] (dense rows) renders as
  * [OmniButtonRole.Tonal] unless a role was picked explicitly. [containerColor] colours a filled
@@ -592,8 +599,8 @@ fun OmniActionButton(
     // NOT enlarge the layout bounds — a small button laid out at 40.dp — so the 48.dp
     // floor is a real layout floor on the button itself, visuals included.
     val buttonModifier = modifier.then(cdMod).heightIn(min = 48.dp)
-    val padding = PaddingValues(horizontal = if (small) 10.dp else 14.dp, vertical = 4.dp)
-    val textStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = if (small) 11.sp else 13.sp)
+    val padding = PaddingValues(horizontal = if (small) OMNI_SMALL_BUTTON_PADDING else 14.dp, vertical = 4.dp)
+    val textStyle = omniActionTextStyle(small)
     when (effectiveRole) {
         OmniButtonRole.Filled, OmniButtonRole.Destructive -> Button(
             onClick = onClick,

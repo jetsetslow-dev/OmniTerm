@@ -166,22 +166,12 @@ private fun SnmpDeviceCard(
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.mono,
                     )
                 }
+            }
+            // On their own line, so the name keeps the card's whole width.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 OmniActionButton(stringResource(R.string.snmp_poll), onPoll, small = true, enabled = !polling, loading = polling, modifier = Modifier.testTag("snmp.poll.${device.id}"))
-                ActionMenuButton(
-                    testTag = "snmp.actions.${device.id}",
-                    actions = listOf(
-                        MenuAction(
-                            label = stringResource(R.string.edit),
-                            testTag = "snmp.edit.${device.id}",
-                            onClick = onEdit,
-                        ),
-                        MenuAction(
-                            label = stringResource(R.string.delete),
-                            testTag = "snmp.delete.${device.id}",
-                            onClick = onDelete,
-                        ),
-                    ),
-                )
+                OmniActionButton(stringResource(R.string.edit), onEdit, small = true, modifier = Modifier.testTag("snmp.edit.${device.id}"))
+                OmniActionButton(stringResource(R.string.delete), onDelete, small = true, containerColor = OmniTheme.status.error, modifier = Modifier.testTag("snmp.delete.${device.id}"))
             }
             alerts()
             Spacer(Modifier.size(6.dp))

@@ -172,28 +172,16 @@ private fun FleetScheduleCard(
                 modifier = Modifier.testTag("$tag.toggle").semantics { contentDescription = toggleLabel },
             )
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        FlowRow {
             TextButton(
                 onClick = onRunNow,
                 enabled = !runNowBusy && script != null,
                 modifier = Modifier.testTag("$tag.run"),
             ) { Text(stringResource(R.string.fleet_schedule_run_now)) }
-            GroupedActionMenuButton(
-                groups = listOf(
-                    MenuGroup(
-                        null,
-                        listOf(MenuAction(stringResource(R.string.edit), "$tag.edit", onClick = onEdit)),
-                    ),
-                    MenuGroup(
-                        R.string.action_group_remove,
-                        listOf(
-                            MenuAction(stringResource(R.string.delete), "$tag.delete", destructive = true, onClick = onDelete),
-                        ),
-                    ),
-                ),
-                testTag = "$tag.more",
-                description = stringResource(R.string.more_actions_for, schedule.name),
-            )
+            TextButton(onClick = onEdit, modifier = Modifier.testTag("$tag.edit")) { Text(stringResource(R.string.edit)) }
+            TextButton(onClick = onDelete, modifier = Modifier.testTag("$tag.delete")) {
+                Text(stringResource(R.string.delete), color = OmniTheme.status.error)
+            }
         }
         if (runNowBusy) {
             Text(stringResource(R.string.fleet_schedule_running), fontSize = 12.sp, color = OmniTheme.status.info, modifier = Modifier.testTag("$tag.running"))

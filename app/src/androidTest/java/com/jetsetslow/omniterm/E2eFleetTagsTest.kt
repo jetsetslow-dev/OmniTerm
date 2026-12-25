@@ -105,8 +105,7 @@ class E2eFleetTagsTest {
             // Save these targets, clear them, and pick them again from Saved. Results collapse the
             // controls, so open them first, as a user would.
             composeRule.onNodeWithContentDescription("Expand controls").performClick()
-            composeRule.onNodeWithTag("fleet.broadcast.more").performClick()
-            composeRule.onNodeWithTag("broadcast.targets.saved").performClick()
+            composeRule.onNodeWithTag("broadcast.targets.saved").performScrollTo().performClick()
             composeRule.onNodeWithTag("saved_targets.name").performTextInput(SET_NAME)
             composeRule.onNodeWithTag("saved_targets.save").performClick()
             withTimeout(10_000) { while (vm.fleetTargetSets.value.none { it.name == SET_NAME }) delay(20) }
@@ -118,17 +117,14 @@ class E2eFleetTagsTest {
                 vm.broadcastTagsMatchAll = false
             }
             composeRule.waitForIdle()
-            composeRule.onNodeWithTag("fleet.broadcast.more").performClick()
-            composeRule.onNodeWithTag("broadcast.targets.saved").performClick()
+            composeRule.onNodeWithTag("broadcast.targets.saved").performScrollTo().performClick()
             composeRule.onNodeWithTag("saved_targets.${saved.id}").performClick()
             composeRule.waitForIdle()
             assertEquals(FleetTargetMode.Tags, vm.broadcastTargetMode)
             assertEquals(listOf(TAG, OTHER_TAG), vm.broadcastTargetTags.toList())
             assertTrue("every tag, as saved", vm.broadcastTagsMatchAll)
 
-            composeRule.onNodeWithTag("fleet.broadcast.more").performClick()
-            composeRule.onNodeWithTag("broadcast.targets.saved").performClick()
-            composeRule.onNodeWithTag("saved_targets.${saved.id}.more").performClick()
+            composeRule.onNodeWithTag("broadcast.targets.saved").performScrollTo().performClick()
             composeRule.onNodeWithTag("saved_targets.${saved.id}.delete").performClick()
             composeRule.onNodeWithTag("confirm.ok").performClick()
             withTimeout(10_000) { while (vm.fleetTargetSets.value.any { it.id == saved.id }) delay(20) }

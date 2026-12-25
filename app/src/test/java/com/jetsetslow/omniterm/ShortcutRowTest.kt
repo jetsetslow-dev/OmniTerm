@@ -6,6 +6,7 @@ import com.jetsetslow.omniterm.ui.MenuAction
 import com.jetsetslow.omniterm.ui.MenuGroup
 import com.jetsetslow.omniterm.ui.Shortcut
 import com.jetsetslow.omniterm.ui.ShortcutSplit
+import com.jetsetslow.omniterm.ui.fittingButtons
 import com.jetsetslow.omniterm.ui.splitShortcuts
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -63,5 +64,16 @@ class ShortcutRowTest {
             assertEquals(emptyList<String>(), split.shownNames())
             assertEquals(listOf(listOf("home", "up"), listOf("folder", "file")), split.restNames())
         }
+    }
+
+    @Test
+    fun wordButtonsFillTheLineAndOnlyTheRestGoesInTheMenu() {
+        val widths = listOf(60, 60, 60)
+        assertEquals("all fit, so no room is kept for a ⋮", 3, fittingButtons(widths, gap = 10, more = 50, room = 200))
+        assertEquals("two and the ⋮", 2, fittingButtons(widths, gap = 10, more = 50, room = 199))
+        assertEquals("two and the ⋮, to the last pixel", 2, fittingButtons(widths, gap = 10, more = 50, room = 190))
+        assertEquals("one pixel less", 1, fittingButtons(widths, gap = 10, more = 50, room = 189))
+        assertEquals("one is always shown", 1, fittingButtons(widths, gap = 10, more = 50, room = 20))
+        assertEquals("nothing to show", 0, fittingButtons(emptyList(), gap = 10, more = 50, room = 20))
     }
 }

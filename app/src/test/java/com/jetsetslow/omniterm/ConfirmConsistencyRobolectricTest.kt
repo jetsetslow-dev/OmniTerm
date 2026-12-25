@@ -89,8 +89,6 @@ class ConfirmConsistencyRobolectricTest {
                 CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) { SnmpToolView(model) }
             }
         }
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag("snmp.actions.$id").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("snmp.actions.$id").performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("snmp.delete.$id").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("snmp.delete.$id").performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("confirm.ok").fetchSemanticsNodes().isNotEmpty() }

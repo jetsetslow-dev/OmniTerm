@@ -210,7 +210,6 @@ class E2eKubeTelnetTunnelTest {
             composeRule.onNodeWithTag("vpn.stop.$tunnelId").performScrollTo().performClick()
             awaitGone("vpn.stop.$tunnelId")
         }
-        composeRule.onNodeWithTag("vpn.more.$tunnelId").performScrollTo().performClick()
         composeRule.onNodeWithTag("vpn.delete.$tunnelId").performScrollTo().performClick()
         // Refused, and each one opens in its own editor from the list.
         awaitTag("usage.refused")

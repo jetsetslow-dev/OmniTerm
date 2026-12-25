@@ -139,19 +139,17 @@ class ComposeServiceCardRobolectricTest {
     }
 
     @Test
-    fun deletingAServiceIsInTheOverflowAndAsksFirst() {
+    fun deletingAServiceIsOnItsCardAndAsksFirst() {
         val svc = ComposeServiceDraft(serviceName = "web", image = "nginx", isExpanded = true)
         show(ComposeStackDraft(services = mutableListOf(svc)))
 
-        composeTestRule.onNodeWithTag("compose-service-${svc.id}-more").performScrollTo().performClick()
-        composeTestRule.onNodeWithTag("compose-service-${svc.id}-delete").performClick()
+        composeTestRule.onNodeWithTag("compose-service-${svc.id}-delete").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("confirm.ok").assertExists()
         composeTestRule.runOnIdle { assertEquals(1, latest.services.size) }
 
         composeTestRule.onNodeWithTag("confirm.cancel").performClick()
         composeTestRule.runOnIdle { assertEquals(1, latest.services.size) }
 
-        composeTestRule.onNodeWithTag("compose-service-${svc.id}-more").performClick()
         composeTestRule.onNodeWithTag("compose-service-${svc.id}-delete").performClick()
         composeTestRule.onNodeWithTag("confirm.ok").performClick()
         composeTestRule.runOnIdle { assertEquals(0, latest.services.size) }

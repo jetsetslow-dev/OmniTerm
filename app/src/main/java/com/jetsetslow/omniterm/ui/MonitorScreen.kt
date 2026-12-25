@@ -1,5 +1,7 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.IconButton
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import com.jetsetslow.omniterm.ui.theme.OmniMotion
@@ -588,17 +590,7 @@ private fun CronLineCard(line: CronLine, onEdit: () -> Unit, onDelete: () -> Uni
             IconButton(onClick = onEdit, enabled = line.editable, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit_cron_entry), modifier = Modifier.size(18.dp))
             }
-            ActionMenuButton(
-                testTag = "monitor.cron.${line.index}.menu",
-                actions = listOf(
-                    MenuAction(
-                        label = stringResource(R.string.delete_cron_entry),
-                        testTag = "monitor.cron.${line.index}.delete",
-                        destructive = true,
-                        onClick = onDelete,
-                    ),
-                ),
-            )
+            DeleteIconButton(stringResource(R.string.delete_cron_entry), "monitor.cron.${line.index}.delete", onClick = onDelete)
         }
     }
 }
@@ -1281,36 +1273,24 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
                             ) {
-                                val wordings = killWordings(windows)
-                                fun askKill(kill: KillWording) {
-                                    confirm.ask(
-                                        confirm.str(kill.title),
-                                        confirm.str(kill.message, proc.pid, proc.name),
-                                        confirmLabel = confirm.str(kill.confirm),
-                                    ) {
-                                        viewModel.killProcess(proc.pid, kill.signal)
-                                        viewModel.expandedProcessPid = null
-                                    }
+                                killWordings(windows).forEachIndexed { index, kill ->
+                                    OmniActionButton(
+                                        label = stringResource(kill.button),
+                                        onClick = {
+                                            confirm.ask(
+                                                confirm.str(kill.title),
+                                                confirm.str(kill.message, proc.pid, proc.name),
+                                                confirmLabel = confirm.str(kill.confirm),
+                                            ) {
+                                                viewModel.killProcess(proc.pid, kill.signal)
+                                                viewModel.expandedProcessPid = null
+                                            }
+                                        },
+                                        containerColor = kill.color,
+                                        small = true,
+                                        modifier = Modifier.testTag("monitor.process.${proc.pid}." + if (index == 0) "end" else "force"),
+                                    )
                                 }
-                                val end = wordings.first()
-                                OmniActionButton(
-                                    label = stringResource(end.button),
-                                    onClick = { askKill(end) },
-                                    containerColor = end.color,
-                                    small = true,
-                                    modifier = Modifier.testTag("monitor.process.${proc.pid}.end"),
-                                )
-                                ActionMenuButton(
-                                    testTag = "monitor.process.${proc.pid}.menu",
-                                    actions = wordings.drop(1).map { kill ->
-                                        MenuAction(
-                                            label = stringResource(kill.button),
-                                            testTag = "monitor.process.${proc.pid}.force",
-                                            destructive = true,
-                                            onClick = { askKill(kill) },
-                                        )
-                                    },
-                                )
                             }
                         }
                 }
@@ -1392,84 +1372,48 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
 
                         Spacer(modifier = Modifier.height(12.dp))
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
-                        ) {
-                            // Anything not running may still be restarted: "dead" is also an active one-shot.
-                            val restart = {
-                                confirm.ask(
-                                    confirm.str(R.string.restart_3, svc.name),
-                                    confirm.str(R.string.service_restart_explained, svc.name),
-                                    confirmLabel = confirm.str(R.string.restart),
-                                ) { viewModel.runServiceCommand(svc.name, "restart") }
-                            }
-                            if (svc.status == "running") {
-                                OmniActionButton(
-                                    label = stringResource(R.string.restart),
-                                    onClick = restart,
-                                    small = true,
-                                    enabled = !busy,
-                                    modifier = Modifier.testTag("monitor.service.${svc.name}.restart"),
-                                )
-                                OmniActionButton(
-                                    label = stringResource(R.string.stop),
-                                    onClick = {
-                                        confirm.ask(
-                                            confirm.str(R.string.stop_3, svc.name),
-                                            confirm.str(R.string.service_stop_explained, svc.name),
-                                            confirmLabel = confirm.str(R.string.stop),
-                                        ) { viewModel.runServiceCommand(svc.name, "stop") }
-                                    },
-                                    containerColor = OmniTheme.status.error,
-                                    small = true,
-                                    enabled = !busy,
-                                    modifier = Modifier.testTag("monitor.service.${svc.name}.stop"),
-                                )
-                            } else {
-                                OmniActionButton(
-                                    label = stringResource(R.string.start),
-                                    onClick = { viewModel.runServiceCommand(svc.name, "start") },
-                                    containerColor = OmniTheme.status.ok,
-                                    small = true,
-                                    enabled = !busy,
-                                    modifier = Modifier.testTag("monitor.service.${svc.name}.start"),
-                                )
-                            }
-                            ActionMenuButton(
-                                testTag = "monitor.service.${svc.name}.menu",
-                                actions = listOfNotNull(
-                                    // journalctl is the only source with a unit filter; Windows has none.
-                                    if (RemoteCommands.hasUnixShell(viewModel.knownOs(srv))) MenuAction(
-                                        label = stringResource(R.string.logs),
-                                        testTag = "monitor.service.${svc.name}.logs",
-                                        onClick = { viewModel.openServiceLogs(svc.name) },
-                                    ) else null,
-                                    if (svc.status != "running") MenuAction(
-                                        label = stringResource(R.string.restart),
-                                        testTag = "monitor.service.${svc.name}.restart",
-                                        enabled = !busy,
-                                        onClick = restart,
-                                    ) else null,
-                                    if (svc.enabled) MenuAction(
-                                        label = stringResource(R.string.disable),
-                                        testTag = "monitor.service.${svc.name}.disable",
-                                        destructive = true,
-                                        enabled = !busy,
-                                        onClick = {
-                                            confirm.ask(confirm.str(R.string.disable_2, svc.name), confirm.str(R.string.stop_from_starting_at_boot, svc.name), confirmLabel = confirm.str(R.string.disable)) {
-                                                viewModel.runServiceCommand(svc.name, "disable")
-                                            }
-                                        },
-                                    ) else MenuAction(
-                                        label = stringResource(R.string.enable),
-                                        testTag = "monitor.service.${svc.name}.enable",
-                                        enabled = !busy,
-                                        onClick = { viewModel.runServiceCommand(svc.name, "enable") },
-                                    ),
-                                ),
-                            )
+                        val tag = "monitor.service.${svc.name}"
+                        val running = svc.status == "running"
+                        val start = MenuAction(stringResource(R.string.start), "$tag.start", enabled = !busy, color = OmniTheme.status.ok) {
+                            viewModel.runServiceCommand(svc.name, "start")
                         }
+                        // Anything not running may still be restarted: "dead" is also an active one-shot.
+                        val restart = MenuAction(stringResource(R.string.restart), "$tag.restart", enabled = !busy) {
+                            confirm.ask(
+                                confirm.str(R.string.restart_3, svc.name),
+                                confirm.str(R.string.service_restart_explained, svc.name),
+                                confirmLabel = confirm.str(R.string.restart),
+                            ) { viewModel.runServiceCommand(svc.name, "restart") }
+                        }
+                        val stop = MenuAction(stringResource(R.string.stop), "$tag.stop", enabled = !busy, destructive = true) {
+                            confirm.ask(
+                                confirm.str(R.string.stop_3, svc.name),
+                                confirm.str(R.string.service_stop_explained, svc.name),
+                                confirmLabel = confirm.str(R.string.stop),
+                            ) { viewModel.runServiceCommand(svc.name, "stop") }
+                        }
+                        // journalctl is the only source with a unit filter; Windows has none.
+                        val logs = if (RemoteCommands.hasUnixShell(viewModel.knownOs(srv))) {
+                            MenuAction(stringResource(R.string.logs), "$tag.logs", color = MaterialTheme.colorScheme.onSurface) { viewModel.openServiceLogs(svc.name) }
+                        } else null
+                        val atBoot = if (svc.enabled) {
+                            MenuAction(stringResource(R.string.disable), "$tag.disable", enabled = !busy, destructive = true, color = OmniTheme.status.warn) {
+                                confirm.ask(
+                                    confirm.str(R.string.disable_2, svc.name),
+                                    confirm.str(R.string.stop_from_starting_at_boot, svc.name),
+                                    confirmLabel = confirm.str(R.string.disable),
+                                ) { viewModel.runServiceCommand(svc.name, "disable") }
+                            }
+                        } else {
+                            MenuAction(stringResource(R.string.enable), "$tag.enable", enabled = !busy, color = OmniTheme.status.accent) {
+                                viewModel.runServiceCommand(svc.name, "enable")
+                            }
+                        }
+                        ActionButtonRow(
+                            groups = listOf(MenuGroup(null, listOfNotNull(if (running) restart else start, if (running) stop else restart, logs, atBoot))),
+                            moreTag = "$tag.menu",
+                            alignment = Alignment.End,
+                        )
                 }
             }
         }

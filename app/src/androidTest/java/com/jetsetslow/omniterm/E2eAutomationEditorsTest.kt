@@ -67,11 +67,15 @@ class E2eAutomationEditorsTest {
         composeRule.waitForIdle()
     }
 
-    /** Opens a list card's overflow menu and taps its Edit action. */
-    private fun openEditViaOverflow(actionsTag: String, editTag: String) {
-        composeRule.onNodeWithTag(actionsTag).performScrollTo().performClick()
-        awaitTag(editTag, 10_000)
-        composeRule.onNodeWithTag(editTag).performClick()
+    /** Edit is on the card where it fits; a narrow screen or large text puts it behind the card's ⋮. */
+    private fun openEdit(actionsTag: String, editTag: String) {
+        if (composeRule.onAllNodes(hasTestTag(editTag)).fetchSemanticsNodes().isEmpty()) {
+            composeRule.onNodeWithTag(actionsTag).performScrollTo().performClick()
+            awaitTag(editTag, 10_000)
+            composeRule.onNodeWithTag(editTag).performClick()
+        } else {
+            composeRule.onNodeWithTag(editTag).performScrollTo().performClick()
+        }
     }
 
     /** The editable field inside a tagged CodeEditor (its inner BasicTextField). */
@@ -168,8 +172,8 @@ class E2eAutomationEditorsTest {
             assertTrue(savedPlaybook.rawYaml, savedPlaybook.rawYaml.contains("\"$TASK_COMMAND\""))
             awaitGone("automation.playbook.name")
 
-            // Reopen it through the card overflow, rename it, and save again.
-            openEditViaOverflow(
+            // Reopen it from its card, rename it, and save again.
+            openEdit(
                 "automation.playbook.actions.${savedPlaybook.id}",
                 "automation.playbook.edit.${savedPlaybook.id}",
             )
@@ -234,8 +238,8 @@ class E2eAutomationEditorsTest {
             assertTrue(savedConfig.variablesTf, savedConfig.variablesTf.contains("\"$VAR_VALUE\""))
             awaitGone("automation.terraform.name")
 
-            // Reopen it through the card overflow, check it repopulated, cancel untouched.
-            openEditViaOverflow(
+            // Reopen it from its card, check it repopulated, cancel untouched.
+            openEdit(
                 "automation.terraform.actions.${savedConfig.id}",
                 "automation.terraform.edit.${savedConfig.id}",
             )

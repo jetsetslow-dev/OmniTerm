@@ -3,7 +3,6 @@ package com.jetsetslow.omniterm
 import android.content.pm.ActivityInfo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -119,15 +118,7 @@ class E2eTerminalOptionsTest {
                         for (label in listOf("Paste from clipboard", "Visible screen", "Full buffer", "Cancel")) {
                             composeRule.onNodeWithText(label).assertIsDisplayed().assertIsEnabled()
                         }
-                        composeRule.onNodeWithTag("terminal.copyOptions.more").performClick()
-                        composeRule.waitForIdle()
-                        composeRule.onNodeWithTag("terminal.clipboard.clearScrollback").performScrollTo().assertIsDisplayed().assertIsEnabled()
-                        // Back as the phone sends it, to the window in front: Espresso does not know the
-                        // menu's own window, picks the screen behind the dialog and waits for its focus.
-                        val menuEntry = hasTestTag("terminal.clipboard.clearScrollback")
-                        composeRule.awaitWindowFocus(menuEntry)
-                        DeviceShell.run("input keyevent KEYCODE_BACK")
-                        composeRule.waitUntil(10_000) { composeRule.onAllNodes(menuEntry).fetchSemanticsNodes().isEmpty() }
+                        composeRule.onNodeWithTag("terminal.clipboard.clearScrollback").assertIsDisplayed().assertIsEnabled()
                         // A section heading must stay with the controls it names, not scroll away from them.
                         composeRule.onNodeWithText("Copy terminal text").assertIsDisplayed()
                         if (scale == "1.0" && orientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {

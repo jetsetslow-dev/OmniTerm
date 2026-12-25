@@ -6,7 +6,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsNotSelected
-import androidx.test.espresso.Espresso
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -121,11 +120,9 @@ class ButtonAuditRobolectricTest {
         compose.onNodeWithTag("proxmox.power.shutdown").assertExists()
         compose.onNodeWithTag("proxmox.power.start").assertDoesNotExist()
         compose.onNodeWithTag("proxmox.power.reboot").assertExists()
-        compose.onNodeWithTag("proxmox.power.stop").assertDoesNotExist()
+        compose.onNodeWithTag("proxmox.power.more").assertDoesNotExist()
 
-        compose.onNodeWithTag("proxmox.power.more").performScrollTo().performClick()
-        compose.onNodeWithTag("proxmox.power.stop").assertExists()
-        compose.onNodeWithTag("proxmox.power.stop").performClick()
+        compose.onNodeWithTag("proxmox.power.stop").performScrollTo().performClick()
         compose.onNodeWithText("Stop VM 100 (web)?").assertExists()
         compose.onNodeWithTag("confirm.cancel").performClick()
         compose.onNodeWithTag("proxmox.guest.close").performClick()
@@ -133,13 +130,13 @@ class ButtonAuditRobolectricTest {
         openGuest(serverId, 101)
         compose.onNodeWithTag("proxmox.power.start").assertExists()
         compose.onNodeWithTag("proxmox.power.shutdown").assertDoesNotExist()
-        compose.onNodeWithTag("proxmox.power.more").assertDoesNotExist()
+        compose.onNodeWithTag("proxmox.power.stop").assertDoesNotExist()
         compose.onNodeWithTag("proxmox.guest.close").performClick()
 
         openGuest(serverId, 9000)
         compose.onNodeWithTag("proxmox.power.start").assertDoesNotExist()
         compose.onNodeWithTag("proxmox.power.shutdown").assertDoesNotExist()
-        compose.onNodeWithTag("proxmox.power.more").assertDoesNotExist()
+        compose.onNodeWithTag("proxmox.power.stop").assertDoesNotExist()
     }
 
     /**
@@ -193,14 +190,10 @@ class ButtonAuditRobolectricTest {
         }
 
         compose.onNodeWithTag("automation.grant.$grantId.uses").assertExists()
-        compose.onNodeWithTag("automation.grant.$grantId.edit").assertDoesNotExist()
-        compose.onNodeWithTag("automation.grant.$grantId.revoke").assertDoesNotExist()
-        RunNotify.ALL.forEach { choice -> compose.onNodeWithTag("automation.grant.$grantId.notify.$choice").assertDoesNotExist() }
-
-        compose.onNodeWithTag("automation.grant.$grantId.more").performClick()
         compose.onNodeWithTag("automation.grant.$grantId.edit").assertExists()
         compose.onNodeWithTag("automation.grant.$grantId.revoke").assertExists()
-        Espresso.pressBack()
+        compose.onNodeWithTag("automation.grant.$grantId.more").assertDoesNotExist()
+        RunNotify.ALL.forEach { choice -> compose.onNodeWithTag("automation.grant.$grantId.notify.$choice").assertDoesNotExist() }
 
         compose.onNodeWithTag("automation.grant.$grantId.notify").assert(hasText("Running and failures")).performClick()
         compose.onNodeWithTag("automation.grant.$grantId.notify.${RunNotify.FAILURES}").assertIsSelected()
@@ -213,8 +206,7 @@ class ButtonAuditRobolectricTest {
             }
         }
 
-        compose.onNodeWithTag("automation.grant.$grantId.more").performClick()
-        compose.onNodeWithTag("automation.grant.$grantId.revoke").performClick()
+        compose.onNodeWithTag("automation.grant.$grantId.revoke").performScrollTo().performClick()
         compose.onNodeWithTag("automation.revoke.confirm").assertExists()
         compose.onNodeWithTag("automation.revoke.confirm").performClick()
         compose.waitUntil(10_000) {
@@ -228,18 +220,12 @@ class ButtonAuditRobolectricTest {
     fun theFirstTaskOffersMoveDownButNoMoveUp() = withPlaybookEditor { _, _, _ ->
         compose.onNodeWithTag("automation.playbook.task.0.module").assertExists()
         compose.onNodeWithTag("automation.playbook.task.0.moveUp").assertDoesNotExist()
-        compose.onNodeWithTag("automation.playbook.task.0.moveDown").assertDoesNotExist()
-        compose.onNodeWithTag("automation.playbook.task.0.delete").assertDoesNotExist()
-
-        compose.onNodeWithTag("automation.playbook.task.0.more").performScrollTo().performClick()
-        compose.onNodeWithTag("automation.playbook.task.0.moveUp").assertDoesNotExist()
         compose.onNodeWithTag("automation.playbook.task.0.moveDown").assertExists()
         compose.onNodeWithTag("automation.playbook.task.0.delete").assertExists()
     }
 
     @Test
     fun theLastTaskOffersMoveUpButNoMoveDown() = withPlaybookEditor { _, _, _ ->
-        compose.onNodeWithTag("automation.playbook.task.1.more").performScrollTo().performClick()
         compose.onNodeWithTag("automation.playbook.task.1.moveUp").assertExists()
         compose.onNodeWithTag("automation.playbook.task.1.moveDown").assertDoesNotExist()
     }
@@ -249,8 +235,7 @@ class ButtonAuditRobolectricTest {
         compose.onNodeWithTag("automation.playbook.task.0.card").assertExists()
         compose.onNodeWithTag("automation.playbook.task.1.card").assertExists()
 
-        compose.onNodeWithTag("automation.playbook.task.0.more").performScrollTo().performClick()
-        compose.onNodeWithTag("automation.playbook.task.0.delete").performClick()
+        compose.onNodeWithTag("automation.playbook.task.0.delete").performScrollTo().performClick()
         compose.onNodeWithText("Delete task 1?").assertExists()
         compose.onNodeWithTag("automation.playbook.task.0.card").assertExists()
         compose.onNodeWithTag("automation.playbook.task.1.card").assertExists()

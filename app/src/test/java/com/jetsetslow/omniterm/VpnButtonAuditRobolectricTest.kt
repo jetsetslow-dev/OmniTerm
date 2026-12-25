@@ -74,7 +74,7 @@ class VpnButtonAuditRobolectricTest {
     }
 
     @Test
-    fun theTunnelCardKeepsItsStateActionAndEditAndDisablesDeleteInItsMenuWhileRunning() {
+    fun theTunnelCardShowsItsActionsAndDisablesDeleteWithItsReasonWhileRunning() {
         var deleted = false
         show {
             TunnelCard(
@@ -91,24 +91,19 @@ class VpnButtonAuditRobolectricTest {
         }
         compose.onNodeWithTag("vpn.stop.7").assertExists()
         compose.onNodeWithTag("vpn.edit.7").assertExists()
-        compose.onNodeWithTag("vpn.delete.7").assertDoesNotExist()
-
-        compose.onNodeWithTag("vpn.more.7").performClick()
+        compose.onNodeWithTag("vpn.more.7").assertDoesNotExist()
         compose.onNodeWithTag("vpn.delete.7").assertExists().assertIsNotEnabled()
         compose.onNodeWithText(activityString(R.string.vpn_delete_running)).assertExists()
         assertFalse("a disabled Delete ran", deleted)
     }
 
     @Test
-    fun aStoppedTunnelDeletesFromItsMenuAndStillAsksFirst() = withTool { model, repository ->
+    fun aStoppedTunnelsDeleteStillAsksFirst() = withTool { model, repository ->
         val id = runBlocking { repository.insertTunnel(TunnelEntity(name = "Lab tunnel", config = "[Interface]\n# fixture\n")) }
         show { VpnTunnelsToolView(model, inPopup = true) }
         // The card's last line to load: arriving after the scroll below, it would push the button off the screen.
         awaitTag("vpn.users.$id")
-        compose.onNodeWithTag("vpn.delete.$id").assertDoesNotExist()
-
-        compose.onNodeWithTag("vpn.more.$id").performScrollTo().performClick()
-        compose.onNodeWithTag("vpn.delete.$id").assertIsEnabled().performClick()
+        compose.onNodeWithTag("vpn.delete.$id").performScrollTo().assertIsEnabled().performClick()
         awaitTag("usage.confirm")
     }
 
