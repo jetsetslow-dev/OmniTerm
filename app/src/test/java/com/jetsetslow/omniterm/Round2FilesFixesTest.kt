@@ -283,6 +283,26 @@ class Round2FilesFixesTest {
         }
     }
 
+    @Test
+    fun speedTestLocationResolvesAnUnderscoreHostInsideTheDeadline() {
+        val lookedUp = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val originalLookup = com.jetsetslow.omniterm.data.EndpointChecks.addressLookup
+        com.jetsetslow.omniterm.data.EndpointChecks.addressLookup = { host -> lookedUp.add(host); null }
+        try {
+            val failure = runCatching {
+                com.jetsetslow.omniterm.ui.openSpeedTestLocation(
+                    "http://my_server.example.com:8080/big.bin",
+                    System.nanoTime() + 2_000_000_000L,
+                )
+            }.exceptionOrNull()
+            assertTrue("resolve failure: $failure", failure is java.io.IOException)
+            assertEquals("Could not resolve my_server.example.com", failure?.message)
+            assertEquals(listOf("my_server.example.com"), lookedUp.toList())
+        } finally {
+            com.jetsetslow.omniterm.data.EndpointChecks.addressLookup = originalLookup
+        }
+    }
+
     // ── N18: sudo save read-back framing ──
 
     @Test

@@ -18778,11 +18778,12 @@ class AppViewModel @JvmOverloads constructor(
             openTerminalWithCommand(srv, Kube.execShell(snapshot.setup, snapshot.context, pod, container))
             return
         }
+        val serverParts = EndpointChecks.schemeHostPort(cluster.server)
         val shown = ServerEntity(
             id = nextAdHocServerId--,
             name = "${pod.name} · ${cluster.name}",
-            host = runCatching { java.net.URI(cluster.server).host }.getOrNull() ?: cluster.server,
-            port = runCatching { java.net.URI(cluster.server).port }.getOrNull()?.takeIf { it > 0 } ?: 443,
+            host = serverParts.second ?: cluster.server,
+            port = serverParts.third.takeIf { it > 0 } ?: 443,
             username = "",
             status = "online",
         )
@@ -31863,7 +31864,7 @@ internal fun openSpeedTestLocation(
     while (true) {
         val remainingMs = ((deadlineNanos - System.nanoTime()) / 1_000_000L)
         if (remainingMs <= 0L) throw java.net.SocketTimeoutException("Speed test timed out connecting")
-        val host = current.host
+        val host = EndpointChecks.schemeHostPort(current.toString()).second
         if (host.isNullOrBlank() || EndpointChecks.resolveBounded(host, remainingMs) == null) {
             throw java.io.IOException("Could not resolve ${host ?: current}")
         }
@@ -32106,8 +32107,8 @@ internal fun parseDnsResponse(data: ByteArray, length: Int): List<DnsRecord> {
 
 /** Why [url] cannot be used for the download speed test, or null. HTTPS only, as in Flutter. */
 internal fun speedTestUrlError(url: String): String? {
-    val parsed = runCatching { java.net.URI(url) }.getOrNull()
-    return if (parsed == null || !parsed.scheme.equals("https", ignoreCase = true) || parsed.host.isNullOrEmpty()) {
+    val parts = EndpointChecks.schemeHostPort(url)
+    return if (!parts.first.equals("https", ignoreCase = true) || parts.second.isNullOrEmpty()) {
         "Enter a valid HTTPS download URL."
     } else {
         null

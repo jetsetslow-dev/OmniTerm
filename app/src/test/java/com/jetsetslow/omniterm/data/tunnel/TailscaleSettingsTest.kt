@@ -26,10 +26,16 @@ class TailscaleSettingsTest {
 
     @Test
     fun plainHttpIsFlaggedUnlessTheServerIsOnThisPhone() {
-        for (url in listOf("http://headscale.lan:8080", "http://10.0.2.2:8085", "HTTP://[fd00::1]:8080")) {
+        for (url in listOf(
+            "http://headscale.lan:8080", "http://10.0.2.2:8085", "HTTP://[fd00::1]:8080",
+            "http://my_server.example.com:8080", "http://my_server:8080",
+        )) {
             assertWithMessage(url).that(TailscaleSettings(url).plainHttp()).isTrue()
         }
-        for (url in listOf("", "https://headscale.example.com", "http://127.0.0.1:8085", "http://localhost:8080", "http://[::1]:8080")) {
+        for (url in listOf(
+            "", "https://headscale.example.com", "http://127.0.0.1:8085", "http://localhost:8080", "http://[::1]:8080",
+            "https://my_server.example.com",
+        )) {
             assertWithMessage(url).that(TailscaleSettings(url).plainHttp()).isFalse()
         }
     }

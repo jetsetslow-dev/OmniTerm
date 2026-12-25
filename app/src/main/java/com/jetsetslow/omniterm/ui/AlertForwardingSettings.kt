@@ -34,8 +34,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AlertForwarding
+import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
-import java.net.URI
 import java.text.DateFormat
 import java.util.Date
 
@@ -248,6 +248,6 @@ private fun forwardKindName(kind: String) = when (kind) {
 /** Where alerts go, short: the server's host, and the topic for ntfy. */
 private fun forwardAddress(config: AlertForwarding.Config): String {
     val url = config.url.ifBlank { AlertForwarding.DEFAULT_NTFY_SERVER }
-    val host = runCatching { URI(url).host }.getOrNull() ?: url
+    val host = EndpointChecks.schemeHostPort(url).second ?: url
     return if (config.kind == AlertForwarding.KIND_NTFY) "$host/${config.topic}" else host
 }
