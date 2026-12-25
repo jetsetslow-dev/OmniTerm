@@ -1874,7 +1874,7 @@ private fun SavedHostTargetPicker(
     if (servers.isEmpty()) return
     // The route now, per saved host ([AppViewModel.effectiveHostAddress] over
     // HostRoute.tunnelNow): the tunnel address only while the tunnel is the way there —
-    // on a Wi-Fi it is not needed on, the direct host. Re-resolved when the Wi-Fi changes.
+    // on a home Wi-Fi, the direct host. Re-resolved when the Wi-Fi or the home list changes.
     val wifi by CurrentWifi.state.collectAsStateWithLifecycle()
     // Seeded synchronously from the direct addresses (known at once), then refined
     // asynchronously by tunnel resolution below: an empty start flipped the picker's
@@ -1882,7 +1882,8 @@ private fun SavedHostTargetPicker(
     var effectiveById by remember(servers, wifi) {
         mutableStateOf(servers.associate { it.id to it.host })
     }
-    SafeLaunchedEffect(servers, wifi) {
+    val homeWifi by viewModel.homeWifi.collectAsStateWithLifecycle()
+    SafeLaunchedEffect(servers, wifi, homeWifi) {
         effectiveById = servers.associate { it.id to viewModel.effectiveHostAddress(it) }
     }
     fun effectiveHost(srv: ServerEntity): String = effectiveById[srv.id] ?: srv.host
@@ -2798,6 +2799,8 @@ internal fun EditCredentialProfileDialog(
     var pUser by rememberSaveable(profile.id) { mutableStateOf(profile.username) }
     // A typed password stays plain remember: saved instance state is persisted to disk.
     var pPass by remember(profile.id) { mutableStateOf("") }
+    var pSudo by remember(profile.id) { mutableStateOf("") }
+    var forgetSudo by rememberSaveable(profile.id) { mutableStateOf(false) }
     var pKey by rememberSaveable(profile.id) { mutableStateOf(profile.keyAlias) }
     val savedKeys by viewModel.keys.collectAsStateWithLifecycle()
     var saving by remember(profile.id) { mutableStateOf(false) }
@@ -2832,6 +2835,14 @@ internal fun EditCredentialProfileDialog(
                         }
                     }
                 }
+                ProfileSudoPasswordField(
+                    value = pSudo,
+                    onValueChange = { if (!saving) pSudo = it },
+                    hasStored = !profile.sudoPassword.isNullOrEmpty(),
+                    forgetStored = forgetSudo,
+                    onForgetStoredChange = { if (!saving) forgetSudo = it },
+                    storedUnreadable = profile.sudoPasswordUnreadable,
+                )
                 saveError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("profile.save.error")) }
             }
         },
@@ -2841,7 +2852,9 @@ internal fun EditCredentialProfileDialog(
                 onClick = {
                 saving = true
                 saveError = null
-                viewModel.updateCredentialProfile(profile, pName, pUser, pPass, pKey) { ok, msg ->
+                // Null keeps the saved one: blank and not forgotten.
+                val newSudo = pSudo.ifEmpty { if (forgetSudo) "" else null }
+                viewModel.updateCredentialProfile(profile, pName, pUser, pPass, pKey, newSudo) { ok, msg ->
                     saving = false
                     saveError = if (ok) null else msg
                     onFinished(ok, msg)
@@ -4309,7 +4322,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(stringResource(R.string.auto_refresh_interval))
                                 Text(stringResource(R.string.how_often_host_metrics_refresh), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -4349,7 +4362,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(stringResource(R.string.theme_app_appearance))
                                 Text(stringResource(R.string.use_system_or_override), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -4690,7 +4703,16 @@ fun SettingsToolView(viewModel: AppViewModel) {
                     onClick = { resetDrafts() },
                     enabled = dirty,
                     modifier = Modifier.weight(1f),
-                ) { Text(stringResource(R.string.cancel)) }
+                ) {
+                    // As Save beside it: a half row at large text broke the word.
+                    FitNavLabel(
+                        stringResource(R.string.cancel),
+                        color = LocalContentColor.current,
+                        fontFamily = OmniFonts.ui,
+                        fontWeight = FontWeight.Medium,
+                        maxSize = 14.sp,
+                    )
+                }
                 Button(
                     onClick = {
                         // Turning App Lock off deletes the stored PIN outright. Re-auth already
@@ -5548,7 +5570,7 @@ private fun HealthScoringCard(viewModel: AppViewModel) {
             block("Disk", "%", disk, diskErrors)
             block("Latency", "ms", lat, latErrors)
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = scoringError == null && scoringOrderError == null, onClick = {
                     confirm.ask(
                         confirm.str(R.string.save_scoring_config),

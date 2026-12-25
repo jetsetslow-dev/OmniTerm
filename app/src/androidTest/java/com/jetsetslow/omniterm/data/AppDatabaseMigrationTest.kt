@@ -1032,4 +1032,59 @@ class AppDatabaseMigrationTest {
         }
         context.deleteDatabase(databaseName)
     }
+
+    @Test
+    fun migrationToFortyKeepsProfilesAndSharesAndSetsNeitherNewColumn() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-39-profile-share"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 39).use { db ->
+            db.execSQL("INSERT INTO credential_profiles (profileName, username, authType, password, groupName) VALUES ('lab', 'root', 'password', 'cipher', 'General')")
+            db.execSQL(
+                "INSERT INTO network_shares (name, protocol, address, port, sharePath, workgroup, username, password, anonymous, useHttps, notes, lastChecked, lastStatus, tunnelHost) " +
+                    "VALUES ('nas', 'SFTP', '192.0.2.10', 22, '/srv', '', 'root', 'cipher-2', 0, 0, '', 0, 'unknown', '')"
+            )
+        }
+        helper.runMigrationsAndValidate(databaseName, 40, true, *AppDatabase.ALL_MIGRATIONS).use { db ->
+            db.query("SELECT username, password, sudoPassword FROM credential_profiles WHERE profileName = 'lab'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("root", cursor.getString(0))
+                assertEquals("cipher", cursor.getString(1))
+                assertTrue("a profile saved before has no sudo password", cursor.isNull(2))
+            }
+            db.query("SELECT address, password, hostId FROM network_shares WHERE name = 'nas'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("192.0.2.10", cursor.getString(0))
+                assertEquals("cipher-2", cursor.getString(1))
+                assertTrue("a share saved before keeps its own login", cursor.isNull(2))
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
+
+    @Test
+    fun migrationToFortyMergesEachTunnelsWifiListIntoTheOneHomeList() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-39-home-wifi"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 39).use { db ->
+            listOf("Home\nOffice", "", "Office\nCafé, upstairs").forEachIndexed { at, wifi ->
+                db.execSQL(
+                    "INSERT INTO tunnels (name, kind, config, createdAt, directWifi, nodeState) VALUES (?, 'wireguard', 'enc:v1:x', 1, ?, '')",
+                    arrayOf<Any>("tunnel $at", wifi),
+                )
+            }
+        }
+        helper.runMigrationsAndValidate(databaseName, 40, true, *AppDatabase.ALL_MIGRATIONS).use { db ->
+            db.query("SELECT value FROM app_settings WHERE `key` = 'home_wifi_networks'").use { cursor ->
+                assertTrue("the one list is there", cursor.moveToFirst())
+                assertEquals("Home\nOffice\nCafé, upstairs", cursor.getString(0))
+            }
+            db.query("SELECT COUNT(*), SUM(directWifi = ''), SUM(config = 'enc:v1:x') FROM tunnels").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("every tunnel is kept, without a list of its own", listOf(3, 3, 3), (0..2).map(cursor::getInt))
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
 }

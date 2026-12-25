@@ -28,6 +28,7 @@ import com.jetsetslow.omniterm.ui.BroadcastStatus
 import com.jetsetslow.omniterm.ui.builtInPresetCommandFor
 import com.jetsetslow.omniterm.data.commandDangerHits
 import com.jetsetslow.omniterm.ui.fleetHosts
+import com.jetsetslow.omniterm.ui.scriptSkippedOnWindows
 import com.jetsetslow.omniterm.ui.scriptTargetLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -365,10 +366,10 @@ class AutomationRunner(
         val probe = exec(HostCredentials.build(repository, fresh, posixShell = false), RemoteCommands.OS_PROBE)
         if (sshCommandExit(probe) == null) return unreachable(srv, probe)
         val os = RemoteCommands.normaliseOs(probe)
-        if (Automation.skipsOs(script, os)) {
+        if (Automation.skipsOs(script, os) || scriptSkippedOnWindows(script, os)) {
             return Automation.HostResult(
                 srv.id, srv.name, null, "",
-                context.getString(R.string.broadcast_skipped_target, scriptTargetLabel(script), srv.name),
+                context.getString(R.string.broadcast_skipped_target, scriptTargetLabel(script, context.getString(R.string.script_target_unix_only)), srv.name),
             )
         }
         // Asked again here, after this host's probe and before its command goes out: hosts run

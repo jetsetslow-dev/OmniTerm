@@ -65,6 +65,7 @@ internal fun CreateCredentialProfileDialog(
     var pName by rememberSaveable { mutableStateOf("") }
     var pUser by rememberSaveable { mutableStateOf("") }
     var pPass by remember { mutableStateOf("") }
+    var pSudo by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
     AlertDialog(
@@ -75,6 +76,7 @@ internal fun CreateCredentialProfileDialog(
                 OutlinedTextField(value = pName, onValueChange = { pName = it }, enabled = !saving, label = { Text(stringResource(R.string.profile_name)) }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = pUser, onValueChange = { pUser = it }, enabled = !saving, label = { Text(stringResource(R.string.username)) }, modifier = Modifier.fillMaxWidth())
                 OmniPasswordField(value = pPass, onValueChange = { if (!saving) pPass = it }, label = stringResource(R.string.password), modifier = Modifier.fillMaxWidth())
+                ProfileSudoPasswordField(pSudo, { if (!saving) pSudo = it })
                 saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
@@ -94,7 +96,7 @@ internal fun CreateCredentialProfileDialog(
                         } else {
                             saveError = msg
                         }
-                    }, onSavedId = { newId = it })
+                    }, onSavedId = { newId = it }, sudoPassword = pSudo)
                 },
             ) {
                 if (saving) {

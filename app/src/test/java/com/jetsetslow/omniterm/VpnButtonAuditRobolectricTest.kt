@@ -1,8 +1,12 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -12,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
@@ -22,6 +27,7 @@ import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
 import com.jetsetslow.omniterm.data.tunnel.TunnelStatus
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.HomeWifiCard
 import com.jetsetslow.omniterm.ui.TunnelCard
 import com.jetsetslow.omniterm.ui.VpnTunnelsToolView
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
@@ -34,13 +40,16 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -82,7 +91,7 @@ class VpnButtonAuditRobolectricTest {
                 status = TunnelStatus(connections = 1, lastHandshake = 0, bytesIn = 0, bytesOut = 0),
                 problem = null,
                 users = null,
-                wifi = null,
+                homeWifiNow = null,
                 onConnect = {},
                 onEdit = {},
                 onStop = {},
@@ -112,7 +121,6 @@ class VpnButtonAuditRobolectricTest {
         val application = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(application).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
         CurrentWifi.set(CurrentWifi.State(onWifi = true, name = "fixture-wifi"))
-        model.openVpnEditor(null, TunnelKinds.WIREGUARD)
         show { VpnTunnelsToolView(model, inPopup = true) }
         awaitTag("vpn.wifi.name")
 
@@ -122,10 +130,43 @@ class VpnButtonAuditRobolectricTest {
             .performScrollTo()
             .performClick()
         awaitTag("vpn.wifi.item.fixture-wifi")
+        compose.runOnIdle { model.openVpnEditor(null, TunnelKinds.WIREGUARD) }
+        awaitTag("vpn.import")
+        assertEquals("the editor has no Wi-Fi list of its own", 1, compose.onAllNodesWithTag("vpn.wifi.name").fetchSemanticsNodes().size)
 
         compose.onNodeWithText(activityString(R.string.vpn_import)).assertDoesNotExist()
         compose.onNodeWithTag("vpn.import")
             .assert(hasContentDescription(activityString(R.string.vpn_import)))
+    }
+
+    /** Entered once, at the top of the screen, for every tunnel; each change is saved as it is made. */
+    @Test
+    fun theOneHomeListIsShownOnceAndSaidOnEveryTunnelsCard() = withTool { model, repository ->
+        val ids = runBlocking { listOf("Lab", "Office").map { repository.insertTunnel(TunnelEntity(name = it, config = "[Interface]\n# $it\n")) } }
+        CurrentWifi.set(CurrentWifi.State(onWifi = true, name = "fixture-wifi"))
+        show { VpnTunnelsToolView(model, inPopup = true) }
+        ids.forEach { awaitTag("vpn.users.$it") }
+        compose.onNodeWithText("the hosts and shares of every tunnel connect directly", substring = true).assertExists()
+        ids.forEach { compose.onNodeWithTag("vpn.direct.$it").assertDoesNotExist() }
+
+        compose.onNodeWithTag("vpn.wifi.name").performScrollTo().performTextInput(" fixture-wifi ")
+        compose.onNodeWithTag("vpn.wifi.add").performClick()
+        ids.forEach { awaitTag("vpn.direct.$it") }
+        assertEquals("fixture-wifi", runBlocking { repository.homeWifi() })
+
+        compose.onNodeWithTag("vpn.wifi.item.fixture-wifi").performScrollTo().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("vpn.direct.${ids[0]}").fetchSemanticsNodes().isEmpty() }
+        assertEquals("", runBlocking { repository.homeWifi() })
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h711dp")
+    fun theHomeListKeepsWholeWordsOnANarrowPhoneWithLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        show { Column(Modifier.verticalScroll(rememberScrollState())) { HomeWifiCard(listOf("Home", "Office")) { _, _, _ -> } } }
+        val layouts = compose.onNodeWithTag("vpn.wifi", useUnmergedTree = true).fetchSemanticsNode().textLayouts()
+        assertTrue("nothing laid out", layouts.size > 5)
+        assertEquals("cut or split", emptyList<String>(), layouts.filter { it.splitsAWord() || it.isCut() }.map { it.layoutInput.text.text })
     }
 
     private fun show(content: @Composable () -> Unit) {

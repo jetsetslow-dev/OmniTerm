@@ -14,7 +14,6 @@ import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
 import com.jetsetslow.omniterm.data.tunnel.HostRoute
-import com.jetsetslow.omniterm.data.tunnel.TunnelNetworks
 import com.jetsetslow.omniterm.ui.AppViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -37,9 +36,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 
 /**
- * A tunnel that is not needed on some Wi-Fi: on a network the user named, its hosts are dialled
+ * The home Wi-Fi list: on a network the user named, the hosts of every tunnel are dialled
  * directly at their own address; anywhere else, and whenever the phone cannot tell where it is,
- * they go through the tunnel, as a host with a tunnel always did.
+ * they go through their tunnel, as a host with a tunnel always did.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -58,7 +57,8 @@ class TunnelNetworkRouteRobolectricTest {
     @Test fun accessUsesTheSameWifiRuleAndFailsClosedWhenTheNameIsUnknown() = assertWifiRoute(TunnelKinds.CLOUDFLARE_ACCESS)
 
     private fun assertWifiRoute(kind: String) = withTunnels { repository ->
-        val home = repository.insertTunnel(TunnelEntity(name = "Home", kind = kind, config = CONF, directWifi = TunnelNetworks.stored(listOf("Home", "Office"))))
+        val home = repository.insertTunnel(TunnelEntity(name = "Home", kind = kind, config = CONF))
+        repository.saveHomeWifi("Home", "Office")
         val nas = host("nas", tunnelId = home, tunnelHost = "10.9.0.7")
         val inner = behind(repository.insertServer(nas).toInt(), home)
 
@@ -85,10 +85,13 @@ class TunnelNetworkRouteRobolectricTest {
     }
 
     @Test
-    fun aTunnelThatNamesNoWifiIsAlwaysUsedAndOneThatIsGoneNeverTurnsDirect() = withTunnels { repository ->
-        val always = repository.insertTunnel(TunnelEntity(name = "Always", config = CONF))
+    fun offTheListATunnelIsAlwaysUsedAndOneThatIsGoneNeverTurnsDirect() = withTunnels { repository ->
+        val lab = repository.insertTunnel(TunnelEntity(name = "Lab", config = CONF))
         at("Home")
-        assertEquals(always, HostCredentials.build(repository, host("pi", tunnelId = always), posixShell = true).tunnelId)
+        assertEquals("no list saved: never direct", lab, HostRoute.tunnelNow(repository, lab))
+        repository.saveHomeWifi("Office")
+        assertEquals(lab, HostCredentials.build(repository, host("pi", tunnelId = lab), posixShell = true).tunnelId)
+        repository.saveHomeWifi("Home")
         assertEquals("a host whose tunnel was deleted fails, it does not go direct", 999, HostRoute.tunnelNow(repository, 999))
         assertEquals(999, HostCredentials.build(repository, host("stranded", tunnelId = 999), posixShell = true).tunnelId)
         assertNull("a host without a tunnel is direct, as before", HostCredentials.build(repository, host("router", tunnelId = null), posixShell = true).tunnelId)
@@ -97,12 +100,14 @@ class TunnelNetworkRouteRobolectricTest {
     @Test
     fun changingTheListMovesTheHostsFromTheNextConnection() = withTunnels { repository ->
         val home = repository.insertTunnel(TunnelEntity(name = "Home", config = CONF))
+        val lab = repository.insertTunnel(TunnelEntity(name = "Lab", kind = TunnelKinds.TAILSCALE, config = CONF))
         at("Home")
         assertEquals(home, HostRoute.tunnelNow(repository, home))
-        repository.updateTunnel(home, "Home", config = null, directWifi = TunnelNetworks.stored(listOf("Home")))
+        repository.saveHomeWifi("Home")
         assertNull(HostRoute.tunnelNow(repository, home))
+        assertNull("the one list is every tunnel's", HostRoute.tunnelNow(repository, lab))
         assertEquals("its configuration, with its key, is untouched", CONF, repository.getTunnel(home)!!.config)
-        repository.updateTunnel(home, "Home", config = null, directWifi = "")
+        repository.saveHomeWifi()
         assertEquals(home, HostRoute.tunnelNow(repository, home))
     }
 
@@ -117,11 +122,12 @@ class TunnelNetworkRouteRobolectricTest {
         try {
             withContext(Dispatchers.IO) { db.clearAllTables() }
             CurrentWifi.set(CurrentWifi.State())
-            val home = repository.insertTunnel(TunnelEntity(name = "Home", config = CONF, directWifi = "Home"))
-            val always = repository.insertTunnel(TunnelEntity(name = "Always", config = CONF))
+            val home = repository.insertTunnel(TunnelEntity(name = "Home", config = CONF))
+            repository.saveHomeWifi("Home")
+            val lab = repository.insertTunnel(TunnelEntity(name = "Lab", config = CONF))
             val nas = repository.insertServer(host("nas", tunnelId = home, tunnelHost = "10.9.0.7")).toInt()
             repository.insertServer(behind(nas, home))
-            repository.insertServer(host("pi", tunnelId = always))
+            repository.insertServer(host("pi", tunnelId = lab))
             val model = withContext(main) { AppViewModel(application, transport) }
             store.put("route", model)
             waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == nas } }
@@ -129,19 +135,18 @@ class TunnelNetworkRouteRobolectricTest {
             // Each kept connection is found by its whole route, a linked jump host's address included.
             fun forgotten() = transport.forgotten.map { listOf(it.host, it.tunnelId, it.tunnelHost, it.jumpTunnelHost) }.toSet()
 
-            // Home: the tunnel is not needed, so what nas and the host behind it kept through it goes.
-            // pi's tunnel names no Wi-Fi.
+            // Home: no tunnel is needed, so what nas, the host behind it and pi, on another tunnel, kept through theirs goes.
             CurrentWifi.set(CurrentWifi.State(onWifi = true, name = "Home"))
-            withTimeout(10_000) { while (transport.forgotten.size < 2) delay(20) }
-            assertEquals(setOf(listOf("nas.lan", home, "10.9.0.7", null), listOf("inner.lan", home, "", "10.9.0.7")), forgotten())
+            withTimeout(10_000) { while (transport.forgotten.size < 3) delay(20) }
+            assertEquals(setOf(listOf("nas.lan", home, "10.9.0.7", null), listOf("inner.lan", home, "", "10.9.0.7"), listOf("pi.lan", lab, "", null)), forgotten())
 
-            // Out again: what it kept directly goes, and it is back on its tunnel.
+            // Out again: what it kept directly goes, and each is back on its tunnel.
             transport.forgotten.clear()
             CurrentWifi.set(CurrentWifi.State(onWifi = true, name = "Cafe"))
-            withTimeout(10_000) { while (transport.forgotten.size < 2) delay(20) }
-            assertEquals(setOf(listOf("nas.lan", null, "", null), listOf("inner.lan", null, "", "")), forgotten())
+            withTimeout(10_000) { while (transport.forgotten.size < 3) delay(20) }
+            assertEquals(setOf(listOf("nas.lan", null, "", null), listOf("inner.lan", null, "", ""), listOf("pi.lan", null, "", null)), forgotten())
 
-            // From one network no tunnel names to another: nothing moves.
+            // From one network not on the list to another: nothing moves.
             transport.forgotten.clear()
             CurrentWifi.set(CurrentWifi.State(onWifi = false))
             delay(500)

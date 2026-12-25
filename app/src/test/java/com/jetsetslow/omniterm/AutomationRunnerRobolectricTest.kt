@@ -25,6 +25,7 @@ import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.BroadcastStatus
+import com.jetsetslow.omniterm.ui.HOMELAB_UPDATES_COMMAND
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
@@ -169,6 +170,26 @@ class AutomationRunnerRobolectricTest {
         assertEquals("only the probe ran there", listOf(RemoteCommands.OS_PROBE), transport.commands.filter { it.first.host == PI }.map { it.second })
         val kept = repository.fleetRunHosts(repository.fleetRunsFlow.first().single().run.id).single { it.serverName == "pi" }
         assertEquals(BroadcastStatus.NotRun.name, kept.status)
+    }
+
+    @Test
+    fun thePosixUpdatesPresetIsSkippedNotFailedOnWindows() = withLab { transport ->
+        transport.os[PI] = "Windows"
+        repository.insertScript(
+            QuickScriptEntity(
+                emoji = "UPD", name = SCRIPT_NAME, command = HOMELAB_UPDATES_COMMAND,
+                color = "amber", presetKey = "homelab.updates",
+            ),
+        )
+        val scriptId = repository.getAllScripts().last { it.name == SCRIPT_NAME }.id
+        val (grant, hash) = grant(scriptId, listOf(nasId, piId))
+        val result = runner(transport).run(grant, hash)
+        assertTrue(result.succeeded)
+        val pi = result.hosts.single { it.name == "pi" }
+        assertNull(pi.exit)
+        assertEquals("Skipped, not Linux, macOS or BSD: pi", pi.note)
+        assertEquals("only the probe ran there", listOf(RemoteCommands.OS_PROBE), transport.commands.filter { it.first.host == PI }.map { it.second })
+        assertTrue("the preset ran on the Linux host", transport.commands.any { it.first.host == NAS && it.second == HOMELAB_UPDATES_COMMAND })
     }
 
     @Test

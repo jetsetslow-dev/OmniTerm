@@ -63,6 +63,196 @@ class EndpointChecksTest {
         assertNull(EndpointChecks.checkUrl("/health"))
     }
 
+    /**
+     * The address table: [EndpointChecks.checkUrl] and [EndpointChecks.hostAndPort] (default
+     * port 443) on the same input. Rows without an underscore record what the old code did —
+     * including user info and an out-of-range port being kept exactly as typed, [checkUrl]
+     * returning the typed text, and [hostAndPort] falling back to the default port — so only
+     * the underscore rows may change.
+     */
+    @Test
+    fun theAddressTableKeepsEveryResultExceptUnderscoreHosts() {
+        val table = listOf(
+            Triple("https://example.com/health", "https://example.com/health", "example.com" to 443),
+            Triple("http://10.0.0.5:8080/", "http://10.0.0.5:8080/", "10.0.0.5" to 8080),
+            Triple("https://[2001:db8::1]:9443/up", "https://[2001:db8::1]:9443/up", "2001:db8::1" to 9443),
+            Triple("HTTPS://EXAMPLE.COM/X", "HTTPS://EXAMPLE.COM/X", "EXAMPLE.COM" to 443),
+            Triple("https://example.com./x", "https://example.com./x", "example.com." to 443),
+            Triple(
+                "https://example.com:8443/a%20b?x=1&y=%26#top",
+                "https://example.com:8443/a%20b?x=1&y=%26#top",
+                "example.com" to 8443,
+            ),
+            Triple("https://example.com:080/x", "https://example.com:080/x", "example.com" to 80),
+            Triple("https://example.com:65535/x", "https://example.com:65535/x", "example.com" to 65535),
+            Triple("https://user@example.com/x", "https://user@example.com/x", "example.com" to 443),
+            Triple("https://user:pass@example.com/x", "https://user:pass@example.com/x", "example.com" to 443),
+            Triple("https://example.com@evil.com/x", "https://example.com@evil.com/x", "evil.com" to 443),
+            Triple("https://example.com:0/x", "https://example.com:0/x", "example.com" to 443),
+            Triple("https://example.com:99999/x", "https://example.com:99999/x", "example.com" to 443),
+            Triple("https://example.com:/x", "https://example.com:/x", "example.com" to 443),
+            Triple("ftp://example.com/x", null, "example.com" to 443),
+            Triple("https://", null, null),
+            Triple("https:///path", null, null),
+            Triple("https://exam ple.com/x", null, null),
+            Triple("https://example.com/x y", null, null),
+            Triple("https://example.com/x\ty", null, null),
+            Triple("https://exam\u0001ple.com/x", null, null),
+            Triple("https://2001:db8::1/x", null, null),
+            Triple("https://[2001:db8::1/x", null, null),
+            Triple("https://[2001:db8::1]]/x", null, null),
+            Triple("https://:8080/x", null, null),
+            Triple("https://example.com:8080:9090/x", null, null),
+            Triple("https://example.com:abc/x", null, null),
+            Triple("https://%65xample.com/x", null, null),
+            Triple("https://exam!ple.com/x", null, null),
+            Triple("https://.example.com/x", null, null),
+            Triple("https://-bad.example.com/x", null, null),
+            Triple("https://bad-.example.com/x", null, null),
+            Triple("https://münchen.example/x", null, null),
+            Triple("https:example.com", null, null),
+            Triple("https://user@@example.com/x", null, null),
+            Triple("https://my_server.example.com/x", "https://my_server.example.com/x", "my_server.example.com" to 443),
+            Triple(
+                "https://my_server.example.com:8443/x",
+                "https://my_server.example.com:8443/x",
+                "my_server.example.com" to 8443,
+            ),
+            Triple("http://my_server/x", "http://my_server/x", "my_server" to 443),
+            Triple("https://_dmarc.example.com/x", "https://_dmarc.example.com/x", "_dmarc.example.com" to 443),
+            Triple(
+                "https://a_b_c.example.com:12345/p?q#f",
+                "https://a_b_c.example.com:12345/p?q#f",
+                "a_b_c.example.com" to 12345,
+            ),
+            Triple(
+                "https://my_server.example.com./x",
+                "https://my_server.example.com./x",
+                "my_server.example.com." to 443,
+            ),
+            Triple(
+                "https://user@my_server.example.com/x",
+                "https://user@my_server.example.com/x",
+                "my_server.example.com" to 443,
+            ),
+            Triple(
+                "https://my_server.example.com:99999/x",
+                "https://my_server.example.com:99999/x",
+                "my_server.example.com" to 443,
+            ),
+            Triple("https://my_server.example.com:/x", "https://my_server.example.com:/x", "my_server.example.com" to 443),
+            Triple("ftp://my_server.example.com/x", null, "my_server.example.com" to 443),
+            Triple("https://my_server.example.com:abc/x", null, null),
+            Triple("https://my_server.example.com:8080:9090/x", null, null),
+            Triple("https://my_server.example.com/x y", null, null),
+            Triple("https://-my_server.example.com/x", null, null),
+            Triple("https://my_server-.example.com/x", null, null),
+            Triple("https://my_server..example.com/x", null, null),
+            Triple("https://.my_server.example.com/x", null, null),
+            Triple("https://user@@my_server.example.com/x", null, null),
+        )
+        for ((input, checked, hostAndPort) in table) {
+            assertEquals("checkUrl($input)", checked, EndpointChecks.checkUrl(input))
+            assertEquals("hostAndPort($input)", hostAndPort, EndpointChecks.hostAndPort(input, 443))
+        }
+        // Without a scheme the same names gain https://, kept as typed.
+        assertEquals(
+            "https://my_server.example.com/health",
+            EndpointChecks.checkUrl("my_server.example.com/health"),
+        )
+        assertEquals(
+            "https://my_server.example.com:8443/a",
+            EndpointChecks.checkUrl("my_server.example.com:8443/a"),
+        )
+        assertEquals("https://_dmarc.example.com", EndpointChecks.checkUrl("_dmarc.example.com"))
+        // A bare underscore host and port needed no URL parsing and already worked.
+        assertEquals("my_server.example.com" to 8443, EndpointChecks.hostAndPort("my_server.example.com:8443", 443))
+        assertEquals("my_server.example.com" to 443, EndpointChecks.hostAndPort("my_server.example.com", 443))
+        assertEquals("my_server.example.com" to 443, EndpointChecks.tlsEndpoint("my_server.example.com", "nas.lan"))
+        // As a URL they now give the TLS and TCP checks the same host and port.
+        assertEquals(
+            "my_server.example.com" to 443,
+            EndpointChecks.tlsEndpoint("https://my_server.example.com/status", "nas.lan"),
+        )
+        assertEquals(
+            "my_server.example.com" to 8443,
+            EndpointChecks.tlsEndpoint("https://my_server.example.com:8443/", "nas.lan"),
+        )
+        assertEquals(
+            "my_server.example.com" to 8443,
+            EndpointChecks.tcpEndpoint("https://my_server.example.com:8443/", "nas.lan"),
+        )
+    }
+
+    @Test
+    fun aWebCheckNamingTheTunnelAddressByAnUnderscoreHostIsRefusedThroughTheTunnel() {
+        fun rule(target: String) = AlertRuleEntity(
+            serverId = 1, metricName = EndpointChecks.URL_CHECK, thresholdValue = 1f, severity = "WARNING", target = target,
+        )
+        // The tunnel opener is never called: the own-address refusal happens before any fetch.
+        val result = EndpointChecks.run(
+            rule("http://my_server.example.com/health"), "nas.lan",
+            tunnel = { Socket() }, tunnelHost = "my_server.example.com",
+        )
+        assertNull(result.value)
+        assertEquals(EndpointChecks.NOT_THROUGH_TUNNEL, result.summary)
+    }
+
+    @Test
+    fun aFetchResolvesAnUnderscoreHostInsideItsDeadline() {
+        val lookedUp = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val original = EndpointChecks.addressLookup
+        EndpointChecks.addressLookup = { host -> lookedUp.add(host); null }
+        try {
+            val (value, problem) = EndpointChecks.fetch("http://my_server.example.com:8080/ok", 2_000)
+            assertEquals(EndpointChecks.URL_NO_RESPONSE, value)
+            assertEquals("could not resolve my_server.example.com", problem)
+            assertEquals(listOf("my_server.example.com"), lookedUp.toList())
+        } finally {
+            EndpointChecks.addressLookup = original
+        }
+    }
+
+    @Test
+    fun aConnectCheckDialsAnUnderscoreHostThroughItsResolvedAddress() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { loopback ->
+            val original = EndpointChecks.addressLookup
+            EndpointChecks.addressLookup = { host ->
+                if (host == "my_server.example.com") InetAddress.getByName("127.0.0.1") else InetAddress.getByName(host)
+            }
+            try {
+                val (value, problem) = EndpointChecks.connect("my_server.example.com", loopback.localPort, 5_000)
+                assertNull(problem)
+                assertTrue("connected: $value", value >= 0f)
+            } finally {
+                EndpointChecks.addressLookup = original
+            }
+        }
+    }
+
+    @Test
+    fun aCertificateCheckReadsTheLeafForAnUnderscoreHostThroughItsResolvedAddress() {
+        val fixture = com.jetsetslow.omniterm.data.SelfSignedCertificate()
+        fixture.serverContext.serverSocketFactory.createServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            var serverSide: Result<Unit>? = null
+            val accepting = thread {
+                serverSide = runCatching { (server.accept() as SSLSocket).use { it.startHandshake() } }
+            }
+            val original = EndpointChecks.addressLookup
+            EndpointChecks.addressLookup = { host ->
+                if (host == "my_server.example.com") InetAddress.getByName("127.0.0.1") else InetAddress.getByName(host)
+            }
+            try {
+                val cert = EndpointChecks.serverCertificate("my_server.example.com", server.localPort, 5_000)
+                assertEquals("CN=pve1.omniterm.invalid", cert.subjectX500Principal.name)
+            } finally {
+                EndpointChecks.addressLookup = original
+            }
+            accepting.join(5_000)
+            assertTrue("the handshake was refused: $serverSide", serverSide?.isFailure == true)
+        }
+    }
+
     @Test
     fun aCertificateThePhoneRejectsIsStillReadForItsExpiry() {
         val keytool = File(System.getProperty("java.home"), "bin/keytool")

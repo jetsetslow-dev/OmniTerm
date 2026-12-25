@@ -1,14 +1,13 @@
 package com.jetsetslow.omniterm.data.tunnel
 
-import com.jetsetslow.omniterm.data.TunnelEntity
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 
 /**
- * Which tunnels' hosts change route, and when: as the phone joins or leaves a Wi-Fi a tunnel is not
- * needed on (or moves between Wi-Fi and mobile data), and as a tunnel's list of such Wi-Fi is saved
- * while the phone is on one of them ([TunnelNetworks]). The view model moves those hosts off their
+ * Which tunnels' hosts change route, and when: as the phone joins or leaves a home Wi-Fi (or moves
+ * between it and mobile data), and as the list of home Wi-Fi networks is changed while the phone is
+ * on one of them ([TunnelNetworks]). The view model moves those hosts off their
  * old route and checks them again; anything else that follows a tunnel's route (a network share
  * with that tunnel) collects [moves].
  */
@@ -19,22 +18,19 @@ object RouteChanges {
         fun isEmpty(): Boolean = direct.isEmpty() && tunnelled.isEmpty()
     }
 
-    /** The phone moved from Wi-Fi [was] to [now] (null: not on Wi-Fi, or Android did not say which). */
-    fun onNetwork(tunnels: List<TunnelEntity>, was: String?, now: String?): Moved {
-        val moved = tunnels.filter { TunnelNetworks.goesDirect(it.directWifi, was) != TunnelNetworks.goesDirect(it.directWifi, now) }
-        val (direct, tunnelled) = moved.partition { TunnelNetworks.goesDirect(it.directWifi, now) }
-        return Moved(direct.mapTo(HashSet()) { it.id }, tunnelled.mapTo(HashSet()) { it.id })
-    }
+    /** The phone moved from Wi-Fi [was] to [now] (null: not on Wi-Fi, or Android did not say which), with home list [list] (as stored). */
+    fun onNetwork(tunnels: Collection<Int>, list: String, was: String?, now: String?): Moved =
+        moved(tunnels, TunnelNetworks.goesDirect(list, was), TunnelNetworks.goesDirect(list, now))
 
-    /** Tunnel [id]'s Wi-Fi list was saved, from [before] to [after] (as stored), with the phone on [wifi]. */
-    fun onListSaved(id: Int, before: String, after: String, wifi: String?): Moved {
-        val wasDirect = TunnelNetworks.goesDirect(before, wifi)
-        val nowDirect = TunnelNetworks.goesDirect(after, wifi)
-        return when {
-            wasDirect == nowDirect -> Moved()
-            nowDirect -> Moved(direct = setOf(id))
-            else -> Moved(tunnelled = setOf(id))
-        }
+    /** The home list changed from [before] to [after] (as stored), with the phone on [wifi]. */
+    fun onListSaved(tunnels: Collection<Int>, before: String, after: String, wifi: String?): Moved =
+        moved(tunnels, TunnelNetworks.goesDirect(before, wifi), TunnelNetworks.goesDirect(after, wifi))
+
+    /** The list is every tunnel's, so either all of [tunnels] change route or none does. */
+    private fun moved(tunnels: Collection<Int>, wasDirect: Boolean, nowDirect: Boolean): Moved = when {
+        wasDirect == nowDirect -> Moved()
+        nowDirect -> Moved(direct = tunnels.toSet())
+        else -> Moved(tunnelled = tunnels.toSet())
     }
 
     private val _moves = MutableSharedFlow<Moved>(extraBufferCapacity = 16)

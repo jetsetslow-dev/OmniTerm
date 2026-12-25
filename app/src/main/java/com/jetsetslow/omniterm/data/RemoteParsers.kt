@@ -1207,12 +1207,19 @@ object RemoteCommands {
      * What sudo itself said when it refused to run a command, or null when it ran it: no password
      * where one is needed, a wrong one, or a login that may not use sudo. Anything sudo has to say
      * comes before the command's own output, so only the first lines are read, and a command that
-     * prints "permission denied" of its own is not taken for a refusal.
+     * prints "permission denied" of its own is not taken for a refusal. The lecture sudo gives a
+     * login until its first right password is not counted: it is longer than those lines.
      */
     fun sudoRefusal(output: String): String? =
-        output.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.take(4).firstOrNull { line ->
+        output.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && SUDO_LECTURE.none(it::startsWith) }.take(4).firstOrNull { line ->
             line.startsWith("sudo:") || line.startsWith("Sorry, try again") || SUDO_REFUSALS.any { line.contains(it, ignoreCase = true) }
         }
+
+    private val SUDO_LECTURE = listOf(
+        "We trust you have received the usual lecture", "Administrator. It usually boils down",
+        "#1) Respect the privacy", "#2) Think before you type", "#3) With great power",
+        "For security reasons, the password you type",
+    )
 
     private val SUDO_REFUSALS = listOf("a password is required", "incorrect password", "is not in the sudoers", "not allowed to run sudo")
 

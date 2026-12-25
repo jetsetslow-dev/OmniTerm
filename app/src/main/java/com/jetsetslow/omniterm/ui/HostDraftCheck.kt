@@ -4,7 +4,7 @@ import androidx.annotation.StringRes
 import com.jetsetslow.omniterm.R
 
 /** The host editor's tabs, in their order. */
-internal enum class HostEditorTab(@StringRes val label: Int) {
+enum class HostEditorTab(@StringRes val label: Int) {
     Connection(R.string.connection),
     Credentials(R.string.credentials),
     Advanced(R.string.advanced),

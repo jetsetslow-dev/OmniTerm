@@ -145,20 +145,18 @@ class E2eNebulaTunnelTest {
                 assertTrue("the connection open before the test still answers", open.input.read(ByteArray(64)) > 0)
             }
             rule.onNodeWithTag("vpn.config").performTextReplacement("")
-            rule.onNodeWithTag("vpn.wifi.current").performScrollTo().performClick()
-            rule.waitUntil(10_000) { visible("vpn.wifi.item.$wifi") }
             rule.onNodeWithTag("vpn.save").performClick()
-            rule.waitUntil(15_000) { vm.tunnels.value.single { it.id == tunnel.id }.directWifi == wifi }
+            rule.addCurrentWifiToHomeList(vm, wifi)
             probe(stranded, true)
             // Direct on that Wi-Fi: no badge.
             rule.assertNoTunnelBadge(vm, stranded, name, shot = "nebula-home-wifi-no-badge")
             // Removing the positive Wi-Fi exception closes pooled direct sessions.
-            save { callback -> vm.saveTunnel(tunnel.id, name, null, emptyList(), TunnelKinds.NEBULA, callback) }
-            rule.waitUntil(15_000) { vm.tunnels.value.single { it.id == tunnel.id }.directWifi.isEmpty() }
+            rule.setHomeWifi(vm, wifi, listed = false)
             probe(stranded, false)
             // An address outside the certificate is refused at once, even though it answers direct.
             probe(host("outside", "127.0.0.1", 2201), false)
         } finally {
+            runCatching { rule.leaveNoHomeWifi(vm) }
             runCatching { rule.blockE2eScreenshots(vm, screenshotsBlocked) }
             rule.runOnUiThread { hosts.forEach { id -> vm.servers.value.find { it.id == id }?.let { vm.deleteServer(it) } } }
             rule.waitUntil(15_000) { vm.servers.value.none { it.id in hosts } }

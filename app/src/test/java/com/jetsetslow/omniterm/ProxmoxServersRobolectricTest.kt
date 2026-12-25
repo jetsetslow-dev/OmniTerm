@@ -15,7 +15,6 @@ import com.jetsetslow.omniterm.data.tunnel.RunningTunnel
 import com.jetsetslow.omniterm.data.tunnel.TunnelEngine
 import com.jetsetslow.omniterm.data.tunnel.TunnelLink
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
-import com.jetsetslow.omniterm.data.tunnel.TunnelNetworks
 import com.jetsetslow.omniterm.data.tunnel.TunnelNode
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.BackupContents
@@ -65,7 +64,8 @@ class ProxmoxServersRobolectricTest {
 
     @Test
     fun aServerBehindItsTunnelIsReachedOnlyThroughItButDirectlyOnTheTunnelsOwnWifi() = withModel { repo, model, _ ->
-        val home = repo.insertTunnel(TunnelEntity(name = "Home", config = WG, directWifi = TunnelNetworks.stored(listOf("Home WiFi"))))
+        val home = repo.insertTunnel(TunnelEntity(name = "Home", config = WG))
+        repo.saveHomeWifi("Home WiFi")
         val dials = Collections.synchronizedList(mutableListOf<String>())
         TunnelManager.stopAll()
         TunnelManager.engine = object : TunnelEngine {

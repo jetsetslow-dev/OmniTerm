@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm
 
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -273,8 +274,11 @@ class E2eTerminalNavigationMatrixTest {
             }
 
             // System Back uses the same transaction and a dismissed dialog remains retryable.
+            // A Back sent while a closing dialog still has the focus goes to no window at all.
+            composeRule.awaitWindowFocus(hasText("Term"))
             DeviceShell.run("input keyevent KEYCODE_BACK")
             awaitPrompt("2 active SSH sessions")
+            composeRule.awaitWindowFocus(hasText("Stay"))
             DeviceShell.run("input keyevent KEYCODE_BACK")
             await("system dismiss", 5_000) { !vm.showDisconnectTerminalDialog }
             assertSplitAttached(vm, split)

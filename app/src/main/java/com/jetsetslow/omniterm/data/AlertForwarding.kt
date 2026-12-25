@@ -168,7 +168,8 @@ object AlertForwarding {
 
     private fun webAddress(url: String): String? {
         val uri = runCatching { URI(url) }.getOrNull() ?: return null
-        if (uri.scheme?.lowercase() !in setOf("http", "https") || uri.host.isNullOrEmpty()) return null
+        val parts = EndpointChecks.schemeHostPort(url)
+        if (parts.first?.lowercase() !in setOf("http", "https") || parts.second.isNullOrEmpty()) return null
         return uri.toString()
     }
 

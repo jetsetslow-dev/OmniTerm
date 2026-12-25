@@ -60,6 +60,8 @@ import com.jetsetslow.omniterm.data.SpecItem
 import com.jetsetslow.omniterm.data.SpecKind
 import com.jetsetslow.omniterm.data.SpecNotice
 import com.jetsetslow.omniterm.data.SpecSection
+import com.jetsetslow.omniterm.data.SudoPasswordSource
+import com.jetsetslow.omniterm.data.sudoFailure
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 
@@ -175,9 +177,10 @@ private fun SudoBanner(viewModel: AppViewModel, srv: ServerEntity, sudoError: St
         Text(stringResource(R.string.some_specs_need_root), fontSize = OmniTextSize.Meta)
         sudoError?.let {
             Text(stringResource(R.string.sudo_refused, it), color = OmniTheme.status.error, fontSize = OmniTextSize.Meta, modifier = Modifier.padding(top = 4.dp))
-            if (srv.sudoPassword.isBlank()) {
+            if (sudoPasswordSource(viewModel, srv.id) == SudoPasswordSource.None) {
                 Text(stringResource(R.string.save_a_sudo_password_for_specs), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = OmniTextSize.Meta)
             }
+            SudoPasswordButton(viewModel, srv.id, sudoFailure(it))
         }
         OutlinedButton(onClick = { viewModel.readSystemSpecsWithSudo(srv) }, modifier = Modifier.padding(top = 6.dp)) {
             Text(stringResource(R.string.read_with_sudo))

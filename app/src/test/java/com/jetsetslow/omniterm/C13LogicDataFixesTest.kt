@@ -275,6 +275,9 @@ class C13LogicDataFixesTest {
         assertFalse(profile.copy(profileName = "q").passwordUnreadable)
         assertTrue(profile.copy(profileName = "q").carryUnreadableFlagFrom(profile).passwordUnreadable)
         assertFalse(profile.copy(password = "typed").carryUnreadableFlagFrom(profile).passwordUnreadable)
+        profile.sudoPasswordUnreadable = true
+        assertTrue(profile.copy(profileName = "q").carryUnreadableFlagFrom(profile).sudoPasswordUnreadable)
+        assertFalse(profile.copy(sudoPassword = "typed").carryUnreadableFlagFrom(profile).sudoPasswordUnreadable)
         assertNotEquals(server.copy(name = "x"), server.copy(name = "y"))
     }
 

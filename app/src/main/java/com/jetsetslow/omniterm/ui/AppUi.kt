@@ -27,6 +27,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.triStateToggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -94,6 +95,7 @@ import com.jetsetslow.omniterm.data.jumpHostFields
 import com.jetsetslow.omniterm.data.missingCredentialMessage
 import com.jetsetslow.omniterm.data.SshConfigFile
 import com.jetsetslow.omniterm.data.SshConfigParser
+import com.jetsetslow.omniterm.data.sudoFailure
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.pluralStringResource
@@ -154,6 +156,12 @@ const val HOST_BAR_NAME_TAG = "hostbar.name"
 /** A host name wraps this far on the host bar and the Fleet card; one longer still must not fill the screen. */
 internal const val HOST_NAME_MAX_LINES = 3
 
+/** What the bar spends before the name: its padding, the score, the status mark and the gaps. */
+private val HOST_BAR_LEAD = 84.dp
+
+/** The room a host name needs beside other controls, at normal text. */
+private val HOST_BAR_NAME_MIN = 150.dp
+
 /** The host bar's user@host line under the name. */
 const val HOST_BAR_DETAIL_TAG = "hostbar.detail"
 
@@ -170,6 +178,9 @@ fun ServerSelectorBar(
     onOpenSplit: (List<Int>) -> Unit = {},
     leadingContent: (@Composable RowScope.() -> Unit)? = null,
     trailingContent: (@Composable RowScope.() -> Unit)? = null,
+    // How wide [trailingContent] is, when it may move under the picker: it does where it would
+    // leave the name too little room beside it.
+    trailingWidth: Dp? = null,
     // Rendered on its own row under the host info so action chips never squeeze out the
     // name/user@host/latency text (used by the terminal's SPLIT/OPEN/BG/DISC actions).
     secondRowContent: (@Composable RowScope.() -> Unit)? = null,
@@ -226,95 +237,110 @@ fun ServerSelectorBar(
             .padding(horizontal = 8.dp, vertical = 4.dp)
             .onGloballyPositioned { anchorWidth = with(density) { it.size.width.toDp() } },
     ) {
-        Column {
-            // Outlined, chevroned control so it clearly reads as a host picker. The name has the
-            // first line to itself, so it is always readable (owner, 2026-12-14: on a tunnel host
-            // it was cut to a few letters, worst on Monitor); the tunnel, auto refresh and
-            // user@host sit on the lines under it, wrapping at large text sizes rather than
-            // cutting the name or the host line.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
-                    .clickable {
-                        if (allowSplitSelection && splitSelection.isEmpty()) {
-                            listOfNotNull(viewModel.multiSshSession1, viewModel.multiSshSession2)
-                                .map { it.serverId }
-                                .distinct()
-                                .take(2)
-                                .forEach(splitSelection::add)
-                            if (splitSelection.isEmpty()) splitSelection.add(srv.id)
-                        }
-                        expanded = true
-                    }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (leadingContent != null) {
-                    leadingContent()
-                }
-                HostStatusMark(
-                    identity = accent,
-                    state = when {
-                        viewModel.isPickableHost(srv) -> DotState.Online
-                        pausedUnchecked -> DotState.Unknown
-                        else -> DotState.Offline
-                    },
-                )
-                // Wrapped, the name and the address took up to half of a very low screen; the picker this opens has them whole.
-                val low = screenIsLow(400f)
-                val connection: @Composable RowScope.() -> Unit = {
-                    // Monitor, Term, Files and Containers: how this host's connection goes, if through a tunnel.
-                    TunnelRouteBadge(srv.id, use = routeUse)
-                    // Whether OmniTerm checks this host by itself; a terminal that is no saved host has no such choice.
-                    if (srv.id > 0 && subtitle == null) AutoRefreshMark(srv.autoRefresh, Modifier.testTag("hostbar.autoRefresh"))
-                    Text(
-                        subtitle ?: "${HostDisplay.userAtHost(srv, profiles)} · $latency",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = if (low) 1 else Int.MAX_VALUE,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = (if (low) Modifier.weight(1f, fill = false) else Modifier).testTag(HOST_BAR_DETAIL_TAG),
-                    )
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        srv.name,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = OmniFonts.mono,
-                        fontSize = 16.sp,
-                        maxLines = if (low) 1 else HOST_NAME_MAX_LINES,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag(HOST_BAR_NAME_TAG),
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically,
-                        maxLines = if (low) 1 else Int.MAX_VALUE,
-                    ) {
-                        // One item on a very low screen: cut to the line, and what follows is shown only where it still fits.
-                        if (low) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { connection() } else connection()
-                        if (detailContent != null) detailContent()
-                    }
-                }
-                if (trailingContent != null) {
-                    trailingContent()
-                } else {
-                    Text(stringResource(R.string.host), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = accent, letterSpacing = 1.sp)
-                    Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.switch_host), tint = accent)
-                }
-            }
-            if (secondRowContent != null) {
-                // Action chips span the full bar width (each weights itself) — no dead space.
+        BoxWithConstraints {
+            val moveTrailing = trailingWidth != null &&
+                maxWidth - HOST_BAR_LEAD - trailingWidth < HOST_BAR_NAME_MIN * LocalDensity.current.fontScale
+            Column {
+                // Outlined, chevroned control so it clearly reads as a host picker. The name has the
+                // first line to itself, so it is always readable (owner, 2026-12-14: on a tunnel host
+                // it was cut to a few letters, worst on Monitor); the tunnel, auto refresh and
+                // user@host sit on the lines under it, wrapping at large text sizes rather than
+                // cutting the name or the host line.
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
+                        .clickable {
+                            if (allowSplitSelection && splitSelection.isEmpty()) {
+                                listOfNotNull(viewModel.multiSshSession1, viewModel.multiSshSession2)
+                                    .map { it.serverId }
+                                    .distinct()
+                                    .take(2)
+                                    .forEach(splitSelection::add)
+                                if (splitSelection.isEmpty()) splitSelection.add(srv.id)
+                            }
+                            expanded = true
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    secondRowContent()
+                    if (leadingContent != null) {
+                        leadingContent()
+                    }
+                    HostStatusMark(
+                        identity = accent,
+                        state = when {
+                            viewModel.isPickableHost(srv) -> DotState.Online
+                            pausedUnchecked -> DotState.Unknown
+                            else -> DotState.Offline
+                        },
+                    )
+                    // Wrapped, the name and the address took up to half of a very low screen; the picker this opens has them whole.
+                    val low = screenIsLow(400f)
+                    val connection: @Composable RowScope.() -> Unit = {
+                        // Monitor, Term, Files and Containers: how this host's connection goes, if through a tunnel.
+                        TunnelRouteBadge(srv.id, use = routeUse)
+                        // Whether OmniTerm checks this host by itself; a terminal that is no saved host has no such choice.
+                        if (srv.id > 0 && subtitle == null) AutoRefreshMark(srv.autoRefresh, Modifier.testTag("hostbar.autoRefresh"))
+                        Text(
+                            subtitle ?: "${HostDisplay.userAtHost(srv, profiles)} · $latency",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = if (low) 1 else Int.MAX_VALUE,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = (if (low) Modifier.weight(1f, fill = false) else Modifier).testTag(HOST_BAR_DETAIL_TAG),
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            srv.name,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = OmniFonts.mono,
+                            fontSize = 16.sp,
+                            maxLines = if (low) 1 else HOST_NAME_MAX_LINES,
+                            // On one line beside nothing else, smaller letters say more than a cut name does.
+                            autoSize = if (low && moveTrailing) TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = 16.sp) else null,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag(HOST_BAR_NAME_TAG),
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                            maxLines = if (low) 1 else Int.MAX_VALUE,
+                        ) {
+                            // One item on a very low screen: cut to the line, and what follows is shown only where it still fits.
+                            if (low) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { connection() } else connection()
+                            if (detailContent != null) detailContent()
+                        }
+                    }
+                    if (trailingContent != null) {
+                        if (!moveTrailing) trailingContent()
+                    } else {
+                        Text(stringResource(R.string.host), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = accent, letterSpacing = 1.sp)
+                        Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.switch_host), tint = accent)
+                    }
+                }
+                if (moveTrailing && trailingContent != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        trailingContent()
+                    }
+                }
+                if (secondRowContent != null) {
+                    // Action chips span the full bar width (each weights itself) — no dead space.
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        secondRowContent()
+                    }
                 }
             }
         }
@@ -442,6 +468,9 @@ fun ActionStreamDialog(viewModel: AppViewModel) {
                 // Closing stops a command that is still running, so the button says so.
                 Text(stringResource(if (viewModel.actionStreamRunning) R.string.cancel else R.string.close))
             }
+        },
+        dismissButton = viewModel.actionSudoProblem?.let { problem ->
+            { SudoPasswordButton(viewModel, problem.serverId, problem.failure) { viewModel.closeActionStream() } }
         },
     )
 }
@@ -731,8 +760,12 @@ internal fun hostDeleteMessage(confirm: ConfirmController, lead: String, counts:
             confirm.str(namesId, *namesArgs.toTypedArray()),
         )
     }
+    val shareNote = counts.linkedShareNames.takeIf { it.isNotEmpty() }?.let { names ->
+        val (listId, listArgs) = listedHostNames(names)
+        confirm.str(R.string.linked_shares_need_login, confirm.str(listId, *listArgs.toTypedArray()))
+    }
     return lead + "\n\n" + confirm.str(R.string.also_deleted_from_omniterm) + "\n" +
-        lines.joinToString("\n") { "• $it" } + jumpNote?.let { "\n\n$it" }.orEmpty()
+        lines.joinToString("\n") { "• $it" } + listOfNotNull(jumpNote, shareNote).joinToString("") { "\n\n$it" }
 }
 
 /**
@@ -981,6 +1014,7 @@ fun MainAppScreen(viewModel: AppViewModel) {
                 saving = viewModel.sftpSaving,
                 error = viewModel.sftpError,
                 sudo = viewModel.sftpSudo,
+                errorAction = { SudoPasswordButton(viewModel, viewModel.selectedServerId, viewModel.sftpSudoFailure) },
                 onToggleSudo = { viewModel.toggleSftpSudo() },
                 onSave = { buffer ->
                     viewModel.sftpSaveText(editingFile, buffer) {
@@ -1072,6 +1106,7 @@ fun TmuxInstallDialog(viewModel: AppViewModel) {
                 )
                 if (output != null) {
                     StreamOutputBox(output, modifier = Modifier.heightIn(max = 180.dp), placeholder = stringResource(R.string.stream_starting))
+                    if (!installing) SudoPasswordButton(viewModel, srv.id, sudoFailure(output))
                 }
             }
         },
@@ -1429,6 +1464,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
 
                     // Biometric/PIN gate for privileged (sudo) actions, shown when one is staged.
                     SudoAuthDialog(viewModel)
+                    SudoPasswordHostEditor(viewModel)
 
                     // Reaching the threshold is advisory: do not interrupt foreground work until the user
                     // explicitly accepts the power-saving actions.
@@ -3154,6 +3190,7 @@ fun ServersMainView(viewModel: AppViewModel) {
             val bulkKeys by viewModel.keys.collectAsStateWithLifecycle()
             val bulkProfiles by viewModel.profiles.collectAsStateWithLifecycle()
             val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
+            val homeWifi by viewModel.homeWifi.collectAsStateWithLifecycle()
             val accessHostnames by viewModel.accessHostnames.collectAsStateWithLifecycle()
             val bulkHosts by viewModel.servers.collectAsStateWithLifecycle()
             val withheldTunnels = tunnelsNotForAll(savedTunnels, accessHostnames, bulkHosts.filter { it.id in viewModel.selectedServerIdsForBulk }, bulkHosts)
@@ -3349,6 +3386,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 tagPrefix = "bulk",
                                 showTunnelHost = false,
                                 noneSetUp = savedTunnels.isEmpty(),
+                                directOn = homeWifi,
                             )
                             if (withheldTunnels.isNotEmpty()) {
                                 Text(
@@ -3662,7 +3700,7 @@ internal fun sshFailureSummary(err: String?): String = when {
  * can only ever expose text typed in this session.
  */
 @Composable
-private fun StoredSecretField(
+internal fun StoredSecretField(
     value: String,
     onValueChange: (String) -> Unit,
     label: String,
@@ -3726,10 +3764,11 @@ fun AddServerSheet(
     prefillAddress: AppViewModel.NewServerPrefill? = null,
     // Offered on a blank new host only: picks an ssh_config file to import hosts from instead.
     onImportSshConfig: (() -> Unit)? = null,
+    initialTab: HostEditorTab = HostEditorTab.Connection,
     onDismiss: () -> Unit,
 ) {
     val dismissKeyboard = rememberDismissKeyboard()
-    var activeTab by rememberSaveable { mutableStateOf(0) } // 0: Connect, 1: Auth, 2: Adv
+    var activeTab by rememberSaveable { mutableStateOf(initialTab.ordinal) } // 0: Connect, 1: Auth, 2: Adv
 
     // Source for pre-filling non-secret fields: the edited host, else a duplicate's source, else none.
     val src = serverToEdit ?: prefillFrom
@@ -3847,6 +3886,7 @@ fun AddServerSheet(
     val savedProfiles by viewModel.profiles.collectAsStateWithLifecycle()
     // Collected here, outside the dialog: the dialog's window has a lifecycle of its own.
     val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
+    val homeWifi by viewModel.homeWifi.collectAsStateWithLifecycle()
     val accessHostnames by viewModel.accessHostnames.collectAsStateWithLifecycle()
 
     // Resolve what each secret should be on save: typed text wins, otherwise the stored value is
@@ -4409,6 +4449,14 @@ fun AddServerSheet(
                                 }
                             }
                         }
+                        HostSudoPasswordField(
+                            value = sudoPassword,
+                            onValueChange = { sudoPassword = it },
+                            hasStored = hasStoredSudoPassword,
+                            forgetStored = forgetSudoPassword,
+                            onForgetStoredChange = { forgetSudoPassword = it },
+                            profile = savedProfiles.firstOrNull { authType == "profile" && it.id == selectedProfileId },
+                        )
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4454,16 +4502,6 @@ fun AddServerSheet(
                             agentForwarding, { agentForwarding = it }, stringResource(R.string.forward_ssh_agent_ssh_a),
                             detail = stringResource(R.string.lets_onward_ssh_hops_from_this), tag = "server.agentForwarding",
                         )
-                        StoredSecretField(
-                            value = sudoPassword,
-                            onValueChange = { sudoPassword = it },
-                            label = stringResource(R.string.sudo_password_optional),
-                            hasStored = hasStoredSudoPassword,
-                            forgetStored = forgetSudoPassword,
-                            onForgetStoredChange = { forgetSudoPassword = it },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
                         Spacer(Modifier.height(12.dp))
                         VpnTunnelPicker(
                             tunnels = savedTunnels,
@@ -4475,6 +4513,7 @@ fun AddServerSheet(
                             ownAddress = host,
                             onOwnAddress = { host = it },
                             firstHop = firstHop,
+                            directOn = homeWifi,
                         )
 
                         Spacer(Modifier.height(12.dp))

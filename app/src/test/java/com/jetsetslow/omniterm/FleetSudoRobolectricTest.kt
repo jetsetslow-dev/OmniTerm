@@ -248,7 +248,7 @@ class FleetSudoRobolectricTest {
         waitWhileOnMain(main, 10_000) { model.isBroadcastExecuting || model.broadcastResults.size < 2 }
         val cards = withContext(main) { model.broadcastResults.associateBy { it.serverName } }
         assertEquals(
-            "sudo did not run it (sudo: a password is required). Check the sudo password in this host's settings.",
+            "sudo did not run it (sudo: a password is required). Check the sudo password of this host or its credential profile.",
             cards.getValue("pi").note,
         )
         assertEquals("Exited with status 1.", cards.getValue("nas").note)
@@ -321,7 +321,7 @@ class FleetSudoRobolectricTest {
             // sudo refused on pi: the card says so, and what was uploaded is taken away again.
             assertEquals(BroadcastStatus.Failure, cards.getValue("pi").status)
             assertEquals(
-                "sudo did not run it (sudo: a password is required). Check the sudo password in this host's settings.",
+                "sudo did not run it (sudo: a password is required). Check the sudo password of this host or its credential profile.",
                 cards.getValue("pi").note,
             )
             assertTrue("nothing is left in the login's home: ${pi.files.keys}", pi.files.isEmpty())
@@ -342,6 +342,21 @@ class FleetSudoRobolectricTest {
         assertNull(RemoteCommands.sudoPushedPath("sudo: a password is required\n"))
         assertEquals("/etc/app", RemoteCommands.sudoPushMissingFolder("omniterm_push_no_folder /etc/app\n"))
         assertEquals("Sorry, try again.", RemoteCommands.sudoRefusal("Sorry, try again.\nsudo: 1 incorrect password attempt\n"))
+        // As sudo 1.9 answers a wrong password on a login that never used it: the lecture comes first.
+        val lecture = """
+
+            We trust you have received the usual lecture from the local System
+            Administrator. It usually boils down to these three things:
+
+                #1) Respect the privacy of others.
+                #2) Think before you type.
+                #3) With great power comes great responsibility.
+
+            For security reasons, the password you type will not be visible.
+
+        """.trimIndent()
+        assertEquals("Sorry, try again.", RemoteCommands.sudoRefusal("${lecture}Sorry, try again.\n\nsudo: no password was provided\nsudo: 1 incorrect password attempt\n"))
+        assertNull("the lecture alone is no refusal", RemoteCommands.sudoRefusal("${lecture}0\n"))
         assertEquals("admin is not in the sudoers file.", RemoteCommands.sudoRefusal("\nadmin is not in the sudoers file.\n"))
         assertNull("a command's own complaint is not sudo's", RemoteCommands.sudoRefusal("cat: /root/x: Permission denied\n"))
         assertNull(RemoteCommands.sudoRefusal("line 1\nline 2\nline 3\nline 4\nsudo: said late, by the command itself\n"))

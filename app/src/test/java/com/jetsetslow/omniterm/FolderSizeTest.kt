@@ -33,7 +33,7 @@ class FolderSizeTest {
             File(root, "plain/inner/data").writeBytes(ByteArray(300_000) { 1 })
             val script = RemoteCommands.folderSizes(names.map { "${root.path}/$it" } + "${root.path}/gone", 20).single()
 
-            val process = ProcessBuilder("sh", "-c", script).directory(root).start()
+            val process = ProcessBuilder("/bin/sh", "-c", script).directory(root).start()
             val output = process.inputStream.bufferedReader().readText()
             assertTrue(process.waitFor(30, TimeUnit.SECONDS))
 

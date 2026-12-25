@@ -78,6 +78,7 @@ import com.jetsetslow.omniterm.data.telnet.TelnetSession
 import com.jetsetslow.omniterm.data.term.ByteStreamTerminalSession
 import com.jetsetslow.omniterm.data.shares.RemoteFsClient
 import com.jetsetslow.omniterm.data.shares.ShareClients
+import com.jetsetslow.omniterm.data.shares.ShareHostLinks
 import com.jetsetslow.omniterm.data.shares.ShareRoute
 import com.jetsetslow.omniterm.data.shares.ShareTunnelSockets
 import com.jetsetslow.omniterm.data.shares.CappedByteArrayOutputStream
@@ -91,6 +92,7 @@ import com.jetsetslow.omniterm.data.ShutDownHosts
 import com.jetsetslow.omniterm.data.SudoFailure
 import com.jetsetslow.omniterm.data.hostPowerOutcome
 import com.jetsetslow.omniterm.data.sudoFailure
+import com.jetsetslow.omniterm.data.sudoPasswordOf
 import com.jetsetslow.omniterm.data.shares.CommitBackupDispositionKind
 import com.jetsetslow.omniterm.data.shares.SUDO_SAVE_B64_BEGIN
 import com.jetsetslow.omniterm.data.shares.SUDO_SAVE_B64_END
@@ -2265,6 +2267,8 @@ internal val DEVICE_LOCAL_SETTINGS = setOf(
     FORWARD_PENDING_SETTING,
     ShutDownHosts.SETTING,
     FLEET_PRESET_TOMBSTONES, HOMELAB_PRESET_TOMBSTONES,
+    // Travels with the VPN tunnels instead: it changes where their hosts connect.
+    TunnelNetworks.HOME_WIFI_SETTING,
 ) + McpSettings.ALL
 
 /**
@@ -2770,7 +2774,10 @@ class AppViewModel @JvmOverloads constructor(
     fun openSnmpDeviceEditor(start: SnmpDeviceEntity): SnmpDeviceDraft =
         snmpDeviceDrafts.open("snmp:${start.id}") { SnmpDeviceDraft(start) }
 
-    fun closeSnmpDeviceEditor(draft: SnmpDeviceDraft) = snmpDeviceDrafts.close(draft)
+    fun closeSnmpDeviceEditor(draft: SnmpDeviceDraft) {
+        draft.testState.cancelAndForget()
+        snmpDeviceDrafts.close(draft)
+    }
 
     /** The Proxmox server editor's draft, its token secret included, memory only (see [vpnEditorDrafts]). */
     val proxmoxServerDrafts = KeyedEditorDraftSlot<ProxmoxServerDraft> { it.key }
@@ -2778,7 +2785,10 @@ class AppViewModel @JvmOverloads constructor(
     fun openProxmoxServerEditor(start: ProxmoxServerEntity): ProxmoxServerDraft =
         proxmoxServerDrafts.open("proxmox:${start.id}") { ProxmoxServerDraft(start) }
 
-    fun closeProxmoxServerEditor(draft: ProxmoxServerDraft) = proxmoxServerDrafts.close(draft)
+    fun closeProxmoxServerEditor(draft: ProxmoxServerDraft) {
+        draft.testState.cancelAndForget()
+        proxmoxServerDrafts.close(draft)
+    }
 
     /** The alert rule editor's draft, its backup secret included, memory only (see [vpnEditorDrafts]). */
     val alertRuleDrafts = KeyedEditorDraftSlot<AlertRuleDraft> { it.key }
@@ -6375,7 +6385,7 @@ class AppViewModel @JvmOverloads constructor(
             // NonCancellable: a probe cancelled here would leave a row a refresh marked "connecting".
             val (before, wasOnline) = withContext(NonCancellable) {
                 val row = repository.getServerById(srv.id)
-                row to (row?.status == "connecting" && withContext(Dispatchers.Main) { srv.id in recheckingOnlineIds })
+                row to (row?.status == "connecting" && withContext(Dispatchers.Main) { !recheckingTokensByHost[srv.id].isNullOrEmpty() })
             }
             if (before == null || (!manual && !before.autoRefresh)) return@withLock
             var completed = false
@@ -6661,11 +6671,15 @@ class AppViewModel @JvmOverloads constructor(
 
     /**
      * Run [block] with a command that elevates with sudo only when [usesSudo] says so for the host's
-     * OS: the saved password is then gated and sent, otherwise neither happens.
+     * OS: the saved password is then gated and passed to it, otherwise it gets a blank one.
      */
-    private fun withSudoIfUsed(srv: ServerEntity, usesSudo: Boolean, question: String? = null, block: (stdin: String?) -> Unit) {
-        if (usesSudo) withSudoAuth(srv, question) { block(RemoteCommands.sudoStdin(srv.sudoPassword)) } else block(null)
+    private fun withSudoIfUsed(srv: ServerEntity, usesSudo: Boolean, question: String? = null, block: (sudoPassword: String) -> Unit) {
+        if (usesSudo) withSudoPassword(srv, question, block) else block("")
     }
+
+    /** [withSudoAuth], then [block] with the sudo password to use on [srv] ([sudoPasswordOf]), blank when none is saved. */
+    private fun withSudoPassword(srv: ServerEntity, question: String? = null, block: (sudoPassword: String) -> Unit) =
+        withSudoAuth(srv, question) { safeScope.launch { block(repository.sudoPasswordOf(srv)) } }
 
     /**
      * Confirm the staged privileged action (called by the UI after successful biometric/PIN auth).
@@ -6708,14 +6722,15 @@ class AppViewModel @JvmOverloads constructor(
         safeScope.launch {
             val os = hostOs(srv)
             val question = app.getString(if (reboot) R.string.reboot_with_sudo else R.string.shut_down_with_sudo, srv.name)
-            withSudoIfUsed(srv, RemoteCommands.hasSudo(os), question) { stdin ->
+            withSudoIfUsed(srv, RemoteCommands.hasSudo(os), question) { sudoPassword ->
                 streamToActionPanel("${app.getString(if (reboot) R.string.reboot else R.string.shut_down)} · ${srv.name}", onComplete = null) {
-                    val command = if (reboot) RemoteCommands.reboot(srv.sudoPassword, os) else RemoteCommands.powerOff(srv.sudoPassword, os)
+                    val command = if (reboot) RemoteCommands.reboot(sudoPassword, os) else RemoteCommands.powerOff(sudoPassword, os)
                     val creds = buildCredentials(srv)
                     // Before it is sent: the connection can drop, and a check fail, before it returns.
                     if (reboot) shutDownHosts.remove(srv.id) else shutDownHosts.add(srv.id, System.currentTimeMillis())
-                    val outcome = hostPowerOutcome(sshTransport.execStream(creds, command, stdin) {})
+                    val outcome = hostPowerOutcome(sshTransport.execStream(creds, command, RemoteCommands.sudoStdin(sudoPassword)) {})
                     if (outcome is HostPowerOutcome.Refused || outcome is HostPowerOutcome.NotSent) shutDownHosts.remove(srv.id)
+                    if (outcome is HostPowerOutcome.Refused) noteSudoProblem(srv, outcome.output)
                     hostPowerMessage(srv.name, reboot, outcome)
                 }
             }
@@ -6736,6 +6751,27 @@ class AppViewModel @JvmOverloads constructor(
                 app.getString(if (reboot) R.string.reboot_not_sent else R.string.shut_down_not_sent, host, cleanSshError(outcome.error))
         }
     }
+
+    /** The host whose editor [SudoPasswordHostEditor] shows at its sudo password, after sudo refused there. */
+    var sudoPasswordHostId by mutableStateOf<Int?>(null)
+
+    /** Why sudo did not run the action the panel shows, and on which host. */
+    class ActionSudoProblem(val epoch: Int, val serverId: Int, val failure: SudoFailure)
+
+    private var lastActionSudoProblem by mutableStateOf<ActionSudoProblem?>(null)
+
+    /** The finished action's, if any: another action, or closing the panel, starts a new epoch. */
+    val actionSudoProblem: ActionSudoProblem?
+        get() = lastActionSudoProblem?.takeIf { !actionStreamRunning && it.epoch == actionStreamEpoch }
+
+    /** Call once the panel's own epoch is running: from its stream, or after its message is shown. */
+    private fun noteSudoProblem(srv: ServerEntity, output: String) {
+        sudoFailure(output)?.let { lastActionSudoProblem = ActionSudoProblem(actionStreamEpoch, srv.id, it) }
+    }
+
+    /** What stopped a Files action with sudo on, when it was sudo. */
+    val sftpSudoFailure: SudoFailure?
+        get() = sftpError?.takeIf { sftpSudo }?.let(::sudoFailure)
 
     /** What to tell the user when sudo is why a command failed, or null when its [output] does not say so. */
     private fun sudoFailureText(output: String): String? = when (sudoFailure(output)) {
@@ -6773,16 +6809,18 @@ class AppViewModel @JvmOverloads constructor(
     /**
      * Hosts a manual refresh is re-checking that were online when it began. The Hosts list shows
      * them as being checked, but the tabs that pick from online hosts keep them: dropping them moved
-     * Monitor and Terminal to another host and cleared Fleet's targets on every pull.
+     * Monitor and Terminal to another host and cleared Fleet's targets on every pull. Each refresh
+     * holds its own token per host, so one ending or cancelled cannot drop another's claim.
      */
-    private val recheckingOnlineIds = mutableStateListOf<Int>()
+    private val recheckingTokensByHost = mutableStateMapOf<Int, Set<Long>>()
+    private var nextRecheckToken = 0L
 
     /**
      * Whether a tab that only offers online hosts (Monitor, Terminal, SFTP, Containers, Fleet
      * targets) offers [server]: online, or online until a manual refresh began re-checking it.
      */
     fun isPickableHost(server: ServerEntity): Boolean =
-        server.status == "online" || (server.status == "connecting" && server.id in recheckingOnlineIds)
+        server.status == "online" || (server.status == "connecting" && !recheckingTokensByHost[server.id].isNullOrEmpty())
 
     /**
      * Whether Fleet lets the user pick [server] by name: online, or with auto refresh off, whose
@@ -6822,13 +6860,13 @@ class AppViewModel @JvmOverloads constructor(
                 // A check under way stops, and what the automatic checks found stops showing:
                 // the row shows the last known state instead, until the user checks it.
                 activeProbes.remove(serverId)?.cancel()
-                val wasOnline = withContext(Dispatchers.Main) { serverId in recheckingOnlineIds }
+                val wasOnline = withContext(Dispatchers.Main) { !recheckingTokensByHost[serverId].isNullOrEmpty() }
                 if (repository.getServerById(serverId)?.status == "connecting") {
                     repository.updateReachability(serverId, if (wasOnline) "online" else "offline", 0)
                 }
                 withContext(Dispatchers.Main) {
                     probedServerIds.remove(serverId)
-                    recheckingOnlineIds.remove(serverId)
+                    recheckingTokensByHost.remove(serverId)
                     tunnelDownReasons.remove(serverId)
                 }
                 repository.getServerById(serverId)?.let { markHostChecksSkipped(it) }
@@ -6870,17 +6908,35 @@ class AppViewModel @JvmOverloads constructor(
         withContext(Dispatchers.Main) { rules.forEach { hostCheckResults[it.id to srv.id] = skipped } }
     }
 
-    /** Shows [list] as being checked, remembering which of them were online. */
-    private suspend fun markChecking(list: List<ServerEntity>) {
-        withContext(Dispatchers.Main) {
-            list.filter { it.status == "online" && it.id !in recheckingOnlineIds }.forEach { recheckingOnlineIds.add(it.id) }
+    /** Shows [list] as being checked, remembering which of them were online, under a fresh token. */
+    private suspend fun markChecking(list: List<ServerEntity>): Long {
+        var token = 0L
+        var marked = false
+        // The caller never gets the token of a mark that ends early, so it is taken back here.
+        try {
+            withContext(Dispatchers.Main) {
+                token = ++nextRecheckToken
+                list.filter {
+                    it.status == "online" ||
+                        (it.status == "connecting" && !recheckingTokensByHost[it.id].isNullOrEmpty())
+                }.forEach { recheckingTokensByHost[it.id] = recheckingTokensByHost[it.id].orEmpty() + token }
+            }
+            list.forEach { repository.updateReachability(it.id, "connecting", 0) }
+            marked = true
+        } finally {
+            if (!marked) doneRechecking(list.map { it.id }, token)
         }
-        list.forEach { repository.updateReachability(it.id, "connecting", 0) }
+        return token
     }
 
-    private suspend fun doneRechecking(ids: List<Int>) {
+    private suspend fun doneRechecking(ids: List<Int>, token: Long) {
         if (ids.isEmpty()) return
-        withContext(Dispatchers.Main) { recheckingOnlineIds.removeAll(ids) }
+        withContext(NonCancellable + Dispatchers.Main) {
+            ids.forEach { id ->
+                val remaining = recheckingTokensByHost[id].orEmpty() - token
+                if (remaining.isEmpty()) recheckingTokensByHost.remove(id) else recheckingTokensByHost[id] = remaining
+            }
+        }
     }
 
     /**
@@ -6888,39 +6944,45 @@ class AppViewModel @JvmOverloads constructor(
      * it lists only online hosts, so a host marked as being checked left its selector and Monitor
      * switched to another host on every pull.
      */
-    fun refreshServer(serverId: Int, markChecking: Boolean = true) {
-        safeScope.launch(Dispatchers.IO) {
+    fun refreshServer(serverId: Int, markChecking: Boolean = true): Job {
+        return safeScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { manualRefreshError = null }
-            if (markChecking) repository.getServerById(serverId)?.let { markChecking(listOf(it)) }
-            val srv = repository.getAllServers().find { it.id == serverId }
-            if (srv == null) {
-                doneRechecking(listOf(serverId))
-                withContext(Dispatchers.Main) { manualRefreshError = "Refresh failed: host was removed." }
-                return@launch
-            }
-            allowHostKeyPromptAgain(srv)
-            // The user's own refresh of this host: it reaches the host even with its auto
-            // refresh off, and records the reading (alert evaluation still raises nothing).
-            // The "Updated … ago" label tracks manual probes too, so stamp the probe start
-            // here, as the automatic cycle does at its start. The probe is async, so the
-            // label may lead completion by seconds — the same approximation already made.
-            withContext(Dispatchers.Main) { lastTelemetryStartMs = System.currentTimeMillis() }
-            probeServer(srv, manual = true)
-            // Without a mark of its own, one that is there belongs to a refresh that began meanwhile.
-            if (markChecking) doneRechecking(listOf(serverId))
-            val refreshed = repository.getServerById(serverId)
-            val failure = when {
-                refreshed == null -> "Refresh failed: host was removed."
-                refreshed.status == "offline" ->
-                    "Refresh failed for ${srv.name}: the host did not respond on its configured SSH route."
-                refreshed.authStatus == "failed" ->
-                    "Refresh failed for ${srv.name}: ${refreshed.authError ?: "SSH authentication failed."}"
-                refreshed.healthScore < 0 -> withContext(Dispatchers.Main) {
-                    "Refresh failed for ${srv.name}: ${metricsErrorsById[serverId] ?: "Current metrics could not be verified."}"
+            val token = if (markChecking) {
+                repository.getServerById(serverId)?.let { markChecking(listOf(it)) }
+            } else null
+            try {
+                val srv = repository.getAllServers().find { it.id == serverId }
+                if (srv == null) {
+                    token?.let { doneRechecking(listOf(serverId), it) }
+                    withContext(Dispatchers.Main) { manualRefreshError = "Refresh failed: host was removed." }
+                    return@launch
                 }
-                else -> null
+                allowHostKeyPromptAgain(srv)
+                // The user's own refresh of this host: it reaches the host even with its auto
+                // refresh off, and records the reading (alert evaluation still raises nothing).
+                // The "Updated … ago" label tracks manual probes too, so stamp the probe start
+                // here, as the automatic cycle does at its start. The probe is async, so the
+                // label may lead completion by seconds — the same approximation already made.
+                withContext(Dispatchers.Main) { lastTelemetryStartMs = System.currentTimeMillis() }
+                probeServer(srv, manual = true)
+                // Without a mark of its own, one that is there belongs to a refresh that began meanwhile.
+                if (markChecking) token?.let { doneRechecking(listOf(serverId), it) }
+                val refreshed = repository.getServerById(serverId)
+                val failure = when {
+                    refreshed == null -> "Refresh failed: host was removed."
+                    refreshed.status == "offline" ->
+                        "Refresh failed for ${srv.name}: the host did not respond on its configured SSH route."
+                    refreshed.authStatus == "failed" ->
+                        "Refresh failed for ${srv.name}: ${refreshed.authError ?: "SSH authentication failed."}"
+                    refreshed.healthScore < 0 -> withContext(Dispatchers.Main) {
+                        "Refresh failed for ${srv.name}: ${metricsErrorsById[serverId] ?: "Current metrics could not be verified."}"
+                    }
+                    else -> null
+                }
+                withContext(Dispatchers.Main) { manualRefreshError = failure }
+            } finally {
+                token?.let { doneRechecking(listOf(serverId), it) }
             }
-            withContext(Dispatchers.Main) { manualRefreshError = failure }
         }
     }
 
@@ -7647,7 +7709,7 @@ class AppViewModel @JvmOverloads constructor(
         ScriptChecks.problem(script, script?.let { commandDangerHits(it.command) }.orEmpty())?.let { return unknown(it) }
         script!!
         if (fleetHostsScriptSkips(script, listOf(srv), hostMetricsById).isNotEmpty()) {
-            return unknown(app.getString(R.string.script_check_wrong_target, scriptTargetLabel(script)))
+            return unknown(app.getString(R.string.script_check_wrong_target, scriptTargetLabel(script, app.getString(R.string.script_target_unix_only))))
         }
         val raw = try {
             withTimeoutOrNull(ScriptChecks.TIMEOUT_MS) {
@@ -8830,24 +8892,26 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // PULL TO REFRESH INITIATION
-    fun refreshAllServers() {
+    fun refreshAllServers(): Job {
         // An explicit refresh while battery saver has polling paused is the user overriding the
         // saver — resume it fully rather than restarting polling behind the saver's back.
         if (batterySaverActive) resumeFromBatterySaver()
         val generation = ++refreshGeneration
-        safeScope.launch(Dispatchers.IO) {
-            withContext(Dispatchers.Main) {
-                isRefreshing = true
-                manualRefreshError = null
-                // Stamp the pull itself: the restarted poller's first cycle is not due yet
-                // (and may be held back entirely while probing is stopped), so the
-                // "Updated … ago" label would otherwise lag this manual refresh.
-                lastTelemetryStartMs = System.currentTimeMillis()
-            }
+        return safeScope.launch(Dispatchers.IO) {
+            var list = emptyList<ServerEntity>()
+            var token: Long? = null
             try {
+                withContext(Dispatchers.Main) {
+                    isRefreshing = true
+                    manualRefreshError = null
+                    // Stamp the pull itself: the restarted poller's first cycle is not due yet
+                    // (and may be held back entirely while probing is stopped), so the
+                    // "Updated … ago" label would otherwise lag this manual refresh.
+                    lastTelemetryStartMs = System.currentTimeMillis()
+                }
                 // Hosts with auto refresh off are left as they are: a pull refreshes the others.
-                val list = repository.getAllServers().filter { it.autoRefresh }
-                markChecking(list)
+                list = repository.getAllServers().filter { it.autoRefresh }
+                token = markChecking(list)
                 startTelemetryPolling() // Restart polling immediately
                 // A pull is manual work, so it probes even while the lifecycle pause holds the
                 // automatic loop back — without lifting that pause for later cycles.
@@ -8857,14 +8921,12 @@ class AppViewModel @JvmOverloads constructor(
                 // pull that ended in failure reported nothing at all -- and a host marked
                 // "connecting" just above whose probe never completed simply stayed on
                 // "Checking host…" forever, with no error and nothing to retry.
-                val failure = awaitRefreshOutcome(list)
+                val failure = awaitRefreshOutcome(list, token)
                 withContext(Dispatchers.Main) { if (generation == refreshGeneration) manualRefreshError = failure }
             } finally {
+                token?.let { doneRechecking(list.map { it.id }, it) }
                 withContext(NonCancellable + Dispatchers.Main) {
-                    if (generation == refreshGeneration) {
-                        recheckingOnlineIds.clear()
-                        isRefreshing = false
-                    }
+                    if (generation == refreshGeneration) isRefreshing = false
                 }
             }
         }
@@ -8880,12 +8942,12 @@ class AppViewModel @JvmOverloads constructor(
      * makes a stuck host reportable at all: a host still "connecting" at the deadline is precisely
      * the "Checking host…" spinner that used to be silent.
      */
-    private suspend fun awaitRefreshOutcome(list: List<ServerEntity>): String? {
+    private suspend fun awaitRefreshOutcome(list: List<ServerEntity>, token: Long?): String? {
         if (list.isEmpty()) return null
         val deadline = System.currentTimeMillis() + REFRESH_REPORT_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
             // A host that has answered is judged by its answer again, not by its old status.
-            doneRechecking(list.filter { repository.getServerById(it.id)?.status != "connecting" }.map { it.id })
+            token?.let { doneRechecking(list.filter { repository.getServerById(it.id)?.status != "connecting" }.map { it.id }, it) }
             if (currentRefreshStates(list).none { RefreshOutcome.isStillChecking(it) }) break
             delay(REFRESH_POLL_MS)
         }
@@ -9847,6 +9909,7 @@ class AppViewModel @JvmOverloads constructor(
             val moved = previous != null && (previous.host != server.host || previous.port != server.port ||
                 previous.username != server.username || previous.authType != server.authType)
             val reroutedEarly = previous != null && (previous.tunnelId != server.tunnelId || previous.tunnelHost != server.tunnelHost)
+            sharesFollowHosts(throughThis.associate { (host, old) -> host.id to old } + (server.id to previousCreds))
             if (moved && previous != null) {
                 // Round-2 N1 (P0): an address move repoints this row at a different machine.
                 // A live shell must not survive it: keeping it (even with old credentials)
@@ -10099,7 +10162,9 @@ class AppViewModel @JvmOverloads constructor(
         }
         // Under the alert lock, so a check finishing now cannot open an incident for this host
         // between the dependents going and its own re-read: one side or the other goes first.
+        val linkedShares = ShareHostLinks.linkedTo(repository.getAllNetworkShares(), setOf(server.id))
         alertStateMutex.withLock { repository.deleteServerAndDependents(server.id) }
+        leaveLinkedShares(linkedShares)
         LiveRoutes.forget(LiveRoutes.host(server.id))
         // Its failed connect goes with it: a host added later may be given the same id.
         withContext(Dispatchers.Main) { setConnectError(server.id, null) }
@@ -10403,6 +10468,7 @@ class AppViewModel @JvmOverloads constructor(
         name: String, user: String, type: String, pass: String?, key: String?,
         onResult: (Boolean, String) -> Unit = { _, _ -> },
         onSavedId: (Int) -> Unit = {},
+        sudoPassword: String = "",
     ) {
         safeScope.launch {
             try {
@@ -10415,7 +10481,8 @@ class AppViewModel @JvmOverloads constructor(
                     username = user,
                     authType = type,
                     password = pass,
-                    keyAlias = key
+                    keyAlias = key,
+                    sudoPassword = sudoPassword.ifBlank { null },
                 )
                 val savedId = repository.insertProfile(profile)
                 onSavedId(savedId.toInt())
@@ -10512,6 +10579,7 @@ class AppViewModel @JvmOverloads constructor(
     /**
      * Update a credential profile's name / username / password. Servers reference a profile by its
      * id (unchanged here), so no cascade is needed. A blank [newPass] keeps the existing password.
+     * For the sudo password null keeps it and blank removes it.
      */
     fun updateCredentialProfile(
         original: CredentialProfileEntity,
@@ -10520,6 +10588,7 @@ class AppViewModel @JvmOverloads constructor(
         newPass: String,
         /** The key a key profile signs in with; a password profile ignores it. */
         newKeyAlias: String? = original.keyAlias,
+        newSudoPassword: String? = null,
         onResult: (Boolean, String) -> Unit = { _, _ -> },
     ) {
         safeScope.launch {
@@ -10540,7 +10609,10 @@ class AppViewModel @JvmOverloads constructor(
                         return@withContext Pair(false, "That SSH key no longer exists. Choose another key.")
                     }
                     repository.insertProfile(
-                        original.copy(profileName = name, username = user, password = password, keyAlias = keyAlias)
+                        original.copy(
+                            profileName = name, username = user, password = password, keyAlias = keyAlias,
+                            sudoPassword = newSudoPassword ?: original.sudoPassword,
+                        )
                     )
                     Pair(true, "Updated profile '$name'.")
                 } catch (error: CancellationException) {
@@ -14579,11 +14651,13 @@ class AppViewModel @JvmOverloads constructor(
         return generateUniqueTmuxSessionName(existingNames)
     }
 
-    private suspend fun forgetPersistentSession(serverId: Int, tmuxName: String) {
+    internal suspend fun forgetPersistentSession(serverId: Int, tmuxName: String) {
         persistentSessionMutationMutex.withLock {
             repository.deletePersistentSession(serverId, tmuxName)
-            restorablePersistentSessions =
-                restorablePersistentSessions.filterNot { it.serverId == serverId && it.tmuxName == tmuxName }
+            withContext(Dispatchers.Main) {
+                restorablePersistentSessions =
+                    restorablePersistentSessions.filterNot { it.serverId == serverId && it.tmuxName == tmuxName }
+            }
         }
     }
 
@@ -15402,7 +15476,7 @@ class AppViewModel @JvmOverloads constructor(
         tmuxInstallOutput = ""
         tmuxInstallJob = safeScope.launch {
             val creds = buildCredentials(srv)
-            val stdin = RemoteCommands.sudoStdin(srv.sudoPassword)
+            val stdin = RemoteCommands.sudoStdin(repository.sudoPasswordOf(srv))
             val result = runCatching {
                 sshTransport.execStream(creds, RemoteCommands.tmuxInstallCommand(stdin != null), stdin) { chunk ->
                     withContext(Dispatchers.Main) { tmuxInstallOutput = (tmuxInstallOutput ?: "") + chunk }
@@ -17068,6 +17142,13 @@ class AppViewModel @JvmOverloads constructor(
         return sshTransport.exec(creds, command, stdin).also { noteCommandsRoute(srv, creds, it) }
     }
 
+    /** Runs a shell [script] on [srv]: as root with its sudo password ([sudoPasswordOf]) when [sudo], else as the login. */
+    private suspend fun executeSshScript(srv: ServerEntity, script: String, sudo: Boolean): String {
+        if (!sudo) return executeSshCommand(srv, script)
+        val sudoPassword = repository.sudoPasswordOf(srv)
+        return executeSshCommand(srv, RemoteCommands.sudoShWrap(script, sudoPassword), RemoteCommands.sudoStdin(sudoPassword))
+    }
+
     // ── AUTOMATION RUNS (Ansible playbooks, Terraform configs) ──
     // Both sync their files to a control host over SSH and run there: Ansible needs
     // ansible-playbook on that host, Terraform needs terraform there (providers have no
@@ -17572,7 +17653,7 @@ class AppViewModel @JvmOverloads constructor(
                                 address = "",
                                 port = 22,
                                 user = "",
-                                becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() },
+                                becomePassword = repository.sudoPasswordOf(srv).takeIf { it.isNotBlank() },
                                 local = true,
                             ),
                         )
@@ -17595,7 +17676,7 @@ class AppViewModel @JvmOverloads constructor(
                                     // falls back to ansible_password for become, so omitting it here made
                                     // `become: true` fail on every host whose sudo password is its login
                                     // password — the usual Linux setup. Blank means NOPASSWD/none.
-                                    becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() },
+                                    becomePassword = repository.sudoPasswordOf(srv).takeIf { it.isNotBlank() },
                                 ),
                             )
                         }
@@ -18778,11 +18859,12 @@ class AppViewModel @JvmOverloads constructor(
             openTerminalWithCommand(srv, Kube.execShell(snapshot.setup, snapshot.context, pod, container))
             return
         }
+        val serverParts = EndpointChecks.schemeHostPort(cluster.server)
         val shown = ServerEntity(
             id = nextAdHocServerId--,
             name = "${pod.name} · ${cluster.name}",
-            host = runCatching { java.net.URI(cluster.server).host }.getOrNull() ?: cluster.server,
-            port = runCatching { java.net.URI(cluster.server).port }.getOrNull()?.takeIf { it > 0 } ?: 443,
+            host = serverParts.second ?: cluster.server,
+            port = serverParts.third.takeIf { it > 0 } ?: 443,
             username = "",
             status = "online",
         )
@@ -18803,10 +18885,11 @@ class AppViewModel @JvmOverloads constructor(
         val srv = servers.value.firstOrNull { it.id == serverId } ?: return
         withSudoAuth(srv) {
             safeScope.launch(Dispatchers.IO) {
+                val sudoPassword = repository.sudoPasswordOf(srv)
                 val out = executeSshCommand(
                     srv,
-                    Kube.k3sCopyConfigCommand(srv.sudoPassword),
-                    stdin = RemoteCommands.sudoStdin(srv.sudoPassword),
+                    Kube.k3sCopyConfigCommand(sudoPassword),
+                    stdin = RemoteCommands.sudoStdin(sudoPassword),
                 )
                 val exit = sshCommandExit(out)
                 val failure = sudoFailureText(out) ?: when {
@@ -18815,17 +18898,23 @@ class AppViewModel @JvmOverloads constructor(
                     else -> null
                 }
                 if (failure != null) {
-                    showActionMessage("Copy k3s config", failure, cancelRunningStream = false)
+                    withContext(Dispatchers.Main) {
+                        val shown = !actionStreamRunning
+                        showActionMessage("Copy k3s config", failure, cancelRunningStream = false)
+                        if (shown) noteSudoProblem(srv, out)
+                    }
                 } else {
                     val kept = out.lineSequence().firstOrNull { it.startsWith(Kube.K3S_BACKUP_MARKER) }
                         ?.removePrefix(Kube.K3S_BACKUP_MARKER)?.trim()?.takeIf { it.isNotEmpty() }
                     val done = "Copied k3s's config to ~/.kube/config for this user."
-                    showActionMessage(
-                        "Copy k3s config",
-                        if (kept == null) done else done + "\n" + getApplication<Application>().getString(R.string.kube_k3s_previous_kept, kept),
-                        cancelRunningStream = false,
-                    )
-                    loadKubernetes(srv)
+                    withContext(Dispatchers.Main) {
+                        showActionMessage(
+                            "Copy k3s config",
+                            if (kept == null) done else done + "\n" + getApplication<Application>().getString(R.string.kube_k3s_previous_kept, kept),
+                            cancelRunningStream = false,
+                        )
+                    }
+                    withContext(Dispatchers.Main) { loadKubernetes(srv) }
                 }
             }
         }
@@ -18853,6 +18942,8 @@ class AppViewModel @JvmOverloads constructor(
         // Callers read-only by construction pass mutating = false explicitly (RemoteCommands'
         // own read-only actions and dockerStackAction's STACK_READ_ONLY_ACTIONS list do).
         mutating: Boolean = true,
+        // The command is run by sudo with the host's saved password, so a refusal can offer to change it.
+        sudo: Boolean = false,
         onComplete: (() -> Unit)? = null,
     ): Boolean {
         val srv = server ?: run {
@@ -18865,7 +18956,7 @@ class AppViewModel @JvmOverloads constructor(
         }
         return streamToActionPanel(title, onComplete, mutating = mutating) { append ->
             val creds = if (inLoginShell) loginShellCredentials(srv) else buildCredentials(srv)
-            sshTransport.execStream(creds, command, stdin) { chunk -> append(chunk) }
+            sshTransport.execStream(creds, command, stdin) { chunk -> append(chunk) }.also { if (sudo) noteSudoProblem(srv, it) }
         }
     }
 
@@ -19602,12 +19693,14 @@ class AppViewModel @JvmOverloads constructor(
         val srv = selectedServer ?: return
         safeScope.launch {
             val os = hostOs(srv)
-            withSudoIfUsed(srv, RemoteCommands.serviceActionUsesSudo(os)) { stdin ->
+            val sudo = RemoteCommands.serviceActionUsesSudo(os)
+            withSudoIfUsed(srv, sudo) { sudoPassword ->
                 runStreamingAction(
                     "service $action $serviceName",
-                    RemoteCommands.serviceAction(serviceName, action, srv.sudoPassword, os),
-                    stdin = stdin,
+                    RemoteCommands.serviceAction(serviceName, action, sudoPassword, os),
+                    stdin = RemoteCommands.sudoStdin(sudoPassword),
                     server = srv,
+                    sudo = sudo,
                 ) { loadServices() }
             }
         }
@@ -19803,7 +19896,7 @@ class AppViewModel @JvmOverloads constructor(
         systemSpecsJobs[srv.id] = safeScope.launch {
             try {
                 val os = hostOs(srv)
-                val password = if (withSudo) srv.sudoPassword else null
+                val password = if (withSudo) repository.sudoPasswordOf(srv) else null
                 val output = executeSshCommand(srv, SystemSpecsCommands.forOs(os, password), stdin = password?.let { RemoteCommands.sudoStdin(it) })
                 systemSpecs[srv.id] = if (output.startsWith("SSH Error")) {
                     (systemSpecs[srv.id] ?: SystemSpecsState()).copy(loading = false, error = output.removePrefix("SSH Error:").trim())
@@ -19827,14 +19920,15 @@ class AppViewModel @JvmOverloads constructor(
      * behind the panel. Either way the panel stays up with the output and what came of it, and the
      * user closes it, as with the tmux install.
      */
-    fun installHostTool(srv: ServerEntity, tool: HostTool, onInstalled: () -> Unit) = withSudoAuth(srv) {
-        val stdin = RemoteCommands.sudoStdin(srv.sudoPassword)
+    fun installHostTool(srv: ServerEntity, tool: HostTool, onInstalled: () -> Unit) = withSudoPassword(srv) { sudoPassword ->
+        val stdin = RemoteCommands.sudoStdin(sudoPassword)
         val app = getApplication<Application>()
         runStreamingAction(
             app.getString(R.string.install_tool_on, tool.displayName, srv.name),
             tool.installCommand(withSudoPassword = stdin != null),
             stdin = stdin,
             server = srv,
+            sudo = true,
         ) {
             val epoch = actionStreamEpoch
             safeScope.launch {
@@ -20517,8 +20611,10 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     internal suspend fun persistNetworkShare(share: NetworkShareEntity, onInvalid: (String) -> Unit): NetworkShareEntity? {
+        ShareHostLinks.linkedId(share)?.let { return persistLinkedShare(share, it, onInvalid) }
         val normalizedProtocol = share.protocol.uppercase(Locale.ROOT).ifBlank { "SMB" }
         var normalized = share.copy(
+            hostId = null,
             name = share.name.trim().ifBlank { "${normalizedProtocol.lowercase(Locale.ROOT)}://${share.address.trim()}" },
             protocol = normalizedProtocol,
             address = share.address.trim(),
@@ -20599,6 +20695,25 @@ class AppViewModel @JvmOverloads constructor(
         return normalized
     }
 
+    /** Saves an SFTP share that uses saved host [hostId]: only its name, path and notes are its own ([ShareHostLinks]). */
+    private suspend fun persistLinkedShare(share: NetworkShareEntity, hostId: Int, onInvalid: (String) -> Unit): NetworkShareEntity? {
+        // The host is looked up in the save's transaction, so it cannot be deleted between the two.
+        val saved = repository.inTransaction {
+            repository.getServerById(hostId)?.let { host ->
+                val row = share.copy(
+                    name = share.name.trim().ifBlank { host.name },
+                    protocol = "SFTP",
+                    sharePath = share.sharePath.trim().trimStart('/'),
+                    notes = share.notes.trim(),
+                )
+                val id = repository.insertNetworkShare(row).toInt()
+                repository.getAllNetworkShares().firstOrNull { it.id == id }
+            }
+        }
+        if (saved == null) onInvalid(ShareHostLinks.missingHostMessage(share.name.trim()))
+        return saved
+    }
+
     /**
      * The network-share editor's working copy, held by the ViewModel so typing into the editor
      * survives rotation — the dialog's own `remember` fields died on every turn of the phone,
@@ -20626,6 +20741,8 @@ class AppViewModel @JvmOverloads constructor(
         val tunnelHost: String,
         val lastChecked: Long,
         val lastStatus: String,
+        /** SFTP only: the saved host whose address and login the share uses. */
+        val hostId: Int? = null,
         /**
          * Which share this draft is for: its id, or 'new' + protocol/address/port it opened
          * from. Fixed at open. Protocol and port are part of a new draft's identity: two
@@ -20653,6 +20770,7 @@ class AppViewModel @JvmOverloads constructor(
             lastStatus = lastStatus,
             tunnelId = tunnelId,
             tunnelHost = if (tunnelId != null) tunnelHost.trim() else "",
+            hostId = hostId,
         )
 
         companion object {
@@ -20676,6 +20794,7 @@ class AppViewModel @JvmOverloads constructor(
                     tunnelHost = initial?.tunnelHost.orEmpty(),
                     lastChecked = initial?.lastChecked ?: 0L,
                     lastStatus = initial?.lastStatus ?: "unknown",
+                    hostId = initial?.let(ShareHostLinks::linkedId),
                 )
             }
         }
@@ -20824,13 +20943,15 @@ class AppViewModel @JvmOverloads constructor(
             repository.getAllNetworkShares().firstOrNull { it.id == share.id }?.let {
                 repository.updateNetworkShare(it.copy(lastStatus = "checking"))
             }
+            val problem = ShareHostLinks.problem(share, ShareHostLinks.linkedId(share)?.let { repository.getServerById(it) })
             val check = updateNetworkShareAvailability(share)
+            val dialled = if (HostDisplay.hideSensitiveInfo) HostDisplay.address(share) else check.dialled
             withContext(Dispatchers.Main) {
                 showNetworkShareMessage(
-                    if (check.tunnelName == null) "${share.name}: ${check.status} on ${share.address}:${share.port}."
-                    else "${share.name}: ${check.status} through tunnel \"${check.tunnelName}\" on ${check.dialled}:${share.port}." +
+                    problem ?: if (check.tunnelName == null) "${share.name}: ${check.status} on ${HostDisplay.address(share)}:${share.port}."
+                    else "${share.name}: ${check.status} through tunnel \"${check.tunnelName}\" on $dialled:${share.port}." +
                         check.why?.let { " $it" }.orEmpty(),
-                    isError = check.why != null && check.tunnelName != null,
+                    isError = problem != null || (check.why != null && check.tunnelName != null),
                 )
             }
         }
@@ -20931,6 +21052,10 @@ class AppViewModel @JvmOverloads constructor(
         val dialled = route.dialHost(share.address)
         val protocol = share.protocol.uppercase(Locale.ROOT)
         val browsable = protocol in setOf("SMB", "FTP", "SFTP", "WEBDAV")
+        val host = ShareHostLinks.linkedId(share)?.let { repository.getServerById(it) }
+        // Nothing is dialled for a share without a login, and a linked host's own proxy or jump host
+        // is the first hop, so dialling the host itself says nothing: signing in decides for both.
+        val signInOnly = ShareHostLinks.problem(share, host) != null || (host != null && host.proxyType != "none")
         var why: String?
         var status: String
         when {
@@ -20949,7 +21074,7 @@ class AppViewModel @JvmOverloads constructor(
                 // a broken WireGuard peer took ~90 s to answer a check that now takes one
                 // dial sequence. Only a share the dial reached gets the authenticated probe,
                 // which is what tells a wrong password from a live share.
-                val tunnelWhy: String? = if (tunnelId == null) {
+                val tunnelWhy: String? = if (tunnelId == null || signInOnly) {
                     null
                 } else {
                     try {
@@ -21011,7 +21136,7 @@ class AppViewModel @JvmOverloads constructor(
      * fails here and reads unreachable — a bare TCP connect used to call those online.
      */
     private suspend fun probeShareAuthenticated(share: NetworkShareEntity) {
-        val client = routedShareClient(share).first
+        val client = routedShareClient(share, ask = false).first
         try {
             val start = withContext(Dispatchers.IO) { ShareClients.startPath(share, client) }
             try {
@@ -21050,8 +21175,34 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Whether [after] reaches the share another way than [before] did: its address, port, protocol or route. */
     private fun sharesRouteChanged(before: NetworkShareEntity, after: NetworkShareEntity): Boolean =
-        before.tunnelId != after.tunnelId || before.tunnelHost != after.tunnelHost ||
+        before.tunnelId != after.tunnelId || before.tunnelHost != after.tunnelHost || before.hostId != after.hostId ||
             before.address != after.address || before.port != after.port || before.protocol != after.protocol
+
+    /**
+     * Shares follow the saved hosts they use after a host is edited: [before] has each host's
+     * connection as it was, by host id. Where that changed, the shares' transfers and Files browser
+     * leave the old connection and each share is checked again.
+     */
+    private suspend fun sharesFollowHosts(before: Map<Int, SshCredentials?>) {
+        val linked = ShareHostLinks.linkedTo(repository.getAllNetworkShares(), before.keys)
+        val changed = linked.mapNotNull(ShareHostLinks::linkedId).distinct().filter { id ->
+            val now = repository.getServerById(id)?.let { runCatching { buildCredentials(it) }.getOrNull() }
+            now == null || now != before[id]
+        }
+        leaveLinkedShares(linked.filter { it.hostId in changed })
+    }
+
+    /** Ends what [shares], whose saved host changed or was deleted, have open, and checks them again. */
+    private suspend fun leaveLinkedShares(shares: List<NetworkShareEntity>) {
+        if (shares.isEmpty()) return
+        for (share in shares) {
+            val stopped = leaveShareRoute(share, ShareRoute.DIRECT)
+            if (stopped > 0) {
+                showNetworkShareMessage(getApplication<Application>().resources.getQuantityString(R.plurals.share_transfers_stopped_new_route, stopped, share.name, stopped))
+            }
+        }
+        safeScope.launch(Dispatchers.IO) { recheckShares(shares) }
+    }
 
     /**
      * The shares of the tunnels in [moved] changed route with their hosts ([routesMoved]): what
@@ -21080,7 +21231,8 @@ class AppViewModel @JvmOverloads constructor(
      */
     private suspend fun leaveShareRoute(share: NetworkShareEntity, old: ShareRoute): Int {
         LiveRoutes.forget(LiveRoutes.share(share.id))
-        if (share.protocol.uppercase(Locale.ROOT) == "SFTP") {
+        // A linked share's session is its host's, which is dropped where the host's route changes.
+        if (share.protocol.uppercase(Locale.ROOT) == "SFTP" && ShareHostLinks.linkedId(share) == null) {
             runCatching { shareSshCredentials(share) }.getOrNull()?.let { JschSftp.forgetCredentials(old.ssh(it)) }
         }
         return withContext(Dispatchers.Main) {
@@ -21362,6 +21514,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** An SFTP share's SSH login without its route: a key profile's key, else the user and password. */
     private suspend fun shareSshCredentials(share: NetworkShareEntity): SshCredentials {
+        if (ShareHostLinks.needsLogin(share)) throw java.io.IOException(ShareHostLinks.needsLoginMessage(share.name))
         if (share.authProfileId != null) {
             val profile = repository.getAllProfiles().firstOrNull { it.id == share.authProfileId }
             if (profile != null && profile.authType == "key") {
@@ -21376,9 +21529,16 @@ class AppViewModel @JvmOverloads constructor(
 
     /**
      * Build a protocol client for [share], over the route it takes now ([ShareRoute.now]), and say
-     * which. SFTP shares honor key-based credential profiles.
+     * which. SFTP shares honor key-based credential profiles. A linked host's two-step code is asked
+     * for as the Files tab does, except with [ask] off, for a check nobody is waiting at.
      */
-    private suspend fun routedShareClient(share: NetworkShareEntity): Pair<RemoteFsClient, ShareRoute> {
+    internal suspend fun routedShareClient(share: NetworkShareEntity, ask: Boolean = true): Pair<RemoteFsClient, ShareRoute> {
+        // A linked share connects exactly as its host does now: same login, jump host, tunnel and trusted key.
+        ShareHostLinks.linkedId(share)?.let { id ->
+            val host = repository.getServerById(id) ?: throw java.io.IOException(ShareHostLinks.missingHostMessage(share.name))
+            val creds = buildCredentials(host)
+            return JschSftp(creds, if (ask) interactiveAuthFor(host.name) else null) to ShareRoute.forTunnel(share.copy(tunnelHost = creds.tunnelHost), creds.tunnelId)
+        }
         val route = ShareRoute.now(repository, share)
         if (share.protocol.uppercase(Locale.ROOT) == "SFTP") return JschSftp(route.ssh(shareSshCredentials(share))) to route
         val (user, pass) = shareCredentials(share)
@@ -22132,7 +22292,7 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    private fun loadImagePreview(
+    internal fun loadImagePreview(
         name: String,
         sizeBytes: Long,
         download: suspend (java.io.OutputStream, (Long, Long) -> Unit) -> Unit,
@@ -22161,9 +22321,13 @@ class AppViewModel @JvmOverloads constructor(
                     )
                     download(out) { done, total ->
                         val denominator = if (total > 0) total else sizeBytes
-                        val current = imagePreview
-                        if (denominator > 0 && imagePreviewGeneration == generation && current?.name == name && current.bitmap == null) {
-                            imagePreview = current.copy(progress = (done.toFloat() / denominator).coerceIn(0f, 1f))
+                        if (denominator > 0) {
+                            safeScope.launch(Dispatchers.Main.immediate) {
+                                val current = imagePreview
+                                if (current != null && imagePreviewGeneration == generation && current.name == name && current.bitmap == null) {
+                                    imagePreview = current.copy(progress = (done.toFloat() / denominator).coerceIn(0f, 1f))
+                                }
+                            }
                         }
                     }
                     decodeSampledBitmap(out.toByteArray()) // raw bytes go out of scope right here
@@ -23620,10 +23784,11 @@ class AppViewModel @JvmOverloads constructor(
         for (script in scripts) {
             val reader = FolderSizeReader()
             val creds = buildCredentials(srv)
+            val sudoPassword = if (sudo) repository.sudoPasswordOf(srv) else ""
             val out = sshTransport.execStream(
                 creds,
-                if (sudo) RemoteCommands.sudoShWrap(script, srv.sudoPassword) else script,
-                if (sudo) RemoteCommands.sudoStdin(srv.sudoPassword) else null,
+                if (sudo) RemoteCommands.sudoShWrap(script, sudoPassword) else script,
+                RemoteCommands.sudoStdin(sudoPassword),
             ) { chunk ->
                 val sizes = reader.read(chunk)
                 if (sizes.isNotEmpty()) {
@@ -23742,10 +23907,7 @@ class AppViewModel @JvmOverloads constructor(
                 // from every name. Each hit is type-tagged ('d'/'f' + tab + path) so folders
                 // render distinctly; records are parsed on the NUL in parseFindZeroHits.
                 val script = sftpFindSearchScript(base, pattern)
-                val out = if (sftpSudo)
-                    executeSshCommand(srv, RemoteCommands.sudoShWrap(script, srv.sudoPassword), stdin = RemoteCommands.sudoStdin(srv.sudoPassword))
-                else
-                    executeSshCommand(srv, script)
+                val out = executeSshScript(srv, script, sftpSudo)
                 if (out.startsWith("SSH Error")) { sftpError = out; return@launch }
                 RemoteCommands.searchSudoFailure(out)?.let { sftpError = it; return@launch }
                 if (out.lineSequence().any { it.trim() == RemoteCommands.FIND_READER_MISSING_MARKER }) {
@@ -24144,8 +24306,7 @@ class AppViewModel @JvmOverloads constructor(
             sftpError = null
             try {
                 val cmd = RemoteCommands.archiveCreate(sftpPath.ifBlank { "." }, archiveName, names, format)
-                val out = executeSshCommand(srv, if (sftpSudo) RemoteCommands.sudoShWrap(cmd, srv.sudoPassword) else cmd,
-                    stdin = if (sftpSudo) RemoteCommands.sudoStdin(srv.sudoPassword) else null)
+                val out = executeSshScript(srv, cmd, sftpSudo)
                 val err = sftpReadError(out)
                 if (err != null) { sftpError = "Archive failed: $err"; return@launch }
                 sftpClearSelection()
@@ -24182,11 +24343,7 @@ class AppViewModel @JvmOverloads constructor(
                 // at all is likewise refused (unchecked is not the same as safe).
                 val dir = sftpPath.ifBlank { "." }
                 val listCmd = RemoteCommands.archiveListCommand(dir, file.name)
-                val listOut = executeSshCommand(
-                    srv,
-                    if (sftpSudo) RemoteCommands.sudoShWrap(listCmd, srv.sudoPassword) else listCmd,
-                    stdin = if (sftpSudo) RemoteCommands.sudoStdin(srv.sudoPassword) else null,
-                )
+                val listOut = executeSshScript(srv, listCmd, sftpSudo)
                 if (listOut.startsWith("SSH Error")) { sftpError = "Extract refused: $listOut"; return@launch }
                 if (sftpSudo) RemoteCommands.sudoRefusal(listOut)?.let { sftpError = "Extract refused: $it"; return@launch }
                 val entries = RemoteCommands.parseArchiveList(file.name, listOut)
@@ -24200,8 +24357,7 @@ class AppViewModel @JvmOverloads constructor(
                     return@launch
                 }
                 val cmd = RemoteCommands.archiveExtract(dir, file.name)
-                val out = executeSshCommand(srv, if (sftpSudo) RemoteCommands.sudoShWrap(cmd, srv.sudoPassword) else cmd,
-                    stdin = if (sftpSudo) RemoteCommands.sudoStdin(srv.sudoPassword) else null)
+                val out = executeSshScript(srv, cmd, sftpSudo)
                 val err = sftpReadError(out)
                 if (err != null) { sftpError = "Extract failed: $err"; return@launch }
                 sftpStatus = "Extracted ${file.name}${sudoTag()}"
@@ -24344,14 +24500,12 @@ class AppViewModel @JvmOverloads constructor(
                     // opened as replacement characters (always "valid" to the re-encode check
                     // below) and was written back corrupted. A host with no base64 tool says so
                     // via its marker and the open is refused, never fallen back to the lossy read.
-                    val boundedRead = RemoteCommands.sudoShWrap(
+                    val boundedRead =
                         "printf '%s\\n' '${RemoteCommands.SUDO_OUTPUT_MARKER}'; " +
                             "if command -v base64 >/dev/null 2>&1; then " +
                             "head -c ${TEXT_EDITOR_MAX_BYTES + 1L} -- ${shellQuote(path)} | base64 | tr -d '\\n'; printf '\\n'; " +
-                            "else printf '%s\\n' '${RemoteCommands.SUDO_BASE64_MISSING_MARKER}'; fi",
-                        srv.sudoPassword,
-                    )
-                    val out = executeSshCommand(srv, boundedRead, stdin = RemoteCommands.sudoStdin(srv.sudoPassword))
+                            "else printf '%s\\n' '${RemoteCommands.SUDO_BASE64_MISSING_MARKER}'; fi"
+                    val out = executeSshScript(srv, boundedRead, sudo = true)
                     sftpReadError(out)?.let { sftpError = it; return@launch }
                     // Everything before the marker is sudo's, not the file's. Without this the
                     // lecture sudo prints on first use is prepended to the file, shown in the
@@ -24505,15 +24659,7 @@ class AppViewModel @JvmOverloads constructor(
             try {
                 if (!requireUnixShell(context.server, "Pasting within a host") { sftpError = it }) return@launch
                 val script = RemoteCommands.compareForConflicts(context.destDir, context.sources)
-                val out = if (context.sudo) {
-                    executeSshCommand(
-                        context.server,
-                        RemoteCommands.sudoShWrap(script, context.server.sudoPassword),
-                        stdin = RemoteCommands.sudoStdin(context.server.sudoPassword),
-                    )
-                } else {
-                    executeSshCommand(context.server, script)
-                }
+                val out = executeSshScript(context.server, script, context.sudo)
                 if (!isCurrentPasteContext(context)) {
                     reportStalePasteContext()
                     return@launch
@@ -24683,14 +24829,7 @@ class AppViewModel @JvmOverloads constructor(
                     keepBoth,
                 )
                 // Same server-side cp/mv, optionally elevated so protected destinations work.
-                val out = if (context.sudo)
-                    executeSshCommand(
-                        context.server,
-                        RemoteCommands.sudoShWrap(script, context.server.sudoPassword),
-                        stdin = RemoteCommands.sudoStdin(context.server.sudoPassword),
-                    ).trim()
-                else
-                    executeSshCommand(context.server, script).trim()
+                val out = executeSshScript(context.server, script, context.sudo).trim()
                 val err = sftpExecError(out)
                 if (err != null) {
                     sftpError = err
@@ -24768,7 +24907,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Run [script] as root over an exec channel; returns null on success or a one-line error. */
     private suspend fun runSftpSudo(srv: ServerEntity, script: String): String? =
-        sftpExecError(executeSshCommand(srv, RemoteCommands.sudoShWrap(script, srv.sudoPassword), stdin = RemoteCommands.sudoStdin(srv.sudoPassword)))
+        sftpExecError(executeSshScript(srv, script, sudo = true))
 
     /** Substrings that mean a server-side cp/mv/rm/etc. (or the exec transport / sudo) failed. */
     private val SFTP_EXEC_ERROR_MARKERS = listOf(
@@ -25476,7 +25615,7 @@ class AppViewModel @JvmOverloads constructor(
                             "printf '%s\\n' '$SUDO_SAVE_B64_BEGIN'; " +
                             "head -c ${TEXT_EDITOR_MAX_BYTES + 1L} -- ${shellQuote(dest)} | base64 | tr -d '\\n'; " +
                             "printf '\\n%s\\n' '$SUDO_SAVE_B64_END'; fi"
-                        val out = executeSshCommand(srv, RemoteCommands.sudoShWrap(script, srv.sudoPassword), stdin = RemoteCommands.sudoStdin(srv.sudoPassword)).trim()
+                        val out = executeSshScript(srv, script, sudo = true).trim()
                         if (RemoteCommands.sudoPushedPath(out) == null) {
                             if (RemoteCommands.sudoPushUnresolvedLink(out) != null) {
                                 throw java.io.IOException(app.getString(R.string.sftp_save_sudo_link_unresolved, file.name))
@@ -26526,9 +26665,12 @@ class AppViewModel @JvmOverloads constructor(
             when {
                 !sudo -> sshTransport.execStream(creds, command) { chunk -> appendBroadcastChunk(srv.id, chunk) }
                 !RemoteCommands.hasSudo(hostOs(srv)) -> "SSH Error: " + getApplication<Application>().getString(R.string.broadcast_sudo_windows)
-                else -> sshTransport.execStream(
-                    creds, RemoteCommands.sudoShWrap(command, srv.sudoPassword), RemoteCommands.sudoStdin(srv.sudoPassword),
-                ) { chunk -> appendBroadcastChunk(srv.id, chunk) }
+                else -> {
+                    val sudoPassword = repository.sudoPasswordOf(srv)
+                    sshTransport.execStream(
+                        creds, RemoteCommands.sudoShWrap(command, sudoPassword), RemoteCommands.sudoStdin(sudoPassword),
+                    ) { chunk -> appendBroadcastChunk(srv.id, chunk) }
+                }
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -26590,11 +26732,7 @@ class AppViewModel @JvmOverloads constructor(
                 throw java.io.IOException(app.getString(R.string.unattended_host_deleted_mid_run))
             }
             if (sudo) {
-                val out = executeSshCommand(
-                    srv,
-                    RemoteCommands.sudoShWrap(RemoteCommands.sudoInstallFile(stage, dest, push.fileName), srv.sudoPassword),
-                    stdin = RemoteCommands.sudoStdin(srv.sudoPassword),
-                )
+                val out = executeSshScript(srv, RemoteCommands.sudoInstallFile(stage, dest, push.fileName), sudo = true)
                 dest = RemoteCommands.sudoPushedPath(out) ?: throw java.io.IOException(
                     RemoteCommands.sudoRefusal(out)?.let { app.getString(R.string.broadcast_sudo_refused, it) }
                         ?: RemoteCommands.sudoPushMissingFolder(out)?.let { app.getString(R.string.fleet_push_no_folder, it) }
@@ -28069,6 +28207,12 @@ class AppViewModel @JvmOverloads constructor(
     // ── TUNNELS ──
     /** The tunnels hosts can go through, without their configurations. */
     val tunnels = repository.tunnelsFlow.stateIn(safeScope, SharingStarted.Eagerly, emptyList())
+
+    /** The home Wi-Fi networks, for the screens; a connection reads the list itself ([HostRoute.tunnelNow]). */
+    val homeWifi = repository.homeWifiFlow.map(TunnelNetworks::names).stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // One change of the list, or of the phone's network, moves the hosts before the next one does.
+    private val homeWifiMutex = Mutex()
     /** Each Cloudflare Access tunnel's hostnames by id, for the host and share forms; null until read. */
     val accessHostnames: StateFlow<Map<Int, List<String>>?> =
         repository.accessHostnamesFlow.stateIn(safeScope, SharingStarted.Eagerly, null)
@@ -28082,32 +28226,30 @@ class AppViewModel @JvmOverloads constructor(
     /**
      * Saves a new tunnel ([id] null) or renames one, replacing its configuration when [config] is
      * given. A tunnel whose configuration changed stops at once, so nothing keeps going through the
-     * old one; its connections reconnect through the new one. [directWifi] is the Wi-Fi networks
-     * it is not needed on ([TunnelNetworks]); null keeps the ones it has. [kind] is a new tunnel's.
+     * old one; its connections reconnect through the new one. [kind] is a new tunnel's.
      */
     fun saveTunnel(
         id: Int?,
         name: String,
         config: String?,
-        directWifi: List<String>? = null,
         kind: String = TunnelKinds.WIREGUARD,
         onResult: (String?) -> Unit,
     ) {
-        safeScope.launch { onResult(storeTunnel(id, name, config, directWifi, kind, newNode = false)) }
+        safeScope.launch { onResult(storeTunnel(id, name, config, kind, newNode = false)) }
     }
 
     /**
      * Saves a Tailscale tunnel from its editor. An empty auth key keeps the one it has. Moving it to
      * another control server makes it a new device there, which signs in again.
      */
-    fun saveTailscaleTunnel(id: Int?, name: String, settings: TailscaleSettings, directWifi: List<String>, onResult: (String?) -> Unit) {
+    fun saveTailscaleTunnel(id: Int?, name: String, settings: TailscaleSettings, onResult: (String?) -> Unit) {
         safeScope.launch {
             val before = id?.let { withContext(Dispatchers.IO) { repository.getTunnel(it) } }?.let { TailscaleSettings.parse(it.config) }
             val merged = if (before != null && settings.authKey.isBlank()) settings.copy(authKey = before.authKey) else settings
             val config = merged.toConfig()
             val changed = before == null || before.toConfig() != config
             val newNode = before != null && !before.sameServerAs(merged)
-            onResult(storeTunnel(id, name, config.takeIf { changed }, directWifi, TunnelKinds.TAILSCALE, newNode))
+            onResult(storeTunnel(id, name, config.takeIf { changed }, TunnelKinds.TAILSCALE, newNode))
         }
     }
 
@@ -28153,14 +28295,14 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Saves the editor's work; a new tunnel left without a name is called after its first hostname. */
     fun saveAccessTunnel(
-        id: Int?, name: String, settings: CloudflareAccessSettings, renames: Map<String, String>, directWifi: List<String>, onResult: (String?) -> Unit,
+        id: Int?, name: String, settings: CloudflareAccessSettings, renames: Map<String, String>, onResult: (String?) -> Unit,
     ) {
         safeScope.launch {
             val full = accessSettings(id, settings)
             val shownName = name.ifBlank { CloudflareAccessSettings.cleanHostnames(settings.hostnames).firstOrNull().orEmpty() }
             onResult(
-                storeTunnel(id, shownName, full.toConfig(), directWifi, TunnelKinds.CLOUDFLARE_ACCESS, newNode = false) { tunnel, trimmed, direct ->
-                    val inUse = repository.updateAccessTunnel(tunnel, trimmed, full, direct, renames)
+                storeTunnel(id, shownName, full.toConfig(), TunnelKinds.CLOUDFLARE_ACCESS, newNode = false) { tunnel, trimmed ->
+                    val inUse = repository.updateAccessTunnel(tunnel, trimmed, full, renames)
                     require(inUse.isEmpty()) {
                         inUse.entries.joinToString(" ") { (host, users) ->
                             "$host is still used by ${users.joinToString(", ")}. Choose another hostname or tunnel there first."
@@ -28179,12 +28321,14 @@ class AppViewModel @JvmOverloads constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showActionMessage("Tunnel start failed", e.message ?: e.javaClass.simpleName, cancelRunningStream = false)
+                withContext(Dispatchers.Main) {
+                    showActionMessage("Tunnel start failed", e.message ?: e.javaClass.simpleName, cancelRunningStream = false)
+                }
             }
         }
     }
 
-    private suspend fun storeTunnel(id: Int?, name: String, config: String?, directWifi: List<String>?, kind: String, newNode: Boolean, update: (suspend (id: Int, name: String, directWifi: String) -> Unit)? = null): String? {
+    private suspend fun storeTunnel(id: Int?, name: String, config: String?, kind: String, newNode: Boolean, update: (suspend (id: Int, name: String) -> Unit)? = null): String? {
         val trimmedName = name.trim()
         val problem = when {
             trimmedName.isEmpty() -> "Give the tunnel a name."
@@ -28197,19 +28341,14 @@ class AppViewModel @JvmOverloads constructor(
         val result = runCatching {
             if (id == null) {
                 repository.insertTunnel(
-                    TunnelEntity(name = trimmedName, kind = kind, config = config.orEmpty(), directWifi = TunnelNetworks.stored(directWifi.orEmpty())),
+                    TunnelEntity(name = trimmedName, kind = kind, config = config.orEmpty()),
                 )
             } else {
-                val wifi = CurrentWifi.state.value.name
-                val before = repository.tunnelDirectWifi(id).orEmpty()
-                val direct = directWifi?.let(TunnelNetworks::stored) ?: before
                 val oldName = repository.getTunnel(id)?.name
-                if (update != null) update(id, trimmedName, direct)
-                else repository.updateTunnel(id, trimmedName, config?.takeIf { it.isNotBlank() }, direct, newNode)
+                if (update != null) update(id, trimmedName)
+                else repository.updateTunnel(id, trimmedName, config?.takeIf { it.isNotBlank() }, newNode)
                 if (!config.isNullOrBlank()) withContext(Dispatchers.IO) { TunnelManager.stop(id) }
                 if (newNode) TailscaleNetwork.forget(id)
-                // Naming, or no longer naming, the Wi-Fi the phone is on moves its hosts now.
-                routesMoved(RouteChanges.onListSaved(id, before, direct, wifi))
                 if (oldName != null && oldName != trimmedName) recheckTunnelDownIn(id)
             }
         }
@@ -28221,12 +28360,35 @@ class AppViewModel @JvmOverloads constructor(
         deleteSharedResource(SharedResource.Tunnel(id)) { users -> onResult(users.takeIf { it.isNotEmpty() }?.let(::inUseRefusal)) }
 
     /**
-     * The phone joined or left a Wi-Fi ([was], [now]; null is none, or not known): the hosts of
-     * each tunnel that is not needed on one of the two change route.
+     * The phone joined or left a Wi-Fi ([was], [now]; null is none, or not known): when just one of
+     * the two is a home Wi-Fi, the hosts of every tunnel change route.
      */
-    private suspend fun followNetwork(was: String?, now: String?) {
-        routesMoved(RouteChanges.onNetwork(repository.tunnelsFlow.first(), was, now))
+    private suspend fun followNetwork(was: String?, now: String?) = homeWifiMutex.withLock {
+        routesMoved(RouteChanges.onNetwork(tunnelIds(), repository.homeWifi(), was, now))
     }
+
+    /** Puts Wi-Fi [name] on the home list, or takes it off; [onResult] gets why it could not be saved, or null. */
+    fun setHomeWifi(name: String, listed: Boolean, onResult: (String?) -> Unit = {}) {
+        safeScope.launch {
+            val failed = try {
+                homeWifiMutex.withLock {
+                    homeWifiChanged(repository.changeHomeWifi { names -> if (listed) names + name else names - name })
+                }
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.message ?: e.javaClass.simpleName
+            }
+            onResult(failed)
+        }
+    }
+
+    /** Naming, or no longer naming, the Wi-Fi the phone is on moves the hosts of every tunnel now. */
+    private suspend fun homeWifiChanged(change: HomeWifiChange) =
+        routesMoved(RouteChanges.onListSaved(tunnelIds(), change.before, change.after, CurrentWifi.state.value.name))
+
+    private suspend fun tunnelIds(): List<Int> = repository.tunnelsFlow.first().map { it.id }
 
     /**
      * The hosts of the tunnels in [moved] changed route: what they kept open over the old one goes
@@ -28259,12 +28421,15 @@ class AppViewModel @JvmOverloads constructor(
     private suspend fun recheckHostsOf(tunnelIds: Set<Int>) {
         val hosts = repository.getAllServers().filter { it.tunnelId in tunnelIds && it.autoRefresh }
         if (hosts.isEmpty()) return
-        markChecking(hosts)
+        val token = markChecking(hosts)
         coroutineScope {
             for (host in hosts) {
                 launch {
-                    repository.getServerById(host.id)?.let { probeServer(it) }
-                    doneRechecking(listOf(host.id))
+                    try {
+                        repository.getServerById(host.id)?.let { probeServer(it) }
+                    } finally {
+                        doneRechecking(listOf(host.id), token)
+                    }
                 }
             }
         }
@@ -28928,6 +29093,7 @@ class AppViewModel @JvmOverloads constructor(
                 put("username", p.username)
                 put("authType", p.authType)
                 put("password", p.password)
+                put("sudoPassword", p.sudoPassword)
                 put("keyAlias", p.keyAlias)
                 put("groupName", p.groupName)
             })
@@ -29070,12 +29236,14 @@ class AppViewModel @JvmOverloads constructor(
         // is not here (getAllTunnels never returns it): a restored one signs in again as a new device
         // instead of cloning this phone's.
         val tunnelArr = org.json.JSONArray()
+        // The home Wi-Fi networks are one list for every tunnel. Each tunnel in the backup carries it,
+        // as older versions wrote each tunnel's own: it comes back with tunnels, and only with them.
+        val homeWifi = TunnelNetworks.names(settings.firstOrNull { it.key == TunnelNetworks.HOME_WIFI_SETTING }?.value.orEmpty())
         val shareTunnelIds = if (closedSelection.networkShares) networkShares.mapNotNullTo(HashSet()) { it.tunnelId } else emptySet()
         for (tunnel in tunnels.filter { closedSelection.servers || it.id in shareTunnelIds }) {
             tunnelArr.put(org.json.JSONObject().apply {
                 put("id", tunnel.id); put("name", tunnel.name); put("kind", tunnel.kind); put("config", tunnel.config)
-                // The Wi-Fi networks its hosts dial directly on, each name as it is spelled.
-                put("directWifi", org.json.JSONArray(TunnelNetworks.names(tunnel.directWifi)))
+                put("directWifi", org.json.JSONArray(homeWifi))
             })
         }
         val networkShareArr = org.json.JSONArray()
@@ -29101,6 +29269,9 @@ class AppViewModel @JvmOverloads constructor(
                 // Its VPN tunnel (0: none) and its address through it, as a host's.
                 put("tunnelId", share.tunnelId ?: 0)
                 put("tunnelHost", share.tunnelHost)
+                // The saved host it uses (0: none). The address, user and tunnel above are the host's
+                // as it is now, kept for a restore without that host; its password and key are not here.
+                put("hostId", ShareHostLinks.linkedId(share) ?: 0)
             })
         }
         val activeAlertArr = org.json.JSONArray()
@@ -30021,6 +30192,8 @@ class AppViewModel @JvmOverloads constructor(
         var backupProfiles: List<CredentialProfileEntity> = emptyList()
         var localTunnelsAtStart: List<TunnelEntity> = emptyList()
         var backupTunnels: Map<Int, org.json.JSONObject> = emptyMap()
+        /** What the restored tunnels made of the home Wi-Fi list; its hosts move once this is committed. */
+        var homeWifiChange: HomeWifiChange? = null
         var allowedKeyAliases = mutableSetOf<String>()
         var allowedProfileOldIds = mutableSetOf<Int>()
         var profileArr: org.json.JSONArray = org.json.JSONArray()
@@ -30473,7 +30646,9 @@ class AppViewModel @JvmOverloads constructor(
                 val sameProfile = existing.username == o.optString("username") &&
                     existing.authType == o.optString("authType", "password") &&
                     existing.keyAlias == jsonNullableString(o, "keyAlias") &&
-                    existing.password == jsonNullableString(o, "password")
+                    existing.password == jsonNullableString(o, "password") &&
+                    // Older backups have none to compare, and one without it says nothing against this phone's.
+                    jsonNullableString(o, "sudoPassword").let { it.isNullOrEmpty() || it == existing.sudoPassword }
                 if (!sameProfile) {
                     // Skip and report (see skippedDivergentProfiles): the
                     // backup's old id deliberately gets no mapping, so nothing
@@ -30509,6 +30684,7 @@ class AppViewModel @JvmOverloads constructor(
                 password = jsonNullableString(o, "password"),
                 keyAlias = jsonNullableString(o, "keyAlias"),
                 groupName = o.optString("groupName", "General").ifBlank { "General" },
+                sudoPassword = jsonNullableString(o, "sudoPassword"),
             )
             val newId = repository.insertProfile(
                 profile
@@ -30531,6 +30707,7 @@ class AppViewModel @JvmOverloads constructor(
         } else emptySet()
         if (closedSelection.servers || shareTunnelIds.isNotEmpty()) {
             val takenNames = state.localTunnelsAtStart.map { it.name.lowercase() }.toMutableSet()
+            val homeWifi = mutableListOf<String>()
             for ((oldTunnelId, o) in state.backupTunnels) {
                 if (!closedSelection.servers && oldTunnelId !in shareTunnelIds) continue
                 val tunnelName = o.optString("name").trim()
@@ -30544,14 +30721,12 @@ class AppViewModel @JvmOverloads constructor(
                         .map { n -> if (n == 1) tunnelName else "$tunnelName ($n)" }
                         .first { it.lowercase() !in takenNames }
                     takenNames += freeName.lowercase()
-                    // A tunnel the phone already has keeps its own Wi-Fi list; a new one takes the backup's.
-                    val directWifi = o.optJSONArray("directWifi")
-                        ?.let { names -> (0 until names.length()).map { names.optString(it) } }.orEmpty()
-                    repository.insertTunnel(
-                        TunnelEntity(name = freeName, kind = kind, config = tunnelConfig, directWifi = TunnelNetworks.stored(directWifi)),
-                    )
+                    repository.insertTunnel(TunnelEntity(name = freeName, kind = kind, config = tunnelConfig))
                 }
+                o.optJSONArray("directWifi")?.let { names -> (0 until names.length()).mapTo(homeWifi) { names.optString(it) } }
             }
+            // The phone's own names stay, and those that came with a restored tunnel join them.
+            if (homeWifi.isNotEmpty()) state.homeWifiChange = repository.changeHomeWifi { it + homeWifi }
         }
     }
 
@@ -31050,13 +31225,17 @@ class AppViewModel @JvmOverloads constructor(
             val address = o.optString("address")
             val port = o.optInt("port", defaultNetworkSharePort(protocol))
             val sharePath = o.optString("sharePath", "").trim('/')
-            if (address.isBlank()) continue
+            val oldHostId = o.optInt("hostId", 0)
+            if (address.isBlank() && oldHostId == 0) continue
             val oldShareId = o.optInt("id", 0)
             val key = "$protocol|${address.lowercase(Locale.ROOT)}|$port|$sharePath|${backupRoute(state, o)}"
             // A tunnel the backup has but this phone could not restore stays named, so the
             // share fails closed ("no longer exists") instead of going direct.
             val shareTunnelId = o.optInt("tunnelId", 0).takeIf { it != 0 }?.let { state.tunnelIdMap[it] ?: MISSING_TUNNEL_ID }
             val oldProfileId = o.optInt("authProfileId", 0)
+            // The restored (or already saved) host; one that is not here leaves the share without a login.
+            val hostId = state.serverIdMap[oldHostId].takeIf { oldHostId != 0 }
+            val hostGone = oldHostId != 0 && hostId == null
             val candidate = NetworkShareEntity(
                 name = o.optString("name", "$protocol $address"),
                 protocol = protocol,
@@ -31076,15 +31255,16 @@ class AppViewModel @JvmOverloads constructor(
                 lastStatus = o.optString("lastStatus", "unknown"),
                 tunnelId = shareTunnelId,
                 tunnelHost = if (shareTunnelId != null) o.optString("tunnelHost", "").trim() else "",
-            )
+                hostId = hostId,
+            ).let { if (hostGone) ShareHostLinks.detached(it) else ShareHostLinks.stored(it) }
             if (key in existingShareKeys) {
                 // Duplicate of a share we already have — its bookmarks re-point there.
                 // Different sign-in/connection settings are named, like divergent
                 // keys and scripts; the volatile last-checked/status fields and
                 // the display name are not divergence.
-                existingSharesByKey[key]?.let { existing ->
+                existingSharesByKey[key]?.let(ShareHostLinks::stored)?.let { existing ->
                     if (oldShareId != 0) state.shareIdMap[oldShareId] = existing.id
-                    val divergent = existing.workgroup != candidate.workgroup ||
+                    val divergent = existing.hostId != candidate.hostId || existing.workgroup != candidate.workgroup ||
                         existing.username != candidate.username ||
                         existing.password != candidate.password ||
                         existing.authProfileId != candidate.authProfileId ||
@@ -31100,6 +31280,9 @@ class AppViewModel @JvmOverloads constructor(
                 continue
             }
             val newShareId = repository.insertNetworkShare(candidate)
+            if (hostGone) {
+                state.skippedDivergentShares.add(getApplication<Application>().getString(R.string.restored_share_needs_login, candidate.name))
+            }
             if (oldShareId != 0) state.shareIdMap[oldShareId] = newShareId.toInt()
             existingShareKeys.add(key)
             existingSharesByKey[key] = candidate.copy(id = newShareId.toInt())
@@ -31435,6 +31618,8 @@ class AppViewModel @JvmOverloads constructor(
                         }
                         restored
                         }
+                        // On a Wi-Fi that just became a home one, tunnels already running are left now.
+                        txnState.homeWifiChange?.let { change -> safeScope.launch { homeWifiMutex.withLock { homeWifiChanged(change) } } }
                         pendingKnownHosts = txnState.pendingKnownHosts
                         pendingCrashLogs = txnState.pendingCrashLogs
                         // Handed to the code after the commit, which engages the lock at once.
@@ -31863,7 +32048,7 @@ internal fun openSpeedTestLocation(
     while (true) {
         val remainingMs = ((deadlineNanos - System.nanoTime()) / 1_000_000L)
         if (remainingMs <= 0L) throw java.net.SocketTimeoutException("Speed test timed out connecting")
-        val host = current.host
+        val host = EndpointChecks.schemeHostPort(current.toString()).second
         if (host.isNullOrBlank() || EndpointChecks.resolveBounded(host, remainingMs) == null) {
             throw java.io.IOException("Could not resolve ${host ?: current}")
         }
@@ -32106,8 +32291,8 @@ internal fun parseDnsResponse(data: ByteArray, length: Int): List<DnsRecord> {
 
 /** Why [url] cannot be used for the download speed test, or null. HTTPS only, as in Flutter. */
 internal fun speedTestUrlError(url: String): String? {
-    val parsed = runCatching { java.net.URI(url) }.getOrNull()
-    return if (parsed == null || !parsed.scheme.equals("https", ignoreCase = true) || parsed.host.isNullOrEmpty()) {
+    val parts = EndpointChecks.schemeHostPort(url)
+    return if (!parts.first.equals("https", ignoreCase = true) || parts.second.isNullOrEmpty()) {
         "Enter a valid HTTPS download URL."
     } else {
         null

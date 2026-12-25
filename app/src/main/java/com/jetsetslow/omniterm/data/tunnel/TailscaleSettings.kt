@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.data.tunnel
 
+import com.jetsetslow.omniterm.data.EndpointChecks
 import org.json.JSONObject
 
 /**
@@ -27,7 +28,7 @@ data class TailscaleSettings(
     fun plainHttp(): Boolean {
         val url = controlUrl.trim()
         if (!url.startsWith("http://", ignoreCase = true)) return false
-        val host = runCatching { java.net.URI(url).host }.getOrNull()?.trim('[', ']')?.lowercase() ?: return true
+        val host = EndpointChecks.schemeHostPort(url).second?.trim('[', ']')?.lowercase() ?: return true
         return !(host == "localhost" || host == "::1" || host.startsWith("127."))
     }
 

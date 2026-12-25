@@ -131,7 +131,11 @@ class ComposeBuilderOfflineHostRobolectricTest {
                 // "connecting", and that write waits for the reset.
                 withTimeout(10_000) { transport.checkBegan.await() }
                 repo.updateReachability(id, "online", 5)
-                waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id && it.status == "online" } }
+                // Says which side is behind: the saved row overwritten, or the list never told of the write.
+                if (!clearsOnMainWithin(main, 10_000) { model.servers.value.none { it.id == id && it.status == "online" } }) {
+                    val listed = withContext(main) { model.servers.value.map { it.id to it.status } }
+                    error("host $id is not online: saved ${repo.getServerById(id)?.status}, listed $listed")
+                }
                 withContext(main) { model.selectedServerId = id }
                 model
             }

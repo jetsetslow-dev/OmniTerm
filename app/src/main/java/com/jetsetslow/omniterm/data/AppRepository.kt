@@ -2,14 +2,17 @@ package com.jetsetslow.omniterm.data
 
 import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineScope
+import com.jetsetslow.omniterm.data.shares.ShareHostLinks
 import com.jetsetslow.omniterm.data.tunnel.AccessHostInUse
 import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
 import com.jetsetslow.omniterm.data.tunnel.TunnelAddress
+import com.jetsetslow.omniterm.data.tunnel.TunnelNetworks
 import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -192,6 +195,8 @@ class AppRepository(private val db: AppDatabase) {
 
     suspend fun deleteServerAndDependents(serverId: Int) = db.withTransaction {
         detachJumpDependents(setOf(serverId))
+        // Shares that use this host keep its address without a login, so they say so instead of connecting.
+        ShareHostLinks.linkedTo(getAllNetworkShares(), setOf(serverId)).forEach { updateNetworkShare(ShareHostLinks.detached(it)) }
         hostOwned.forEach { it.delete(serverId) }
         db.serverDao().deleteById(serverId)
     }
@@ -219,7 +224,10 @@ class AppRepository(private val db: AppDatabase) {
 
     /** What [deleteServerAndDependents] takes with [serverIds], counted for the delete dialog. */
     suspend fun dependentCounts(serverIds: Set<Int>): HostDependentCounts = hostOwned.fold(
-        HostDependentCounts(jumpDependentNames = JumpHostLinks.dependentsOf(getAllServers(), serverIds).map { it.name }),
+        HostDependentCounts(
+            jumpDependentNames = JumpHostLinks.dependentsOf(getAllServers(), serverIds).map { it.name },
+            linkedShareNames = ShareHostLinks.linkedTo(getAllNetworkShares(), serverIds).map { it.name },
+        ),
     ) { counts, owned -> owned.count(counts, serverIds) }
 
     // Metric functions
@@ -270,8 +278,8 @@ class AppRepository(private val db: AppDatabase) {
             )
             if (conflicts.isNotEmpty()) throw ProfileServerConflictException(conflicts)
         }
-        val existingCipher = if (profile.id > 0) db.credentialProfileDao().getProfileById(profile.id)?.password else null
-        db.credentialProfileDao().insertProfile(encryptProfile(profile, existingCipher))
+        val existing = if (profile.id > 0) db.credentialProfileDao().getProfileById(profile.id) else null
+        db.credentialProfileDao().insertProfile(encryptProfile(profile, existing))
     }
     /** Deletes [profile] unless a host or share still uses it, and returns those users: empty means deleted. */
     suspend fun deleteProfile(profile: CredentialProfileEntity): List<ResourceUser> =
@@ -333,21 +341,32 @@ class AppRepository(private val db: AppDatabase) {
     }.flowOn(Dispatchers.IO)
     suspend fun getTunnel(id: Int): TunnelEntity? = db.tunnelDao().get(id)?.let(::decryptTunnel)
     suspend fun getAllTunnels(): List<TunnelEntity> = db.tunnelDao().getAll().map(::decryptTunnel)
-    /** The Wi-Fi networks tunnel [id]'s hosts dial directly on, read on every dial: its key is not decrypted for it. */
-    suspend fun tunnelDirectWifi(id: Int): String? = db.tunnelDao().directWifi(id)
+    /** The home Wi-Fi list ([TunnelNetworks]) as stored; "" when it names none. */
+    val homeWifiFlow: Flow<String> =
+        db.appSettingDao().valueFlow(TunnelNetworks.HOME_WIFI_SETTING).map { it.orEmpty() }.distinctUntilChanged()
+    suspend fun homeWifi(): String = db.appSettingDao().getSetting(TunnelNetworks.HOME_WIFI_SETTING)?.value.orEmpty()
+    /** [homeWifi] for a host that goes through tunnel [id], read on every dial; null when that tunnel no longer exists. */
+    suspend fun homeWifiFor(id: Int): String? = db.tunnelDao().settingForTunnel(id, TunnelNetworks.HOME_WIFI_SETTING)
+    /** Makes the home Wi-Fi list what [change] makes of the one stored now; returns both, as stored. */
+    suspend fun changeHomeWifi(change: (List<String>) -> List<String>): HomeWifiChange = db.withTransaction {
+        val before = homeWifi()
+        val after = TunnelNetworks.stored(change(TunnelNetworks.names(before)))
+        if (after != before) insertSetting(TunnelNetworks.HOME_WIFI_SETTING, after)
+        HomeWifiChange(before, after)
+    }
     /** Adds [tunnel], always as a new node: a node state given with it is not kept. */
-    suspend fun insertTunnel(tunnel: TunnelEntity): Int = db.tunnelDao().insert(encryptTunnel(tunnel.copy(nodeState = ""))).toInt()
+    suspend fun insertTunnel(tunnel: TunnelEntity): Int =
+        db.tunnelDao().insert(encryptTunnel(tunnel.copy(nodeState = "", directWifi = ""))).toInt()
     /**
-     * Renames [id] and sets where it goes direct, and replaces its configuration when [config] is
-     * given. [newNode] forgets its node state, so it signs in again as a new device.
+     * Renames [id], and replaces its configuration when [config] is given. [newNode] forgets its
+     * node state, so it signs in again as a new device.
      */
-    suspend fun updateTunnel(id: Int, name: String, config: String?, directWifi: String, newNode: Boolean = false) = db.withTransaction {
+    suspend fun updateTunnel(id: Int, name: String, config: String?, newNode: Boolean = false) = db.withTransaction {
         val stored = db.tunnelDao().get(id) ?: return@withTransaction
         db.tunnelDao().update(
             stored.copy(
                 name = name,
                 config = config?.let { encryptTunnel(stored.copy(config = it)).config } ?: stored.config,
-                directWifi = directWifi,
                 nodeState = if (newNode) "" else stored.nodeState,
             ),
         )
@@ -361,7 +380,7 @@ class AppRepository(private val db: AppDatabase) {
      * on this tunnel has it as its own address: returns which, with who uses it.
      */
     suspend fun updateAccessTunnel(
-        id: Int, name: String, settings: CloudflareAccessSettings, directWifi: String, renames: Map<String, String>,
+        id: Int, name: String, settings: CloudflareAccessSettings, renames: Map<String, String>,
     ): Map<String, List<String>> = db.withTransaction {
         val before = getTunnel(id)?.let { CloudflareAccessSettings.parse(it.config) }?.hostnames.orEmpty()
         val after = CloudflareAccessSettings.cleanHostnames(settings.hostnames)
@@ -395,7 +414,7 @@ class AppRepository(private val db: AppDatabase) {
         }
         dao.sharesThrough(id).forEach { share -> rehome(share.name, TunnelAddress(share.address, share.tunnelHost)) { dao.setShareTunnelHost(share.id, it) } }
         if (inUse.isEmpty()) {
-            updateTunnel(id, name, settings.toConfig(), directWifi)
+            updateTunnel(id, name, settings.toConfig())
             moves.forEach { it() }
         }
         inUse
@@ -805,9 +824,21 @@ class AppRepository(private val db: AppDatabase) {
 
     // Network share functions
     val networkSharesFlow: Flow<List<NetworkShareEntity>> =
-        db.networkShareDao().getAllNetworkSharesFlow().map { list -> list.map(::decryptNetworkShare) }.flowOn(Dispatchers.Default)
-    suspend fun getAllNetworkShares(): List<NetworkShareEntity> =
-        db.networkShareDao().getAllNetworkShares().map(::decryptNetworkShare)
+        combine(
+            db.networkShareDao().getAllNetworkSharesFlow().map { list -> list.map(::decryptNetworkShare) },
+            db.serverDao().getAllServersFlow(),
+            db.credentialProfileDao().getAllProfilesFlow(),
+        ) { shares, servers, profiles -> shares.map { ShareHostLinks.shown(it, servers, profiles) } }
+            .distinctUntilChanged().flowOn(Dispatchers.Default)
+
+    /** Every share, a linked one with its host's address, port, user and tunnel as they are now ([ShareHostLinks.shown]). */
+    suspend fun getAllNetworkShares(): List<NetworkShareEntity> {
+        val shares = db.networkShareDao().getAllNetworkShares().map(::decryptNetworkShare)
+        if (shares.none { it.hostId != null }) return shares
+        val servers = db.serverDao().getAllServers()
+        val profiles = db.credentialProfileDao().getAllProfiles()
+        return shares.map { ShareHostLinks.shown(it, servers, profiles) }
+    }
     suspend fun insertNetworkShare(share: NetworkShareEntity): Long =
         db.networkShareDao().insertNetworkShare(
             encryptNetworkShare(share, if (share.id > 0) db.networkShareDao().getById(share.id)?.password else null),
@@ -899,13 +930,18 @@ class AppRepository(private val db: AppDatabase) {
 
     private fun decryptProfile(profile: CredentialProfileEntity): CredentialProfileEntity {
         val decrypted = SecretStore.decrypt(profile.password)
-        return profile.copy(password = decrypted).apply {
+        val sudoDecrypted = SecretStore.decrypt(profile.sudoPassword)
+        return profile.copy(password = decrypted, sudoPassword = sudoDecrypted).apply {
             passwordUnreadable = !profile.password.isNullOrEmpty() && decrypted == null
+            sudoPasswordUnreadable = !profile.sudoPassword.isNullOrEmpty() && sudoDecrypted == null
         }
     }
 
-    private fun encryptProfile(profile: CredentialProfileEntity, existingCipher: String? = null): CredentialProfileEntity =
-        profile.copy(password = encryptPreserving(profile.password, existingCipher))
+    private fun encryptProfile(profile: CredentialProfileEntity, existing: CredentialProfileEntity? = null): CredentialProfileEntity =
+        profile.copy(
+            password = encryptPreserving(profile.password, existing?.password),
+            sudoPassword = encryptPreserving(profile.sudoPassword, existing?.sudoPassword),
+        )
 
     private fun decryptKubeCluster(cluster: KubeClusterEntity): KubeClusterEntity =
         cluster.copy(clientKeyPem = SecretStore.decrypt(cluster.clientKeyPem) ?: "", token = SecretStore.decrypt(cluster.token) ?: "")
@@ -950,8 +986,12 @@ class AppRepository(private val db: AppDatabase) {
     private fun decryptNetworkShare(share: NetworkShareEntity): NetworkShareEntity =
         share.copy(password = SecretStore.decrypt(share.password) ?: "")
 
-    private fun encryptNetworkShare(share: NetworkShareEntity, existingCipher: String? = null): NetworkShareEntity =
-        share.copy(password = encryptPreserving(share.password, existingCipher) ?: "")
+    private fun encryptNetworkShare(share: NetworkShareEntity, existingCipher: String? = null): NetworkShareEntity {
+        val row = ShareHostLinks.stored(share)
+        // A linked share has no login of its own: not even an old stored password this phone cannot read is kept.
+        if (row.hostId != null) return row
+        return row.copy(password = encryptPreserving(row.password, existingCipher) ?: "")
+    }
 
     private fun decryptSetting(setting: AppSettingEntity): AppSettingEntity =
         if (setting.key in secureSettingKeys) setting.copy(value = SecretStore.decrypt(setting.value) ?: "") else setting
@@ -963,6 +1003,9 @@ class AppRepository(private val db: AppDatabase) {
         private val secureSettingKeys = setOf("app_pin", AlertForwarding.SETTING_TOKEN)
     }
 }
+
+/** The home Wi-Fi list [before] and [after] a change, both as stored ([AppRepository.changeHomeWifi]). */
+data class HomeWifiChange(val before: String, val after: String)
 
 /** What [AppRepository.readAppPin] found for the stored app PIN (see its note). */
 sealed interface AppPinRead {
@@ -986,6 +1029,8 @@ data class HostDependentCounts(
     val trustedHostKeys: Int = 0,
     // Hosts that jump through it, by name: they keep its plain address as a manual jump (its password is not copied).
     val jumpDependentNames: List<String> = emptyList(),
+    /** Network shares that use one of the hosts' address and login: they stay, without a login. */
+    val linkedShareNames: List<String> = emptyList(),
 )
 
 /**

@@ -227,15 +227,57 @@ object EndpointChecks {
     }
 
     /**
+     * The scheme, host and port of [url]: what [URI] reads, except that a host with an
+     * underscore — which URI leaves null, though DNS and certificates carry such names — is
+     * read from the authority instead. The fallback accepts only a plain ASCII host whose
+     * labels URI's own host reading would take, so every other refusal is unchanged.
+     */
+    internal fun schemeHostPort(url: String): Triple<String?, String?, Int> {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return Triple(null, null, -1)
+        uri.host?.let { return Triple(uri.scheme, it, uri.port) }
+        val underscore = underscoreHostAndPort(uri.authority)
+        return Triple(uri.scheme, underscore?.first, underscore?.second ?: -1)
+    }
+
+    /** [authority]'s host and port when only an underscore kept URI from reading a host there, else null. */
+    private fun underscoreHostAndPort(authority: String?): Pair<String, Int>? {
+        if (authority.isNullOrEmpty() || authority.startsWith("[") || authority.count { it == '@' } > 1) return null
+        val hostPort = authority.substringAfterLast('@')
+        val colon = hostPort.indexOf(':')
+        val host = if (colon < 0) hostPort else hostPort.substring(0, colon)
+        val portText = if (colon < 0) null else hostPort.substring(colon + 1)
+        if (portText != null && ':' in portText) return null
+        val port = when {
+            portText.isNullOrEmpty() -> -1
+            portText.all { it in '0'..'9' } -> portText.toIntOrNull() ?: return null
+            else -> return null
+        }
+        if (!isUnderscoreHost(host)) return null
+        return host to port
+    }
+
+    private fun isUnderscoreHost(host: String): Boolean {
+        if ('_' !in host) return false
+        val labels = host.removeSuffix(".").split('.')
+        fun Char.asciiLetterOrDigit() = this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9'
+        return labels.all { label ->
+            label.isNotEmpty() &&
+                (label.first().asciiLetterOrDigit() || label.first() == '_') &&
+                (label.last().asciiLetterOrDigit() || label.last() == '_') &&
+                label.all { it.asciiLetterOrDigit() || it == '-' || it == '_' }
+        } && host.any { it.asciiLetterOrDigit() }
+    }
+
+    /**
      * The host and port in `host`, `host:port`, `[v6]`, `[v6]:port`, a bare IPv6 address or a URL.
      * Without a port it is [defaultPort], and with no default the text is not usable.
      */
     internal fun hostAndPort(t: String, defaultPort: Int?): Pair<String, Int>? {
         if (t.isEmpty() || t.any { it.isWhitespace() }) return null
         if ("://" in t) {
-            val uri = runCatching { URI(t) }.getOrNull() ?: return null
-            val host = uri.host?.removeSurrounding("[", "]")?.takeIf { it.isNotEmpty() } ?: return null
-            val port = if (uri.port in 1..65535) uri.port else defaultPort ?: return null
+            val parts = schemeHostPort(t)
+            val host = parts.second?.removeSurrounding("[", "]")?.takeIf { it.isNotEmpty() } ?: return null
+            val port = if (parts.third in 1..65535) parts.third else defaultPort ?: return null
             return host to port
         }
         if (t.startsWith("[")) {
@@ -264,7 +306,8 @@ object EndpointChecks {
         // "scheme://" literal that reaches a connection for the app's own server and asks for it
         // to be pinned, which an address the user typed cannot be.
         val uri = runCatching { if ("://" in t) URI(t) else HTTPS.resolve("//$t") }.getOrNull() ?: return null
-        if (uri.scheme?.lowercase() !in setOf("http", "https") || uri.host.isNullOrEmpty()) return null
+        val parts = schemeHostPort(uri.toString())
+        if (parts.first?.lowercase() !in setOf("http", "https") || parts.second.isNullOrEmpty()) return null
         return uri.toString()
     }
 
@@ -386,7 +429,7 @@ object EndpointChecks {
             val url = checkUrl(rule.target)
             if (url == null) {
                 Result(null, "Not a web address: ${rule.target}", rule.target)
-            } else if (own(runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault(""))) {
+            } else if (own(schemeHostPort(url).second.orEmpty())) {
                 Result(null, NOT_THROUGH_TUNNEL, url)
             } else {
                 val (value, problem) = fetch(url, URL_TIMEOUT_MS)
@@ -470,7 +513,7 @@ object EndpointChecks {
         while (true) {
             // The connection's own timeouts do not bound its name lookup, so resolve first inside
             // the same budget: a blackhole DNS fails here instead of holding the caller past it.
-            val hostName = runCatching { URI(currentUrl).host }.getOrNull()
+            val hostName = schemeHostPort(currentUrl).second
             if (hostName != null && resolveBounded(hostName, remainingMs(started, timeoutMs.toLong())) == null) {
                 return URL_NO_RESPONSE to "could not resolve $hostName"
             }

@@ -1,33 +1,36 @@
 package com.jetsetslow.omniterm.data.tunnel
 
 /**
- * The Wi-Fi networks a tunnel is not needed on. On one of them the tunnel's hosts dial their own
+ * The home Wi-Fi networks, where no tunnel is needed: one list for every tunnel, kept in the app's
+ * settings ([HOME_WIFI_SETTING]). On one of them the hosts of every tunnel dial their own
  * address; on any other network, or when the phone cannot tell which Wi-Fi it is on, they go
- * through the tunnel as always. It is a rule the user sets, never a fallback: nothing here looks
+ * through their tunnel as always. It is a rule the user sets, never a fallback: nothing here looks
  * at whether the tunnel or the host answers.
  *
  * Names are kept one per line, spelled as the network spells them: a Wi-Fi name is case-sensitive
  * and at most [MAX_NAME_BYTES] bytes.
  */
 object TunnelNetworks {
-    const val MAX_NAMES = 10
+    const val HOME_WIFI_SETTING = "home_wifi_networks"
+
+    /** How many names the list takes by hand. One that is longer already, merged from several, keeps them all. */
+    const val MAX_NAMES = 50
     const val MAX_NAME_BYTES = 32
 
-    /** The names in a tunnel's stored list. */
+    /** The names in the stored list. */
     fun names(stored: String): List<String> = stored.split('\n').filter { it.isNotEmpty() }
 
-    /** [names] as they are stored: none empty, too long or twice, and [MAX_NAMES] at most. */
+    /** [names] as they are stored: none empty, too long or twice. */
     fun stored(names: List<String>): String =
         names.map { name -> name.filter { it != '\n' && it != '\r' } }
             .filter { it.isNotEmpty() && !tooLong(it) }
             .distinct()
-            .take(MAX_NAMES)
             .joinToString("\n")
 
     fun tooLong(name: String): Boolean = name.toByteArray(Charsets.UTF_8).size > MAX_NAME_BYTES
 
     /**
-     * Whether the hosts of a tunnel with this [stored] list dial directly on Wi-Fi [wifi]. A null
+     * Whether, with this [stored] list, the hosts of every tunnel dial directly on Wi-Fi [wifi]. A null
      * [wifi] is "not on Wi-Fi, or Android did not say which": never direct.
      */
     fun goesDirect(stored: String, wifi: String?): Boolean = wifi != null && wifi in names(stored)

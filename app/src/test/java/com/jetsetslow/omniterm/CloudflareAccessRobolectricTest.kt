@@ -64,7 +64,7 @@ class CloudflareAccessRobolectricTest {
     /** An Access tunnel "Edge" for ssh.example.com and nas.example.com, and the hosts a test puts on it. */
     private inner class Edge(private val repo: AppRepository, val id: Int) {
         suspend fun change(vararg hostnames: String, renames: Map<String, String> = emptyMap()): Map<String, List<String>> =
-            repo.updateAccessTunnel(id, "Edge", settings(*hostnames), "", renames)
+            repo.updateAccessTunnel(id, "Edge", settings(*hostnames), renames)
 
         suspend fun hostnames() = CloudflareAccessSettings.parse(repo.getTunnel(id)!!.config)!!.hostnames
 
@@ -165,7 +165,7 @@ class CloudflareAccessRobolectricTest {
             val original = CloudflareAccessSettings("ssh.example.com", "fixture-id", "fixture-secret")
             suspend fun saving(id: Int?, settings: CloudflareAccessSettings, renames: Map<String, String> = emptyMap(), name: String = "Access"): String? {
                 val result = CompletableDeferred<String?>()
-                withContext(main) { vm.saveAccessTunnel(id, name, settings, renames, listOf("Home")) { result.complete(it) } }
+                withContext(main) { vm.saveAccessTunnel(id, name, settings, renames) { result.complete(it) } }
                 return withTimeout(10_000) { result.await() }
             }
             suspend fun save(id: Int?, settings: CloudflareAccessSettings, renames: Map<String, String> = emptyMap()) = assertNull(saving(id, settings, renames))

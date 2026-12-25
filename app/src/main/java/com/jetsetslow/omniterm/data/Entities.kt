@@ -266,20 +266,24 @@ data class CredentialProfileEntity(
     val password: String? = null,
     val keyAlias: String? = null,
     val groupName: String = "General",
+    // Encrypted like [password]. Used by a linked host that has no sudo password of its own.
+    val sudoPassword: String? = null,
 ) {
     // Not stored: set by AppRepository's decrypt when a stored [password] ciphertext exists
     // but this phone can no longer decrypt it; HostCredentials.build names it. A body
     // property, not a constructor parameter (Room's KSP matching, as on ServerEntity).
     @Ignore var passwordUnreadable: Boolean = false
+    @Ignore var sudoPasswordUnreadable: Boolean = false // the same for [sudoPassword]
 }
 
 /**
- * Re-carries [CredentialProfileEntity.passwordUnreadable] from [source] after a `copy()` (see
+ * Re-carries [CredentialProfileEntity.passwordUnreadable] and its sudo twin from [source] after a `copy()` (see
  * [ServerEntity.carryUnreadableFlagFrom]): the generated copy resets body properties, so a
  * copied profile silently lost its unreadable flag while its password field was unchanged.
  */
 internal fun CredentialProfileEntity.carryUnreadableFlagFrom(source: CredentialProfileEntity): CredentialProfileEntity = apply {
     passwordUnreadable = source.passwordUnreadable && password == source.password
+    sudoPasswordUnreadable = source.sudoPasswordUnreadable && sudoPassword == source.sudoPassword
 }
 
 @Entity(tableName = "alert_rules")
@@ -568,6 +572,8 @@ data class NetworkShareEntity(
     val tunnelId: Int? = null,
     // The share's address through the tunnel when it differs from [address]; blank means the same.
     val tunnelHost: String = "",
+    // SFTP only: the saved host (servers.id) whose address, route and login the share uses as they are now.
+    val hostId: Int? = null,
 )
 
 @Entity(tableName = "app_settings")
@@ -757,8 +763,9 @@ object UseOutcome {
 /**
  * A tunnel the user set up once and picks per host. [config] is the tunnel's own configuration
  * (for WireGuard, the wg-quick file with its private key; for Tailscale, TailscaleSettings with its
- * auth key), encrypted at the repository boundary. [directWifi] names the Wi-Fi networks its hosts
- * dial directly on (TunnelNetworks), one per line. [nodeState] is what makes a Tailscale tunnel this
+ * auth key), encrypted at the repository boundary. [directWifi] is no longer used: up to
+ * version 39 each tunnel had its own list of Wi-Fi networks, now one for all of them (TunnelNetworks),
+ * and it is always empty. [nodeState] is what makes a Tailscale tunnel this
  * phone's node in its tailnet (its keys and sign-in), encrypted too; only the tunnel itself reads
  * it (AppRepository.tunnelNodeState), and it never leaves the phone, in a backup or otherwise.
  */

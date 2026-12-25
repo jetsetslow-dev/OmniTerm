@@ -8,6 +8,8 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -56,11 +58,39 @@ internal fun acceptFixtureHostKey(vm: AppViewModel) {
 /** Saves a new tunnel of [kind] from its [config], as its editor does, and returns its id. */
 internal fun AppRule.saveNewTunnel(vm: AppViewModel, name: String, config: String, kind: String): Int {
     var saved: String? = "pending"
-    runOnUiThread { vm.saveTunnel(null, name, config, null, kind) { saved = it } }
+    runOnUiThread { vm.saveTunnel(null, name, config, kind) { saved = it } }
     waitUntil(15_000) { saved != "pending" }
     assertEquals(null, saved)
     waitUntil(15_000) { vm.tunnels.value.any { it.name == name } }
     return vm.tunnels.value.single { it.name == name }.id
+}
+
+/** Adds Wi-Fi [wifi], the one the phone is on, to the home list as a user does: with its button on the VPN tunnels screen. */
+internal fun AppRule.addCurrentWifiToHomeList(vm: AppViewModel, wifi: String) {
+    fun shown(tag: String) = showsNode(hasTestTag(tag))
+    waitUntil(10_000) { !shown("vpn.save") && shown("vpn.wifi.current") }
+    homeWifiAdded += wifi
+    onNodeWithTag("vpn.wifi.current").performScrollTo().performClick()
+    waitUntil(10_000) { shown("vpn.wifi.item.$wifi") }
+    waitUntil(15_000) { wifi in vm.homeWifi.value }
+}
+
+/** Puts Wi-Fi [name] on the one home list, or takes it off, as its card does. */
+internal fun AppRule.setHomeWifi(vm: AppViewModel, name: String, listed: Boolean) {
+    var saved: String? = "pending"
+    if (listed) homeWifiAdded += name
+    runOnUiThread { vm.setHomeWifi(name, listed) { saved = it } }
+    waitUntil(15_000) { saved != "pending" }
+    assertEquals(null, saved)
+}
+
+/** What the suites put on the home list, not what the device's user did. */
+private val homeWifiAdded = mutableSetOf<String>()
+
+/** Takes what a suite added off the home list, at its end: left there, no later suite's tunnel would be used. */
+internal fun AppRule.leaveNoHomeWifi(vm: AppViewModel) {
+    homeWifiAdded.toList().forEach { setHomeWifi(vm, it, listed = false) }
+    homeWifiAdded.clear()
 }
 
 /** The tunnel host [serverId]'s connections go through now, the one its badge names; null for none. */
@@ -130,10 +160,12 @@ internal fun AppRule.assertTunnelDown(vm: AppViewModel, serverId: Int, shot: Str
         // Checking this host again — the poll's next interval, or a refresh — must keep saying
         // why its tunnel is down: the reason is the truth, the check is progress, not a different
         // state that hides it while it runs.
-        // The refresh ends with its error. "Connecting" is not waited for: a tunnel that is down
-        // refuses at once, so the list can go from offline to offline without showing it.
+        // The refresh ends with its error. "Connecting" is not waited for: a tunnel that
+        // could not start refuses at once, so the list can go from offline to offline without showing it.
+        // A silent WireGuard peer costs one 15 s dial per check, and this check waits for the poll's
+        // own check of the host first: 30 s is what it takes, not a limit for it.
         runOnUiThread { vm.dismissManualRefreshError(); vm.refreshServer(serverId) }
-        waitUntil(30_000) {
+        waitUntil(60_000) {
             var known = false
             var ended = false
             runOnUiThread { known = serverId in vm.tunnelDownReasons; ended = vm.manualRefreshError != null }
@@ -239,6 +271,15 @@ internal fun AppRule.assertNoShareTunnelBadge(vm: AppViewModel, shareId: Int, tu
     }
 }
 
+/** Tests [share] as its card's Test button does: the message it shows. */
+internal fun AppRule.testShare(vm: AppViewModel, share: NetworkShareEntity, timeoutMs: Long = 60_000): String {
+    runOnUiThread { vm.dismissNetworkShareMessage(); vm.testNetworkShare(share) }
+    var message: String? = null
+    // An SFTP share whose host key is not known yet waits for the user's answer.
+    waitUntil(timeoutMs) { runOnUiThread { acceptFixtureHostKey(vm); message = vm.networkShareMessage }; message != null }
+    return message!!
+}
+
 /**
  * Opens [share] in Files and waits for its listing, approving an SFTP share's disposable host key:
  * the listing's names, or the browser's error. With [tunnelName], the open share's header shows the
@@ -278,7 +319,7 @@ internal fun AppRule.browseShare(vm: AppViewModel, share: NetworkShareEntity, tu
 
 /**
  * The Wi-Fi the phone is on, by name. Android gives it with the location permission, which a user
- * allows in the tunnel editor; this grants it and turns location on, as that does.
+ * allows on the VPN tunnels screen; this grants it and turns location on, as that does.
  */
 internal fun AppRule.currentWifiName(): String {
     val instrumentation = InstrumentationRegistry.getInstrumentation()

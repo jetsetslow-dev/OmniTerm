@@ -198,6 +198,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
     val scannedHostsByIp = viewModel.hostScanResults.associateBy { it.ip }
     val credentialProfiles by viewModel.profiles.collectAsStateWithLifecycle()
     val credentialProfilesById = credentialProfiles.associateBy { it.id }
+    val savedHosts by viewModel.servers.collectAsStateWithLifecycle()
     var showScanDialog by remember { mutableStateOf(false) }
     // The share editor's visibility derives from the ViewModel draft (shareDialogDraft):
     // a rotation recomposes this tab around the same draft — password and save error
@@ -279,7 +280,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
                     NetworkShareCard(
                         share = share,
                         scannedHost = scannedHostsByIp[share.address],
-                        authLabel = when {
+                        authLabel = shareLoginNote(share, savedHosts) ?: when {
                             share.anonymous -> "anonymous"
                             authProfile != null -> "profile: ${authProfile.profileName}"
                             else -> listOf(share.workgroup, share.username).filter { it.isNotBlank() }.joinToString("\\").ifBlank { "credentials" }
@@ -1516,7 +1517,9 @@ internal val SHARE_PROTOCOLS = listOf("SMB", "FTP", "SFTP", "NFS", "WEBDAV", "CU
 internal fun ShareEditorDialog(viewModel: AppViewModel) {
     val credentialProfiles by viewModel.profiles.collectAsStateWithLifecycle()
     val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
+    val homeWifi by viewModel.homeWifi.collectAsStateWithLifecycle()
     val accessHostnames by viewModel.accessHostnames.collectAsStateWithLifecycle()
+    val savedHosts by viewModel.servers.collectAsStateWithLifecycle()
     // Open exactly while a draft exists: a rotation (or a save finishing mid-rotation)
     // recomposes around the same draft and its error instead of losing the dialog.
     viewModel.shareDialogDraft?.let { shareDraft ->
@@ -1525,6 +1528,8 @@ internal fun ShareEditorDialog(viewModel: AppViewModel) {
             protocols = SHARE_PROTOCOLS,
             credentialProfiles = credentialProfiles,
             tunnels = savedTunnels,
+            servers = savedHosts,
+            homeWifi = homeWifi,
             accessHostnames = accessHostnames,
             defaultPort = { viewModel.defaultNetworkSharePort(it) },
             onDismiss = {
@@ -1570,6 +1575,8 @@ internal fun NetworkShareDialog(
     onSaveRequest: (() -> Unit)? = null,
     // Each Cloudflare Access tunnel's hostnames, null until read (AppViewModel.accessHostnames).
     accessHostnames: Map<Int, List<String>>? = null,
+    servers: List<ServerEntity> = emptyList(),
+    homeWifi: List<String> = emptyList(),
 ) {
     val seedProtocol = draft?.protocol ?: initial?.protocol ?: "SMB"
     var name by remember { mutableStateOf(draft?.name ?: initial?.name.orEmpty()) }
@@ -1586,6 +1593,21 @@ internal fun NetworkShareDialog(
     var notes by remember { mutableStateOf(draft?.notes ?: initial?.notes.orEmpty()) }
     var tunnelId by remember { mutableStateOf(draft?.tunnelId ?: initial?.tunnelId) }
     var tunnelHost by remember { mutableStateOf(draft?.tunnelHost ?: initial?.tunnelHost.orEmpty()) }
+    var hostId by remember { mutableStateOf(if (draft != null) draft.hostId else initial?.hostId) }
+    val linkedHost = servers.firstOrNull { it.id == hostId }
+    fun unlinkHost() {
+        // The host's address, port, user, tunnel and profile stay as the share's own; never its password or key.
+        linkedHost?.let { host ->
+            address = host.host
+            portText = host.port.toString()
+            username = jumpHostFields(host, credentialProfiles).username
+            authProfileId = host.authProfileId.takeIf { id -> host.authType == "profile" && credentialProfiles.any { it.id == id } }
+            tunnelId = host.tunnelId
+            tunnelHost = if (host.tunnelId != null) host.tunnelHost else ""
+        }
+        password = ""
+        hostId = null
+    }
     var menuExpanded by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     // Mirror every edit into the ViewModel draft as it happens, so a rotation (which kills the
@@ -1593,7 +1615,7 @@ internal fun NetworkShareDialog(
     // effect itself is unconditional (its keys are the fields); the draft seed it writes from
     // is read through rememberUpdatedState, and with no draft (standalone use) it is a no-op.
     val currentDraft by rememberUpdatedState(draft)
-    SafeLaunchedEffect(name, protocol, address, portText, sharePath, workgroup, username, password, authProfileId, anonymous, useHttps, notes, tunnelId, tunnelHost) {
+    SafeLaunchedEffect(name, protocol, address, portText, sharePath, workgroup, username, password, authProfileId, anonymous, useHttps, notes, tunnelId, tunnelHost, hostId) {
         val seed = currentDraft ?: return@SafeLaunchedEffect
         onDraftChange(
             AppViewModel.ShareDialogDraft(
@@ -1614,6 +1636,7 @@ internal fun NetworkShareDialog(
                 tunnelHost = tunnelHost,
                 lastChecked = seed.lastChecked,
                 lastStatus = seed.lastStatus,
+                hostId = hostId,
                 draftKey = seed.draftKey,
             ),
         )
@@ -1624,10 +1647,12 @@ internal fun NetworkShareDialog(
     // The share must name one of an Access tunnel's hostnames; the tunnel picker shows them.
     val accessUnchosen = accessProblem(accessHostnames?.get(tunnelId), address, tunnelHost, TunnelPickerText.SHARE)?.resolve()
 
+    val hostMissing = stringResource(R.string.share_host_missing)
     fun validateDraft(): String? {
         val normalizedProtocol = protocol.uppercase(Locale.ROOT)
         val port = portText.toIntOrNull()
         return when {
+            hostId != null -> if (linkedHost == null) hostMissing else null
             address.isBlank() -> "Address is required."
             normalizedProtocol != "CUSTOM" && (port == null || port !in 1..65535) -> "Port must be between 1 and 65535."
             normalizedProtocol == "SMB" && sharePath.trim().trim('/').isBlank() ->
@@ -1657,7 +1682,8 @@ internal fun NetworkShareDialog(
     val smbShareMissing = shareProtocol == "SMB" && sharePath.trim().trim('/').isBlank()
     val usernameMissing = !anonymous && authProfileId == null && username.isBlank()
     val draftError = validateDraft()
-    val fieldErrorShown = addressMissing || portInvalid || smbShareMissing || usernameMissing
+    // A linked share shows none of those fields; its missing host is said where the host is picked.
+    val fieldErrorShown = hostId != null || addressMissing || portInvalid || smbShareMissing || usernameMissing
 
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
@@ -1692,6 +1718,7 @@ internal fun NetworkShareDialog(
                             DropdownMenuItem(
                                 text = { Text(option) },
                                 onClick = {
+                                    if (option != "SFTP" && hostId != null) unlinkHost()
                                     portText = portAfterProtocolSwitch(portText, defaultPort(protocol), defaultPort(option))
                                     protocol = option
                                     // A key profile selected for SFTP is not offered (and cannot
@@ -1719,19 +1746,38 @@ internal fun NetworkShareDialog(
                         modifier = Modifier.fillMaxWidth().testTag("share.saveOnlyNote"),
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text(stringResource(R.string.address)) }, modifier = Modifier.weight(1f), singleLine = true, colors = omniTextFieldColors(), isError = addressMissing, supportingText = if (addressMissing) draftError?.let { message -> { Text(message) } } else null)
-                    OutlinedTextField(
-                        value = portText,
-                        onValueChange = { portText = it.filter(Char::isDigit).take(5) },
-                        isError = protocol.uppercase(Locale.ROOT) != "CUSTOM" && portError(portText) != null,
-                        supportingText = if (!addressMissing && portInvalid) draftError?.let { message -> { Text(message) } } else null,
-                        label = { Text(stringResource(R.string.port)) },
-                        modifier = Modifier.width(96.dp),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        colors = omniTextFieldColors(),
+                if (protocol == "SFTP") {
+                    ShareHostLinkFields(
+                        servers = servers,
+                        profiles = credentialProfiles,
+                        linkedId = hostId,
+                        onPick = { id ->
+                            // From here the host's login is used: nothing typed or picked before stays on the share.
+                            hostId = id
+                            username = ""
+                            password = ""
+                            authProfileId = null
+                            anonymous = false
+                            errorText = null
+                        },
+                        onUnlink = ::unlinkHost,
                     )
+                }
+                if (hostId == null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text(stringResource(R.string.address)) }, modifier = Modifier.weight(1f), singleLine = true, colors = omniTextFieldColors(), isError = addressMissing, supportingText = if (addressMissing) draftError?.let { message -> { Text(message) } } else null)
+                        OutlinedTextField(
+                            value = portText,
+                            onValueChange = { portText = it.filter(Char::isDigit).take(5) },
+                            isError = protocol.uppercase(Locale.ROOT) != "CUSTOM" && portError(portText) != null,
+                            supportingText = if (!addressMissing && portInvalid) draftError?.let { message -> { Text(message) } } else null,
+                            label = { Text(stringResource(R.string.port)) },
+                            modifier = Modifier.width(96.dp),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            colors = omniTextFieldColors(),
+                        )
+                    }
                 }
                 PathTextField(value = sharePath, onValueChange = { sharePath = it }, label = { Text(stringResource(R.string.share_path)) }, placeholder = { Text(stringResource(R.string.sharedfolder_or_exports_media)) }, modifier = Modifier.fillMaxWidth(), colors = omniTextFieldColors(), isError = smbShareMissing, supportingText = if (!addressMissing && !portInvalid && smbShareMissing) draftError?.let { message -> { Text(message) } } else null)
                 if (protocol == "WEBDAV") {
@@ -1759,78 +1805,81 @@ internal fun NetworkShareDialog(
                         PlainHttpWarning(stringResource(R.string.webdav_without_https_sends_password))
                     }
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .toggleable(value = anonymous, enabled = protocol != "SFTP", role = Role.Checkbox) { on ->
-                            anonymous = on
-                            if (on) {
-                                authProfileId = null
-                                username = ""
-                                password = ""
+                if (hostId == null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .toggleable(value = anonymous, enabled = protocol != "SFTP", role = Role.Checkbox) { on ->
+                                anonymous = on
+                                if (on) {
+                                    authProfileId = null
+                                    username = ""
+                                    password = ""
+                                }
+                            }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Checkbox(
+                            checked = anonymous,
+                            onCheckedChange = null,
+                            enabled = protocol != "SFTP",
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.anonymous_guest_login))
+                    }
+                    if (!anonymous) {
+                        if (protocol == "FTP") {
+                            Text(stringResource(R.string.ftp_sends_usernames_and_passwords_in),
+                                fontSize = 12.sp,
+                                color = OmniTheme.status.warn,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Text(stringResource(R.string.credential_profile), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OverflowLazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item {
+                                FilterChip(
+                                    selected = authProfileId == null,
+                                    onClick = { authProfileId = null },
+                                    label = { Text(stringResource(R.string.new_profile)) },
+                                )
+                            }
+                            uniqueItems(
+                                credentialProfiles.filter { shareProfileOffered(it.authType, protocol) },
+                                key = { it.id },
+                            ) { profile ->
+                                FilterChip(
+                                    selected = authProfileId == profile.id,
+                                    onClick = { authProfileId = profile.id },
+                                    label = { Text(profile.profileName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                )
                             }
                         }
-                        .padding(vertical = 4.dp)
-                ) {
-                    Checkbox(
-                        checked = anonymous,
-                        onCheckedChange = null,
-                        enabled = protocol != "SFTP",
-                        modifier = Modifier.clearAndSetSemantics {},
+                        if (authProfileId == null) {
+                            Text(stringResource(R.string.saving_will_create_a_reusable_credential), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            OutlinedTextField(value = workgroup, onValueChange = { workgroup = it }, label = { Text(stringResource(R.string.workgroup_domain)) }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = omniTextFieldColors())
+                            OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text(stringResource(R.string.username)) }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = omniTextFieldColors(), isError = usernameMissing, supportingText = if (!addressMissing && !portInvalid && !smbShareMissing && usernameMissing) draftError?.let { message -> { Text(message) } } else null)
+                            OmniPasswordField(value = password, onValueChange = { password = it }, label = stringResource(R.string.password), modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    VpnTunnelPicker(
+                        tunnels = tunnels,
+                        selected = tunnelId,
+                        onSelect = { tunnelId = it; errorText = null },
+                        tunnelHost = tunnelHost,
+                        onTunnelHostChange = { tunnelHost = it },
+                        text = TunnelPickerText.SHARE,
+                        tagPrefix = "share",
+                        problem = tunnelProblem,
+                        accessHostnames = accessHostnames,
+                        ownAddress = address,
+                        onOwnAddress = { address = it },
+                        directOn = homeWifi,
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.anonymous_guest_login))
                 }
-                if (!anonymous) {
-                    if (protocol == "FTP") {
-                        Text(stringResource(R.string.ftp_sends_usernames_and_passwords_in),
-                            fontSize = 12.sp,
-                            color = OmniTheme.status.warn,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    Text(stringResource(R.string.credential_profile), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OverflowLazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item {
-                            FilterChip(
-                                selected = authProfileId == null,
-                                onClick = { authProfileId = null },
-                                label = { Text(stringResource(R.string.new_profile)) },
-                            )
-                        }
-                        uniqueItems(
-                            credentialProfiles.filter { shareProfileOffered(it.authType, protocol) },
-                            key = { it.id },
-                        ) { profile ->
-                            FilterChip(
-                                selected = authProfileId == profile.id,
-                                onClick = { authProfileId = profile.id },
-                                label = { Text(profile.profileName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            )
-                        }
-                    }
-                    if (authProfileId == null) {
-                        Text(stringResource(R.string.saving_will_create_a_reusable_credential), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        OutlinedTextField(value = workgroup, onValueChange = { workgroup = it }, label = { Text(stringResource(R.string.workgroup_domain)) }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = omniTextFieldColors())
-                        OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text(stringResource(R.string.username)) }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = omniTextFieldColors(), isError = usernameMissing, supportingText = if (!addressMissing && !portInvalid && !smbShareMissing && usernameMissing) draftError?.let { message -> { Text(message) } } else null)
-                        OmniPasswordField(value = password, onValueChange = { password = it }, label = stringResource(R.string.password), modifier = Modifier.fillMaxWidth())
-                    }
-                }
-                VpnTunnelPicker(
-                    tunnels = tunnels,
-                    selected = tunnelId,
-                    onSelect = { tunnelId = it; errorText = null },
-                    tunnelHost = tunnelHost,
-                    onTunnelHostChange = { tunnelHost = it },
-                    text = TunnelPickerText.SHARE,
-                    tagPrefix = "share",
-                    problem = tunnelProblem,
-                    accessHostnames = accessHostnames,
-                    ownAddress = address,
-                    onOwnAddress = { address = it },
-                )
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2, colors = omniTextFieldColors())
                 (errorText ?: saveError ?: draftError?.takeIf { !fieldErrorShown })?.let {
                     Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
@@ -1871,6 +1920,7 @@ internal fun NetworkShareDialog(
                         lastStatus = initial?.lastStatus ?: "unknown",
                         tunnelId = tunnelId,
                         tunnelHost = if (tunnelId != null) tunnelHost.trim() else "",
+                        hostId = hostId,
                     )
                 )
             }) { Text(if (saving) "Saving…" else stringResource(R.string.save)) }
@@ -1919,6 +1969,23 @@ private fun shareProtocolColor(protocol: String): Color = when (protocol.upperca
     "NFS" -> OmniTheme.status.accent
     "WEBDAV" -> OmniTheme.status.caution
     else -> OmniTheme.status.info
+}
+
+/**
+ * The Files tab's column. What stands above the list grows with the text size, and on a short screen
+ * it left no room for the list or for an error's button: below that height the whole page scrolls.
+ */
+@Composable
+private fun FilesPage(onHeight: (Int) -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val scroll = rememberScrollState()
+    val needed = 320.dp * LocalDensity.current.fontScale.coerceIn(1f, 2f)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        Column(
+            (if (maxHeight < needed) Modifier.fillMaxWidth().verticalScrollWithIndicators(scroll).height(needed) else Modifier.fillMaxSize())
+                .onSizeChanged { onHeight(it.height) },
+            content = content,
+        )
+    }
 }
 
 @OptIn(
@@ -2035,10 +2102,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         it.serverId == srvId && it.status == SftpTransferStatus.InProgress
     }
 
-    Column(
-        modifier = Modifier.fillMaxSize()
-            .onSizeChanged { columnHeightPx = it.height.toFloat() },
-    ) {
+    FilesPage(onHeight = { columnHeightPx = it.toFloat() }) {
         // Files another app shared wait here for the folder the user opens.
         SharedFilesBar(viewModel) { uploadFromDevice(viewModel.takeSharedUploads()) }
         // Breadcrumb / selection toolbar
@@ -2566,9 +2630,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        viewModel.sftpError?.let {
-            Text(it, color = OmniTheme.status.error, fontSize = 12.sp, fontFamily = OmniFonts.mono, modifier = Modifier.padding(bottom = 6.dp))
-        }
+        SftpErrorText(viewModel)
 
         // Live filter of the current listing (non-recursive search). Recursive results render
         // separately below because they're full paths, not entries of this folder.
@@ -3441,6 +3503,8 @@ fun SftpFileEditor(
     draftSlot: EditorDraftSlot = remember { EditorDraftSlot() },
     // The user's choice of opening links in the app (a Custom Tab) or in their browser.
     linkOpenInApp: Boolean = true,
+    // Under [error]: what can be done about it.
+    errorAction: @Composable () -> Unit = {},
 ) {
     val draft = remember(file) { draftSlot.draftFor(file) }
     var buffer by draft::text
@@ -3483,6 +3547,7 @@ fun SftpFileEditor(
         saving = saving,
         canSave = dirty && editMode,
         error = error,
+        errorAction = errorAction,
         saveLabel = if (sudo) "Save as root" else "Save & verify",
         readOnly = !editMode,
         language = remember(file.name) { languageForFileName(file.name, file.content.lineSequence().firstOrNull()) },

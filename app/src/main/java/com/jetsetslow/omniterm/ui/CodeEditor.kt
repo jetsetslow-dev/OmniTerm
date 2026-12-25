@@ -537,6 +537,8 @@ fun FullScreenCodeEditor(
      * when the preview goes away.
      */
     preview: (@Composable () -> Unit)? = null,
+    /** Shown under [error]: what can be done about it. */
+    errorAction: @Composable () -> Unit = {},
 ) {
     // While a save is in flight Back is consumed but ignored (leaving would strand the save's
     // outcome); the top-bar close is disabled the same way below.
@@ -581,6 +583,7 @@ fun FullScreenCodeEditor(
                                 .background(MaterialTheme.colorScheme.surfaceContainer)
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                         )
+                        errorAction()
                     }
                     Row(
                         modifier = Modifier
