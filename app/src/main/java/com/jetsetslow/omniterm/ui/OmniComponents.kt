@@ -1187,7 +1187,7 @@ fun HostPickerField(
 
     val summary = when {
         allHostsOption && 0 in selectedIds -> stringResource(R.string.all_hosts)
-        selectedIds.isEmpty() -> stringResource(R.string.choose_hosts_ellipsis)
+        selectedIds.isEmpty() -> if (singleSelect) stringResource(R.string.choose_host_ellipsis) else stringResource(R.string.choose_hosts_ellipsis)
         else -> {
             val names = servers.filter { it.id in selectedIds }.map { if (isSelectable(it)) it.name else "${it.name} (offline)" }
             if (singleSelect) names.firstOrNull() ?: stringResource(R.string.choose_host_ellipsis)
