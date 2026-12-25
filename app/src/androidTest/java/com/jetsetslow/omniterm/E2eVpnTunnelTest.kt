@@ -7,6 +7,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.ViewModelProvider
@@ -178,7 +179,7 @@ class E2eVpnTunnelTest {
             val renamed = "E2E WG renamed $stamp"
             composeRule.runOnUiThread { vm.navigateTo(Screen.VpnTunnels) }
             composeRule.waitUntil(15_000) { has("vpn.edit.${tunnel.id}") }
-            composeRule.onNodeWithTag("vpn.edit.${tunnel.id}").performClick()
+            composeRule.onNodeWithTag("vpn.edit.${tunnel.id}").performScrollTo().performClick()
             composeRule.waitUntil(10_000) { has("vpn.name") }
             composeRule.onNodeWithTag("vpn.name").performTextReplacement(renamed)
             composeRule.onNodeWithTag("vpn.save").performClick()
