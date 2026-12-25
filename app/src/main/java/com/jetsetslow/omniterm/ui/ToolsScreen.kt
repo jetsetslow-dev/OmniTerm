@@ -2798,6 +2798,8 @@ internal fun EditCredentialProfileDialog(
     var pUser by rememberSaveable(profile.id) { mutableStateOf(profile.username) }
     // A typed password stays plain remember: saved instance state is persisted to disk.
     var pPass by remember(profile.id) { mutableStateOf("") }
+    var pSudo by remember(profile.id) { mutableStateOf("") }
+    var forgetSudo by rememberSaveable(profile.id) { mutableStateOf(false) }
     var pKey by rememberSaveable(profile.id) { mutableStateOf(profile.keyAlias) }
     val savedKeys by viewModel.keys.collectAsStateWithLifecycle()
     var saving by remember(profile.id) { mutableStateOf(false) }
@@ -2832,6 +2834,14 @@ internal fun EditCredentialProfileDialog(
                         }
                     }
                 }
+                ProfileSudoPasswordField(
+                    value = pSudo,
+                    onValueChange = { if (!saving) pSudo = it },
+                    hasStored = !profile.sudoPassword.isNullOrEmpty(),
+                    forgetStored = forgetSudo,
+                    onForgetStoredChange = { if (!saving) forgetSudo = it },
+                    storedUnreadable = profile.sudoPasswordUnreadable,
+                )
                 saveError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("profile.save.error")) }
             }
         },
@@ -2841,7 +2851,9 @@ internal fun EditCredentialProfileDialog(
                 onClick = {
                 saving = true
                 saveError = null
-                viewModel.updateCredentialProfile(profile, pName, pUser, pPass, pKey) { ok, msg ->
+                // Null keeps the saved one: blank and not forgotten.
+                val newSudo = pSudo.ifEmpty { if (forgetSudo) "" else null }
+                viewModel.updateCredentialProfile(profile, pName, pUser, pPass, pKey, newSudo) { ok, msg ->
                     saving = false
                     saveError = if (ok) null else msg
                     onFinished(ok, msg)

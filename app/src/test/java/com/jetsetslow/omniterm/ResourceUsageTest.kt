@@ -147,7 +147,7 @@ class ResourceUsageTest {
         val secret = "fixture-secret"
         val full = UsageRows(
             servers = listOf(server(1, authType = "key", authKeyAlias = "k", tunnelId = 50).copy(authPassword = secret, sudoPassword = secret, proxyPassword = secret)),
-            profiles = listOf(passwordProfile),
+            profiles = listOf(passwordProfile.copy(sudoPassword = secret)),
             shares = listOf(share(20, authProfileId = 8).copy(password = secret)),
             snmpDevices = listOf(SnmpDeviceEntity(id = 30, name = "Switch", host = "s.invalid", community = secret, authPassword = secret, privPassword = secret, tunnelId = 50)),
             proxmoxServers = listOf(ProxmoxServerEntity(id = 40, name = "PVE", host = "p.invalid", tokenSecret = secret, tunnelId = 50)),

@@ -248,7 +248,7 @@ class FleetSudoRobolectricTest {
         waitWhileOnMain(main, 10_000) { model.isBroadcastExecuting || model.broadcastResults.size < 2 }
         val cards = withContext(main) { model.broadcastResults.associateBy { it.serverName } }
         assertEquals(
-            "sudo did not run it (sudo: a password is required). Check the sudo password in this host's settings.",
+            "sudo did not run it (sudo: a password is required). Check the sudo password of this host or its credential profile.",
             cards.getValue("pi").note,
         )
         assertEquals("Exited with status 1.", cards.getValue("nas").note)
@@ -321,7 +321,7 @@ class FleetSudoRobolectricTest {
             // sudo refused on pi: the card says so, and what was uploaded is taken away again.
             assertEquals(BroadcastStatus.Failure, cards.getValue("pi").status)
             assertEquals(
-                "sudo did not run it (sudo: a password is required). Check the sudo password in this host's settings.",
+                "sudo did not run it (sudo: a password is required). Check the sudo password of this host or its credential profile.",
                 cards.getValue("pi").note,
             )
             assertTrue("nothing is left in the login's home: ${pi.files.keys}", pi.files.isEmpty())

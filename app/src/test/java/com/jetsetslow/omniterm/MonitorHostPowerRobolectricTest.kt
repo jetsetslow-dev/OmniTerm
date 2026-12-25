@@ -156,7 +156,7 @@ class MonitorHostPowerRobolectricTest {
     fun aMissingSudoPasswordSaysTheHostWasNotShutDown() = withMonitor {
         transport.answer = "SSH Error: command failed (1): sudo: a password is required\npoweroff: Operation not permitted\n"
         assertEquals(
-            "power fixture was not shut down.\nsudo needs a password on this host. Save one for it in the host editor, or run the command in a terminal.",
+            "power fixture was not shut down.\nsudo needs a password on this host. Save one in the host editor or its credential profile, or run the command in a terminal.",
             shutDown(),
         )
     }

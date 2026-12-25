@@ -38,7 +38,7 @@ data class UsageRows(
     /** These rows with every secret column blanked, as a screen holds them: usage reads none of them. */
     fun referencesOnly() = UsageRows(
         servers = servers.map { it.copy(authPassword = null, sudoPassword = "", proxyPassword = "") },
-        profiles = profiles.map { it.copy(password = null) },
+        profiles = profiles.map { it.copy(password = null, sudoPassword = null) },
         shares = shares.map { it.copy(password = "") },
         snmpDevices = snmpDevices.map { it.copy(community = "", authPassword = "", privPassword = "") },
         proxmoxServers = proxmoxServers.map { it.copy(tokenSecret = "") },

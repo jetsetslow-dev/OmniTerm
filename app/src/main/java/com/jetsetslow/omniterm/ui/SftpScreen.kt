@@ -2566,9 +2566,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        viewModel.sftpError?.let {
-            Text(it, color = OmniTheme.status.error, fontSize = 12.sp, fontFamily = OmniFonts.mono, modifier = Modifier.padding(bottom = 6.dp))
-        }
+        SftpErrorText(viewModel)
 
         // Live filter of the current listing (non-recursive search). Recursive results render
         // separately below because they're full paths, not entries of this folder.
@@ -3441,6 +3439,8 @@ fun SftpFileEditor(
     draftSlot: EditorDraftSlot = remember { EditorDraftSlot() },
     // The user's choice of opening links in the app (a Custom Tab) or in their browser.
     linkOpenInApp: Boolean = true,
+    // Under [error]: what can be done about it.
+    errorAction: @Composable () -> Unit = {},
 ) {
     val draft = remember(file) { draftSlot.draftFor(file) }
     var buffer by draft::text
@@ -3483,6 +3483,7 @@ fun SftpFileEditor(
         saving = saving,
         canSave = dirty && editMode,
         error = error,
+        errorAction = errorAction,
         saveLabel = if (sudo) "Save as root" else "Save & verify",
         readOnly = !editMode,
         language = remember(file.name) { languageForFileName(file.name, file.content.lineSequence().firstOrNull()) },

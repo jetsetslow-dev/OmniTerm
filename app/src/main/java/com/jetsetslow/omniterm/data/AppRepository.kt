@@ -270,8 +270,8 @@ class AppRepository(private val db: AppDatabase) {
             )
             if (conflicts.isNotEmpty()) throw ProfileServerConflictException(conflicts)
         }
-        val existingCipher = if (profile.id > 0) db.credentialProfileDao().getProfileById(profile.id)?.password else null
-        db.credentialProfileDao().insertProfile(encryptProfile(profile, existingCipher))
+        val existing = if (profile.id > 0) db.credentialProfileDao().getProfileById(profile.id) else null
+        db.credentialProfileDao().insertProfile(encryptProfile(profile, existing))
     }
     /** Deletes [profile] unless a host or share still uses it, and returns those users: empty means deleted. */
     suspend fun deleteProfile(profile: CredentialProfileEntity): List<ResourceUser> =
@@ -899,13 +899,18 @@ class AppRepository(private val db: AppDatabase) {
 
     private fun decryptProfile(profile: CredentialProfileEntity): CredentialProfileEntity {
         val decrypted = SecretStore.decrypt(profile.password)
-        return profile.copy(password = decrypted).apply {
+        val sudoDecrypted = SecretStore.decrypt(profile.sudoPassword)
+        return profile.copy(password = decrypted, sudoPassword = sudoDecrypted).apply {
             passwordUnreadable = !profile.password.isNullOrEmpty() && decrypted == null
+            sudoPasswordUnreadable = !profile.sudoPassword.isNullOrEmpty() && sudoDecrypted == null
         }
     }
 
-    private fun encryptProfile(profile: CredentialProfileEntity, existingCipher: String? = null): CredentialProfileEntity =
-        profile.copy(password = encryptPreserving(profile.password, existingCipher))
+    private fun encryptProfile(profile: CredentialProfileEntity, existing: CredentialProfileEntity? = null): CredentialProfileEntity =
+        profile.copy(
+            password = encryptPreserving(profile.password, existing?.password),
+            sudoPassword = encryptPreserving(profile.sudoPassword, existing?.sudoPassword),
+        )
 
     private fun decryptKubeCluster(cluster: KubeClusterEntity): KubeClusterEntity =
         cluster.copy(clientKeyPem = SecretStore.decrypt(cluster.clientKeyPem) ?: "", token = SecretStore.decrypt(cluster.token) ?: "")

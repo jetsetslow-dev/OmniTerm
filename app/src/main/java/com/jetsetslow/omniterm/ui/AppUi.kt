@@ -95,6 +95,7 @@ import com.jetsetslow.omniterm.data.jumpHostFields
 import com.jetsetslow.omniterm.data.missingCredentialMessage
 import com.jetsetslow.omniterm.data.SshConfigFile
 import com.jetsetslow.omniterm.data.SshConfigParser
+import com.jetsetslow.omniterm.data.sudoFailure
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.pluralStringResource
@@ -467,6 +468,9 @@ fun ActionStreamDialog(viewModel: AppViewModel) {
                 // Closing stops a command that is still running, so the button says so.
                 Text(stringResource(if (viewModel.actionStreamRunning) R.string.cancel else R.string.close))
             }
+        },
+        dismissButton = viewModel.actionSudoProblem?.let { problem ->
+            { SudoPasswordButton(viewModel, problem.serverId, problem.failure) { viewModel.closeActionStream() } }
         },
     )
 }
@@ -1006,6 +1010,7 @@ fun MainAppScreen(viewModel: AppViewModel) {
                 saving = viewModel.sftpSaving,
                 error = viewModel.sftpError,
                 sudo = viewModel.sftpSudo,
+                errorAction = { SudoPasswordButton(viewModel, viewModel.selectedServerId, viewModel.sftpSudoFailure) },
                 onToggleSudo = { viewModel.toggleSftpSudo() },
                 onSave = { buffer ->
                     viewModel.sftpSaveText(editingFile, buffer) {
@@ -1097,6 +1102,7 @@ fun TmuxInstallDialog(viewModel: AppViewModel) {
                 )
                 if (output != null) {
                     StreamOutputBox(output, modifier = Modifier.heightIn(max = 180.dp), placeholder = stringResource(R.string.stream_starting))
+                    if (!installing) SudoPasswordButton(viewModel, srv.id, sudoFailure(output))
                 }
             }
         },
@@ -1454,6 +1460,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
 
                     // Biometric/PIN gate for privileged (sudo) actions, shown when one is staged.
                     SudoAuthDialog(viewModel)
+                    SudoPasswordHostEditor(viewModel)
 
                     // Reaching the threshold is advisory: do not interrupt foreground work until the user
                     // explicitly accepts the power-saving actions.
@@ -3687,7 +3694,7 @@ internal fun sshFailureSummary(err: String?): String = when {
  * can only ever expose text typed in this session.
  */
 @Composable
-private fun StoredSecretField(
+internal fun StoredSecretField(
     value: String,
     onValueChange: (String) -> Unit,
     label: String,
@@ -3751,10 +3758,11 @@ fun AddServerSheet(
     prefillAddress: AppViewModel.NewServerPrefill? = null,
     // Offered on a blank new host only: picks an ssh_config file to import hosts from instead.
     onImportSshConfig: (() -> Unit)? = null,
+    initialTab: HostEditorTab = HostEditorTab.Connection,
     onDismiss: () -> Unit,
 ) {
     val dismissKeyboard = rememberDismissKeyboard()
-    var activeTab by rememberSaveable { mutableStateOf(0) } // 0: Connect, 1: Auth, 2: Adv
+    var activeTab by rememberSaveable { mutableStateOf(initialTab.ordinal) } // 0: Connect, 1: Auth, 2: Adv
 
     // Source for pre-filling non-secret fields: the edited host, else a duplicate's source, else none.
     val src = serverToEdit ?: prefillFrom
@@ -4434,6 +4442,14 @@ fun AddServerSheet(
                                 }
                             }
                         }
+                        HostSudoPasswordField(
+                            value = sudoPassword,
+                            onValueChange = { sudoPassword = it },
+                            hasStored = hasStoredSudoPassword,
+                            forgetStored = forgetSudoPassword,
+                            onForgetStoredChange = { forgetSudoPassword = it },
+                            profile = savedProfiles.firstOrNull { authType == "profile" && it.id == selectedProfileId },
+                        )
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4479,16 +4495,6 @@ fun AddServerSheet(
                             agentForwarding, { agentForwarding = it }, stringResource(R.string.forward_ssh_agent_ssh_a),
                             detail = stringResource(R.string.lets_onward_ssh_hops_from_this), tag = "server.agentForwarding",
                         )
-                        StoredSecretField(
-                            value = sudoPassword,
-                            onValueChange = { sudoPassword = it },
-                            label = stringResource(R.string.sudo_password_optional),
-                            hasStored = hasStoredSudoPassword,
-                            forgetStored = forgetSudoPassword,
-                            onForgetStoredChange = { forgetSudoPassword = it },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
                         Spacer(Modifier.height(12.dp))
                         VpnTunnelPicker(
                             tunnels = savedTunnels,

@@ -273,15 +273,17 @@ data class CredentialProfileEntity(
     // but this phone can no longer decrypt it; HostCredentials.build names it. A body
     // property, not a constructor parameter (Room's KSP matching, as on ServerEntity).
     @Ignore var passwordUnreadable: Boolean = false
+    @Ignore var sudoPasswordUnreadable: Boolean = false // the same for [sudoPassword]
 }
 
 /**
- * Re-carries [CredentialProfileEntity.passwordUnreadable] from [source] after a `copy()` (see
+ * Re-carries [CredentialProfileEntity.passwordUnreadable] and its sudo twin from [source] after a `copy()` (see
  * [ServerEntity.carryUnreadableFlagFrom]): the generated copy resets body properties, so a
  * copied profile silently lost its unreadable flag while its password field was unchanged.
  */
 internal fun CredentialProfileEntity.carryUnreadableFlagFrom(source: CredentialProfileEntity): CredentialProfileEntity = apply {
     passwordUnreadable = source.passwordUnreadable && password == source.password
+    sudoPasswordUnreadable = source.sudoPasswordUnreadable && sudoPassword == source.sudoPassword
 }
 
 @Entity(tableName = "alert_rules")
