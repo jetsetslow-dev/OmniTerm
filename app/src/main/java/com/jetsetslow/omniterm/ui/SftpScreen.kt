@@ -1648,6 +1648,7 @@ internal fun NetworkShareDialog(
     val accessUnchosen = accessProblem(accessHostnames?.get(tunnelId), address, tunnelHost, TunnelPickerText.SHARE)?.resolve()
 
     val hostMissing = stringResource(R.string.share_host_missing)
+    @Composable
     fun validateDraft(): String? {
         val normalizedProtocol = protocol.uppercase(Locale.ROOT)
         val port = portText.toIntOrNull()
@@ -1663,7 +1664,8 @@ internal fun NetworkShareDialog(
                 ?.let { !shareProfileOffered(it.authType, normalizedProtocol) } == true ->
                 "SSH key profiles can only be used for SFTP shares. Pick a password profile, or enter a username and password."
             !anonymous && authProfileId == null && username.isBlank() ->
-                "Username is required when anonymous login is off and no profile is selected."
+                if (normalizedProtocol == "SFTP") stringResource(R.string.share_username_required)
+                else "Username is required when anonymous login is off and no profile is selected."
             tunnelProblem != null -> tunnelProblem
             accessUnchosen != null -> accessUnchosen
             else -> null
