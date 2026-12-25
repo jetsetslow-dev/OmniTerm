@@ -401,7 +401,7 @@ internal fun ChoiceRow(
                     onClick = { open = true },
                     modifier = Modifier.heightIn(min = 48.dp).testTag(testTag).semantics { contentDescription = "$label: $current" },
                 ) {
-                    Text(current, modifier = Modifier.weight(1f, fill = false))
+                    Text(current)
                     Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
                 }
                 ActionMenu(open, groups) { open = false }
