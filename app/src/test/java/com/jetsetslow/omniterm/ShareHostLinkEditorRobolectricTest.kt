@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
@@ -13,6 +14,8 @@ import androidx.compose.ui.unit.dp
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.TunnelEntity
+import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.ui.NetworkShareDialog
 import com.jetsetslow.omniterm.ui.ShareHostLinkFields
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
@@ -88,6 +91,13 @@ class ShareHostLinkEditorRobolectricTest {
     }
 
     @Test
+    fun aShareWithItsOwnTunnelNamesTheHomeWifiItGoesDirectOn() {
+        open(share().copy(tunnelId = 3), homeWifi = listOf("Home", "Office"))
+        compose.onNodeWithTag("share.tunnel.directWifi").performScrollTo()
+            .assertTextEquals("Except on Home, Office: the tunnel is not needed there, and the share connects directly at its address above.")
+    }
+
+    @Test
     fun everyWordStaysWholeOnANarrowPhoneWithLargeText() {
         RuntimeEnvironment.setFontScale(2.0f)
         compose.setContent {
@@ -98,18 +108,19 @@ class ShareHostLinkEditorRobolectricTest {
         layouts.forEach { assertFalse(it.layoutInput.text.text, it.isCut() || it.splitsAWord()) }
     }
 
-    private fun open(share: NetworkShareEntity, host: ServerEntity = HOST) {
+    private fun open(share: NetworkShareEntity, host: ServerEntity = HOST, homeWifi: List<String> = emptyList()) {
         compose.setContent {
             MyApplicationTheme {
                 NetworkShareDialog(
                     initial = share,
                     protocols = listOf("SMB", "FTP", "SFTP", "WEBDAV"),
                     credentialProfiles = listOf(PROFILE),
-                    tunnels = emptyList(),
+                    tunnels = listOf(TunnelEntity(id = 3, name = "home", kind = TunnelKinds.WIREGUARD, config = "")),
                     defaultPort = { if (it == "SFTP") 22 else 21 },
                     onDismiss = {},
                     onSave = { saved = it },
                     servers = listOf(host),
+                    homeWifi = homeWifi,
                 )
             }
         }

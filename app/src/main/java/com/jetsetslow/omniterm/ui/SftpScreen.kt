@@ -1877,6 +1877,7 @@ internal fun NetworkShareDialog(
                         accessHostnames = accessHostnames,
                         ownAddress = address,
                         onOwnAddress = { address = it },
+                        directOn = homeWifi,
                     )
                 }
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2, colors = omniTextFieldColors())
