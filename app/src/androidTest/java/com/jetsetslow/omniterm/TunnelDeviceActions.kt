@@ -160,10 +160,12 @@ internal fun AppRule.assertTunnelDown(vm: AppViewModel, serverId: Int, shot: Str
         // Checking this host again — the poll's next interval, or a refresh — must keep saying
         // why its tunnel is down: the reason is the truth, the check is progress, not a different
         // state that hides it while it runs.
-        // The refresh ends with its error. "Connecting" is not waited for: a tunnel that is down
-        // refuses at once, so the list can go from offline to offline without showing it.
+        // The refresh ends with its error. "Connecting" is not waited for: a tunnel that
+        // could not start refuses at once, so the list can go from offline to offline without showing it.
+        // A silent WireGuard peer costs one 15 s dial per check, and this check waits for the poll's
+        // own check of the host first: 30 s is what it takes, not a limit for it.
         runOnUiThread { vm.dismissManualRefreshError(); vm.refreshServer(serverId) }
-        waitUntil(30_000) {
+        waitUntil(60_000) {
             var known = false
             var ended = false
             runOnUiThread { known = serverId in vm.tunnelDownReasons; ended = vm.manualRefreshError != null }

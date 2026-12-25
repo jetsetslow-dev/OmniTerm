@@ -126,7 +126,8 @@ class ShareHostLinkWiringRobolectricTest {
     fun testingALinkedShareHidesItsHostsAddress() = withModel { model, main, repo ->
         val host = repo.insertServer(nas().copy(host = "127.0.0.1", port = 9)).toInt()
         repo.insertNetworkShare(typed().copy(hostId = host))
-        HostDisplay.hideSensitiveInfo = true
+        // Saved as Settings does: the model may still be loading its settings, which would switch a bare flag off again.
+        withContext(main) { model.saveHideSensitiveInfo(true) }
         try {
             withContext(main) { model.testNetworkShare(share(repo)) }
             waitWhileOnMain(main, 30_000) { model.networkShareMessage == null }
