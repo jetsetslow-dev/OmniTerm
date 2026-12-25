@@ -207,7 +207,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
     val deleteScope = rememberSafeCoroutineScope("ShareDelete")
     ConfirmHost(confirm)
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    FilesPage(onHeight = {}) {
         viewModel.networkShareMessage?.let { message ->
             val isError = viewModel.networkShareMessageIsError
             OmniCard(
