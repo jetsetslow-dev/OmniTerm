@@ -78,6 +78,7 @@ import com.jetsetslow.omniterm.data.telnet.TelnetSession
 import com.jetsetslow.omniterm.data.term.ByteStreamTerminalSession
 import com.jetsetslow.omniterm.data.shares.RemoteFsClient
 import com.jetsetslow.omniterm.data.shares.ShareClients
+import com.jetsetslow.omniterm.data.shares.ShareHostLinks
 import com.jetsetslow.omniterm.data.shares.ShareRoute
 import com.jetsetslow.omniterm.data.shares.ShareTunnelSockets
 import com.jetsetslow.omniterm.data.shares.CappedByteArrayOutputStream
@@ -9879,6 +9880,7 @@ class AppViewModel @JvmOverloads constructor(
             val moved = previous != null && (previous.host != server.host || previous.port != server.port ||
                 previous.username != server.username || previous.authType != server.authType)
             val reroutedEarly = previous != null && (previous.tunnelId != server.tunnelId || previous.tunnelHost != server.tunnelHost)
+            sharesFollowHosts(throughThis.associate { (host, old) -> host.id to old } + (server.id to previousCreds))
             if (moved && previous != null) {
                 // Round-2 N1 (P0): an address move repoints this row at a different machine.
                 // A live shell must not survive it: keeping it (even with old credentials)
@@ -10131,7 +10133,9 @@ class AppViewModel @JvmOverloads constructor(
         }
         // Under the alert lock, so a check finishing now cannot open an incident for this host
         // between the dependents going and its own re-read: one side or the other goes first.
+        val linkedShares = ShareHostLinks.linkedTo(repository.getAllNetworkShares(), setOf(server.id))
         alertStateMutex.withLock { repository.deleteServerAndDependents(server.id) }
+        leaveLinkedShares(linkedShares)
         LiveRoutes.forget(LiveRoutes.host(server.id))
         // Its failed connect goes with it: a host added later may be given the same id.
         withContext(Dispatchers.Main) { setConnectError(server.id, null) }
@@ -20556,8 +20560,10 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     internal suspend fun persistNetworkShare(share: NetworkShareEntity, onInvalid: (String) -> Unit): NetworkShareEntity? {
+        ShareHostLinks.linkedId(share)?.let { return persistLinkedShare(share, it, onInvalid) }
         val normalizedProtocol = share.protocol.uppercase(Locale.ROOT).ifBlank { "SMB" }
         var normalized = share.copy(
+            hostId = null,
             name = share.name.trim().ifBlank { "${normalizedProtocol.lowercase(Locale.ROOT)}://${share.address.trim()}" },
             protocol = normalizedProtocol,
             address = share.address.trim(),
@@ -20638,6 +20644,25 @@ class AppViewModel @JvmOverloads constructor(
         return normalized
     }
 
+    /** Saves an SFTP share that uses saved host [hostId]: only its name, path and notes are its own ([ShareHostLinks]). */
+    private suspend fun persistLinkedShare(share: NetworkShareEntity, hostId: Int, onInvalid: (String) -> Unit): NetworkShareEntity? {
+        // The host is looked up in the save's transaction, so it cannot be deleted between the two.
+        val saved = repository.inTransaction {
+            repository.getServerById(hostId)?.let { host ->
+                val row = share.copy(
+                    name = share.name.trim().ifBlank { host.name },
+                    protocol = "SFTP",
+                    sharePath = share.sharePath.trim().trimStart('/'),
+                    notes = share.notes.trim(),
+                )
+                val id = repository.insertNetworkShare(row).toInt()
+                repository.getAllNetworkShares().firstOrNull { it.id == id }
+            }
+        }
+        if (saved == null) onInvalid(ShareHostLinks.missingHostMessage(share.name.trim()))
+        return saved
+    }
+
     /**
      * The network-share editor's working copy, held by the ViewModel so typing into the editor
      * survives rotation — the dialog's own `remember` fields died on every turn of the phone,
@@ -20665,6 +20690,8 @@ class AppViewModel @JvmOverloads constructor(
         val tunnelHost: String,
         val lastChecked: Long,
         val lastStatus: String,
+        /** SFTP only: the saved host whose address and login the share uses. */
+        val hostId: Int? = null,
         /**
          * Which share this draft is for: its id, or 'new' + protocol/address/port it opened
          * from. Fixed at open. Protocol and port are part of a new draft's identity: two
@@ -20692,6 +20719,7 @@ class AppViewModel @JvmOverloads constructor(
             lastStatus = lastStatus,
             tunnelId = tunnelId,
             tunnelHost = if (tunnelId != null) tunnelHost.trim() else "",
+            hostId = hostId,
         )
 
         companion object {
@@ -20715,6 +20743,7 @@ class AppViewModel @JvmOverloads constructor(
                     tunnelHost = initial?.tunnelHost.orEmpty(),
                     lastChecked = initial?.lastChecked ?: 0L,
                     lastStatus = initial?.lastStatus ?: "unknown",
+                    hostId = initial?.let(ShareHostLinks::linkedId),
                 )
             }
         }
@@ -20863,13 +20892,15 @@ class AppViewModel @JvmOverloads constructor(
             repository.getAllNetworkShares().firstOrNull { it.id == share.id }?.let {
                 repository.updateNetworkShare(it.copy(lastStatus = "checking"))
             }
+            val problem = ShareHostLinks.problem(share, ShareHostLinks.linkedId(share)?.let { repository.getServerById(it) })
             val check = updateNetworkShareAvailability(share)
+            val dialled = if (HostDisplay.hideSensitiveInfo) HostDisplay.address(share) else check.dialled
             withContext(Dispatchers.Main) {
                 showNetworkShareMessage(
-                    if (check.tunnelName == null) "${share.name}: ${check.status} on ${share.address}:${share.port}."
-                    else "${share.name}: ${check.status} through tunnel \"${check.tunnelName}\" on ${check.dialled}:${share.port}." +
+                    problem ?: if (check.tunnelName == null) "${share.name}: ${check.status} on ${HostDisplay.address(share)}:${share.port}."
+                    else "${share.name}: ${check.status} through tunnel \"${check.tunnelName}\" on $dialled:${share.port}." +
                         check.why?.let { " $it" }.orEmpty(),
-                    isError = check.why != null && check.tunnelName != null,
+                    isError = problem != null || (check.why != null && check.tunnelName != null),
                 )
             }
         }
@@ -20970,6 +21001,10 @@ class AppViewModel @JvmOverloads constructor(
         val dialled = route.dialHost(share.address)
         val protocol = share.protocol.uppercase(Locale.ROOT)
         val browsable = protocol in setOf("SMB", "FTP", "SFTP", "WEBDAV")
+        val host = ShareHostLinks.linkedId(share)?.let { repository.getServerById(it) }
+        // Nothing is dialled for a share without a login, and a linked host's own proxy or jump host
+        // is the first hop, so dialling the host itself says nothing: signing in decides for both.
+        val signInOnly = ShareHostLinks.problem(share, host) != null || (host != null && host.proxyType != "none")
         var why: String?
         var status: String
         when {
@@ -20988,7 +21023,7 @@ class AppViewModel @JvmOverloads constructor(
                 // a broken WireGuard peer took ~90 s to answer a check that now takes one
                 // dial sequence. Only a share the dial reached gets the authenticated probe,
                 // which is what tells a wrong password from a live share.
-                val tunnelWhy: String? = if (tunnelId == null) {
+                val tunnelWhy: String? = if (tunnelId == null || signInOnly) {
                     null
                 } else {
                     try {
@@ -21050,7 +21085,7 @@ class AppViewModel @JvmOverloads constructor(
      * fails here and reads unreachable — a bare TCP connect used to call those online.
      */
     private suspend fun probeShareAuthenticated(share: NetworkShareEntity) {
-        val client = routedShareClient(share).first
+        val client = routedShareClient(share, ask = false).first
         try {
             val start = withContext(Dispatchers.IO) { ShareClients.startPath(share, client) }
             try {
@@ -21089,8 +21124,34 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Whether [after] reaches the share another way than [before] did: its address, port, protocol or route. */
     private fun sharesRouteChanged(before: NetworkShareEntity, after: NetworkShareEntity): Boolean =
-        before.tunnelId != after.tunnelId || before.tunnelHost != after.tunnelHost ||
+        before.tunnelId != after.tunnelId || before.tunnelHost != after.tunnelHost || before.hostId != after.hostId ||
             before.address != after.address || before.port != after.port || before.protocol != after.protocol
+
+    /**
+     * Shares follow the saved hosts they use after a host is edited: [before] has each host's
+     * connection as it was, by host id. Where that changed, the shares' transfers and Files browser
+     * leave the old connection and each share is checked again.
+     */
+    private suspend fun sharesFollowHosts(before: Map<Int, SshCredentials?>) {
+        val linked = ShareHostLinks.linkedTo(repository.getAllNetworkShares(), before.keys)
+        val changed = linked.mapNotNull(ShareHostLinks::linkedId).distinct().filter { id ->
+            val now = repository.getServerById(id)?.let { runCatching { buildCredentials(it) }.getOrNull() }
+            now == null || now != before[id]
+        }
+        leaveLinkedShares(linked.filter { it.hostId in changed })
+    }
+
+    /** Ends what [shares], whose saved host changed or was deleted, have open, and checks them again. */
+    private suspend fun leaveLinkedShares(shares: List<NetworkShareEntity>) {
+        if (shares.isEmpty()) return
+        for (share in shares) {
+            val stopped = leaveShareRoute(share, ShareRoute.DIRECT)
+            if (stopped > 0) {
+                showNetworkShareMessage(getApplication<Application>().resources.getQuantityString(R.plurals.share_transfers_stopped_new_route, stopped, share.name, stopped))
+            }
+        }
+        safeScope.launch(Dispatchers.IO) { recheckShares(shares) }
+    }
 
     /**
      * The shares of the tunnels in [moved] changed route with their hosts ([routesMoved]): what
@@ -21119,7 +21180,8 @@ class AppViewModel @JvmOverloads constructor(
      */
     private suspend fun leaveShareRoute(share: NetworkShareEntity, old: ShareRoute): Int {
         LiveRoutes.forget(LiveRoutes.share(share.id))
-        if (share.protocol.uppercase(Locale.ROOT) == "SFTP") {
+        // A linked share's session is its host's, which is dropped where the host's route changes.
+        if (share.protocol.uppercase(Locale.ROOT) == "SFTP" && ShareHostLinks.linkedId(share) == null) {
             runCatching { shareSshCredentials(share) }.getOrNull()?.let { JschSftp.forgetCredentials(old.ssh(it)) }
         }
         return withContext(Dispatchers.Main) {
@@ -21401,6 +21463,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** An SFTP share's SSH login without its route: a key profile's key, else the user and password. */
     private suspend fun shareSshCredentials(share: NetworkShareEntity): SshCredentials {
+        if (ShareHostLinks.needsLogin(share)) throw java.io.IOException(ShareHostLinks.needsLoginMessage(share.name))
         if (share.authProfileId != null) {
             val profile = repository.getAllProfiles().firstOrNull { it.id == share.authProfileId }
             if (profile != null && profile.authType == "key") {
@@ -21415,9 +21478,16 @@ class AppViewModel @JvmOverloads constructor(
 
     /**
      * Build a protocol client for [share], over the route it takes now ([ShareRoute.now]), and say
-     * which. SFTP shares honor key-based credential profiles.
+     * which. SFTP shares honor key-based credential profiles. A linked host's two-step code is asked
+     * for as the Files tab does, except with [ask] off, for a check nobody is waiting at.
      */
-    private suspend fun routedShareClient(share: NetworkShareEntity): Pair<RemoteFsClient, ShareRoute> {
+    internal suspend fun routedShareClient(share: NetworkShareEntity, ask: Boolean = true): Pair<RemoteFsClient, ShareRoute> {
+        // A linked share connects exactly as its host does now: same login, jump host, tunnel and trusted key.
+        ShareHostLinks.linkedId(share)?.let { id ->
+            val host = repository.getServerById(id) ?: throw java.io.IOException(ShareHostLinks.missingHostMessage(share.name))
+            val creds = buildCredentials(host)
+            return JschSftp(creds, if (ask) interactiveAuthFor(host.name) else null) to ShareRoute.forTunnel(share.copy(tunnelHost = creds.tunnelHost), creds.tunnelId)
+        }
         val route = ShareRoute.now(repository, share)
         if (share.protocol.uppercase(Locale.ROOT) == "SFTP") return JschSftp(route.ssh(shareSshCredentials(share))) to route
         val (user, pass) = shareCredentials(share)
@@ -29149,6 +29219,9 @@ class AppViewModel @JvmOverloads constructor(
                 // Its VPN tunnel (0: none) and its address through it, as a host's.
                 put("tunnelId", share.tunnelId ?: 0)
                 put("tunnelHost", share.tunnelHost)
+                // The saved host it uses (0: none). The address, user and tunnel above are the host's
+                // as it is now, kept for a restore without that host; its password and key are not here.
+                put("hostId", ShareHostLinks.linkedId(share) ?: 0)
             })
         }
         val activeAlertArr = org.json.JSONArray()
@@ -31098,13 +31171,17 @@ class AppViewModel @JvmOverloads constructor(
             val address = o.optString("address")
             val port = o.optInt("port", defaultNetworkSharePort(protocol))
             val sharePath = o.optString("sharePath", "").trim('/')
-            if (address.isBlank()) continue
+            val oldHostId = o.optInt("hostId", 0)
+            if (address.isBlank() && oldHostId == 0) continue
             val oldShareId = o.optInt("id", 0)
             val key = "$protocol|${address.lowercase(Locale.ROOT)}|$port|$sharePath|${backupRoute(state, o)}"
             // A tunnel the backup has but this phone could not restore stays named, so the
             // share fails closed ("no longer exists") instead of going direct.
             val shareTunnelId = o.optInt("tunnelId", 0).takeIf { it != 0 }?.let { state.tunnelIdMap[it] ?: MISSING_TUNNEL_ID }
             val oldProfileId = o.optInt("authProfileId", 0)
+            // The restored (or already saved) host; one that is not here leaves the share without a login.
+            val hostId = state.serverIdMap[oldHostId].takeIf { oldHostId != 0 }
+            val hostGone = oldHostId != 0 && hostId == null
             val candidate = NetworkShareEntity(
                 name = o.optString("name", "$protocol $address"),
                 protocol = protocol,
@@ -31124,15 +31201,16 @@ class AppViewModel @JvmOverloads constructor(
                 lastStatus = o.optString("lastStatus", "unknown"),
                 tunnelId = shareTunnelId,
                 tunnelHost = if (shareTunnelId != null) o.optString("tunnelHost", "").trim() else "",
-            )
+                hostId = hostId,
+            ).let { if (hostGone) ShareHostLinks.detached(it) else ShareHostLinks.stored(it) }
             if (key in existingShareKeys) {
                 // Duplicate of a share we already have — its bookmarks re-point there.
                 // Different sign-in/connection settings are named, like divergent
                 // keys and scripts; the volatile last-checked/status fields and
                 // the display name are not divergence.
-                existingSharesByKey[key]?.let { existing ->
+                existingSharesByKey[key]?.let(ShareHostLinks::stored)?.let { existing ->
                     if (oldShareId != 0) state.shareIdMap[oldShareId] = existing.id
-                    val divergent = existing.workgroup != candidate.workgroup ||
+                    val divergent = existing.hostId != candidate.hostId || existing.workgroup != candidate.workgroup ||
                         existing.username != candidate.username ||
                         existing.password != candidate.password ||
                         existing.authProfileId != candidate.authProfileId ||
@@ -31148,6 +31226,9 @@ class AppViewModel @JvmOverloads constructor(
                 continue
             }
             val newShareId = repository.insertNetworkShare(candidate)
+            if (hostGone) {
+                state.skippedDivergentShares.add(getApplication<Application>().getString(R.string.restored_share_needs_login, candidate.name))
+            }
             if (oldShareId != 0) state.shareIdMap[oldShareId] = newShareId.toInt()
             existingShareKeys.add(key)
             existingSharesByKey[key] = candidate.copy(id = newShareId.toInt())
