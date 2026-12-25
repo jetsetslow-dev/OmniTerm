@@ -136,4 +136,19 @@ class SpeedTestUrlTest {
             assertEquals(url, "Enter a valid HTTPS download URL.", com.jetsetslow.omniterm.ui.speedTestUrlError(url))
         }
     }
+
+    @Test
+    fun `an https host with an underscore is accepted and the rest stay refused`() {
+        assertEquals(null, com.jetsetslow.omniterm.ui.speedTestUrlError("https://my_server.example.com/__down?bytes=1"))
+        assertEquals(null, com.jetsetslow.omniterm.ui.speedTestUrlError("https://user@my_server.example.com/__down?bytes=1"))
+        for (url in listOf(
+            "http://my_server.example.com/test.bin",
+            "ftp://my_server.example.com/x",
+            "https://my_server.example.com:abc/x",
+            "https://my_server.example.com/x y",
+            "https:///nohost",
+        )) {
+            assertEquals(url, "Enter a valid HTTPS download URL.", com.jetsetslow.omniterm.ui.speedTestUrlError(url))
+        }
+    }
 }

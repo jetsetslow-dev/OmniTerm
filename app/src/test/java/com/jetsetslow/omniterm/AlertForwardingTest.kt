@@ -39,6 +39,40 @@ class AlertForwardingTest {
     }
 
     @Test
+    fun aServerAddressWithAnUnderscoreHostIsUsableAndBadOnesStayRefused() {
+        // Accepted today without an underscore, and now with one: same host, same message when refused.
+        assertNull(AlertForwarding.configError(Config(AlertForwarding.KIND_WEBHOOK, url = "https://my_server.example.com/hook")))
+        assertNull(AlertForwarding.configError(Config(AlertForwarding.KIND_GOTIFY, url = "https://my_server.example.com/", token = "Axyz")))
+        assertNull(AlertForwarding.configError(Config(AlertForwarding.KIND_NTFY, url = "https://my_server.example.com", topic = "t")))
+        assertNull(AlertForwarding.configError(Config(AlertForwarding.KIND_WEBHOOK, url = "https://user@example.com/hook")))
+        assertNull(AlertForwarding.configError(Config(AlertForwarding.KIND_WEBHOOK, url = "https://user@my_server.example.com/hook")))
+        assertNull(AlertForwarding.configError(Config(AlertForwarding.KIND_WEBHOOK, url = "https://example.com:99999/hook")))
+        for (url in listOf(
+            "ftp://my_server.example.com/hook",
+            "https://my_server.example.com:abc/hook",
+            "https://my_server.example.com/ho ok",
+            "https://exam ple.com/hook",
+        )) {
+            assertEquals(url, "Enter an http:// or https:// address", AlertForwarding.configError(Config(AlertForwarding.KIND_WEBHOOK, url = url)))
+        }
+        // The request goes to the address as typed, with each service's own path added.
+        assertEquals(
+            "https://my_server.example.com/hook",
+            AlertForwarding.request(Config(AlertForwarding.KIND_WEBHOOK, url = "https://my_server.example.com/hook"), event)!!.url,
+        )
+        assertEquals(
+            "https://my_server.example.com/message",
+            AlertForwarding.request(
+                Config(AlertForwarding.KIND_GOTIFY, url = "https://my_server.example.com/", token = "Axyz"), event,
+            )!!.url,
+        )
+        assertEquals(
+            "https://my_server.example.com/",
+            AlertForwarding.request(Config(AlertForwarding.KIND_NTFY, url = "https://my_server.example.com", topic = "t"), event)!!.url,
+        )
+    }
+
+    @Test
     fun ntfyGetsAJsonPublishToTheServerRoot() {
         val r = AlertForwarding.request(Config(AlertForwarding.KIND_NTFY, topic = "homelab", token = "tk_1"), event)!!
         assertEquals("https://ntfy.sh/", r.url)
