@@ -3182,7 +3182,6 @@ fun ServersMainView(viewModel: AppViewModel) {
                     )
                     Column(Modifier.heightIn(max = 480.dp).verticalScrollWithIndicators(rememberScrollState())) {
                         ActionMenuItems(groups, close)
-
                     }
                 },
                 confirmButton = {
@@ -4576,7 +4575,6 @@ fun AddServerSheet(
                             firstHop = firstHop,
                             directOn = homeWifi,
                             onManageTunnels = { viewModel.tunnelsPopupOpen = true },
-
                         )
 
                         Spacer(Modifier.height(12.dp))
