@@ -36,8 +36,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ExitToApp
-import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -46,18 +44,13 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FlashOn
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.SettingsEthernet
-import androidx.compose.material.icons.filled.Splitscreen
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.ViewColumn
-import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -142,7 +135,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.compose.runtime.rememberUpdatedState
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
-import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
@@ -706,193 +698,20 @@ fun ShellScreen(viewModel: AppViewModel) {
                     // Second row: the action chips previously sat inline and squeezed the
                     // name/user@host/latency text into ellipsis on narrow screens.
                     secondRowContent = {
-                        // Direction A: one session bar — the picker stays visible. Quick
-                        // actions are the single home for Disconnect, Leave/Background,
-                        // Split, Read-only and Reconnect (owner, 2026-12-12, no
-                        // duplication), carrying the exact content descriptions the old
-                        // menu items had (tests drive those descriptions). The ⋮ menu
-                        // keeps only Terminal options, Keep screen on and Alerts (plus
-                        // Return to single terminal in split view). The quick row scrolls
-                        // horizontally rather than squeezing the host line, which is a
-                        // separate row in ServerSelectorBar and unaffected.
+                        // One session bar: the picker stays visible, then the actions that fit.
                         // In split view every session action must target the *focused pane's*
                         // session — currentSession can be the other pane (or a background session),
                         // and Disconnect/Background/Reconnect acting on it silently hit the wrong terminal.
                         val actionSession =
                             if (viewModel.isMultiSsh) viewModel.multiSshPaneSession(viewModel.multiSshFocusedPane)
                             else currentSession
-                        val connected = actionSession?.isConnected == true
-                        val reconnecting = actionSession?.reconnecting == true
-                        val persistent = actionSession?.persistent == true
-                        var showSessionMenu by remember { mutableStateOf(false) }
-                        val keepScreenOnDescription = stringResource(
-                            if (viewModel.isKeepScreenOnEnabled) R.string.disable_keep_screen_on else R.string.enable_keep_screen_on,
-                        )
                         TerminalOpenPicker(viewModel, actionSession, modifier = Modifier.widthIn(min = 56.dp, max = 120.dp))
-                        Row(
-                            modifier = Modifier.weight(1f).horizontalScrollWithIndicators(rememberScrollState(), arrowStrip = true),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CompactIconButton(
-                                onClick = { actionSession?.let { confirm.askLeaveOrBackgroundSession(viewModel, it) } },
-                                modifier = Modifier.testTag("term.quick.leave"),
-                                enabled = actionSession != null && (persistent || connected),
-                            ) {
-                                Icon(
-                                    Icons.Filled.Archive,
-                                    contentDescription = if (persistent) {
-                                        stringResource(R.string.leave_tmux_session_resumable)
-                                    } else {
-                                        stringResource(R.string.send_current_session_to_background)
-                                    },
-                                )
-                            }
-                            if (viewModel.isMultiSsh) {
-                                CompactIconButton(
-                                    onClick = {
-                                        viewModel.multiSshLayout =
-                                            if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) MultiSshLayout.Stacked
-                                            else MultiSshLayout.SideBySide
-                                    },
-                                    modifier = Modifier.testTag("term.quick.split"),
-                                ) {
-                                    Icon(
-                                        if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) Icons.Filled.ViewColumn else Icons.Filled.ViewModule,
-                                        contentDescription = if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) {
-                                            stringResource(R.string.stack_split_panes)
-                                        } else {
-                                            stringResource(R.string.show_split_panes_side_by_side)
-                                        },
-                                    )
-                                }
-                            } else {
-                                CompactIconButton(
-                                    onClick = { viewModel.enterMultiSsh() },
-                                    modifier = Modifier.testTag("term.quick.split"),
-                                    enabled = !viewModel.isTerminalConnecting,
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Splitscreen,
-                                        contentDescription = stringResource(R.string.open_split_terminal),
-                                    )
-                                }
-                            }
-                            CompactIconButton(
-                                onClick = {
-                                    val newReadOnly = !viewModel.terminalReadOnly
-                                    viewModel.updateTerminalReadOnly(newReadOnly)
-                                    if (newReadOnly) {
-                                        keyboard?.hide()
-                                        focusManager.clearFocus(force = true)
-                                    }
-                                },
-                                modifier = Modifier.testTag("term.quick.readonly"),
-                            ) {
-                                Icon(
-                                    if (viewModel.terminalReadOnly) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                                    contentDescription = if (viewModel.terminalReadOnly) {
-                                        stringResource(R.string.disable_read_only_terminal_mode)
-                                    } else {
-                                        stringResource(R.string.enable_read_only_terminal_mode)
-                                    },
-                                )
-                            }
-                            // A dropped session that isn't already retrying gets a manual reconnect
-                            // here, so a stuck/exhausted auto-reconnect can be re-kicked without
-                            // leaving the terminal view. Not when its tmux session is gone.
-                            if (actionSession != null && !connected && !reconnecting && actionSession.endedExitStatus == null && !actionSession.tmuxSessionMissing) {
-                                CompactIconButton(
-                                    onClick = { viewModel.retrySession(actionSession.id) },
-                                    modifier = Modifier.testTag("term.quick.reconnect"),
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Refresh,
-                                        contentDescription = stringResource(R.string.reconnect_current_session),
-                                    )
-                                }
-                            }
-                            VerticalDivider(
-                                modifier = Modifier.padding(horizontal = 6.dp).height(20.dp).testTag("term.quick.divider"),
-                                color = chrome.border,
-                            )
-                            // Disconnect is ALWAYS available whenever a session exists — including
-                            // mid-reconnect (it cancels any in-flight reconnect and tears the
-                            // session down). It comes last, after the harmless actions.
-                            CompactIconButton(
-                                onClick = { actionSession?.let { viewModel.requestDisconnectSession(it.id) } },
-                                modifier = Modifier.testTag("term.disconnect.quick"),
-                                enabled = actionSession != null,
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ExitToApp,
-                                    contentDescription = stringResource(R.string.disconnect_current_session),
-                                    tint = OmniTheme.status.error,
-                                )
-                            }
-                        }
-                        Box {
-                            CompactIconButton(onClick = { showSessionMenu = true }) {
-                                Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.session_actions))
-                            }
-                            OverflowDropdownMenu(
-                                expanded = showSessionMenu,
-                                onDismissRequest = { showSessionMenu = false },
-                            ) {
-                                fun dismiss() {
-                                    showSessionMenu = false
-                                }
-                                // Collected here so alert emissions only recompose the open
-                                // menu, not the whole header, and the count is fresh on open.
-                                val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
-                                val visibleAlertCount = if (viewModel.alertsEnabled) {
-                                    val nowMs = System.currentTimeMillis()
-                                    alerts.count { OpenAlerts.isFiring(it, nowMs) }
-                                } else {
-                                    0
-                                }
-                                if (viewModel.isMultiSsh) {
-                                    val singleDesc = stringResource(R.string.return_to_single_terminal)
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.term_menu_single)) },
-                                        onClick = {
-                                            dismiss()
-                                            viewModel.exitMultiSsh()
-                                        },
-                                        modifier = Modifier.semantics { contentDescription = singleDesc },
-                                    )
-                                }
-                                val openOptionsDesc = stringResource(R.string.open_terminal_options)
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.term_menu_options)) },
-                                    enabled = actionSession != null,
-                                    onClick = {
-                                        dismiss()
-                                        actionSession?.terminalOptionsRequestGeneration++
-                                    },
-                                    modifier = Modifier.semantics { contentDescription = openOptionsDesc },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(if (viewModel.isKeepScreenOnEnabled) R.string.term_menu_keep_on else R.string.term_menu_keep_off)) },
-                                    onClick = {
-                                        dismiss()
-                                        viewModel.requestKeepScreenOnToggle()
-                                    },
-                                    modifier = Modifier.semantics {
-                                        contentDescription = keepScreenOnDescription
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.alerts)) },
-                                    onClick = {
-                                        dismiss()
-                                        viewModel.openAlertsPopup()
-                                    },
-                                    modifier = Modifier.semantics {
-                                        contentDescription = if (visibleAlertCount > 0) "Open alerts popup, $visibleAlertCount active" else "Open alerts popup"
-                                    },
-                                )
-                            }
-                        }
+                        TerminalQuickActions(
+                            viewModel,
+                            actionSession,
+                            onLeave = { confirm.askLeaveOrBackgroundSession(viewModel, it) },
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 )
             }

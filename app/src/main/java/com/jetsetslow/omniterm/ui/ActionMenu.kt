@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DividerDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -32,6 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -66,7 +69,8 @@ import com.jetsetslow.omniterm.ui.theme.OmniTheme
  * One action in a card's or row's menu. [destructive] prints it in the error colour. [selected] marks an
  * entry that is one of several choices: the one in use has a tick and says so to a screen reader. An
  * [icon] lets a [ShortcutRow] show the action as a button; [active] tints it while what it turns on is on.
- * [color] is the action's colour as a word button in an [ActionButtonRow].
+ * [color] is the action's colour as a word button in an [ActionButtonRow]. [description] is what a screen
+ * reader says where the label alone is too short.
  */
 internal data class MenuAction(
     val label: String,
@@ -77,6 +81,7 @@ internal data class MenuAction(
     val icon: ImageVector? = null,
     val active: Boolean = false,
     val color: Color? = null,
+    val description: String? = null,
     val onClick: () -> Unit,
 )
 
@@ -99,10 +104,15 @@ internal fun ActionMenuButton(actions: List<MenuAction>, testTag: String, descri
 
 /** [ActionMenuButton] for actions of more than one kind. */
 @Composable
-internal fun GroupedActionMenuButton(groups: List<MenuGroup>, testTag: String, description: String = stringResource(R.string.actions)) {
+internal fun GroupedActionMenuButton(
+    groups: List<MenuGroup>,
+    testTag: String,
+    description: String = stringResource(R.string.actions),
+    size: Dp = SHORTCUT_SIZE,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
-        MoreIconButton(testTag, description) { open = true }
+        MoreIconButton(testTag, description, size) { open = true }
         ActionMenu(open, groups) { open = false }
     }
 }
@@ -148,7 +158,8 @@ internal fun splitShortcuts(groups: List<MenuGroup>, slots: Int): ShortcutSplit 
 
 /**
  * A toolbar that shows as many of [groups]' actions as icon buttons as the width has room for, most used
- * first, and keeps only what does not fit in the ⋮. Holding a button names it.
+ * first, and keeps only what does not fit in the ⋮. Holding a button names it. [last] is always a button,
+ * after the others and behind a divider tagged [dividerTag]. Buttons are drawn [buttonSize] wide.
  */
 @Composable
 internal fun ShortcutRow(
@@ -156,9 +167,13 @@ internal fun ShortcutRow(
     moreTag: String,
     modifier: Modifier = Modifier,
     description: String = stringResource(R.string.actions),
+    buttonSize: Dp = SHORTCUT_SIZE,
+    last: MenuAction? = null,
+    dividerTag: String = "",
 ) {
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val split = splitShortcuts(groups, (maxWidth / SHORTCUT_SIZE).toInt())
+        val room = if (last == null) maxWidth else maxWidth - buttonSize - DIVIDER_PADDING * 2 - DividerDefaults.Thickness
+        val split = splitShortcuts(groups, (room / buttonSize).toInt())
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = if (split.rest.isEmpty()) Arrangement.Start else Arrangement.SpaceBetween,
@@ -167,12 +182,19 @@ internal fun ShortcutRow(
             split.shown.forEach { shortcut ->
                 when (shortcut) {
                     is Shortcut.Single -> key(shortcut.action.testTag ?: shortcut.action.label) {
-                        ShortcutButton(shortcut.action)
+                        ShortcutButton(shortcut.action, buttonSize)
                     }
-                    is Shortcut.Menu -> key(shortcut.group.titleRes) { ShortcutMenuButton(shortcut.group) }
+                    is Shortcut.Menu -> key(shortcut.group.titleRes) { ShortcutMenuButton(shortcut.group, buttonSize) }
                 }
             }
-            if (split.rest.isNotEmpty()) GroupedActionMenuButton(split.rest, moreTag, description)
+            if (last != null) {
+                VerticalDivider(
+                    modifier = Modifier.padding(horizontal = DIVIDER_PADDING).height(20.dp).testTag(dividerTag),
+                    color = LocalContentColor.current.copy(alpha = 0.3f),
+                )
+                ShortcutButton(last, buttonSize)
+            }
+            if (split.rest.isNotEmpty()) GroupedActionMenuButton(split.rest, moreTag, description, buttonSize)
         }
     }
 }
@@ -263,19 +285,20 @@ internal fun TitledShortcuts(groups: List<MenuGroup>, moreTag: String, titleWidt
 }
 
 private val SHORTCUT_SIZE = 48.dp
+private val DIVIDER_PADDING = 6.dp
 
 @Composable
-private fun ShortcutMenuButton(group: MenuGroup) {
+private fun ShortcutMenuButton(group: MenuGroup, size: Dp) {
     var open by remember { mutableStateOf(false) }
     Box {
-        ShortcutButton(MenuAction(group.titleRes?.let { stringResource(it) }.orEmpty(), group.testTag, icon = group.icon) { open = true })
+        ShortcutButton(MenuAction(group.titleRes?.let { stringResource(it) }.orEmpty(), group.testTag, icon = group.icon) { open = true }, size)
         ActionMenu(open, listOf(group)) { open = false }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ShortcutButton(action: MenuAction) {
+private fun ShortcutButton(action: MenuAction, size: Dp) {
     TooltipBox(
         positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
         tooltip = { PlainTooltip { Text(action.label) } },
@@ -284,11 +307,11 @@ private fun ShortcutButton(action: MenuAction) {
         IconButton(
             onClick = action.onClick,
             enabled = action.enabled,
-            modifier = Modifier.size(SHORTCUT_SIZE).then(action.testTag?.let { Modifier.testTag(it) } ?: Modifier),
+            modifier = Modifier.size(size).then(action.testTag?.let { Modifier.testTag(it) } ?: Modifier),
         ) {
             Icon(
                 action.icon ?: Icons.Filled.MoreVert,
-                contentDescription = action.label,
+                contentDescription = action.description ?: action.label,
                 tint = when {
                     !action.enabled -> LocalContentColor.current
                     action.destructive -> OmniTheme.status.error
@@ -310,8 +333,13 @@ internal fun DeleteIconButton(description: String, testTag: String, modifier: Mo
 
 /** The ⋮ that opens an [ActionMenu]. [description] names what it acts on when rows repeat. */
 @Composable
-internal fun MoreIconButton(testTag: String, description: String = stringResource(R.string.actions), onClick: () -> Unit) {
-    IconButton(onClick = onClick, modifier = Modifier.testTag(testTag)) {
+internal fun MoreIconButton(
+    testTag: String,
+    description: String = stringResource(R.string.actions),
+    size: Dp = SHORTCUT_SIZE,
+    onClick: () -> Unit,
+) {
+    IconButton(onClick = onClick, modifier = Modifier.size(size).testTag(testTag)) {
         Icon(Icons.Filled.MoreVert, contentDescription = description)
     }
 }
@@ -361,7 +389,8 @@ internal fun ActionMenuItems(groups: List<MenuGroup>, onDismiss: () -> Unit) {
                     null
                 },
                 modifier = (action.testTag?.let { Modifier.testTag(it) } ?: Modifier)
-                    .then(action.selected?.let { chosen -> Modifier.semantics { selected = chosen } } ?: Modifier),
+                    .then(action.selected?.let { chosen -> Modifier.semantics { selected = chosen } } ?: Modifier)
+                    .then(action.description?.let { said -> Modifier.semantics { contentDescription = said } } ?: Modifier),
             )
         }
     }

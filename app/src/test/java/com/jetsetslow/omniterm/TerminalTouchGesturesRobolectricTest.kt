@@ -12,9 +12,9 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onParent
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -180,6 +180,7 @@ class TerminalTouchGesturesRobolectricTest {
      * made the row 56 dp.
      */
     @Test
+    @Config(qualifiers = "w411dp-h891dp")
     fun theQuickRowIsCompactAndEveryActionKeepsA48dpTouch() = withTerminal(mouseApp = false) { _, _, _, _ ->
         val open = compose.onNodeWithContentDescription("Open or switch terminal session", useUnmergedTree = true)
         val openBounds = open.getUnclippedBoundsInRoot()
@@ -190,8 +191,7 @@ class TerminalTouchGesturesRobolectricTest {
             assertEquals("a quick action is drawn compact", OmniSpace.compactControl.value, (bounds.bottom - bounds.top).value, 0.5f)
             action.assertTouchHeightIsEqualTo(OmniSpace.minTouch)
         }
-        // On a narrow screen the last of these are reached by scrolling the row.
-        QUICK_ACTION_TAGS.forEach { isCompactWithAFullTouch(compose.onNodeWithTag(it).performScrollTo()) }
+        QUICK_ACTION_TAGS.forEach { isCompactWithAFullTouch(compose.onNodeWithTag(it)) }
         isCompactWithAFullTouch(compose.onNodeWithContentDescription("Session actions", useUnmergedTree = true).onParent())
     }
 
@@ -201,6 +201,7 @@ class TerminalTouchGesturesRobolectricTest {
      * divider.
      */
     @Test
+    @Config(qualifiers = "w411dp-h891dp")
     fun theQuickRowPutsDisconnectLastBehindADividerAndUsesResources() = withTerminal(mouseApp = false) { main, _, _, _ ->
         withContext(main) { model.enterMultiSsh() }
         compose.waitForIdle()
@@ -218,6 +219,51 @@ class TerminalTouchGesturesRobolectricTest {
         assertTrue("Disconnect comes after the split action", disconnect.left >= split.right)
         assertTrue("Disconnect comes after Read-only", disconnect.left >= readonly.right)
         assertTrue("a divider comes before Disconnect", divider.left >= readonly.right && disconnect.left >= divider.right)
+    }
+
+    /** Shown as a button of the quick row, and not only in its open ⋮ menu. */
+    private fun quickButton(description: Int) = compose.onAllNodesWithContentDescription(
+        ApplicationProvider.getApplicationContext<Application>().getString(description), useUnmergedTree = true,
+    ).fetchSemanticsNodes()
+
+    /**
+     * Owner, 2026-12-25: "the terminal quick buttons are also reduced with empty space". The room
+     * between Disconnect and the ⋮ holds actions of the ⋮, most used first.
+     */
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun theQuickRowFillsItsRoomAndTheMenuHoldsOnlyTheRest() = withTerminal(mouseApp = false) { main, _, session, _ ->
+        assertEquals("Terminal options is a button", 1, quickButton(R.string.open_terminal_options).size)
+        assertEquals("Find is a button", 1, quickButton(R.string.find_in_terminal).size)
+        assertEquals("Alerts did not fit", 0, quickButton(R.string.open_alerts_popup).size)
+
+        val disconnect = compose.onNodeWithTag("term.disconnect.quick").getUnclippedBoundsInRoot()
+        val more = compose.onNodeWithContentDescription("Session actions", useUnmergedTree = true).onParent()
+        val gap = more.getUnclippedBoundsInRoot().left - disconnect.right
+        assertTrue("room for another button is left empty: $gap", gap < OmniSpace.compactControl)
+
+        more.performClick()
+        compose.waitForIdle()
+        assertEquals("the ⋮ holds Alerts", 1, quickButton(R.string.open_alerts_popup).size)
+        assertEquals("Terminal options is not in both", 1, quickButton(R.string.open_terminal_options).size)
+        compose.onNodeWithContentDescription("Open alerts popup").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithContentDescription("Find in terminal").performClick()
+        compose.waitForIdle()
+        assertEquals("Find opens the find bar", "", withContext(main) { session.findQuery })
+        compose.onNodeWithContentDescription("Open terminal options").performClick()
+        compose.waitForIdle()
+        assertTrue("this terminal's options open", withContext(main) { session.copyOptionsOpen })
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h600dp")
+    fun aWideQuickRowNeedsNoMenu() = withTerminal(mouseApp = false) { _, _, _, _ ->
+        listOf(R.string.open_terminal_options, R.string.find_in_terminal, R.string.enable_keep_screen_on, R.string.session_actions)
+            .map { quickButton(it).size }
+            .let { assertEquals("options, find, keep screen on, and no ⋮", listOf(1, 1, 1, 0), it) }
+        compose.onNodeWithTag("term.disconnect.quick").assertExists()
     }
 
     /**
