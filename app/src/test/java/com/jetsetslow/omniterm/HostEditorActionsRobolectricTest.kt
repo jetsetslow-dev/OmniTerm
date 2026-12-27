@@ -173,7 +173,12 @@ class HostEditorActionsRobolectricTest {
         composeTestRule.onNodeWithText("Advanced").performClick()
         composeTestRule.onNodeWithTag("host.tunnel.manage").performScrollTo().performClick()
         check(model.tunnelsPopupOpen) { "Manage tunnels did not open the VPN tunnels popup" }
-        composeTestRule.onNodeWithText("Connection").performScrollTo().performClick()
+        // The popup is modal over the editor; close it before going back to a tab.
+        composeTestRule.runOnUiThread { model.tunnelsPopupOpen = false }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Add Linux Remote Host").performScrollTo()
+        composeTestRule.onNodeWithTag("serverForm.tab.connection").performClick()
+        composeTestRule.waitForIdle()
         org.junit.Assert.assertEquals("Tunnel fixture", editableText("Display Name (Unique)"))
     }
 
