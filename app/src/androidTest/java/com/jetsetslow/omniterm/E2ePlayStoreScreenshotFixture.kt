@@ -26,9 +26,9 @@ import org.junit.Test
 
 /**
  * Opt-in Play Store screenshot fixture. Every visible value is synthetic: fictional host names on
- * documentation addresses (RFC 5737), a demo SSH container with hostname `atlas-prod` and user
- * `demo` created on the disposable lab for the terminal/files shots, an entirely fictional
- * Compose stack, and generated alert data. The E2E lab rows' real addresses are temporarily
+ * documentation addresses (RFC 5737), the demo SSH fixture (`omniterm-test-demo`, hostname
+ * `atlas-prod`, user `demo`) for the terminal/files shots, an entirely fictional Compose stack, and
+ * generated alert data. The E2E lab rows' real addresses are temporarily
  * rewritten to documentation addresses while the dashboard is captured and restored afterwards.
  *
  * Captures land in the app's external files dir under `play-screenshots/` for adb pull; nothing
@@ -51,7 +51,7 @@ class E2ePlayStoreScreenshotFixture {
         val demoNames = listOf("atlas-prod", "web-frontend", "db-primary", "staging-01", "backup-nas")
         val originalServers = repository.getAllServers()
         val e2eOriginals = originalServers.filter { it.name.startsWith("E2E") }
-        val labHost = e2eOriginals.firstOrNull { it.name == "E2E Foreground Demo" }
+        val demoPassword = E2eArgs.require("omniterm_e2e_demo_password")
         var demoShellId: Int? = null
 
         val screenshotsBlocked = composeRule.allowE2eScreenshots(vm)
@@ -124,62 +124,23 @@ class E2ePlayStoreScreenshotFixture {
             awaitFrame()
             capture(instrumentation, outDir, "06-compose-builder")
 
-            // ---- Demo SSH container on the disposable lab for terminal + files shots. ----
-            assumeTrue("lab host with credentials required", labHost != null)
+            // ---- The demo SSH fixture for terminal + files shots. ----
             TerminalSessionManager.clearAll()
-            composeRule.runOnUiThread {
-                vm.navigateTo(Screen.Shell)
-                vm.selectedServerId = labHost!!.id
-                vm.connectTerminal()
-            }
-            await("lab setup shell", 30_000) {
-                if (vm.offlineConnectPromptServer != null) {
-                    composeRule.runOnUiThread { vm.connectTerminalConfirmedOffline() }
-                }
-                !vm.isTerminalConnecting && vm.currentSession != null
-            }
-            assertNull(vm.terminalConnectError)
-            val setup = requireNotNull(vm.currentSession)
-            await("setup prompt", 10_000) { vm.terminalBufferTextFor(setup, full = true).isNotBlank() }
-            vm.pasteText(
-                "docker rm -f omniterm-demo >/dev/null 2>&1; " +
-                    "docker run -d --name omniterm-demo --hostname atlas-prod -p 2299:22 alpine:latest " +
-                    "sh -c 'apk add --no-cache openssh >/dev/null 2>&1 && ssh-keygen -A && " +
-                    "adduser -D demo && echo demo:omni-demo-pass | chpasswd && " +
-                    "mkdir -p /srv/app/releases /srv/app/config /srv/app/logs && " +
-                    "printf \"web:\\n  image: registry.example.com/shop/web:2.4.1\\n\" > /srv/app/config/app.yml && " +
-                    "printf \"v2.4.0\\nv2.4.1\\n\" > /srv/app/releases/MANIFEST && " +
-                    "chown -R demo /srv/app && " +
-                    "exec /usr/sbin/sshd -D' " +
-                    "&& printf '%s%s\\n' 'DEMO-' 'STARTED'\n",
-            )
-            await("demo container started", 120_000) {
-                vm.terminalBufferTextFor(setup, full = true).contains("DEMO-STARTED")
-            }
-            vm.pasteText(
-                "i=0; until docker exec omniterm-demo pgrep -x sshd >/dev/null 2>&1; " +
-                    "do i=\$((i+1)); [ \$i -gt 90 ] && break; sleep 1; done; printf '%s%s\\n' 'DEMO-' 'READY'\n",
-            )
-            await("demo sshd ready", 120_000) {
-                vm.terminalBufferTextFor(setup, full = true).contains("DEMO-READY")
-            }
-
             demoShellId = repository.insertServer(
                 ServerEntity(
-                    name = "atlas-prod", host = labHost!!.host, port = 2299, username = "demo",
-                    authPassword = "omni-demo-pass", groupName = "Production", status = "online",
+                    name = "atlas-prod", host = DEMO_HOST, port = DEMO_PORT, username = "demo",
+                    authPassword = demoPassword, groupName = "Production", status = "online",
                 ),
             ).toInt()
             await("demo host visible", 10_000) { vm.servers.value.any { it.id == demoShellId } }
 
-            // Each demo container generates fresh host keys; drop any entry a previous fixture
-            // run stored for the same lab endpoint so the connect can't hit the changed-key gate.
-            composeRule.runOnUiThread { vm.removeKnownHost("${labHost!!.host}:2299") }
+            // A recreated fixture has fresh host keys; without its old entry the connect can't hit
+            // the changed-key gate.
+            composeRule.runOnUiThread { vm.removeKnownHost("$DEMO_HOST:$DEMO_PORT") }
             composeRule.runOnUiThread {
                 vm.selectedServerId = demoShellId
                 vm.connectTerminal()
             }
-            try {
             await(
                 {
                     "demo shell 1 (err=${vm.terminalConnectError}, connecting=${vm.isTerminalConnecting}, " +
@@ -191,30 +152,17 @@ class E2ePlayStoreScreenshotFixture {
                 if (vm.offlineConnectPromptServer != null) {
                     composeRule.runOnUiThread { vm.connectTerminalConfirmedOffline() }
                 }
-                // First contact with the demo container's brand-new host key: approve it.
+                // First contact with the demo host's key: approve it.
                 if (vm.pendingHostKeyApproval != null) {
                     composeRule.runOnUiThread { vm.approveHostKey(true) }
                 }
                 !vm.isTerminalConnecting && vm.activeSessions.any { it.serverId == demoShellId }
             }
-            } catch (first: AssertionError) {
-                // Pull the container's sshd log through the setup shell for the failure report;
-                // strip anything that looks like an address before it lands in an assertion.
-                vm.attachSession(setup.id)
-                vm.pasteText("docker logs --tail 8 omniterm-demo 2>&1 | sed 's/[0-9]\\{1,3\\}\\(\\.[0-9]\\{1,3\\}\\)\\{3\\}/x.x.x.x/g'; printf '%s%s\\n' 'LOG-' 'DUMPED'\n")
-                runCatching {
-                    await("sshd log dump", 20_000) {
-                        vm.terminalBufferTextFor(setup, full = true).contains("LOG-DUMPED")
-                    }
-                }
-                val tail = vm.terminalBufferTextFor(setup, full = true)
-                    .substringAfterLast("docker logs").take(700)
-                    .replace(Regex("\\d{1,3}(\\.\\d{1,3}){3}"), "x.x.x.x")
-                throw AssertionError(first.message + "\nsshd log tail: " + tail, first)
-            }
             assertNull(vm.terminalConnectError)
             val shell1 = requireNotNull(vm.activeSessions.find { it.serverId == demoShellId })
             await("demo prompt", 15_000) { vm.terminalBufferTextFor(shell1, full = true).contains("atlas-prod") }
+            vm.pasteText(DEMO_FILES_SCRIPT)
+            await("demo files", 15_000) { vm.terminalBufferTextFor(shell1, full = true).contains("DEMO-FILES") }
             vm.pasteText(DEMO_STATUS_SCRIPT)
             await("demo status output", 15_000) { vm.terminalBufferTextFor(shell1, full = true).contains("deploy complete") }
 
@@ -252,7 +200,7 @@ class E2ePlayStoreScreenshotFixture {
             capture(instrumentation, outDir, "05-split-terminal")
             repository.updateServer(demoRow)
 
-            // ---- Remote file manager on the demo container. ----
+            // ---- Remote file manager on the demo host. ----
             composeRule.runOnUiThread {
                 vm.exitMultiSsh()
                 vm.selectedServerId = demoShellId
@@ -263,9 +211,9 @@ class E2ePlayStoreScreenshotFixture {
             if (vm.showDisconnectTerminalDialog) {
                 composeRule.runOnUiThread { vm.completeTerminalNavigation(disconnect = false) }
             }
-            composeRule.runOnUiThread { vm.loadSftp("/srv/app") }
+            composeRule.runOnUiThread { vm.loadSftp(DEMO_DIR) }
             await("demo sftp listing", 30_000) {
-                vm.sftpPath == "/srv/app" && !vm.sftpLoading && vm.sftpEntries.isNotEmpty()
+                vm.sftpPath == DEMO_DIR && !vm.sftpLoading && vm.sftpEntries.isNotEmpty()
             }
             // Same capture-time host swap for the SFTP host selector bar.
             repository.updateServer(demoRow.copy(host = "192.0.2.10"))
@@ -277,17 +225,6 @@ class E2ePlayStoreScreenshotFixture {
             runCatching {
                 vm.activeSessions.toList().forEach { s ->
                     if (s.serverId == demoShellId) vm.disconnectSession(s.id)
-                }
-            }
-            // Tear down the demo container through the setup shell, then close it too.
-            runCatching {
-                val setup = vm.activeSessions.firstOrNull { it.serverId == labHost?.id }
-                if (setup != null) {
-                    vm.attachSession(setup.id)
-                    vm.pasteText("docker rm -f omniterm-demo >/dev/null 2>&1; printf '%s%s\\n' 'DEMO-' 'GONE'\n")
-                    await("demo container removed", 60_000) {
-                        vm.terminalBufferTextFor(setup, full = true).contains("DEMO-GONE")
-                    }
                 }
             }
             runCatching { vm.activeSessions.toList().forEach { vm.disconnectSession(it.id) } }
@@ -351,6 +288,17 @@ class E2ePlayStoreScreenshotFixture {
     }
 
     private companion object {
+        const val DEMO_HOST = "127.0.0.1"
+        const val DEMO_PORT = 2299
+        const val DEMO_DIR = "/config/app"
+
+        // Written on every run, so it does not matter what an earlier one left.
+        const val DEMO_FILES_SCRIPT =
+            "mkdir -p $DEMO_DIR/releases $DEMO_DIR/config $DEMO_DIR/logs && " +
+                "printf 'web:\\n  image: registry.example.com/shop/web:2.4.1\\n' > $DEMO_DIR/config/app.yml && " +
+                "printf 'v2.4.0\\nv2.4.1\\n' > $DEMO_DIR/releases/MANIFEST && " +
+                "printf '%s%s\\n' 'DEMO-' 'FILES'\n"
+
         val FICTIONAL_STACK = """
             services:
               web:
