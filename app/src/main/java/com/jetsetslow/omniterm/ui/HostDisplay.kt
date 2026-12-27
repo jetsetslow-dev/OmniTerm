@@ -51,12 +51,22 @@ object HostDisplay {
     fun problem(device: SnmpDeviceEntity, text: String): String = withoutAddresses(text, address(device), device.host)
     fun problem(server: ProxmoxServerEntity, text: String): String = withoutAddresses(text, address(server), server.host, server.tunnelHost)
 
-    private fun withoutAddresses(text: String, shown: String, vararg addresses: String): String =
-        if (!hideSensitiveInfo) text
-        else addresses.filter { it.isNotBlank() }.fold(text) { left, address -> left.replace(address, shown) }.replace(ipAddress) { shown }
+    /** [text] with [shown] once for each of [addresses], with the IP a connection error adds after a name, and for any other IP. */
+    private fun withoutAddresses(text: String, shown: String, vararg addresses: String): String {
+        if (!hideSensitiveInfo) return text
+        val known = addresses.filter { it.isNotBlank() }.joinToString("") { "|/?${Regex.escape(it)}(?:/$IP)?" }
+        return text.replace(Regex("/?$IP$known")) { shown }
+    }
 
-    /** The address a name resolved to, which connection errors add after it: "pve.lan/192.0.2.4", "pve.lan/[2001:db8::4]". */
-    private val ipAddress = Regex("/?(?:\\b[0-9]{1,3}(?:[.][0-9]{1,3}){3}\\b|\\[?(?:[0-9a-fA-F]{0,4}:){2,}[0-9a-fA-F:.]*\\]?)")
+    /** That a host's address changed; without the addresses when sensitive info is hidden. */
+    fun addressChanged(from: String, to: String): String =
+        if (hideSensitiveInfo) "Host address changed." else "Host address changed from $from to $to."
+
+    private const val IPV4 = "[0-9]{1,3}(?:[.][0-9]{1,3}){3}\\b"
+    private const val HEX = "[0-9a-fA-F]{1,4}"
+
+    /** An IPv4 or IPv6 address, the latter whole or shortened with "::", bare or in brackets. A port between colons is neither. */
+    private const val IP = "(?:\\b$IPV4|\\[?(?:(?:$HEX:){7}$HEX|(?:$HEX(?::$HEX)*)?::(?:(?:$HEX:)*(?:$IPV4|$HEX))?)\\]?)"
 
     /** Generic mask for sensitive values with no name to substitute (MACs, tunnel endpoints). */
     fun sensitive(value: String): String = if (hideSensitiveInfo) "•••" else value

@@ -9971,7 +9971,7 @@ class AppViewModel @JvmOverloads constructor(
                     val addressChanged = previous.host != server.host || previous.port != server.port
                     val usernameChanged = previous.username != server.username
                     if (addressChanged) {
-                        append("Host address changed from ${previous.host}:${previous.port} to ${server.host}:${server.port}.")
+                        append(HostDisplay.addressChanged("${previous.host}:${previous.port}", "${server.host}:${server.port}"))
                     } else if (usernameChanged) {
                         append("Host username changed from ${previous.username} to ${server.username}.")
                     } else {
@@ -15309,8 +15309,8 @@ class AppViewModel @JvmOverloads constructor(
                 if (!askUser && establishedHost != null &&
                     (creds.host != establishedHost || creds.port != shellSession.connectedEndpointPort)
                 ) {
-                    stoppedBecause = "Host address changed from $establishedHost:${shellSession.connectedEndpointPort} " +
-                        "to ${creds.host}:${creds.port}. This session was not reconnected to the new address."
+                    stoppedBecause = HostDisplay.addressChanged("$establishedHost:${shellSession.connectedEndpointPort}", "${creds.host}:${creds.port}") +
+                        " This session was not reconnected to the new address."
                     endpointStopped = true
                     break
                 }
