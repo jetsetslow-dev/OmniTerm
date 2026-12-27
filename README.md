@@ -354,7 +354,7 @@ Open **Tools → VPN tunnels** to reach hosts that are only reachable through Wi
 
 
 ## Backup & restore
-Open **Tools → App backup** to export or restore a selective backup of OmniTerm's app data: hosts, SSH keys, credential profiles, scripts, alert data, saved shares, tunnels, settings (App Lock included), Fleet history, monitoring history, the AI assistant log, and automation tokens with the AI assistant's settings. Every section is ticked unless you untick it, except crash logs, which you add yourself.
+Open **Tools → App backup** to export or restore a selective backup of OmniTerm's app data: hosts, SSH keys, credential profiles, scripts, alert data, saved shares, port forwards, settings (App Lock included), Fleet history, monitoring history, the AI assistant log, and automation tokens with the AI assistant's settings. Every section is ticked unless you untick it, except crash logs, which you add yourself.
 - Backups containing sensitive sections are compressed and encrypted with AES-256-GCM using a passphrase-derived key.
 - App backups never copy files from your remote hosts.
 - Hosts bring their VPN tunnels, saved Telnet connections, Kubernetes clusters, SNMP devices (with their communities and passwords), Proxmox servers (with their API tokens and the certificate you trusted), tmux sessions (offered to attach again after a restore; nothing connects until you pick one) and Compose stacks. Restoring a backup lists how many of each it holds.
