@@ -140,7 +140,7 @@ class ComposeCorpusRegressionTest {
     fun profiles_are_read_from_flow_and_block_forms() {
         val draft = parse(fixtures.first { it.file == "profiles.yml" })
         val byName = draft.services.associate { it.serviceName to it.profiles }
-        assertEquals(emptyList<UiText>(), byName["app"])
+        assertEquals(emptyList<String>(), byName["app"])
         assertEquals(listOf("debug", "tools"), byName["debug-tools"])
         assertEquals(listOf("observability"), byName["metrics"])
         assertEquals(listOf("debug"), byName["sidecar"])
@@ -238,7 +238,7 @@ class ComposeCorpusRegressionTest {
             assertFalse("SECRET_KEY must never become live YAML: $it", it.trimStart().startsWith("- SECRET_KEY"))
         }
         val journal = parseDockerComposeYaml(onText, "x").services.first { it.serviceName == "journal" }
-        assertEquals(emptyList<UiText>(), journal.environment)
+        assertEquals(emptyList<String>(), journal.environment)
         assertEquals(listOf("8000:8000"), journal.ports)
     }
 
@@ -331,7 +331,7 @@ class ComposeCorpusRegressionTest {
         val database = baseline.services.first { it.serviceName == "database" }
         // Long-syntax ports are surfaced as empty, not as bogus rows. A map-form environment is
         // shown as its KEY=value rows.
-        assertEquals(emptyList<UiText>(), database.ports)
+        assertEquals(emptyList<String>(), database.ports)
         assertEquals(listOf("POSTGRES_PASSWORD=example", "POSTGRES_DB=app"), database.environment)
 
         // Rows typed into long-syntax ports are reported and dropped, rather than spliced over the
@@ -410,7 +410,7 @@ class ComposeCorpusRegressionTest {
     fun a_file_without_a_services_section_gains_no_phantom_service() {
         val f = fixtures.first { it.file == "v1-legacy.yml" }
         val baseline = parse(f)
-        assertEquals(emptyList<UiText>(), baseline.services.map { it.serviceName })
+        assertEquals(emptyList<String>(), baseline.services.map { it.serviceName })
         assertFalse(baseline.hasServicesSection)
         assertEquals(load(f.file), renderComposeYaml(baseline.copy(), baseline))
     }

@@ -259,12 +259,8 @@ class ComposeEditAuditRegressionTest {
 
         // Another -f file of the stack may define the service, so a multi-file stack is not flagged.
         val multiFile = withoutDb.copy(composeConfigFiles = "/srv/audit/compose.yml,/srv/audit/compose.override.yml")
-        assertFalse(
-            UiText.Res(
-                R.string.compose_validation_dependency,
-                listOf("web", "db", UiText.Res(R.string.compose_validation_not_defined)),
-            ) in validateComposeDraft(multiFile, baseline),
-        )
+        val notDefined = UiText.Res(R.string.compose_validation_not_defined)
+        assertFalse(validateComposeDraft(multiFile, baseline).any { it is UiText.Res && notDefined in it.args })
     }
 
     @Test
