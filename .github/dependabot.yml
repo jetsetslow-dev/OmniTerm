@@ -117,8 +117,8 @@ updates:
       - dependency-name: com.github.mwiede:jsch
         update-types: ["version-update:semver-major"]
       # Held 2026-12-07: Kotlin 2.4.30 and later. CodeQL rejects them ("Kotlin version 2.5.0 is
-      # too recent. CodeQL currently supports versions below 2.4.30", CodeQL 2.27.6, the newest
-      # release), so the required CodeQL check fails; it did on Dependabot's #165. The catalog's
+      # too recent. CodeQL currently supports versions below 2.4.30", CodeQL 2.27.6; 2.27.7
+      # has the same limit), so the required CodeQL check fails; it did on Dependabot's #165. The catalog's
       # `kotlin` version is the Compose compiler plugin's, and AGP's built-in Kotlin compiles with
       # it, so any Kotlin plugin or library at 2.5.0 moves the compiler: `org.jetbrains.kotlin.*`
       # is every Kotlin Gradle plugin id (compose, android, jvm, serialization),
