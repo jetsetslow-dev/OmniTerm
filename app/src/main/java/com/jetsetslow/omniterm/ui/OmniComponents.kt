@@ -61,6 +61,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -669,6 +670,29 @@ fun MetricBar(
         }
     }
 }
+
+/**
+ * Up to four [MetricBar]s, each with `Modifier.weight(1f)`: side by side while a label and its value
+ * fit next to each other, else two per line (large text on a narrow screen), so no label is cut.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MetricBarRow(modifier: Modifier = Modifier, content: @Composable FlowRowScope.() -> Unit) {
+    val gap = 10.dp
+    BoxWithConstraints(modifier) {
+        val oneLine = (maxWidth - gap * 3) / 4 >= METRIC_BAR_MIN_WIDTH * LocalDensity.current.fontScale
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            maxItemsInEachRow = if (oneLine) 4 else 2,
+            content = content,
+        )
+    }
+}
+
+/** "DISK 100%" at a font scale of 1. */
+private val METRIC_BAR_MIN_WIDTH = 60.dp
 
 @Composable
 fun omniTextFieldColors() = OutlinedTextFieldDefaults.colors(

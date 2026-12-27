@@ -2792,10 +2792,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                         Text(viewModel.metricsErrorsById[server.id] ?: "Waiting for verified metrics…", color = OmniTheme.status.muted, fontSize = 12.sp)
                                         OmniActionButton(label = stringResource(R.string.retry), onClick = { viewModel.refreshServer(server.id) }, small = true)
                                     } else if (server.status == "online") {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
+                                        MetricBarRow(Modifier.fillMaxWidth()) {
                                             val cpuPct = UsageShare.clamp(liveMetrics?.cpuPercent ?: 0f)
                                             val ramPct = UsageShare.clamp(liveMetrics?.memPercent ?: 0f)
                                             val diskPct = UsageShare.clamp(liveMetrics?.diskPercent ?: 0f)
