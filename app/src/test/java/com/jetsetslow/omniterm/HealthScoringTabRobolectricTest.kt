@@ -2,6 +2,8 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.hasSetTextAction
@@ -111,8 +113,10 @@ class HealthScoringTabRobolectricTest {
     @Test
     fun aTypedThresholdSurvivesAVisitToAnotherTab() {
         model.activeAlertsTab = 3
+        lateinit var focus: FocusManager
         composeTestRule.setContent {
             MyApplicationTheme {
+                focus = LocalFocusManager.current
                 CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
                     AlertsToolView(model)
                 }
@@ -120,7 +124,11 @@ class HealthScoringTabRobolectricTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onAllNodes(hasSetTextAction())[0].performTextReplacement("61")
-        composeTestRule.runOnIdle { model.activeAlertsTab = 0 }
+        // A page with the focused field stays composed; without focus it leaves, and the value has to be kept.
+        composeTestRule.runOnIdle {
+            focus.clearFocus()
+            model.activeAlertsTab = 0
+        }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Save scoring").assertDoesNotExist()
         composeTestRule.runOnIdle { model.activeAlertsTab = 3 }

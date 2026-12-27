@@ -140,7 +140,6 @@ class AlertsPopupRulesRobolectricTest {
                     clearViewModelsAndAwaitTerminalJobs(store, main)
                     withContext(Dispatchers.IO) { db.clearAllTables() }
                 } finally {
-                    store.clear()
                     Dispatchers.resetMain()
                     main.close()
                 }
