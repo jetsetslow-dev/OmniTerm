@@ -1,5 +1,10 @@
 # Ansible and Terraform: should OmniTerm add them?
 
+## Outcome
+
+- Ansible: playbook storage (`AnsiblePlaybookEntity`), editor, run (including check mode), and delete are implemented as the **Ansible** subtab of the host-scoped Infrastructure screen (`app/src/main/java/com/jetsetslow/omniterm/ui/InfraScreen.kt`, `app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreens.kt`).
+- Terraform: config storage (`TerraformConfigEntity`) and an editor are implemented as the **Terraform** subtab of the same Infrastructure screen (`app/src/main/java/com/jetsetslow/omniterm/ui/InfraScreen.kt`, `app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreens.kt`).
+
 Assessment requested 2026-12-11 ("add it as a new tab at the bottom, similar to how
 visual Compose works — deploy/plan visually as well as code-based, if it makes sense").
 Verdict up front: **Ansible yes, phased, starting inside Fleet. Terraform no on-device;
