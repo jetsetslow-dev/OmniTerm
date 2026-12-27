@@ -1,6 +1,5 @@
 package com.jetsetslow.omniterm
 
-import android.graphics.Bitmap
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -13,7 +12,6 @@ import com.jetsetslow.omniterm.ui.FleetTargetMode
 import com.jetsetslow.omniterm.ui.Screen
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import java.io.File
-import java.io.FileOutputStream
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -27,16 +25,18 @@ import org.junit.Test
  *
  * It uses only the repository's disposable Docker fleet: the Docker-runtime host (port 2205), which
  * [E2eLabHostProvisioner] seeds as `E2E Foreground Demo`, plus two more rows for the other fixture
- * ports. The rows are renamed for the shots and restored afterwards. Run it with the fleet up and
- * its ports reversed to the emulator, a compose project running on the Docker-runtime host, and
- * the same `user` and `pass` as the provisioner:
+ * ports. The rows are renamed for the shots and restored afterwards, and a small Compose stack runs
+ * on the Docker-runtime host for the Containers shot. Run it on a clean install (every saved host
+ * shows in the host list) with the fleet up, its ports reversed to the emulator, and the same `user`
+ * and `pass` as the provisioner:
  *
  * ```
  * ./scripts/test-hosts.sh suite E2eDocsScreenshotsTest omniterm_e2e_docs_screenshots=yes user pass
  * ```
  *
  * PNGs land in the app's external files dir under `docs-screenshots/` for `adb pull`; nothing is
- * committed from the device. FLAG_SECURE is turned off for the run and restored in cleanup.
+ * committed from the device. FLAG_SECURE is turned off for the run and restored in cleanup; the
+ * status bar shows Android's demo clock and icons meanwhile.
  */
 class E2eDocsScreenshotsTest {
     @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
@@ -51,7 +51,7 @@ class E2eDocsScreenshotsTest {
         val context = instrumentation.targetContext
         val repository = AppRepository(AppDatabase.getDatabase(context))
         val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
-        val outDir = File(context.getExternalFilesDir(null), "docs-screenshots").apply { mkdirs() }
+        File(context.getExternalFilesDir(null), SHOTS).mkdirs()
 
         await("lab host row") { vm.servers.value.any { it.name == LAB_HOST } }
         val original = vm.servers.value.single { it.name == LAB_HOST }
@@ -60,6 +60,7 @@ class E2eDocsScreenshotsTest {
         val extraNames = listOf("lab-podman", "lab-direct")
         val screenshotsBlocked = composeRule.allowE2eScreenshots(vm)
         try {
+            demoStatusBar(on = true)
             composeRule.runOnUiThread { vm.isAppLocked = false }
             repository.insertSetting("dark_mode", "true")
             repository.insertSetting("background_keep_alive", "false")
@@ -90,16 +91,14 @@ class E2eDocsScreenshotsTest {
             }
             composeRule.onNodeWithText("lab-docker").performClick()
             composeRule.onNodeWithText("lab-podman").performClick()
-            awaitFrame()
-            capture(instrumentation, outDir, "fleet-broadcast")
+            shoot("fleet-broadcast")
 
             // Host list.
             await("hosts online", 40_000, soft = true) {
                 vm.servers.value.filter { it.id == docker.id || it.id == podman.id }.all { it.status == "online" }
             }
             composeRule.runOnUiThread { vm.navigateTo(Screen.Servers) }
-            awaitFrame()
-            capture(instrumentation, outDir, "host-list")
+            shoot("host-list")
 
             // Terminal.
             TerminalSessionManager.clearAll()
@@ -119,8 +118,7 @@ class E2eDocsScreenshotsTest {
             await("command output", 15_000) { vm.terminalBufferTextFor(session, full = true).contains("load average") }
             hideIme(instrumentation)
             androidx.core.app.NotificationManagerCompat.from(context).cancelAll()
-            awaitFrame()
-            capture(instrumentation, outDir, "terminal")
+            shoot("terminal")
 
             // Files: the fixture folder on the Docker-runtime host.
             composeRule.runOnUiThread {
@@ -134,8 +132,7 @@ class E2eDocsScreenshotsTest {
             await("files listing", 30_000) {
                 vm.sftpPath == "/home/$user/omniterm-e2e" && !vm.sftpLoading && vm.sftpEntries.isNotEmpty()
             }
-            awaitFrame()
-            capture(instrumentation, outDir, "files")
+            shoot("files")
 
             // Monitor.
             composeRule.runOnUiThread {
@@ -144,20 +141,25 @@ class E2eDocsScreenshotsTest {
                 vm.navigateTo(Screen.Monitor)
             }
             delay(15_000)
-            awaitFrame()
-            capture(instrumentation, outDir, "monitor")
+            shoot("monitor")
 
-            // Containers (the compose project running on the Docker-runtime host).
+            // Containers, with a stack of two running services.
+            vm.executeSshCommand(docker, "mkdir -p $STACK_DIR && cat > $STACK_DIR/compose.yml", stdin = STACK)
+            vm.executeSshCommand(docker, "cd $STACK_DIR && docker compose up -d")
             composeRule.runOnUiThread {
                 vm.selectedServerId = docker.id
                 vm.activeInfraTab = 0
                 vm.navigateTo(Screen.Infra)
                 vm.loadDocker()
             }
-            await("containers listed", 30_000) { vm.dockerContainers.isNotEmpty() }
-            awaitFrame()
-            capture(instrumentation, outDir, "containers")
+            await("stack listed", 30_000) { vm.dockerContainers.count { it.name.startsWith("lab-web-") } == 2 }
+            shoot("containers")
         } finally {
+            runCatching {
+                val host = vm.servers.value.single { it.id == original.id }
+                vm.executeSshCommand(host, "cd $STACK_DIR && docker compose down -t 1; rm -r $STACK_DIR")
+            }
+            runCatching { demoStatusBar(on = false) }
             runCatching { composeRule.blockE2eScreenshots(vm, screenshotsBlocked) }
             runCatching { vm.activeSessions.toList().forEach { vm.disconnectSession(it.id) } }
             runCatching {
@@ -188,24 +190,32 @@ class E2eDocsScreenshotsTest {
     /** The terminal asks for the keyboard; Back closes just the keyboard while it is showing. */
     private suspend fun hideIme(instrumentation: android.app.Instrumentation) {
         repeat(3) {
-            val state = android.os.ParcelFileDescriptor.AutoCloseInputStream(
-                instrumentation.uiAutomation.executeShellCommand("dumpsys input_method"),
-            ).bufferedReader().use { it.readText() }
-            if (!state.contains("mInputShown=true")) return
+            if (!DeviceShell.run("dumpsys input_method").contains("mInputShown=true")) return
             instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
             delay(800)
         }
     }
 
-    private suspend fun awaitFrame() {
+    private suspend fun shoot(name: String) {
         composeRule.waitForIdle()
         delay(800)
+        composeRule.saveScreen("$SHOTS/$name")
     }
 
-    private fun capture(instrumentation: android.app.Instrumentation, dir: File, name: String) {
-        val shot: Bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot()) { "screenshot failed: $name" }
-        FileOutputStream(File(dir, "$name.png")).use { shot.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        assertTrue(File(dir, "$name.png").length() > 0)
+    /** Android's demo status bar: a fixed clock, full signal and battery, no notification icons. */
+    private fun demoStatusBar(on: Boolean) {
+        val demo = "am broadcast -a com.android.systemui.demo -e command"
+        if (!on) {
+            DeviceShell.run("$demo exit")
+            return
+        }
+        DeviceShell.run("settings put global sysui_demo_allowed 1")
+        DeviceShell.run("$demo enter")
+        DeviceShell.run("$demo clock -e hhmm 0941")
+        DeviceShell.run("$demo notifications -e visible false")
+        DeviceShell.run("$demo network -e wifi show -e level 4 -e fully true")
+        DeviceShell.run("$demo network -e mobile hide")
+        DeviceShell.run("$demo battery -e level 100 -e plugged false")
     }
 
     private suspend fun await(label: String, timeoutMs: Long = 10_000, soft: Boolean = false, predicate: () -> Boolean) {
@@ -216,5 +226,20 @@ class E2eDocsScreenshotsTest {
         }
     }
 
-    private companion object { const val LAB_HOST = "E2E Foreground Demo" }
+    private companion object {
+        const val LAB_HOST = "E2E Foreground Demo"
+        const val SHOTS = "docs-screenshots"
+        const val STACK_DIR = "\$HOME/omniterm-e2e/lab-web"
+        val STACK = """
+            name: lab-web
+            services:
+              web:
+                image: alpine:3.22
+                command: ["sleep", "3600"]
+                ports: ["8080:80"]
+              cache:
+                image: alpine:3.22
+                command: ["sleep", "3600"]
+        """.trimIndent() + "\n"
+    }
 }

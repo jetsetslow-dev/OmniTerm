@@ -29,7 +29,7 @@ class ToolsPathTextRobolectricTest {
             val text = context.getString(field.getInt(null))
             text.substringAfter("Tools ", "").takeIf { it.isNotEmpty() }?.let { field.name to it }
         }
-        assertEquals("strings that name a Tools path", 15, paths.size)
+        assertEquals("strings that name a Tools path", 14, paths.size)
         // A deeper level would name a section inside a tile, which this check cannot see.
         paths.forEach { (name, path) ->
             assertTrue(

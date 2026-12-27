@@ -208,8 +208,9 @@ internal fun NameAddressPortFields(
  * "Reach it through": Direct or one of the saved VPN tunnels. Shown only when there are tunnels, or
  * when it is set to one that no longer exists, so that can be changed;
  * [note] explains what a tunnel means for this kind of thing, under the chips while one is picked.
- * With [tunnelsEnabled] false the tunnel chips are shown greyed out: a saved tunnel stays shown
- * and is kept until Direct is picked. Direct is always available.
+ * [blocked] says why no tunnel can be picked for this kind of thing yet: the tunnel chips are greyed
+ * out with it under them. A saved tunnel stays shown, with [note], and is kept until Direct is
+ * picked. Direct is always available.
  */
 @Composable
 internal fun TunnelChoice(
@@ -219,7 +220,7 @@ internal fun TunnelChoice(
     note: String,
     tagPrefix: String,
     use: TunnelUse? = null,
-    tunnelsEnabled: Boolean = true,
+    blocked: String? = null,
 ) {
     val tunnels by viewModel.tunnels.collectAsStateWithLifecycle()
     if (tunnels.isEmpty() && tunnelId == null) return
@@ -238,11 +239,15 @@ internal fun TunnelChoice(
         onDirect = { onChange(null) },
         onSelect = { onChange(it.id) },
         tagPrefix = tagPrefix,
-        tunnelsEnabled = tunnelsEnabled,
+        tunnelsEnabled = blocked == null,
         selectedExcluded = selectedExcluded,
     )
     if (tunnelId != null && tunnels.none { it.id == tunnelId }) {
         Text(stringResource(R.string.vpn_host_tunnel_gone), fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
     }
-    if (tunnelId != null) Text(note, fontSize = 11.sp, color = OmniTheme.status.warn)
+    if (tunnelId != null) {
+        Text(note, fontSize = 11.sp, color = OmniTheme.status.warn)
+    } else if (blocked != null) {
+        Text(blocked, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }

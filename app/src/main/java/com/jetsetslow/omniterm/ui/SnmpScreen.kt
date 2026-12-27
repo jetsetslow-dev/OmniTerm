@@ -408,7 +408,12 @@ internal fun SnmpDeviceDialog(viewModel: AppViewModel, draft: SnmpDeviceDraft, o
                 }
             }
         }
-        if (d.hostId == null) TunnelChoice(viewModel, d.tunnelId, { d = d.copy(tunnelId = it) }, stringResource(R.string.snmp_tunnel_note), "snmp", tunnelsEnabled = TUNNELS_CARRY_UDP)
+        if (d.hostId == null) {
+            TunnelChoice(
+                viewModel, d.tunnelId, { d = d.copy(tunnelId = it) }, stringResource(R.string.snmp_tunnel_note), "snmp",
+                blocked = if (TUNNELS_CARRY_UDP) null else stringResource(R.string.snmp_tunnel_blocked),
+            )
+        }
         OutlinedTextField(d.notes, { d = d.copy(notes = it) }, label = { Text(stringResource(R.string.notes_optional)) }, modifier = Modifier.fillMaxWidth())
         DeviceFormTest("snmp", entered(), draft.testState, { HostDisplay.problem(entered(), it) }) {
             when (val outcome = viewModel.snmpOutcome(entered())) {

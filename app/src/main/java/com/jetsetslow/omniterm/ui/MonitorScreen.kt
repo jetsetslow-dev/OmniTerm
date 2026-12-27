@@ -306,10 +306,13 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                     colors = omniTextFieldColors(),
                 )
                 Spacer(Modifier.height(10.dp))
+                // Less side padding than usual: with large text on a narrow phone "Save" broke in two.
+                val halfButton = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         enabled = customCommand.isNotBlank(),
                         onClick = { showSaveDialog = true },
+                        contentPadding = halfButton,
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -319,6 +322,7 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                     Button(
                         enabled = customCommand.isNotBlank() && srv.status == "online",
                         onClick = { confirmAndRun("custom · ${srv.name}", customCommand) },
+                        contentPadding = halfButton,
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(stringResource(R.string.run))

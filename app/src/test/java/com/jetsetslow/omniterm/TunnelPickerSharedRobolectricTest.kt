@@ -12,12 +12,15 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import com.jetsetslow.omniterm.data.ProxmoxServerEntity
+import com.jetsetslow.omniterm.data.SnmpDeviceEntity
 import com.jetsetslow.omniterm.data.TelnetHostEntity
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import com.jetsetslow.omniterm.ui.ProxmoxServerDialog
 import com.jetsetslow.omniterm.ui.ProxmoxServerDraft
+import com.jetsetslow.omniterm.ui.SnmpDeviceDialog
+import com.jetsetslow.omniterm.ui.SnmpDeviceDraft
 import com.jetsetslow.omniterm.ui.TelnetHostEditDialog
 import com.jetsetslow.omniterm.ui.TunnelChoice
 import com.jetsetslow.omniterm.ui.VpnTunnelPicker
@@ -97,6 +100,18 @@ class TunnelPickerSharedRobolectricTest {
         compose.waitUntil(10_000) { count(tag) > 0 }
         compose.onNodeWithTag(tag).assertIsSelected().assertIsNotEnabled()
         compose.onNodeWithTag("proxmox.tunnel.none").assertIsEnabled()
+    }
+
+    @Test
+    fun aFormWhoseTrafficNoTunnelCarriesSaysWhyTheChipsAreGreyedOut() = withAppModel { model, main, repo ->
+        val home = repo.insertTunnel(TunnelEntity(name = "home", kind = TunnelKinds.WIREGUARD, config = "fixture"))
+        waitWhileOnMain(main, 10_000) { model.tunnels.value.none { it.id == home } }
+        show { SnmpDeviceDialog(model, SnmpDeviceDraft(SnmpDeviceEntity(name = "switch", host = "switch.lan"))) {} }
+
+        compose.waitUntil(10_000) { count("snmp.tunnel.$home") > 0 }
+        compose.onNodeWithTag("snmp.tunnel.none").assertIsSelected().assertIsEnabled()
+        compose.onNodeWithTag("snmp.tunnel.$home").assertIsNotEnabled()
+        compose.onNodeWithText("SNMP uses UDP, which tunnels do not carry yet, so the device is polled directly.").assertExists()
     }
 
     @Test

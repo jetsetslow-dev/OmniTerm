@@ -1276,6 +1276,7 @@
     <string name="snmp_tunnel">"Reach it through"</string>
     <string name="snmp_direct">"Direct"</string>
     <string name="snmp_tunnel_note">"SNMP uses UDP, which tunnels do not carry yet: while this tunnel is in use the device is not polled, and never directly instead. On a Wi-Fi the tunnel goes direct on, it is polled."</string>
+    <string name="snmp_tunnel_blocked">"SNMP uses UDP, which tunnels do not carry yet, so the device is polled directly."</string>
     <string name="snmp_ups_line">"%1$s: %2$s"</string>
     <string name="snmp_ups_mains">"on mains"</string>
     <string name="snmp_ups_battery">"on battery"</string>
