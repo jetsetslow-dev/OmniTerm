@@ -44,7 +44,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     // against the exact prior shape. Versions ≤7 predate schema export (several v5 builds shipped
     // with differing schemas), so upgrades from those still fall back to a destructive wipe — but
     // from v8 on, a version bump without a Migration must fail loudly instead of deleting data.
-    version = 40,
+    version = 41,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -400,6 +400,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** An SNMP device and a Proxmox server may use a saved host's address and tunnel; rows saved before keep their own. */
+        internal val MIGRATION_40_41 = object : Migration(40, 41) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `snmp_devices` ADD COLUMN `hostId` INTEGER")
+                db.execSQL("ALTER TABLE `proxmox_servers` ADD COLUMN `hostId` INTEGER")
+            }
+        }
+
         /** A credential profile may hold a sudo password; an SFTP share may use a saved host's address and login. */
         internal val MIGRATION_39_40 = object : Migration(39, 40) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -652,6 +660,7 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_37_38,
             MIGRATION_38_39,
             MIGRATION_39_40,
+            MIGRATION_40_41,
         )
 
         fun getDatabase(context: Context): AppDatabase {
