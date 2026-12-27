@@ -1579,7 +1579,6 @@ internal fun NetworkShareDialog(
     servers: List<ServerEntity> = emptyList(),
     homeWifi: List<String> = emptyList(),
     onManageTunnels: (() -> Unit)? = null,
-
 ) {
     val seedProtocol = draft?.protocol ?: initial?.protocol ?: "SMB"
     var name by remember { mutableStateOf(draft?.name ?: initial?.name.orEmpty()) }
@@ -1886,7 +1885,6 @@ internal fun NetworkShareDialog(
                         onManageTunnels = onManageTunnels,
                     )
                 }
-
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2, colors = omniTextFieldColors())
                 (errorText ?: saveError ?: draftError?.takeIf { !fieldErrorShown })?.let {
                     Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.fillMaxWidth())

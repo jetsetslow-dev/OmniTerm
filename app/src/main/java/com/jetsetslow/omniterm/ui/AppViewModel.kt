@@ -2374,6 +2374,7 @@ class AppViewModel @JvmOverloads constructor(
         private set
     /** The incident an alert notification opened the popup for, brought into view; null: the list only. */
     var alertsPopupSelectedId by mutableStateOf<Int?>(null)
+        private set
     /** The host the alerts popup was opened for, or null when it opened with no host in mind. */
     var alertsPopupServerId by mutableStateOf<Int?>(null)
         private set
@@ -8546,7 +8547,7 @@ class AppViewModel @JvmOverloads constructor(
             } else {
                 repository.getActiveAlerts().find { it.ruleId == ruleId && it.serverId == serverId }
             }
-            openAlertsPopup(serverId)
+            openAlertsPopup(serverId.takeIf { alert != null })
             alertsPopupSelectedId = alert?.id
         }
     }
@@ -28977,17 +28978,21 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    fun acknowledgeAllAlerts() {
+    /** Every open incident, or only [serverId]'s when the list shows one host. */
+    fun acknowledgeAllAlerts(serverId: Int? = null) {
         safeScope.launch {
             alertStateMutex.withLock {
                 val now = System.currentTimeMillis()
-                repository.getActiveAlerts()
-                    .filter { OpenAlerts.isFiring(it, now) }
-                    .forEach {
-                        recordAlertHistory(it, "acknowledged")
-                        clearAlertNotification(it.ruleId, it.serverId)
-                    }
-                repository.acknowledgeAll()
+                val open = repository.getActiveAlerts().filter { serverId == null || it.serverId == serverId }
+                open.filter { OpenAlerts.isFiring(it, now) }.forEach {
+                    recordAlertHistory(it, "acknowledged")
+                    clearAlertNotification(it.ruleId, it.serverId)
+                }
+                if (serverId == null) {
+                    repository.acknowledgeAll()
+                } else {
+                    open.filterNot(OpenAlerts::isPaused).forEach { repository.setAcknowledged(it.id, true) }
+                }
             }
         }
     }

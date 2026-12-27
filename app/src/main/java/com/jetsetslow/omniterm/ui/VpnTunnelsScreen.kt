@@ -1008,6 +1008,7 @@ internal fun TunnelHostField(
  * "share.tunnel.none"), and [problem] is why the tunnel picked cannot carry this one, if it cannot.
  * [onManageTunnels], when given, adds a Manage tunnels action beside it.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun VpnTunnelPicker(
     tunnels: List<TunnelEntity>,
@@ -1036,8 +1037,13 @@ internal fun VpnTunnelPicker(
 ) {
     fun isAccess(id: Int?) = TunnelRules.sshOnly(tunnels.firstOrNull { it.id == id }?.kind)
     val access = isAccess(selected)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.vpn_host_header), fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+    // The button goes below the heading when large text leaves no room beside it.
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(stringResource(R.string.vpn_host_header), fontWeight = FontWeight.Bold, fontSize = 14.sp)
         if (onManageTunnels != null) {
             TextButton(onClick = onManageTunnels, modifier = Modifier.testTag("$tagPrefix.tunnel.manage")) {
                 Text(stringResource(R.string.vpn_manage_tunnels), fontSize = 12.sp)
@@ -1045,7 +1051,6 @@ internal fun VpnTunnelPicker(
         }
     }
     if (noneSetUp && selected == null) {
-
         Text(stringResource(text.noneSetUp), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }

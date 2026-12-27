@@ -83,7 +83,9 @@ internal fun ScanAddForm(viewModel: AppViewModel, add: ScanAdd, onDone: () -> Un
 @Composable
 internal fun PortForwardsPopup(viewModel: AppViewModel) {
     val serverId = viewModel.portForwardsPopupServerId ?: return
-    ToolPopup(stringResource(R.string.port_forwards), "portForwards.popup", onDismiss = { viewModel.portForwardsPopupServerId = null }) {
+    val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val host = servers.firstOrNull { it.id == serverId } ?: return
+    ToolPopup(stringResource(R.string.port_forwards_on_host, HostDisplay.name(host)), "portForwards.popup", onDismiss = { viewModel.portForwardsPopupServerId = null }) {
         Box(Modifier.fillMaxWidth().fillMaxHeight()) { TunnelsTab(viewModel, hostFilter = serverId) }
     }
 }

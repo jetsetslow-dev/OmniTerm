@@ -512,8 +512,8 @@ fun ShellScreen(viewModel: AppViewModel) {
     // the popup and its typed command must not go with it. Looked up by id so the status stays live.
     var scriptsPopupHostId by rememberSaveable { mutableStateOf<Int?>(null) }
     servers.find { it.id == scriptsPopupHostId }?.let { host ->
-        ToolPopup(stringResource(R.string.scripts), "term.scriptsPopup", onDismiss = { scriptsPopupHostId = null }) {
-            Box(Modifier.fillMaxWidth().fillMaxHeight()) { QuickScriptsMonitorTab(viewModel, host) }
+        ToolPopup(stringResource(R.string.scripts_on_host, HostDisplay.name(host)), "term.scriptsPopup", onDismiss = { scriptsPopupHostId = null }) {
+            Box(Modifier.fillMaxWidth().fillMaxHeight().padding(12.dp)) { QuickScriptsMonitorTab(viewModel, host) }
         }
     }
 

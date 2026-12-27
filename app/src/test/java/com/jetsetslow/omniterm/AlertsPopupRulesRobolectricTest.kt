@@ -10,10 +10,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.data.ActiveAlertEntity
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.ui.AlertRuleEditorDialog
 import com.jetsetslow.omniterm.ui.AlertsPopup
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
@@ -24,6 +26,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
@@ -36,7 +39,7 @@ import java.util.concurrent.Executors
 
 /**
  * The alerts popup keeps incidents, but a host's rules are reachable from it too: a Rules tab
- * with the same list and editor as the Alerts Center, so Add can start on the host.
+ * with the same list and editor as the Alerts & rules screen, so Add can start on the host.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -66,12 +69,36 @@ class AlertsPopupRulesRobolectricTest {
         composeTestRule.onNodeWithText("1 selected: alpha").assertExists()
     }
 
+    /** Two rules may watch the same metric, so each row says its host and limit, as the Alerts screen does. */
+    @Test
+    fun aRuleSaysWhichHostItWatchesAndWhen() = withPopup { model ->
+        composeTestRule.onNodeWithTag("alerts.popup.tab.rules").performClick()
+        composeTestRule.waitUntil(10_000) { model.alertRules.value.size == 3 }
+        composeTestRule.onNodeWithText("beta · Threshold > 90", substring = true).assertExists()
+    }
+
     @Test
     fun anUntouchedPreselectedRuleClosesWithoutADiscardQuestion() = withPopup(host = "alpha") { _ ->
         composeTestRule.onNodeWithTag("alerts.popup.tab.rules").performClick()
         composeTestRule.onNodeWithText("Add rule").performClick()
         composeTestRule.onNodeWithText("Cancel").performClick()
         composeTestRule.onNodeWithText("Add Alert Rule Trigger").assertDoesNotExist()
+    }
+
+    /** The host's popup lists and acknowledges that host's incidents; the others are one tap away and untouched. */
+    @Test
+    fun aHostsPopupHoldsOnlyItsOwnIncidents() = withPopup(host = "alpha") { model ->
+        composeTestRule.onNodeWithText("Alerts on alpha").assertExists()
+        composeTestRule.onNodeWithText("CPU Usage").assertExists()
+        composeTestRule.onNodeWithText("Memory Usage").assertDoesNotExist()
+
+        composeTestRule.onNodeWithText("ACKNOWLEDGE ALL").performClick()
+        composeTestRule.waitUntil(10_000) { model.activeAlerts.value.any { it.metricName == "CPU Usage" && it.acknowledged } }
+        assertFalse(model.activeAlerts.value.first { it.metricName == "Memory Usage" }.acknowledged)
+
+        composeTestRule.onNodeWithTag("alerts.popup.allHosts").performClick()
+        composeTestRule.onNodeWithText("Active alerts").assertExists()
+        composeTestRule.onNodeWithText("Memory Usage").assertExists()
     }
 
     @Test
@@ -112,6 +139,14 @@ class AlertsPopupRulesRobolectricTest {
                     // host filter shows it where the test can see it.
                     repo.insertRule(AlertRuleEntity(serverId = beta, metricName = "Memory Usage", thresholdValue = 90f, severity = "CRITICAL"))
                     repo.insertRule(AlertRuleEntity(serverId = alpha, metricName = "CPU Usage", thresholdValue = 90f, severity = "CRITICAL"))
+                    listOf(alpha to "CPU Usage", beta to "Memory Usage").forEachIndexed { i, (host, metric) ->
+                        repo.insertAlert(
+                            ActiveAlertEntity(
+                                ruleId = i + 1, serverId = host, metricName = metric, currentValue = 95f,
+                                thresholdValue = 90f, severity = "CRITICAL", triggeredTime = 1L,
+                            ),
+                        )
+                    }
                     repo.insertRule(AlertRuleEntity(serverId = 0, metricName = "Disk Usage", thresholdValue = 90f, severity = "CRITICAL"))
                 }
                 withContext(main) {
@@ -125,10 +160,14 @@ class AlertsPopupRulesRobolectricTest {
                 MyApplicationTheme {
                     OnAnyThreadLifecycle {
                         if (popupOpen.value) AlertsPopup(model, onDismiss = {})
+                        AlertRuleEditorDialog(model)
                     }
                 }
             }
             composeTestRule.waitUntil(10_000) { model.servers.value.any { it.name == "alpha" } }
+            // The incidents add a row above the tabs: a click before they are drawn would miss its tab.
+            composeTestRule.waitUntil(10_000) { model.activeAlerts.value.size == 2 }
+            composeTestRule.waitForIdle()
             block(model)
         } finally {
             if (popupOpen.value) {

@@ -1470,6 +1470,8 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                             onDismiss = { viewModel.closeAlertsPopup() },
                         )
                     }
+                    // The rule editor, over the alerts screen or the popup above: both open the same draft.
+                    AlertRuleEditorDialog(viewModel)
 
                     // An alert's runbook, in Fleet's Broadcast over whatever screen asked for it.
                     RunbookPopup(viewModel)
@@ -3067,6 +3069,11 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 testTag = "hosts.proxmox",
                                 onClick = { viewModel.hostDevices = HostDevices(srv.id, HostDevices.Kind.PROXMOX) },
                             ),
+                            MenuAction(
+                                label = stringResource(R.string.alerts_for_this_host),
+                                icon = Icons.Filled.Notifications,
+                                onClick = { viewModel.openAlertsPopup(srv.id) },
+                            ),
                         )),
                         MenuGroup(R.string.connect, listOfNotNull(
                             if (unixShell) MenuAction(
@@ -3093,6 +3100,12 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 testTag = "hosts.install_key",
                                 onClick = { viewModel.openKeyInstall(serverId = srv.id) },
                             ) else null,
+                            MenuAction(
+                                label = stringResource(R.string.port_forwards),
+                                icon = Icons.Filled.SwapHoriz,
+                                testTag = "hosts.port_forwards",
+                                onClick = { viewModel.portForwardsPopupServerId = srv.id },
+                            ),
                         )),
                         MenuGroup(R.string.diagnose, listOf(
                             MenuAction(
@@ -3142,17 +3155,6 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 label = stringResource(R.string.pin_to_home_screen),
                                 icon = Icons.Filled.PushPin,
                                 onClick = { ShortcutHelper.pinServerShortcut(context, srv) },
-                            ),
-                            MenuAction(
-                                label = stringResource(R.string.port_forwards),
-                                icon = Icons.Filled.SwapHoriz,
-                                testTag = "hosts.port_forwards",
-                                onClick = { viewModel.portForwardsPopupServerId = srv.id },
-                            ),
-                            MenuAction(
-                                label = stringResource(R.string.alerts_for_this_host),
-                                icon = Icons.Filled.Notifications,
-                                onClick = { viewModel.openAlertsPopup(srv.id) },
                             ),
                             MenuAction(
                                 label = stringResource(R.string.duplicate_host_reuse_credentials),

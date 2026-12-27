@@ -479,8 +479,12 @@
     <string name="copy_all">"Copy all"</string>
     <string name="copy_unwrapped">"Copy unwrapped"</string>
     <string name="no_active_alert_incidents">"No active alert incidents."</string>
-    <string name="rules_and_incident_history_are_available">"Rules and incident history are available in Tools → Alerts &amp; rules."</string>
     <string name="active_alerts">"Active alerts"</string>
+    <string name="alerts_on_host">"Alerts on %1$s"</string>
+    <string name="alerts_show_all_hosts">"Show all hosts (%1$d firing)"</string>
+    <string name="port_forwards_on_host">"Port forwards on %1$s"</string>
+    <string name="scripts_on_host">"Scripts on %1$s"</string>
+    <string name="no_port_forwards_for_host">"No port forwards on this host yet. Tap Add to create one."</string>
     <string name="incidents">"Incidents"</string>
     <string name="acknowledge_all">"ACKNOWLEDGE ALL"</string>
     <string name="muted_incidents">"Muted incidents"</string>
@@ -649,7 +653,7 @@
     <string name="restore_backup">"Restore backup"</string>
     <string name="choose_what_to_restore_from_this">"Choose what to restore from this backup."</string>
     <string name="sensitive_selecting_forces_an_encrypted_backup">"* Sensitive — selecting forces an encrypted backup."</string>
-    <string name="alert_rules_and_history_include_servers">"Alert rules and history include Servers. Active alerts also include Alert rules. SSH tunnels and Monitoring history include Servers. Automation &amp; AI assistants (with Fleet's schedules) include Servers and Scripts, and restore switched off."</string>
+    <string name="alert_rules_and_history_include_servers">"Alert rules and history include Servers. Active alerts also include Alert rules. Port forwards and Monitoring history include Servers. Automation &amp; AI assistants (with Fleet's schedules) include Servers and Scripts, and restore switched off."</string>
     <string name="backup_servers_include">"With their VPN tunnels, Telnet connections, Kubernetes clusters, SNMP devices, Proxmox servers, tmux sessions, Compose stacks, Ansible playbooks, Terraform configurations and Fleet target sets."</string>
     <string name="backup_settings_include">"With the bookmarks in Files."</string>
     <string name="backup_nothing_selected">"Nothing is selected. Pick at least one section."</string>
@@ -747,7 +751,7 @@
     <string name="time_to_first_byte">"time to first byte"</string>
     <string name="start_speed_test">"Start Speed Test"</string>
     <string name="port_forwards">"Port forwards"</string>
-    <string name="local_l_remote_r_and_dynamic">"Local (-L), remote (-R) and dynamic SOCKS (-D) forwards over a saved SSH host. Tunnels stay up until you stop them or leave the app."</string>
+    <string name="local_l_remote_r_and_dynamic">"Local (-L), remote (-R) and dynamic SOCKS (-D) forwards over a saved SSH host. They stay up until you stop them or OmniTerm closes."</string>
     <string name="add_an_ssh_host_first">"Add an SSH host first."</string>
     <string name="no_tunnels_yet_tap_add_to">"No port forwards yet. Tap Add to create one."</string>
     <string name="edit">"Edit"</string>
@@ -757,7 +761,7 @@
     <string name="ssh_host">"SSH host"</string>
     <string name="dest_host">"Dest host"</string>
     <string name="start_when_omniterm_opens">"Start when OmniTerm opens"</string>
-    <string name="the_tunnel_remains_scoped_to_the">"The tunnel remains scoped to the app and stops when OmniTerm closes."</string>
+    <string name="the_tunnel_remains_scoped_to_the">"It runs inside the app and stops when OmniTerm closes."</string>
     <string name="bookmarks">"Bookmarks"</string>
     <string name="sftp">"SFTP"</string>
     <string name="shares">"Shares"</string>
@@ -1070,7 +1074,7 @@
     <string name="firing_muted">"%1$s firing · %2$s muted"</string>
     <string name="current_threshold">"%1$s · current %2$s · threshold %3$s"</string>
     <string name="muted_until">"Muted until %1$s"</string>
-    <string name="notifications_are_blocked_for_omniterm_rules">"Notifications are blocked for OmniTerm. Rules still fire and incidents are still recorded, but you will only see them in here. Allow notifications in system settings to be told while the app is closed."</string>
+    <string name="notifications_are_blocked_for_omniterm_rules">"Notifications are blocked for OmniTerm. Rules still fire and incidents are still recorded, but you will only see them in here. Allow notifications in system settings to get one for each incident."</string>
     <string name="rules_are_checked_on_each_metrics">"Rules are checked on each metrics refresh while OmniTerm is open. Alerts will not fire in the background or when the app is closed — keep the app running to monitor."</string>
     <string name="active">"Active (%1$s)"</string>
     <string name="threshold_current">"Threshold: %1$s · Current: %2$s"</string>
@@ -1435,10 +1439,6 @@
     <string name="awake">"Awake"</string>
     <string name="alerts">"Alerts"</string>
     <string name="alerts_for_this_host">"Alerts for this host"</string>
-    <string name="term_menu_leave_resumable">"Leave resumable"</string>
-    <string name="term_menu_send_background">"Send to background"</string>
-    <string name="term_menu_stack_panes">"Stack panes"</string>
-    <string name="term_menu_side_by_side">"Side by side"</string>
     <string name="term_menu_single">"Single terminal"</string>
     <string name="term_menu_options">"Terminal options"</string>
     <string name="term_menu_keep_on">"Keep screen on: on"</string>
@@ -1687,7 +1687,7 @@
     <string name="show_full_buffer">"Show full buffer"</string>
     <string name="copied_to_clipboard">"Copied to clipboard"</string>
     <string name="close_alerts_popup">"Close alerts popup"</string>
-    <string name="alerts_center">"Alerts Center"</string>
+    <string name="alerts_center">"Alerts &amp; rules"</string>
     <string name="global_alerts_are_on">"Global alerts are on."</string>
     <string name="global_alerts_are_off">"Global alerts are off."</string>
     <string name="acknowledged">"ACKNOWLEDGED"</string>
@@ -1728,8 +1728,8 @@
     <string name="authenticate_to_enable_biometric_unlock">"Authenticate to enable biometric unlock"</string>
     <string name="authenticate_to_save_settings">"Authenticate to save settings"</string>
     <string name="confirm_it_s_you">"Confirm it's you"</string>
-    <string name="new_tunnel">"New tunnel"</string>
-    <string name="edit_tunnel">"Edit tunnel"</string>
+    <string name="new_tunnel">"New port forward"</string>
+    <string name="edit_tunnel">"Edit port forward"</string>
     <string name="remote_bind_host">"Remote bind host"</string>
     <string name="bind_host">"Bind host"</string>
     <string name="host_generate_key">"Generate key"</string>
@@ -1995,7 +1995,7 @@
     <string name="discard_your_custom_health_scoring_thresholds">"Discard your custom health-scoring thresholds and penalties and restore the built-in defaults? This cannot be undone."</string>
     <string name="reset">"Reset"</string>
     <string name="delete_6">"Delete \"%1$s\"?"</string>
-    <string name="remove_this_saved_tunnel_if_it">"Remove this saved tunnel? If it's running it will be stopped."</string>
+    <string name="remove_this_saved_tunnel_if_it">"Remove this saved port forward? If it's running it will be stopped."</string>
     <string name="attach_in_control_mode">"Attach in control mode"</string>
     <string name="start_new_sessions_in_control_mode">"Start new sessions in control mode"</string>
     <string name="follows_default_settings">"Follows default (Settings)"</string>
@@ -2018,8 +2018,8 @@
     <string name="also_deleted_from_omniterm">"Also deleted from OmniTerm:"</string>
     <string name="one_files_bookmark">"1 Files bookmark"</string>
     <string name="n_files_bookmarks">"%1$d Files bookmarks"</string>
-    <string name="one_saved_tunnel">"1 saved tunnel"</string>
-    <string name="n_saved_tunnels">"%1$d saved tunnels"</string>
+    <string name="one_saved_tunnel">"1 port forward"</string>
+    <string name="n_saved_tunnels">"%1$d port forwards"</string>
     <string name="one_alert_rule">"1 alert rule"</string>
     <string name="n_alert_rules">"%1$d alert rules"</string>
     <string name="one_saved_tmux_session">"1 saved tmux session"</string>
@@ -3056,7 +3056,6 @@
     <string name="network_tab_dns_lookup">"DNS Lookup"</string>
     <string name="network_tab_whois">"WHOIS"</string>
     <string name="network_tab_speed_test">"Speed Test"</string>
-    <string name="network_tab_tunnels">"Tunnels"</string>
     <string name="select_host">"Select host"</string>
     <string name="tunnel_help_remote">"The remote host listens on its bind port and forwards connections back to dest host:port reachable from this device."</string>
     <string name="tunnel_help_dynamic">"Opens a SOCKS5 proxy on the bind host:port; point apps at it to route through the SSH host."</string>
@@ -3247,16 +3246,16 @@
         <item quantity="other">"%1$d terminals were closed so input cannot reach the old machine"</item>
     </plurals>
     <plurals name="ssh_tunnels_were_stopped_new_address">
-        <item quantity="one">"%1$d SSH tunnel was stopped; start it again to use the new address."</item>
-        <item quantity="other">"%1$d SSH tunnels were stopped; start them again to use the new address."</item>
+        <item quantity="one">"%1$d port forward was stopped; start it again to use the new address."</item>
+        <item quantity="other">"%1$d port forwards were stopped; start them again to use the new address."</item>
     </plurals>
     <plurals name="terminals_reconnect_new_route">
         <item quantity="one">"%1$d terminal reconnects through the new route"</item>
         <item quantity="other">"%1$d terminals reconnect through the new route"</item>
     </plurals>
     <plurals name="ssh_tunnels_stopped_start_again">
-        <item quantity="one">"%1$d SSH tunnel stopped. Start it again to use it."</item>
-        <item quantity="other">"%1$d SSH tunnels stopped. Start them again to use it."</item>
+        <item quantity="one">"%1$d port forward stopped. Start it again to use it."</item>
+        <item quantity="other">"%1$d port forwards stopped. Start them again to use it."</item>
     </plurals>
     <plurals name="group_assigned_to_hosts">
         <item quantity="one">"Group \"%1$s\" assigned to %2$d host."</item>
@@ -3419,8 +3418,8 @@
         <item quantity="other">"%1$d shares"</item>
     </plurals>
     <plurals name="count_tunnels">
-        <item quantity="one">"%1$d tunnel"</item>
-        <item quantity="other">"%1$d tunnels"</item>
+        <item quantity="one">"%1$d port forward"</item>
+        <item quantity="other">"%1$d port forwards"</item>
     </plurals>
     <plurals name="count_settings">
         <item quantity="one">"%1$d setting"</item>
