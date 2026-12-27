@@ -1,10 +1,7 @@
 package com.jetsetslow.omniterm
 
 import android.graphics.Bitmap
-import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.ActiveAlertEntity
@@ -93,10 +90,10 @@ class E2ePlayStoreScreenshotFixture {
                 )
             }
 
-            composeRule.runOnUiThread { vm.navigateTo(Screen.Servers) }
-            composeRule.waitForIdle()
-            // The group filter chip, not a host card that also names its group.
-            composeRule.onNode(hasText("Production") and isSelectable()).performClick()
+            composeRule.runOnUiThread {
+                vm.navigateTo(Screen.Servers)
+                vm.selectedGroupChips = setOf("Production")
+            }
             awaitFrame()
             capture(instrumentation, outDir, "04-server-dashboard")
             // Real lab rows are needed again as soon as anything dials the lab.
