@@ -2,8 +2,11 @@
 
 ## Outcome
 
-- Ansible: playbook storage (`AnsiblePlaybookEntity`), editor, run (including check mode), and delete are implemented as the **Ansible** subtab of the host-scoped Infrastructure screen (`app/src/main/java/com/jetsetslow/omniterm/ui/InfraScreen.kt`, `app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreens.kt`).
-- Terraform: config storage (`TerraformConfigEntity`) and an editor are implemented as the **Terraform** subtab of the same Infrastructure screen (`app/src/main/java/com/jetsetslow/omniterm/ui/InfraScreen.kt`, `app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreens.kt`).
+Both were built after this assessment, under **Infra → Ansible** and **Infra → Terraform** rather than in
+Fleet. Playbooks and Terraform configurations are saved on the phone and run on a control host, one of the
+saved hosts that has the tool installed: check and run for playbooks, plan, apply and destroy for Terraform
+(`ui/AutomationScreens.kt`). Nothing runs on the phone itself. The rest of this page is the assessment as
+it was written.
 
 Assessment requested 2026-12-11 ("add it as a new tab at the bottom, similar to how
 visual Compose works — deploy/plan visually as well as code-based, if it makes sense").
