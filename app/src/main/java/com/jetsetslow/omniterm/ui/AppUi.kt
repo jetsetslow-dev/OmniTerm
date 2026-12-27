@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalConfiguration
@@ -760,12 +761,15 @@ internal fun hostDeleteMessage(confirm: ConfirmController, lead: String, counts:
             confirm.str(namesId, *namesArgs.toTypedArray()),
         )
     }
-    val shareNote = counts.linkedShareNames.takeIf { it.isNotEmpty() }?.let { names ->
+    fun linkedNote(names: List<String>, note: Int): String? {
+        if (names.isEmpty()) return null
         val (listId, listArgs) = listedHostNames(names)
-        confirm.str(R.string.linked_shares_need_login, confirm.str(listId, *listArgs.toTypedArray()))
+        return confirm.str(note, confirm.str(listId, *listArgs.toTypedArray()))
     }
+    val shareNote = linkedNote(counts.linkedShareNames, R.string.linked_shares_need_login)
+    val deviceNote = linkedNote(counts.linkedDeviceNames, R.string.linked_devices_keep_address)
     return lead + "\n\n" + confirm.str(R.string.also_deleted_from_omniterm) + "\n" +
-        lines.joinToString("\n") { "• $it" } + listOfNotNull(jumpNote, shareNote).joinToString("") { "\n\n$it" }
+        lines.joinToString("\n") { "• $it" } + listOfNotNull(jumpNote, shareNote, deviceNote).joinToString("") { "\n\n$it" }
 }
 
 /**
@@ -957,6 +961,9 @@ fun MainAppScreen(viewModel: AppViewModel) {
     if (locked) {
         PinLockGateway(viewModel)
     } else {
+        // Of two dialogs the one opened last is in front. A rebuilt screen (the phone was turned) opens its
+        // form again only when it is laid out, so the app-wide dialogs wait for that to stay in front.
+        var screenPlaced by remember { mutableStateOf(false) }
         SafeLaunchedEffect(viewModel.terminalLeaveNotice) {
             viewModel.consumeTerminalLeaveNotice()?.let { message ->
                 android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
@@ -974,31 +981,11 @@ fun MainAppScreen(viewModel: AppViewModel) {
             }
         }
         CompositionLocalProvider(LocalFullScreenEditorHost provides fullScreenEditorHost) {
-            unlockedState.SaveableStateProvider("app") { AppCoreScaffold(viewModel) }
+            Box(Modifier.onPlaced { screenPlaced = true }, propagateMinConstraints = true) {
+                unlockedState.SaveableStateProvider("app") { AppCoreScaffold(viewModel) }
+            }
         }
-
-        // Global first-connect host key approval: must overlay every screen AND every dialog
-        // (Add Server's Test Connection blocks on it), so it lives here, not in ShellScreen.
-        HostKeyApprovalDialog(viewModel)
-
-        // A host's one-time code or other sign-in question, for the same reason.
-        InteractiveAuthDialog(viewModel)
-
-        // A security key's touch (signing in, or making a key), for the same reason.
-        SecurityKeyDialog(viewModel)
-
-        // First-connect tmux install prompt for persistent-session hosts.
-        TmuxInstallDialog(viewModel)
-
-        // Warn (but allow) when connecting to a host whose last probe found it offline. Hosted here
-        // so it overlays both the terminal screen and the server-list connect action.
-        OfflineConnectDialog(viewModel)
-
-        // An ssh:// link another app opened, over whatever screen is showing.
-        SshLinkDialog(viewModel)
-        KeyInstallDialog(viewModel)
-        // An AI assistant asking to run something, over whatever screen is showing.
-        McpApprovalDialog(viewModel)
+        if (screenPlaced) AppWideDialogs(viewModel)
 
         // Full-screen SFTP text editor, hosted here at the top of the Activity window rather than
         // inside SftpScreen. SftpScreen lives under AppCoreScaffold's content Box, which calls
@@ -1233,6 +1220,35 @@ fun OfflineConnectDialog(viewModel: AppViewModel) {
     )
 }
 
+/** Dialogs that can open over any screen, and over any form open on it. */
+@Composable
+private fun AppWideDialogs(viewModel: AppViewModel) {
+    // Global first-connect host key approval: must overlay every screen AND every dialog
+    // (Add Server's Test Connection blocks on it), so it lives here, not in ShellScreen.
+    HostKeyApprovalDialog(viewModel)
+
+    // A host's one-time code or other sign-in question, for the same reason.
+    InteractiveAuthDialog(viewModel)
+
+    // A security key's touch (signing in, or making a key), for the same reason.
+    SecurityKeyDialog(viewModel)
+
+    // First-connect tmux install prompt for persistent-session hosts.
+    TmuxInstallDialog(viewModel)
+
+    // Warn (but allow) when connecting to a host whose last probe found it offline. Hosted here
+    // so it overlays both the terminal screen and the server-list connect action.
+    OfflineConnectDialog(viewModel)
+
+    // An ssh:// link another app opened, over whatever screen is showing.
+    SshLinkDialog(viewModel)
+    // A new key, shown only once: here it stays through a rotation, whichever screen made it.
+    GeneratedKeyDialog(viewModel)
+    KeyInstallDialog(viewModel)
+    // An AI assistant asking to run something, over whatever screen is showing.
+    McpApprovalDialog(viewModel)
+}
+
 @OptIn(ExperimentalMaterialApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun AppCoreScaffold(viewModel: AppViewModel) {
@@ -1459,6 +1475,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                     RunbookPopup(viewModel)
                     // One host's port forwards, over the host or session that asked for them.
                     PortForwardsPopup(viewModel)
+                    HostDevicePopup(viewModel)
                     if (viewModel.tunnelsPopupOpen) {
                         ToolPopup(stringResource(R.string.vpn_title), "vpn.popup", onDismiss = { viewModel.tunnelsPopupOpen = false }) {
                             Box(Modifier.fillMaxWidth().fillMaxHeight()) { VpnTunnelsToolView(viewModel, inPopup = true) }
@@ -1467,6 +1484,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
 
                     // Biometric/PIN gate for privileged (sudo) actions, shown when one is staged.
                     SudoAuthDialog(viewModel)
+                    McpScopeDialog(viewModel)
                     SudoPasswordHostEditor(viewModel)
 
                     // Reaching the threshold is advisory: do not interrupt foreground work until the user
@@ -2982,6 +3000,7 @@ fun ServersMainView(viewModel: AppViewModel) {
             val close = { selectedForActionSheet = null }
             val unixShell = RemoteCommands.hasUnixShell(viewModel.knownOs(srv))
             val wolAction = hostWolMenuAction(srv, wolTargets)
+            val mcpConfig by viewModel.mcpConfig.collectAsStateWithLifecycle()
             AlertDialog(
                 onDismissRequest = close,
                 title = { Text(srv.name, fontWeight = FontWeight.Bold) },
@@ -3036,6 +3055,18 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 enabled = viewModel.isPickableHost(srv),
                                 onClick = { viewModel.openSystemSpecs(srv) },
                             ),
+                            MenuAction(
+                                label = stringResource(R.string.host_menu_snmp),
+                                icon = Icons.Filled.Router,
+                                testTag = "hosts.snmp",
+                                onClick = { viewModel.hostDevices = HostDevices(srv.id, HostDevices.Kind.SNMP) },
+                            ),
+                            MenuAction(
+                                label = stringResource(R.string.proxmox_title),
+                                icon = Icons.Filled.Dns,
+                                testTag = "hosts.proxmox",
+                                onClick = { viewModel.hostDevices = HostDevices(srv.id, HostDevices.Kind.PROXMOX) },
+                            ),
                         )),
                         MenuGroup(R.string.connect, listOfNotNull(
                             if (unixShell) MenuAction(
@@ -3089,6 +3120,18 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 icon = if (srv.autoRefresh) Icons.Filled.SyncDisabled else Icons.Filled.Sync,
                                 testTag = "hosts.auto_refresh",
                                 onClick = { viewModel.setAutoRefresh(srv.id, !srv.autoRefresh) },
+                            ),
+                            // Only a statement while the assistants' server is off: nothing listens then.
+                            MenuAction(
+                                label = when {
+                                    !mcpConfig.enabled -> mcpHostAccessText(mcpConfig, srv.id)
+                                    srv.id in mcpConfig.hostIds -> stringResource(R.string.mcp_host_access_turn_off)
+                                    else -> stringResource(R.string.mcp_host_access_turn_on)
+                                },
+                                icon = Icons.Filled.Hub,
+                                testTag = "hosts.ai_access",
+                                enabled = mcpConfig.enabled,
+                                onClick = { viewModel.setMcpHostAccess(srv.id, srv.id !in mcpConfig.hostIds) },
                             ),
                             MenuAction(
                                 label = stringResource(R.string.copy_ssh_command),
@@ -3813,6 +3856,7 @@ fun AddServerSheet(
 
     // Existing group labels (so a typo can't silently fork a new label).
     val allServers by viewModel.servers.collectAsStateWithLifecycle()
+    val mcpConfig by viewModel.mcpConfig.collectAsStateWithLifecycle()
     val existingGroups = remember(allServers) {
         (listOf("Default") + allServers.mapNotNull { it.groupName }).distinct()
     }
@@ -3874,7 +3918,6 @@ fun AddServerSheet(
     var showGenerateJumpKey by remember { mutableStateOf(false) }
     var showImportJumpKey by remember { mutableStateOf(false) }
     var showCreateProfileForHost by remember { mutableStateOf(false) }
-    var generatedForHost by remember { mutableStateOf<GeneratedKey?>(null) }
     var tunnelId by rememberSaveable { mutableStateOf(src?.tunnelId ?: prefillAddress?.tunnelId) }
     var tunnelHost by rememberSaveable { mutableStateOf(src?.tunnelHost ?: prefillAddress?.tunnelHost ?: "") }
 
@@ -4333,6 +4376,15 @@ fun AddServerSheet(
                             autoRefresh, { autoRefresh = it }, stringResource(R.string.server_auto_refresh),
                             detail = stringResource(R.string.server_auto_refresh_detail), tag = "server.autoRefresh",
                         )
+                        // Said, not set here: turning it on asks who you are, which the host's ⋮ menu does.
+                        if (serverToEdit != null) {
+                            Text(
+                                mcpHostAccessText(mcpConfig, serverToEdit.id),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp).testTag("server.aiAccess"),
+                            )
+                        }
 
                         HostColorPicker(selectedColor = serverColor, onColorSelected = { serverColor = it })
                     }
@@ -4654,10 +4706,7 @@ fun AddServerSheet(
         GenerateKeyDialog(
             viewModel = viewModel,
             onDismiss = { showGenerateKeyForHost = false; showGenerateJumpKey = false },
-            onGenerated = { generated ->
-                if (showGenerateJumpKey) proxyKeyAlias = generated.alias else selectedKey = generated.alias
-                generatedForHost = generated
-            },
+            onGenerated = { alias -> if (showGenerateJumpKey) proxyKeyAlias = alias else selectedKey = alias },
         )
     }
     if (showImportKeyForHost || showImportJumpKey) {
@@ -4677,9 +4726,6 @@ fun AddServerSheet(
             onDismiss = { showCreateProfileForHost = false },
             onCreated = { newId, _ -> selectedProfileId = newId },
         )
-    }
-    generatedForHost?.let { generated ->
-        GeneratedKeyDialog(viewModel = viewModel, generated = generated, onDismiss = { generatedForHost = null })
     }
 
     if (jumpCutOff.isNotEmpty()) {

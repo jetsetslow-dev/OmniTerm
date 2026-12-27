@@ -13,7 +13,7 @@ import org.junit.runner.RunWith
 class AppDatabaseMigrationTest {
     private companion object {
         /** Keep in step with AppDatabase's @Database(version = …). */
-        const val CURRENT_VERSION = 39
+        const val CURRENT_VERSION = 41
     }
 
     @get:Rule
@@ -1083,6 +1083,28 @@ class AppDatabaseMigrationTest {
             db.query("SELECT COUNT(*), SUM(directWifi = ''), SUM(config = 'enc:v1:x') FROM tunnels").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals("every tunnel is kept, without a list of its own", listOf(3, 3, 3), (0..2).map(cursor::getInt))
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
+
+    @Test
+    fun migrationToFortyOneKeepsSnmpDevicesAndProxmoxServersWithTheirOwnAddress() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-40-device-host"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 40).use { db ->
+            db.execSQL("INSERT INTO snmp_devices (name, host, port, version, community, user, authProtocol, authPassword, privProtocol, privPassword, notes) VALUES ('switch', '192.0.2.10', 1, 1, 'cipher', '', '', '', '', '', '')")
+            db.execSQL("INSERT INTO proxmox_servers (name, host, port, tokenId, tokenSecret, fingerprint, tunnelHost, notes) VALUES ('pve', '192.0.2.10', 1, '', 'cipher', '', '', '')")
+        }
+        helper.runMigrationsAndValidate(databaseName, 41, true, *AppDatabase.ALL_MIGRATIONS).use { db ->
+            for ((table, secret) in listOf("snmp_devices" to "community", "proxmox_servers" to "tokenSecret")) {
+                db.query("SELECT host, $secret, hostId FROM $table").use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertEquals("192.0.2.10", cursor.getString(0))
+                    assertEquals("cipher", cursor.getString(1))
+                    assertTrue("$table: one saved before keeps its own address", cursor.isNull(2))
+                }
             }
         }
         context.deleteDatabase(databaseName)

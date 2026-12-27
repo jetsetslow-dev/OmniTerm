@@ -837,12 +837,8 @@ fun FleetBroadcastView(
                     keptChars = BROADCAST_OUTPUT_MAX_CHARS,
                     modifier = Modifier.animateItem(fadeInSpec = OmniMotion.effects(), placementSpec = OmniMotion.listPlacement, fadeOutSpec = OmniMotion.effects()),
                 ) { accent ->
-                    BroadcastHostFooter(viewModel, item, accent)
-                    // A failed host's own Retry; a card of hosts that failed the same way retries them all.
-                    if (!viewModel.isBroadcastExecuting && item.didNotSucceed) {
-                        FleetRetryButton(same.size, accent, Modifier.testTag("fleet.output.${item.serverId}.retry")) {
-                            confirmRetryFailed(same.map { it.serverId })
-                        }
+                    BroadcastHostFooter(viewModel, item, accent, same.size) {
+                        confirmRetryFailed(same.map { it.serverId })
                     }
                 }
             }
@@ -1775,8 +1771,15 @@ fun MetricLineChart(
  * be done about it (reconnect to a dropped tmux run, attach to a running one, or deal with a host
  * that has no tmux).
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun BroadcastHostFooter(viewModel: AppViewModel, item: BroadcastResultItem, accent: Color) {
+private fun BroadcastHostFooter(
+    viewModel: AppViewModel,
+    item: BroadcastResultItem,
+    accent: Color,
+    retryCount: Int = 0,
+    onRetry: (() -> Unit)? = null,
+) {
     item.note?.let {
         Text(
             it,
@@ -1801,9 +1804,16 @@ private fun BroadcastHostFooter(viewModel: AppViewModel, item: BroadcastResultIt
             BroadcastStatus.Success, BroadcastStatus.Failure, BroadcastStatus.Waiting, BroadcastStatus.NotRun -> Unit
         }
     }
-    if (actions.isNotEmpty()) {
-        Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val retry = onRetry.takeIf { !viewModel.isBroadcastExecuting && item.didNotSucceed }
+    if (actions.isNotEmpty() || retry != null) {
+        androidx.compose.foundation.layout.FlowRow(
+            Modifier.padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             actions.forEach { (label, onClick) -> OmniActionButton(label = label, onClick = onClick, containerColor = accent, small = true) }
+            if (retry != null) {
+                FleetRetryButton(retryCount, accent, Modifier.testTag("fleet.output.${item.serverId}.retry"), retry)
+            }
         }
     }
 }
@@ -1815,15 +1825,13 @@ private fun BroadcastHostFooter(viewModel: AppViewModel, item: BroadcastResultIt
  */
 @Composable
 private fun FleetRetryButton(count: Int, accent: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Row(Modifier.padding(top = 6.dp)) {
-        OmniActionButton(
-            label = if (count == 1) stringResource(R.string.broadcast_retry_host) else stringResource(R.string.broadcast_retry_group, count),
-            onClick = onClick,
-            containerColor = accent,
-            small = true,
-            modifier = modifier,
-        )
-    }
+    OmniActionButton(
+        label = if (count == 1) stringResource(R.string.broadcast_retry_host) else stringResource(R.string.broadcast_retry_group, count),
+        onClick = onClick,
+        containerColor = accent,
+        small = true,
+        modifier = modifier,
+    )
 }
 
 /** Shares a Fleet run's [report] (the live run's or one from the history) as text and a file; returns the failure's message, or null when it shared. */
@@ -1983,6 +1991,7 @@ private fun BroadcastResultCard(
                 modifier = Modifier.heightIn(min = 72.dp, max = 260.dp),
                 look = StreamOutputLook.Terminal,
                 fontSize = 12.sp,
+                scrollIndicators = false,
             )
         }
         footer(accent)
@@ -2308,7 +2317,7 @@ private fun FleetRunDetailsDialog(
                             // Only a host's last attempt is retried, and only on a host that is still here.
                             val again = same.filter { it.didNotSucceed && FleetRetry.isLatest(it, loaded) && it.serverId in hostIds }
                             if (canRetry && again.isNotEmpty()) {
-                                FleetRetryButton(again.size, accent, Modifier.testTag("fleet.history.output.${item.serverId}.retry")) {
+                                FleetRetryButton(again.size, accent, Modifier.padding(top = 6.dp).testTag("fleet.history.output.${item.serverId}.retry")) {
                                     onRetry?.invoke(run, again.map { it.serverId })
                                 }
                             }

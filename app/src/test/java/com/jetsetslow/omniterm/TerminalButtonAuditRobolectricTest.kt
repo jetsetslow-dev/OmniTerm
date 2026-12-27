@@ -1,6 +1,15 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import android.content.ClipboardManager
+import android.text.Selection
+import android.text.Spannable
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuInflater
+import android.view.View
+import android.widget.PopupMenu
+import android.widget.TextView
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
@@ -42,6 +51,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
@@ -51,6 +61,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import java.util.concurrent.Executors
 
 /**
@@ -267,6 +278,67 @@ class TerminalButtonAuditRobolectricTest {
         }
         composeRule.waitForIdle()
         assertTrue("the copy text window left the keyboard up", keyboard.hides > 1)
+    }
+
+    @Test
+    fun copyUnwrappedTakesOnlyTheSelectedLines() = withTerminal { _, shell, main ->
+        val clipboard = ApplicationProvider.getApplicationContext<Application>().getSystemService(ClipboardManager::class.java)
+        fun copied() = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+        val wanted = "see /srv/valida\n  tion/report.txt"
+        // The same text both times: the window opened again must show it, not an empty view.
+        val screenText = "before\n$wanted\nafter"
+        suspend fun openAndSelect(): TextView {
+            withContext(main) {
+                shell.copyDialogText = screenText
+                shell.copyDialogKind = CopyDialogKind.Visible
+            }
+            composeRule.waitForIdle()
+            return withContext(main) {
+                val view = ShadowDialog.getLatestDialog().window!!.decorView.findViewWithTag<TextView>("terminal_copy_text")
+                val from = view.text.indexOf(wanted)
+                Selection.setSelection(view.text as Spannable, from, from + wanted.length)
+                view
+            }
+        }
+
+        openAndSelect()
+        composeRule.onNodeWithText("Copy unwrapped").performClick()
+        composeRule.waitForIdle()
+        assertEquals("the button", "see /srv/validation/report.txt", copied())
+
+        withContext(main) { clipboard.clearPrimaryClip() }
+        val view = openAndSelect()
+        withContext(main) {
+            val menu = PopupMenu(view.context, view).menu
+            menu.add(Menu.NONE, android.R.id.copy, 5, "Copy")
+            menu.add(Menu.NONE, android.R.id.shareText, 7, "Share")
+            val mode = FinishedMode(menu)
+            val callback = view.customSelectionActionModeCallback
+            callback.onCreateActionMode(mode, menu)
+            assertEquals(listOf("Copy", "Copy unwrapped", "Share"), List(menu.size()) { menu.getItem(it).title.toString() })
+            assertFalse("Android's own Copy stays exact", callback.onActionItemClicked(mode, menu.getItem(0)))
+            assertTrue(callback.onActionItemClicked(mode, menu.getItem(1)))
+            assertTrue("the selection menu stayed open", mode.finished)
+        }
+        composeRule.waitForIdle()
+        assertEquals("the selection menu", "see /srv/validation/report.txt", copied())
+        assertEquals("the window closed", CopyDialogKind.Visible, shell.copyDialogKind)
+    }
+
+    private class FinishedMode(private val menu: Menu) : ActionMode() {
+        var finished = false
+        override fun finish() { finished = true }
+        override fun getMenu() = menu
+        override fun invalidate() {}
+        override fun getTitle(): CharSequence? = null
+        override fun getSubtitle(): CharSequence? = null
+        override fun getCustomView(): View? = null
+        override fun getMenuInflater(): MenuInflater? = null
+        override fun setTitle(title: CharSequence?) {}
+        override fun setTitle(resId: Int) {}
+        override fun setSubtitle(subtitle: CharSequence?) {}
+        override fun setSubtitle(resId: Int) {}
+        override fun setCustomView(view: View?) {}
     }
 
     private fun texts(text: String) = composeRule.onAllNodesWithText(text).fetchSemanticsNodes()

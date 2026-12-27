@@ -587,7 +587,7 @@ class ContainerHostScopeRobolectricTest {
      * U4-2 (owner decision): deleting a Terraform config never auto-deletes its remote state.
      * The plain delete keeps the state dir on the control host untouched — no `rm`, no destroy,
      * not even a `pwd` to find it — and only the local row goes. The real resources keep
-     * running either way; the dialog says so and offers Destroy first as the explicit choice.
+     * running either way; the dialog says so and offers destroying first as an explicit tick.
      */
     @Test
     fun terraformDeleteKeepsStateOnHostAndIssuesNoRemoteDelete() = withHosts { model, transport, a, _ ->
@@ -606,9 +606,9 @@ class ContainerHostScopeRobolectricTest {
     }
 
     /**
-     * U4-2: Destroy first runs `terraform destroy` in the config's state dir and deletes the
+     * U4-2: destroying first runs `terraform destroy` in the config's state dir and deletes the
      * row only after it succeeds; the state dir itself is still never `rm`-ed. A failed
-     * destroy keeps the row, so the user can retry or fall back to Keep state on host. The
+     * destroy keeps the row, so the user can retry or delete only the config. The
      * destroy is a streamed run (no 120 s exec cut-off, its output shown), never a plain exec.
      */
     @Test
@@ -645,7 +645,7 @@ class ContainerHostScopeRobolectricTest {
     }
 
     /**
-     * U4-2: Destroy first takes the one-run-at-a-time lock like Plan and Apply. While another
+     * U4-2: destroying first takes the one-run-at-a-time lock like Plan and Apply. While another
      * run holds it, destroy-first refuses, keeps the row, and sends no destroy at all.
      */
     @Test
@@ -1570,7 +1570,7 @@ class ContainerHostScopeRobolectricTest {
         @Volatile var imageUsers = ""
         /** What `pwd` answers (the control host's home); blank when the host cannot be told apart. */
         @Volatile var pwdHome = ""
-        /** What a `terraform destroy` answers (the delete dialog's Destroy first). */
+        /** What a `terraform destroy` answers (the delete dialog's destroy tick). */
         @Volatile var destroyOutput = ""
         /** What a streamed `terraform apply` answers. */
         @Volatile var applyOutput = ""

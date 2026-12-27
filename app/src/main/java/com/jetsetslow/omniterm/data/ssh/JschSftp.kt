@@ -143,7 +143,8 @@ class JschSftp(
             }
         }
         try {
-            val session = askingHostKeysAsCaller { buildJumpedJschSession(creds, CONNECT_TIMEOUT_MS, interactiveAuth) }.also { jumped = it }.target
+            val ask = interactiveAuth?.askingForCaller()
+            val session = askingHostKeysAsCaller { buildJumpedJschSession(creds, CONNECT_TIMEOUT_MS, ask) }.also { jumped = it }.target
             session.connectAsCaller(CONNECT_TIMEOUT_MS)
             channel = openChannel(session, CONNECT_TIMEOUT_MS)
             activeChannels += channel

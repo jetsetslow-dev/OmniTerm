@@ -1,7 +1,9 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
+import com.jetsetslow.omniterm.data.ProxmoxServerEntity
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.SnmpDeviceEntity
 import com.jetsetslow.omniterm.ui.HostDisplay
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -107,5 +109,22 @@ class HostDisplayMaskingTest {
         val unnamed = server.copy(name = "")
         assertFalse(HostDisplay.host(unnamed).contains("192.168.1.50"))
         assertFalse(HostDisplay.name(unnamed).contains("192.168.1.50"))
+    }
+
+    @Test
+    fun aDeviceProblemNamesNoAddressWhileHidden() {
+        val proxmox = ProxmoxServerEntity(name = "Rack \$1", host = "pve.lan.example")
+        val snmp = SnmpDeviceEntity(name = "Core switch", host = "switch.lan.example")
+        val v4 = "Failed to connect to pve.lan.example/192.0.2.4:8006"
+        val v6 = "Failed to connect to pve.lan.example/[2001:db8::4]:8006"
+        assertEquals("shown as it is while nothing is hidden", v4, HostDisplay.problem(proxmox, v4))
+
+        HostDisplay.hideSensitiveInfo = true
+        listOf(v4, v6).forEach { text ->
+            val shown = HostDisplay.problem(proxmox, text)
+            listOf("pve.lan", "192.0.2.4", "2001").forEach { assertFalse("$it in: $shown", shown.contains(it)) }
+            assertEquals("the reason and port stay", true, shown.startsWith("Failed to connect to Rack \$1") && shown.endsWith(":8006"))
+        }
+        assertEquals("Core switch could not be resolved", HostDisplay.problem(snmp, "switch.lan.example could not be resolved"))
     }
 }

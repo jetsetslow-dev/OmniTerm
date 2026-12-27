@@ -36,6 +36,7 @@ import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AlertSubjects
+import com.jetsetslow.omniterm.data.DeviceHostLinks
 import com.jetsetslow.omniterm.data.Proxmox
 import com.jetsetslow.omniterm.data.ProxmoxApi
 import com.jetsetslow.omniterm.data.ProxmoxServerEntity
@@ -53,11 +54,6 @@ import java.util.Date
 @Composable
 fun ProxmoxToolView(viewModel: AppViewModel) {
     val servers by viewModel.proxmoxServers.collectAsStateWithLifecycle()
-    val editorDraft = viewModel.proxmoxServerDrafts.current
-    var guest by remember { mutableStateOf<Pair<ProxmoxServerEntity, Proxmox.Guest>?>(null) }
-    val confirm = rememberConfirm()
-    ConfirmHost(confirm)
-
     ToolScaffold(viewModel, stringResource(R.string.proxmox_title)) {
         ToolCardColumn {
             OmniCard(modifier = Modifier.fillMaxWidth(), ) {
@@ -72,23 +68,32 @@ fun ProxmoxToolView(viewModel: AppViewModel) {
                 }
             }
             if (servers.isEmpty()) Text(stringResource(R.string.proxmox_none), fontSize = 13.sp, modifier = Modifier.padding(4.dp))
-            servers.forEach { server ->
-                ProxmoxServerCard(
-                    viewModel, server,
-                    onEdit = { viewModel.openProxmoxServerEditor(server) },
-                    onDelete = {
-                        confirm.ask(
-                            confirm.str(R.string.proxmox_delete_title, server.name),
-                            confirm.str(R.string.proxmox_delete_text),
-                            confirmLabel = confirm.str(R.string.remove),
-                        ) { viewModel.deleteProxmoxServer(server) }
-                    },
-                    onGuest = { guest = server to it },
-                )
-            }
+            ProxmoxServerCards(viewModel, servers)
         }
     }
-    editorDraft?.let { draft -> ProxmoxServerDialog(viewModel, draft) { viewModel.closeProxmoxServerEditor(draft) } }
+}
+
+/** [servers] on their cards, with the editor, a guest's dialog and the questions they open. */
+@Composable
+internal fun ProxmoxServerCards(viewModel: AppViewModel, servers: List<ProxmoxServerEntity>) {
+    var guest by remember { mutableStateOf<Pair<ProxmoxServerEntity, Proxmox.Guest>?>(null) }
+    val confirm = rememberConfirm()
+    ConfirmHost(confirm)
+    servers.forEach { server ->
+        ProxmoxServerCard(
+            viewModel, server,
+            onEdit = { viewModel.openProxmoxServerEditor(server) },
+            onDelete = {
+                confirm.ask(
+                    confirm.str(R.string.proxmox_delete_title, server.name),
+                    confirm.str(R.string.proxmox_delete_text),
+                    confirmLabel = confirm.str(R.string.remove),
+                ) { viewModel.deleteProxmoxServer(server) }
+            },
+            onGuest = { guest = server to it },
+        )
+    }
+    viewModel.proxmoxServerDrafts.current?.let { draft -> ProxmoxServerDialog(viewModel, draft) { viewModel.closeProxmoxServerEditor(draft) } }
     guest?.let { (server, g) ->
         // The guest as last read, so its state follows a power action.
         val current = viewModel.proxmoxViews[server.id]?.overview?.guests?.firstOrNull { it.key == g.key } ?: g
@@ -120,7 +125,7 @@ private fun ProxmoxServerCard(
                         Text(server.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         TunnelRouteBadge(rememberLiveRoute(LiveRoutes.proxmox(server.id)), modifier = Modifier.padding(start = 6.dp))
                     }
-                    Text("${server.host}:${server.port} · ${server.tokenId}", fontSize = 11.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${HostDisplay.address(server)}:${server.port} · ${server.tokenId}", fontSize = 11.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             // On their own line, so the name keeps the card's whole width.
@@ -135,7 +140,7 @@ private fun ProxmoxServerCard(
                 untrusted != null -> {
                     Text(stringResource(R.string.proxmox_trust_title), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     Text(
-                        stringResource(if (untrusted.changed) R.string.proxmox_trust_changed else R.string.proxmox_trust_new, server.host),
+                        stringResource(if (untrusted.changed) R.string.proxmox_trust_changed else R.string.proxmox_trust_new, HostDisplay.address(server)),
                         fontSize = 12.sp, color = if (untrusted.changed) OmniTheme.status.error else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.testTag("proxmox.status.${server.id}"),
                     )
@@ -149,7 +154,7 @@ private fun ProxmoxServerCard(
                         modifier = Modifier.testTag("proxmox.trust.${server.id}"),
                     )
                 }
-                view?.error != null -> Text(view.error, fontSize = 12.sp, color = OmniTheme.status.error, modifier = Modifier.testTag("proxmox.status.${server.id}"))
+                view?.error != null -> Text(HostDisplay.problem(server, view.error), fontSize = 12.sp, color = OmniTheme.status.error, modifier = Modifier.testTag("proxmox.status.${server.id}"))
                 view?.overview == null -> Text(stringResource(R.string.proxmox_loading), fontSize = 12.sp, modifier = Modifier.testTag("proxmox.status.${server.id}"))
             }
             view?.overview?.let {
@@ -354,7 +359,7 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
 /** The Proxmox server editor's work, held by the ViewModel across rotation (see [KeyedEditorDraftSlot]). */
 @Stable
 class ProxmoxServerDraft(val start: ProxmoxServerEntity) {
-    val key: String = "proxmox:${start.id}"
+    val key: String = deviceDraftKey("proxmox", start.id, start.hostId)
     val serverState = mutableStateOf(start)
     val portTextState = mutableStateOf(start.port.toString())
     val errorState = mutableStateOf<String?>(null)
@@ -369,16 +374,23 @@ class ProxmoxServerDraft(val start: ProxmoxServerEntity) {
 internal fun ProxmoxServerDialog(viewModel: AppViewModel, draft: ProxmoxServerDraft, onDone: () -> Unit) {
     val savedServers by viewModel.servers.collectAsStateWithLifecycle()
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
+    val tunnels by viewModel.tunnels.collectAsStateWithLifecycle()
     val start = draft.start
     var s by draft.serverState
     var portText by draft.portTextState
     var error by draft.errorState
     var saving by draft.savingState
-    /** The server as entered, for Save and Test. A new address or port is another server: its certificate is trusted afresh. */
+    /**
+     * The server as entered, for Save and Test. A new address or port is another server: its
+     * certificate is trusted afresh. A linked one whose host moved is still the same server: the
+     * certificate trusted for it stays, and another one there asks.
+     */
     fun entered(): ProxmoxServerEntity {
         val port = portText.toIntOrNull() ?: 0
-        val moved = s.host != start.host || port != start.port
-        return s.copy(port = port, tunnelHost = if (s.tunnelId == null) "" else s.tunnelHost, fingerprint = if (moved) "" else s.fingerprint)
+        val now = DeviceHostLinks.shown(s, savedServers)
+        val sameLink = now.hostId != null && now.hostId == start.hostId
+        val moved = port != start.port || (!sameLink && now.host != start.host)
+        return now.copy(port = port, tunnelHost = if (now.tunnelId == null) "" else now.tunnelHost, fingerprint = if (moved) "" else s.fingerprint)
     }
     val done: () -> Unit = { draft.testState.cancelAndForget(); onDone() }
     fun save() {
@@ -391,23 +403,32 @@ internal fun ProxmoxServerDialog(viewModel: AppViewModel, draft: ProxmoxServerDr
     DeviceFormDialog(
         stringResource(if (start.id == 0) R.string.proxmox_add_title else R.string.proxmox_edit_title), "proxmox", error, saving, draft::hasChanges, ::save, done,
     ) {
+        DeviceHostLinkFields(
+            savedServers, profiles, tunnels, s.hostId, "proxmox", "Proxmox VE", R.string.proxmox_host_tunnel_note, use = TunnelUse.OTHER,
+            onPick = { id ->
+                savedServers.find { it.id == id }?.let { host ->
+                    s = DeviceHostLinks.shown(s.copy(name = nameWithHost(s.name, s.hostId, host, savedServers), hostId = id), savedServers)
+                    error = null
+                }
+            },
+            onUnlink = { s = DeviceHostLinks.unlinked(s, savedServers); error = null },
+        )
         NameAddressPortFields(
             s.name, { s = s.copy(name = it) }, s.host, { s = s.copy(host = it) }, portText, { portText = it },
             stringResource(R.string.proxmox_address), stringResource(R.string.proxmox_port), "proxmox",
-            profiles = profiles,
-            savedServers = savedServers,
+            showAddress = s.hostId == null,
         )
         OutlinedTextField(s.tokenId, { s = s.copy(tokenId = it.trim()) }, label = { Text(stringResource(R.string.proxmox_token_id)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("proxmox.field.tokenId"))
         OmniPasswordField(s.tokenSecret, { s = s.copy(tokenSecret = it.trim()) }, stringResource(R.string.proxmox_token_secret), Modifier.fillMaxWidth().testTag("proxmox.field.tokenSecret"))
-        TunnelChoice(viewModel, s.tunnelId, { s = s.copy(tunnelId = it) }, stringResource(R.string.proxmox_tunnel_note), "proxmox", use = TunnelUse.OTHER)
-        if (s.tunnelId != null) {
+        if (s.hostId == null) TunnelChoice(viewModel, s.tunnelId, { s = s.copy(tunnelId = it) }, stringResource(R.string.proxmox_tunnel_note), "proxmox", use = TunnelUse.OTHER)
+        if (s.hostId == null && s.tunnelId != null) {
             OutlinedTextField(s.tunnelHost, { s = s.copy(tunnelHost = it.trim()) }, label = { Text(stringResource(R.string.proxmox_tunnel_host)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("proxmox.field.tunnelHost"))
         }
         OutlinedTextField(s.notes, { s = s.copy(notes = it) }, label = { Text(stringResource(R.string.notes_optional)) }, modifier = Modifier.fillMaxWidth())
         // The form never offers to trust a certificate: only the saved server's card does, with its fingerprint.
         val untrusted = stringResource(R.string.proxmox_test_untrusted)
         val changed = stringResource(R.string.proxmox_test_changed)
-        DeviceFormTest("proxmox", entered(), draft.testState) {
+        DeviceFormTest("proxmox", entered(), draft.testState, { HostDisplay.problem(entered(), it) }) {
             try {
                 viewModel.proxmoxApi(entered()).overview()
                 null

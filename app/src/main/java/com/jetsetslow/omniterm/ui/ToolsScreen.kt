@@ -1129,13 +1129,15 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                 }
                 SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { activeScriptTab ->
                     Column(modifier = Modifier.fillMaxSize()) {
-                        val visibleScripts = if (activeScriptTab == 0) {
-                            scripts.filter { it.availableForQuick }
-                        } else {
-                            scripts.filter { it.availableForFleet }
+                        val visibleScripts = remember(scripts, activeScriptTab) {
+                            if (activeScriptTab == 0) {
+                                scripts.filter { it.availableForQuick }
+                            } else {
+                                scripts.filter { it.availableForFleet }
+                            }
                         }
                         // Group by category, preserving the DAO ordering (category, sortOrder, name) within each group.
-                        val grouped = visibleScripts.groupBy { it.category.ifBlank { "General" } }
+                        val grouped = remember(visibleScripts) { visibleScripts.groupBy { it.category.ifBlank { "General" } } }
 
                         ColumnAboveList {
                             Spacer(Modifier.height(8.dp))
@@ -2517,8 +2519,6 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
     var authFeedback by remember { mutableStateOf("") }
     var authFeedbackOk by remember { mutableStateOf(true) }
     var showAuthOption by remember { mutableStateOf(false) }
-    var generatedKeyResult by remember { mutableStateOf<GeneratedKey?>(null) }
-    // The generated key is on a security key: its "private key" is a key file holding no secret.
     val context = LocalContext.current
     val clipboardScope = rememberSafeCoroutineScope("ToolsScreen")
 
@@ -2697,7 +2697,6 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
         GenerateKeyDialog(
             viewModel = viewModel,
             onDismiss = { showCreateKey = false },
-            onGenerated = { generatedKeyResult = it },
             onFinished = { ok, msg -> authFeedbackOk = ok; authFeedback = msg },
         )
     }
@@ -2826,10 +2825,6 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
             },
             dismissButton = { TextButton(onClick = { attemptDismissKeyEdit() }) { Text(stringResource(R.string.cancel)) } }
         )
-    }
-
-    generatedKeyResult?.let { generated ->
-        GeneratedKeyDialog(viewModel = viewModel, generated = generated, onDismiss = { generatedKeyResult = null })
     }
 }
 

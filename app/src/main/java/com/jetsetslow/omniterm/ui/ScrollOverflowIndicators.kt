@@ -174,8 +174,8 @@ fun ScrollToTopOnChange(state: LazyListState, key: String) {
 }
 
 /** Persistent viewport-edge cues, including before the first drag and after content changes. */
-fun Modifier.verticalScrollWithIndicators(state: ScrollState): Modifier =
-    scrollOverflowIndicators(state).verticalScroll(state)
+fun Modifier.verticalScrollWithIndicators(state: ScrollState, enabled: Boolean = true): Modifier =
+    if (enabled) scrollOverflowIndicators(state).verticalScroll(state) else this.verticalScroll(state)
 
 /**
  * The highest a part above a list may get on a screen too low for both: [share] of the height on offer,
@@ -286,11 +286,11 @@ private fun Modifier.scrollOverflowIndicators(
     val style = TextStyle(color = colors.onSecondaryContainer, fontSize = 12.sp)
     val beforeLabel = stringResource(if (horizontal) R.string.scroll_more_left else R.string.scroll_more_above)
     val afterLabel = stringResource(if (horizontal) R.string.scroll_more_right else R.string.scroll_more_below)
-    val before = measurer.measure(beforeLabel, style)
-    val after = measurer.measure(afterLabel, style)
+    val before = remember(measurer, beforeLabel, style) { measurer.measure(beforeLabel, style) }
+    val after = remember(measurer, afterLabel, style) { measurer.measure(afterLabel, style) }
     val arrowStyle = if (arrowStrip) with(LocalDensity.current) { style.copy(fontSize = minOf(12.sp.toDp(), 24.dp).toSp()) } else style
-    val beforeArrow = measurer.measure(beforeLabel.take(1), arrowStyle)
-    val afterArrow = measurer.measure(afterLabel.take(1), arrowStyle)
+    val beforeArrow = remember(measurer, beforeLabel.take(1), arrowStyle) { measurer.measure(beforeLabel.take(1), arrowStyle) }
+    val afterArrow = remember(measurer, afterLabel.take(1), arrowStyle) { measurer.measure(afterLabel.take(1), arrowStyle) }
     // Sideways, "before" is the left: in a right-to-left row that is where the content goes on.
     val endIsBefore = horizontal && LocalLayoutDirection.current == LayoutDirection.Rtl
     val beforeVisible = if (endIsBefore) belowVisible else aboveVisible
