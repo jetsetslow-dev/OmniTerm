@@ -121,6 +121,24 @@ class E2eMcpTest {
             assertEquals(RunNotify.FAILURES, vm.mcpConfig.value.notify)
             composeRule.onNodeWithTag("mcp.notify.${RunNotify.ALWAYS}").performScrollTo().performClick()
             composeRule.waitUntil(5_000) { vm.mcpConfig.value.notify == RunNotify.ALWAYS }
+
+            // PL-5: the host's own menu stops assistants seeing it at once, and lets them again only after the check.
+            composeRule.runOnUiThread { vm.navigateTo(Screen.Servers) }
+            fun toggleAccess() {
+                composeRule.waitUntil(15_000) { has("server.actions.${host.id}") }
+                composeRule.onNodeWithTag("server.actions.${host.id}").performClick()
+                composeRule.waitUntil(10_000) { has("hosts.ai_access") }
+                composeRule.onNodeWithTag("hosts.ai_access").performScrollTo().performClick()
+            }
+            toggleAccess()
+            composeRule.waitUntil(10_000) { host.id !in vm.mcpConfig.value.hostIds }
+            toggleAccess()
+            composeRule.waitUntil(10_000) { has("mcp.widen.confirm") }
+            assertFalse("not shared before the check", host.id in vm.mcpConfig.value.hostIds)
+            composeRule.onNodeWithTag("mcp.widen.confirm").performClick()
+            composeRule.waitUntil(10_000) { host.id in vm.mcpConfig.value.hostIds }
+            composeRule.runOnUiThread { vm.navigateTo(Screen.Mcp) }
+
             composeRule.waitUntil(60_000) { vm.mcpState.value.running && vm.mcpState.value.tunnelUp }
             val listening = sh("netstat -ltn 2>/dev/null || ss -ltn")
             assertTrue("the host listens on its own loopback address", listening.contains("127.0.0.1:$port"))

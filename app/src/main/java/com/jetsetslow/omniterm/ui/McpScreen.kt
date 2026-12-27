@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.Role
@@ -37,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.mcp.McpHttpServer
 import com.jetsetslow.omniterm.data.mcp.McpSettings
+import com.jetsetslow.omniterm.mcp.McpConfig
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 
@@ -136,7 +139,7 @@ fun McpToolView(viewModel: AppViewModel) {
                             profiles = profiles,
                             selectedIds = config.hostIds,
                             onToggle = { id ->
-                                viewModel.saveMcpHosts(if (id in config.hostIds) config.hostIds - id else config.hostIds + id)
+                                viewModel.setMcpHostAccess(id, id !in config.hostIds)
                             },
                             modifier = Modifier.testTag("mcp.hosts"),
                         )
@@ -239,6 +242,31 @@ fun McpToolView(viewModel: AppViewModel) {
             confirmTag = "mcp.confirm",
         )
     }
+    viewModel.mcpShownOnceToken?.let { token ->
+        TokenShownOnceDialog(token, onDone = viewModel::clearMcpShownOnceToken, onceText = stringResource(R.string.mcp_token_once), tag = "mcp.token")
+    }
+    if (revoking) {
+        AlertDialog(
+            onDismissRequest = { revoking = false },
+            title = { Text(stringResource(R.string.mcp_revoke_title)) },
+            text = { Text(stringResource(R.string.mcp_revoke_text), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
+            confirmButton = {
+                TextButton(onClick = { viewModel.revokeMcpToken(); revoking = false }, modifier = Modifier.testTag("mcp.revoke.confirm")) {
+                    Text(stringResource(R.string.automation_revoke), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { revoking = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+}
+
+/**
+ * The check before anything that lets assistants see or do more, over whatever screen asked for it:
+ * this one or a host's own menu.
+ */
+@Composable
+internal fun McpScopeDialog(viewModel: AppViewModel) {
+    val servers by viewModel.servers.collectAsStateWithLifecycle()
     viewModel.pendingMcpScope?.let { pending ->
         val question = buildList {
             pending.hosts?.let { hosts ->
@@ -268,23 +296,26 @@ fun McpToolView(viewModel: AppViewModel) {
             confirmTag = "mcp.widen.confirm",
         )
     }
-    viewModel.mcpShownOnceToken?.let { token ->
-        TokenShownOnceDialog(token, onDone = viewModel::clearMcpShownOnceToken, onceText = stringResource(R.string.mcp_token_once), tag = "mcp.token")
-    }
-    if (revoking) {
-        AlertDialog(
-            onDismissRequest = { revoking = false },
-            title = { Text(stringResource(R.string.mcp_revoke_title)) },
-            text = { Text(stringResource(R.string.mcp_revoke_text), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
-            confirmButton = {
-                TextButton(onClick = { viewModel.revokeMcpToken(); revoking = false }, modifier = Modifier.testTag("mcp.revoke.confirm")) {
-                    Text(stringResource(R.string.automation_revoke), color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = { revoking = false }) { Text(stringResource(R.string.cancel)) } },
-        )
+    // The AI assistants screen shows why a change was not made; any other screen says it once.
+    val notice = viewModel.mcpScopeNotice
+    val context = LocalContext.current
+    SafeLaunchedEffect(notice) {
+        if (notice != null && viewModel.currentScreen != Screen.Mcp) {
+            Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
+            viewModel.dismissMcpScopeNotice()
+        }
     }
 }
+
+/** Whether AI assistants may see this host, in words; with the server off, none can see any host. */
+@Composable
+internal fun mcpHostAccessText(config: McpConfig, serverId: Int): String = stringResource(
+    when {
+        !config.enabled -> R.string.mcp_host_access_server_off
+        serverId in config.hostIds -> R.string.mcp_host_access_on
+        else -> R.string.mcp_host_access_off
+    },
+)
 
 @Composable
 private fun mcpStatusText(state: com.jetsetslow.omniterm.mcp.McpServerState): String = when {

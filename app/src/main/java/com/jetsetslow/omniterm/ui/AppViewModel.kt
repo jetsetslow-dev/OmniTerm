@@ -5582,6 +5582,13 @@ class AppViewModel @JvmOverloads constructor(
     // UI can disable its trigger and show a spinner instead of looking frozen. RSA keygen and
     // backup export/restore all run for seconds; without these the user gets no feedback at all.
     var sshKeygenRunning by mutableStateOf(false); private set
+
+    /** The key just made, until the user closes the dialog that shows it. Held in memory only. */
+    var generatedKey by mutableStateOf<GeneratedKey?>(null); private set
+
+    fun showGeneratedKey(key: GeneratedKey) { generatedKey = key }
+
+    fun forgetGeneratedKey() { generatedKey = null }
     var backupExportRunning by mutableStateOf(false); private set
     var backupRestoreRunning by mutableStateOf(false); private set
     var wolSendRunning by mutableStateOf(false); private set
@@ -17295,7 +17302,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * The config whose "Destroy first" is running. Closing the delete dialog does not stop that,
+     * The config whose destroy is running. Closing the delete dialog does not stop that,
      * and the dialog says so; a destroy that fails after it was closed opens it again with the reason.
      */
     var destroyingTerraformId by mutableStateOf<Int?>(null); private set
@@ -17305,10 +17312,10 @@ class AppViewModel @JvmOverloads constructor(
         terraformDeleteError = null
     }
 
-    /** "Keep state on host": delete only the local config; its state dir stays untouched. */
+    /** Deletes only the local config; its state dir on the host stays untouched. */
     fun confirmTerraformDelete() = confirmTerraformDeleteChoice(destroyFirst = false)
 
-    /** "Destroy first": `terraform destroy` on the control host, then delete the config. */
+    /** `terraform destroy` on the control host, then deletes the config. */
     fun confirmTerraformDestroy() = confirmTerraformDeleteChoice(destroyFirst = true)
 
     private fun confirmTerraformDeleteChoice(destroyFirst: Boolean) {
@@ -17437,7 +17444,7 @@ class AppViewModel @JvmOverloads constructor(
             val control = servers.value.find { it.id == config.controlHostId }
             check(control != null) {
                 "Its control host no longer exists, so '${config.name}' cannot be destroyed " +
-                    "from here. The config was kept — use Keep state on host to delete it without destroying."
+                    "from here. The config was kept — you can still delete only the config, without destroying."
             }
             // A run verb like Plan and Apply (U4-2): streamed into the run dialog with no exec
             // cut-off (a real destroy runs for minutes), and under the one-run lock, so a
@@ -17457,7 +17464,7 @@ class AppViewModel @JvmOverloads constructor(
             check(code == 0) {
                 "Destroying '${config.name}' on ${control.name} failed " +
                     "(${output.trim().take(160).ifBlank { "exit $code" }}). The config was kept — " +
-                    "try again, or use Keep state on host to delete it without destroying."
+                    "try again, or delete only the config, without destroying."
             }
         }
         repository.deleteTerraformConfig(config)
@@ -28129,10 +28136,16 @@ class AppViewModel @JvmOverloads constructor(
         mcpScopeNotice = getApplication<Application>().getString(R.string.mcp_widen_cancelled)
     }
 
-    fun saveMcpHosts(ids: Collection<Int>) {
-        val newIds = ids.distinct()
+    /** Lets assistants see one host, after the check, or stops them seeing it at once. */
+    fun setMcpHostAccess(serverId: Int, on: Boolean) =
+        changeMcpHosts { shared -> if (on) shared + serverId else shared - serverId }
+
+    fun saveMcpHosts(ids: Collection<Int>) = changeMcpHosts { ids }
+
+    private fun changeMcpHosts(change: (List<Int>) -> Collection<Int>) {
         safeScope.launch {
             val stored = storedMcpScope()
+            val newIds = change(stored.hosts).distinct()
             if (automationGrantScopeWidens(stored.hosts, newIds)) {
                 stageMcpScope(
                     PendingMcpScope(

@@ -215,9 +215,10 @@
     </plurals>
     <string name="automation_apply_warning">"Apply the saved plan on %1$s: only the changes the last Plan showed are applied. If this config changed since that plan, Apply asks you to run Plan again first. Continue?"</string>
     <string name="automation_delete_confirm">"Delete %1$s?"</string>
-    <string name="automation_tf_delete_warning">"Deleting this config does not destroy the infrastructure it created: the real resources keep running, and the Terraform state stays on the control host. Destroy first to tear the resources down, or keep the state on the host and delete only this config."</string>
-    <string name="automation_tf_destroy_first">"Destroy first"</string>
-    <string name="automation_tf_keep_state">"Keep state on host"</string>
+    <string name="automation_tf_delete_warning">"Deleting this config does not destroy the infrastructure it created: the real resources keep running, and the Terraform state stays on the control host."</string>
+    <string name="automation_tf_destroy_too">"Also destroy the resources it created, first"</string>
+    <string name="automation_tf_delete_config">"Delete config"</string>
+    <string name="automation_tf_destroy_and_delete">"Destroy and delete"</string>
     <string name="automation_name">"Name"</string>
     <string name="automation_main_tf">"main.tf"</string>
     <string name="automation_variables">"Variables"</string>
@@ -2606,6 +2607,11 @@
     <string name="mcp_revoke_text">"Every assistant using it is refused from now on. Make a new token to connect again."</string>
     <string name="mcp_hosts_header">"Hosts assistants may see"</string>
     <string name="mcp_hosts_help">"None until you pick them"</string>
+    <string name="mcp_host_access_turn_on">"Let AI assistants see this host"</string>
+    <string name="mcp_host_access_turn_off">"Stop AI assistants seeing this host"</string>
+    <string name="mcp_host_access_on">"AI access: on. Assistants can see this host and ask to run things on it."</string>
+    <string name="mcp_host_access_off">"AI access: off. Assistants cannot see this host."</string>
+    <string name="mcp_host_access_server_off">"AI access: off for every host (Tools, AI assistants)"</string>
     <string name="mcp_no_hosts_saved">"No hosts saved yet."</string>
     <string name="mcp_any_command">"Allow any command"</string>
     <string name="mcp_any_command_help">"Off: assistants can only run your saved scripts. On: they can also ask for any command. Either way, you approve each run on this phone and see the full command first."</string>
@@ -2806,6 +2812,7 @@
     <string name="pin_setup_confirm_label">"Confirm PIN"</string>
     <string name="pin_mismatch_error">"The PINs do not match."</string>
     <string name="current_pin">"Current PIN"</string>
+    <string name="enter_pin_to_unlock">"Enter PIN to unlock"</string>
     <string name="pin_storage_unreadable">"Stored PIN could not be read on this phone. App Lock stays on."</string>
     <string name="reset_pin_with_screen_lock">"Reset PIN with screen lock"</string>
     <string name="authenticate_to_reset_pin">"Authenticate to reset your PIN"</string>

@@ -2466,8 +2466,6 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
     var authFeedback by remember { mutableStateOf("") }
     var authFeedbackOk by remember { mutableStateOf(true) }
     var showAuthOption by remember { mutableStateOf(false) }
-    var generatedKeyResult by remember { mutableStateOf<GeneratedKey?>(null) }
-    // The generated key is on a security key: its "private key" is a key file holding no secret.
     val context = LocalContext.current
     val clipboardScope = rememberSafeCoroutineScope("ToolsScreen")
 
@@ -2646,7 +2644,6 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
         GenerateKeyDialog(
             viewModel = viewModel,
             onDismiss = { showCreateKey = false },
-            onGenerated = { generatedKeyResult = it },
             onFinished = { ok, msg -> authFeedbackOk = ok; authFeedback = msg },
         )
     }
@@ -2775,10 +2772,6 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
             },
             dismissButton = { TextButton(onClick = { attemptDismissKeyEdit() }) { Text(stringResource(R.string.cancel)) } }
         )
-    }
-
-    generatedKeyResult?.let { generated ->
-        GeneratedKeyDialog(viewModel = viewModel, generated = generated, onDismiss = { generatedKeyResult = null })
     }
 }
 
