@@ -3,10 +3,8 @@ package com.jetsetslow.omniterm
 import android.app.Application
 import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -73,18 +71,25 @@ class SessionMenuScriptsRobolectricTest {
                 .insertServer(ServerEntity(name = "Scripts fixture", host = "scripts.invalid", username = "fixture"))
                 .toInt()
             waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id && it.status == "online" } }
-            withContext(main) { model.selectedServerId = id }
+            withContext(main) {
+                ShellSession(id, "Scripts fixture", IdleShell(), TerminalEmulator()).apply {
+                    terminalInputQueue = TerminalInputQueue()
+                    TerminalSessionManager.addSession(this)
+                    model.currentSessionId = this.id
+                }
+                model.selectedServerId = id
+            }
         },
     ) {
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText("Scripts fixture").fetchSemanticsNodes().isNotEmpty()
         }
 
-        compose.onNodeWithContentDescription("Session actions").performClick()
+        compose.onNodeWithTag("term.quick.more").performClick()
         compose.waitUntil(10_000) {
-            compose.onAllNodesWithText("Scripts").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithTag("term.quick.scripts").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("Scripts").performClick()
+        compose.onNodeWithTag("term.quick.scripts").performClick()
 
         compose.waitUntil(10_000) {
             compose.onAllNodesWithTag("term.scriptsPopup").fetchSemanticsNodes().isNotEmpty()
@@ -112,6 +117,7 @@ class SessionMenuScriptsRobolectricTest {
                 val other = repo
                     .insertServer(ServerEntity(name = "Other fixture", host = "other.invalid", username = "fixture"))
                     .toInt()
+                model.refreshAllServers().join()
                 waitWhileOnMain(main, 10_000) {
                     model.servers.value.count { it.id in setOf(shown, other) && it.status == "online" } != 2
                 }
@@ -128,21 +134,22 @@ class SessionMenuScriptsRobolectricTest {
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithText("Shown fixture").fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithContentDescription("Session actions").performClick()
+            compose.onNodeWithTag("term.quick.more").performClick()
             compose.waitUntil(10_000) {
-                compose.onAllNodesWithText("Scripts").fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodesWithTag("term.quick.scripts").fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithText("Scripts").performClick()
+            compose.onNodeWithTag("term.quick.scripts").performClick()
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithTag("term.scriptsPopup").fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNode(hasSetTextAction()).performTextInput("true # from-scripts")
+            compose.onNodeWithTag("term.scripts.command").performTextInput("true # from-scripts")
             compose.onNodeWithText("Run").performClick()
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithTag("confirm.ok").fetchSemanticsNodes().isNotEmpty()
             }
             transport.commands.clear()
             compose.onNodeWithTag("confirm.ok").performClick()
+            compose.waitForIdle()
             compose.waitUntil(10_000) { transport.commands.any { "from-scripts" in it.second } }
             assertEquals("shown.invalid", transport.commands.first { "from-scripts" in it.second }.first.host)
             compose.onNodeWithTag("term.scriptsPopup.close").performClick()
@@ -171,12 +178,12 @@ class SessionMenuScriptsRobolectricTest {
             compose.onAllNodesWithText("Ad-hoc host").fetchSemanticsNodes().isNotEmpty()
         }
 
-        compose.onNodeWithContentDescription("Session actions").performClick()
+        compose.onNodeWithTag("term.quick.more").performClick()
         compose.waitUntil(10_000) {
-            compose.onAllNodesWithText("Alerts").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithTag("term.quick.alerts").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("Scripts").assertDoesNotExist()
-        compose.onNodeWithText("Port forwards").assertDoesNotExist()
+        compose.onNodeWithTag("term.quick.scripts").assertDoesNotExist()
+        compose.onNodeWithTag("term.quick.portForwards").assertDoesNotExist()
     }
 
     private fun withShell(

@@ -300,7 +300,7 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                     placeholder = { Text(stringResource(R.string.enter_host_command_script_here)) },
                     prefix = { Text("$ ", fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold) },
                     textStyle = LocalTextStyle.current.copy(fontFamily = OmniFonts.mono, fontSize = 14.sp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("term.scripts.command"),
                     minLines = 2,
                     shape = RoundedCornerShape(8.dp),
                     colors = omniTextFieldColors(),
