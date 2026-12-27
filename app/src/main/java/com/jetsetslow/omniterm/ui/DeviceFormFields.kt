@@ -3,11 +3,10 @@ package com.jetsetslow.omniterm.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -232,20 +231,18 @@ internal fun TunnelChoice(
     val selectedExcluded = tunnels.firstOrNull { it.id == tunnelId && !carries(it.kind) }
     if (visible.isEmpty() && tunnelId == null) return
     Text(stringResource(R.string.snmp_tunnel), fontSize = 12.sp)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        FilterChip(tunnelId == null, { onChange(null) }, label = { Text(stringResource(R.string.snmp_direct)) }, modifier = Modifier.testTag("$tagPrefix.tunnel.none"))
-        visible.forEach { t ->
-            FilterChip(tunnelId == t.id, { onChange(t.id) }, label = { Text(t.name) }, enabled = tunnelsEnabled, modifier = Modifier.testTag("$tagPrefix.tunnel.${t.id}"))
-        }
-        if (selectedExcluded != null) {
-            FilterChip(
-                selected = true,
-                onClick = {},
-                enabled = false,
-                label = { Text(selectedExcluded.name) },
-                modifier = Modifier.testTag("$tagPrefix.tunnel.${selectedExcluded.id}"),
-            )
-        }
+    TunnelChipRow(
+        directLabel = stringResource(R.string.snmp_direct),
+        selected = tunnelId,
+        tunnels = visible,
+        onDirect = { onChange(null) },
+        onSelect = { onChange(it.id) },
+        tagPrefix = tagPrefix,
+        tunnelsEnabled = tunnelsEnabled,
+        selectedExcluded = selectedExcluded,
+    )
+    if (tunnelId != null && tunnels.none { it.id == tunnelId }) {
+        Text(stringResource(R.string.vpn_host_tunnel_gone), fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
     }
     if (tunnelId != null) Text(note, fontSize = 11.sp, color = OmniTheme.status.warn)
 }
