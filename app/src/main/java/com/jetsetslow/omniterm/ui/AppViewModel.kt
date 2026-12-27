@@ -20649,7 +20649,7 @@ class AppViewModel @JvmOverloads constructor(
             return null
         }
         if (!normalized.anonymous && normalized.authProfileId == null && normalized.username.isBlank()) {
-            onInvalid("Username is required for ${normalized.protocol} shares that are not anonymous.")
+            onInvalid(if (normalizedProtocol == "SFTP") getApplication<Application>().getString(R.string.share_username_required) else "Username is required for ${normalized.protocol} shares that are not anonymous.")
             return null
         }
         // Minting, dedup and the share insert happen in one transaction: re-saving the same
