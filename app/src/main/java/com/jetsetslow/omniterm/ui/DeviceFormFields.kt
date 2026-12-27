@@ -24,8 +24,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jetsetslow.omniterm.data.CredentialProfileEntity
-import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -156,10 +154,10 @@ class DeviceFormTestState {
  * (`<tagPrefix>.test.result`): [onTest] probes the draft as typed and returns null when it
  * answered, or why it failed, and never saves the draft. Save never depends on it. [entered] is
  * what is tested: once it changes, the result no longer describes the form and is dropped, also
- * when a test of the earlier values answers late.
+ * when a test of the earlier values answers late. Why it failed is shown as [shown] writes it.
  */
 @Composable
-internal fun DeviceFormTest(tagPrefix: String, entered: Any, state: DeviceFormTestState, onTest: suspend () -> String?) {
+internal fun DeviceFormTest(tagPrefix: String, entered: Any, state: DeviceFormTestState, shown: (String) -> String, onTest: suspend () -> String?) {
     val running by state.runningState
     val result by state.resultState
     SideEffect { state.enteredChanged(entered) }
@@ -173,7 +171,7 @@ internal fun DeviceFormTest(tagPrefix: String, entered: Any, state: DeviceFormTe
     }
     result?.takeIf { state.showsFor(entered) }?.let { (passed, text) ->
         Text(
-            text,
+            if (passed) text else shown(text),
             fontSize = 12.sp,
             color = if (passed) OmniTheme.status.ok else OmniTheme.status.error,
             modifier = Modifier.testTag("$tagPrefix.test.result"),
@@ -183,11 +181,8 @@ internal fun DeviceFormTest(tagPrefix: String, entered: Any, state: DeviceFormTe
 
 /**
  * Name, address and port, tagged `<tagPrefix>.field.name`, `.host` and `.port`. The address is
- * trimmed as it is typed and the port keeps up to five digits.
- *
- * When [savedServers] is non-empty, a saved-host picker (`<tagPrefix>.field.savedHost`) fills the
- * name and address only — never the port (device ports such as SNMP 161 / Proxmox 8006 differ
- * from a saved host's SSH port) and never any username or secret.
+ * trimmed as it is typed and the port keeps up to five digits. Without [showAddress] (it comes
+ * from a linked host, [DeviceHostLinkFields]) there is no address field.
  */
 @Composable
 internal fun NameAddressPortFields(
@@ -200,29 +195,10 @@ internal fun NameAddressPortFields(
     addressLabel: String,
     portLabel: String,
     tagPrefix: String,
-    profiles: List<CredentialProfileEntity>,
-    savedServers: List<ServerEntity> = emptyList(),
+    showAddress: Boolean = true,
 ) {
-    var pickedSavedHostId by remember { mutableStateOf<Int?>(null) }
-    if (savedServers.isNotEmpty()) {
-        HostPickerField(
-            label = stringResource(R.string.use_a_saved_host),
-            servers = savedServers,
-            profiles = profiles,
-            selectedIds = pickedSavedHostId?.let { setOf(it) } ?: emptySet(),
-            singleSelect = true,
-            onToggle = { id ->
-                savedServers.find { it.id == id }?.let { srv ->
-                    pickedSavedHostId = id
-                    onName(srv.name)
-                    onHost(srv.host)
-                }
-            },
-            modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.savedHost"),
-        )
-    }
-    OutlinedTextField(name, { pickedSavedHostId = null; onName(it) }, label = { Text(stringResource(R.string.snmp_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.name"))
-    OutlinedTextField(host, { pickedSavedHostId = null; onHost(it.trim()) }, label = { Text(addressLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.host"))
+    OutlinedTextField(name, onName, label = { Text(stringResource(R.string.snmp_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.name"))
+    if (showAddress) OutlinedTextField(host, { onHost(it.trim()) }, label = { Text(addressLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.host"))
     OutlinedTextField(
         port, { onPort(it.filter(Char::isDigit).take(5)) }, label = { Text(portLabel) }, singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.port"),

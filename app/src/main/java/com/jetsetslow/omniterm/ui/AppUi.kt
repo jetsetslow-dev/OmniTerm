@@ -761,12 +761,15 @@ internal fun hostDeleteMessage(confirm: ConfirmController, lead: String, counts:
             confirm.str(namesId, *namesArgs.toTypedArray()),
         )
     }
-    val shareNote = counts.linkedShareNames.takeIf { it.isNotEmpty() }?.let { names ->
+    fun linkedNote(names: List<String>, note: Int): String? {
+        if (names.isEmpty()) return null
         val (listId, listArgs) = listedHostNames(names)
-        confirm.str(R.string.linked_shares_need_login, confirm.str(listId, *listArgs.toTypedArray()))
+        return confirm.str(note, confirm.str(listId, *listArgs.toTypedArray()))
     }
+    val shareNote = linkedNote(counts.linkedShareNames, R.string.linked_shares_need_login)
+    val deviceNote = linkedNote(counts.linkedDeviceNames, R.string.linked_devices_keep_address)
     return lead + "\n\n" + confirm.str(R.string.also_deleted_from_omniterm) + "\n" +
-        lines.joinToString("\n") { "• $it" } + listOfNotNull(jumpNote, shareNote).joinToString("") { "\n\n$it" }
+        lines.joinToString("\n") { "• $it" } + listOfNotNull(jumpNote, shareNote, deviceNote).joinToString("") { "\n\n$it" }
 }
 
 /**
@@ -1469,6 +1472,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
 
                     // An alert's runbook, in Fleet's Broadcast over whatever screen asked for it.
                     RunbookPopup(viewModel)
+                    HostDevicePopup(viewModel)
                     if (viewModel.tunnelsPopupOpen) {
                         ToolPopup(stringResource(R.string.vpn_title), "vpn.popup", onDismiss = { viewModel.tunnelsPopupOpen = false }) {
                             Box(Modifier.fillMaxWidth().fillMaxHeight()) { VpnTunnelsToolView(viewModel, inPopup = true) }
@@ -3047,6 +3051,18 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 icon = Icons.Filled.DeveloperBoard,
                                 enabled = viewModel.isPickableHost(srv),
                                 onClick = { viewModel.openSystemSpecs(srv) },
+                            ),
+                            MenuAction(
+                                label = stringResource(R.string.host_menu_snmp),
+                                icon = Icons.Filled.Router,
+                                testTag = "hosts.snmp",
+                                onClick = { viewModel.hostDevices = HostDevices(srv.id, HostDevices.Kind.SNMP) },
+                            ),
+                            MenuAction(
+                                label = stringResource(R.string.proxmox_title),
+                                icon = Icons.Filled.Dns,
+                                testTag = "hosts.proxmox",
+                                onClick = { viewModel.hostDevices = HostDevices(srv.id, HostDevices.Kind.PROXMOX) },
                             ),
                         )),
                         MenuGroup(R.string.connect, listOfNotNull(

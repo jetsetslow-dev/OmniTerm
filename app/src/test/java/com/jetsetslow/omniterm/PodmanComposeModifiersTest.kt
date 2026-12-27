@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import com.google.common.truth.Truth.assertThat
 import com.jetsetslow.omniterm.ui.ComposeServiceDraft
 import com.jetsetslow.omniterm.ui.ComposeStackDraft
+import com.jetsetslow.omniterm.ui.UiText
 import com.jetsetslow.omniterm.ui.generateDockerComposeYaml
 import com.jetsetslow.omniterm.ui.parseDockerComposeYaml
 import com.jetsetslow.omniterm.ui.renderComposeYaml
@@ -110,6 +111,6 @@ class PodmanComposeModifiersTest {
         )
 
         assertThat(validateComposeDraft(draft))
-            .contains("Pod name has invalid characters. Use letters, numbers, dots, dashes, or underscores.")
+            .contains(UiText.Res(R.string.compose_validation_pod_name_invalid))
     }
 }

@@ -704,7 +704,8 @@ fun AlertsToolView(viewModel: AppViewModel) {
                         AlertWindowPicker(selected = windowSelect, onSelect = { windowSelect = it })
                     }
                     Text(stringResource(R.string.alert_severity))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
                             selected = severitySelect == "CRITICAL",
                             onClick = { severitySelect = "CRITICAL" },

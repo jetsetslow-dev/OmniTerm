@@ -1078,13 +1078,15 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                 }
                 SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { activeScriptTab ->
                     Column(modifier = Modifier.fillMaxSize()) {
-                        val visibleScripts = if (activeScriptTab == 0) {
-                            scripts.filter { it.availableForQuick }
-                        } else {
-                            scripts.filter { it.availableForFleet }
+                        val visibleScripts = remember(scripts, activeScriptTab) {
+                            if (activeScriptTab == 0) {
+                                scripts.filter { it.availableForQuick }
+                            } else {
+                                scripts.filter { it.availableForFleet }
+                            }
                         }
                         // Group by category, preserving the DAO ordering (category, sortOrder, name) within each group.
-                        val grouped = visibleScripts.groupBy { it.category.ifBlank { "General" } }
+                        val grouped = remember(visibleScripts) { visibleScripts.groupBy { it.category.ifBlank { "General" } } }
 
                         ColumnAboveList {
                             Spacer(Modifier.height(8.dp))

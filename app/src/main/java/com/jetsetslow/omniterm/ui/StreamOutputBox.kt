@@ -47,6 +47,7 @@ fun StreamOutputBox(
     placeholder: String? = null,
     look: StreamOutputLook = StreamOutputLook.Surface,
     fontSize: TextUnit = 11.sp,
+    scrollIndicators: Boolean = true,
 ) {
     val scroll = rememberTailFollowingScrollState()
     val background = when (look) {
@@ -60,7 +61,7 @@ fun StreamOutputBox(
         modifier
             .fillMaxWidth()
             .background(background)
-            .verticalScrollWithIndicators(scroll)
+            .verticalScrollWithIndicators(scroll, enabled = scrollIndicators)
             .padding(8.dp),
     ) {
         if (text.isEmpty() && placeholder != null) {
@@ -80,7 +81,8 @@ fun StreamOutputBox(
     placeholder: String? = null,
     look: StreamOutputLook = StreamOutputLook.Surface,
     fontSize: TextUnit = 11.sp,
-) = StreamOutputBox(AnnotatedString(text), modifier, placeholder, look, fontSize)
+    scrollIndicators: Boolean = true,
+) = StreamOutputBox(AnnotatedString(text), modifier, placeholder, look, fontSize, scrollIndicators)
 
 /** [lines] as one text, with the lines [isFailure] picks out in the theme's error colour. */
 @Composable
