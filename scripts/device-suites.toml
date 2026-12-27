@@ -899,6 +899,19 @@ paths = [
 areas = ["discovery"]
 
 [[rule]]
+# SNMP devices and Proxmox servers that use a saved host, and the popup its menu opens.
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/data/DeviceHostLinks.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/HostDevicePopup.kt",
+]
+areas = ["snmp", "proxmox"]
+
+[[rule]]
+# The "Use a saved host" fields those forms and the share editor have.
+paths = ["app/src/main/java/com/jetsetslow/omniterm/ui/HostLinkFields.kt"]
+areas = ["snmp", "proxmox", "shares"]
+
+[[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/Snmp4jEngine.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/SnmpDevices.kt",

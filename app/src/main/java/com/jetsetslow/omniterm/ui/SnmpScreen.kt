@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AlertSubjects
+import com.jetsetslow.omniterm.data.DeviceHostLinks
 import com.jetsetslow.omniterm.data.SnmpDeviceEntity
 import com.jetsetslow.omniterm.data.SnmpDevices
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
@@ -63,7 +64,6 @@ fun SnmpToolView(viewModel: AppViewModel) {
 @Composable
 private fun SnmpDeviceList(viewModel: AppViewModel) {
     val devices by viewModel.snmpDevices.collectAsStateWithLifecycle()
-    val editorDraft = viewModel.snmpDeviceDrafts.current
     val confirm = rememberVmConfirm(viewModel, "snmp.devices")
     // Find devices: Host Scan, over this screen (owner, 2026-12-08: no jump to Network tools).
     var finding by rememberSaveable { mutableStateOf(false) }
@@ -72,19 +72,7 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
             HostScanPanel(viewModel, networkTools = false)
         }
     }
-    // Poll only while resumed: a stopped screen must not keep polling its devices every 30s.
-    var resumed by remember { mutableStateOf(false) }
-    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
-        resumed = true
-        onPauseOrDispose { resumed = false }
-    }
-    SafeLaunchedEffect(devices.map { it.id to it.hashCode() }, resumed) {
-        if (!resumed) return@SafeLaunchedEffect
-        while (true) {
-            devices.forEach(viewModel::pollSnmpDevice)
-            delay(SNMP_SCREEN_POLL_MS)
-        }
-    }
+    PollSnmpDevices(viewModel, devices)
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp).padding(top = 8.dp)) {
         Text(stringResource(R.string.snmp_intro), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.size(8.dp))
@@ -112,28 +100,66 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
         }
         OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
             uniqueItems(devices, key = { it.id }) { device ->
-                SnmpDeviceCard(
-                    device,
-                    viewModel.snmpReadings[device.id],
-                    polling = device.id in viewModel.snmpPolling,
-                    onPoll = { viewModel.pollSnmpDevice(device) },
-                    onEdit = { viewModel.openSnmpDeviceEditor(device) },
-                    onDelete = {
-                        confirm.ask(
-                            confirm.str(R.string.snmp_delete_title, device.name),
-                            confirm.str(R.string.snmp_delete_text),
-                            confirmLabel = confirm.str(R.string.delete),
-                        ) { viewModel.deleteSnmpDevice(device) }
-                    },
-                    alerts = { DeviceAlertsLine(viewModel, AlertSubjects.snmp(device.id), "snmp.alerts.${device.id}") },
-                )
+                SnmpDeviceRow(viewModel, device, confirm)
             }
         }
     }
-    editorDraft?.let { draft ->
+    SnmpDialogs(viewModel, confirm)
+}
+
+/** [devices] on their cards with their editor, polled while shown, for a popup ([HostDevicePopup]) that scrolls on its own. */
+@Composable
+internal fun SnmpDeviceCards(viewModel: AppViewModel, devices: List<SnmpDeviceEntity>) {
+    val confirm = rememberVmConfirm(viewModel, "snmp.hostDevices")
+    PollSnmpDevices(viewModel, devices)
+    devices.forEach { SnmpDeviceRow(viewModel, it, confirm) }
+    SnmpDialogs(viewModel, confirm)
+}
+
+/** The device editor while one is open, and [confirm]'s question. */
+@Composable
+private fun SnmpDialogs(viewModel: AppViewModel, confirm: ConfirmController) {
+    viewModel.snmpDeviceDrafts.current?.let { draft ->
         SnmpDeviceDialog(viewModel, draft) { viewModel.closeSnmpDeviceEditor(draft) }
     }
     ConfirmHost(confirm)
+}
+
+/** Polls [devices] now and every 30 seconds while this is shown. */
+@Composable
+private fun PollSnmpDevices(viewModel: AppViewModel, devices: List<SnmpDeviceEntity>) {
+    // Poll only while resumed: a stopped screen must not keep polling its devices every 30s.
+    var resumed by remember { mutableStateOf(false) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        resumed = true
+        onPauseOrDispose { resumed = false }
+    }
+    SafeLaunchedEffect(devices.map { it.id to it.hashCode() }, resumed) {
+        if (!resumed) return@SafeLaunchedEffect
+        while (true) {
+            devices.forEach(viewModel::pollSnmpDevice)
+            delay(SNMP_SCREEN_POLL_MS)
+        }
+    }
+}
+
+@Composable
+private fun SnmpDeviceRow(viewModel: AppViewModel, device: SnmpDeviceEntity, confirm: ConfirmController) {
+    SnmpDeviceCard(
+        device,
+        viewModel.snmpReadings[device.id],
+        polling = device.id in viewModel.snmpPolling,
+        onPoll = { viewModel.pollSnmpDevice(device) },
+        onEdit = { viewModel.openSnmpDeviceEditor(device) },
+        onDelete = {
+            confirm.ask(
+                confirm.str(R.string.snmp_delete_title, device.name),
+                confirm.str(R.string.snmp_delete_text),
+                confirmLabel = confirm.str(R.string.delete),
+            ) { viewModel.deleteSnmpDevice(device) }
+        },
+        alerts = { DeviceAlertsLine(viewModel, AlertSubjects.snmp(device.id), "snmp.alerts.${device.id}") },
+    )
 }
 
 @Composable
@@ -162,7 +188,7 @@ private fun SnmpDeviceCard(
                 Column(Modifier.weight(1f)) {
                     Text(device.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Text(
-                        "${device.host}:${device.port} · SNMP ${if (device.version == 3) "v3" else "v2c"}",
+                        "${HostDisplay.address(device)}:${device.port} · SNMP ${if (device.version == 3) "v3" else "v2c"}",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.mono,
                     )
                 }
@@ -178,7 +204,7 @@ private fun SnmpDeviceCard(
             when (outcome) {
                 null -> Text(stringResource(if (polling) R.string.snmp_polling else R.string.snmp_not_polled), fontSize = 12.sp, modifier = Modifier.testTag("snmp.status.${device.id}"))
                 is SnmpDevices.Outcome.Failed ->
-                    Text(outcome.reason, fontSize = 12.sp, color = OmniTheme.status.error, modifier = Modifier.testTag("snmp.status.${device.id}"))
+                    Text(HostDisplay.problem(device, outcome.reason), fontSize = 12.sp, color = OmniTheme.status.error, modifier = Modifier.testTag("snmp.status.${device.id}"))
                 is SnmpDevices.Outcome.Answered -> SnmpSnapshotView(device.id, outcome.snapshot, reading.rates, reading.problems)
             }
         }
@@ -298,7 +324,7 @@ private fun SnmpSnapshotView(id: Int, snap: SnmpDevices.Snapshot, rates: Map<Int
 /** The device editor's work, held by the ViewModel across rotation (see [KeyedEditorDraftSlot]). */
 @Stable
 class SnmpDeviceDraft(val start: SnmpDeviceEntity) {
-    val key: String = "snmp:${start.id}"
+    val key: String = deviceDraftKey("snmp", start.id, start.hostId)
     val deviceState = mutableStateOf(start)
     val portTextState = mutableStateOf(start.port.toString())
     val errorState = mutableStateOf<String?>(null)
@@ -313,6 +339,7 @@ class SnmpDeviceDraft(val start: SnmpDeviceEntity) {
 internal fun SnmpDeviceDialog(viewModel: AppViewModel, draft: SnmpDeviceDraft, onDone: () -> Unit) {
     val savedServers by viewModel.servers.collectAsStateWithLifecycle()
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
+    val tunnels by viewModel.tunnels.collectAsStateWithLifecycle()
     val start = draft.start
     var d by draft.deviceState
     var portText by draft.portTextState
@@ -321,8 +348,9 @@ internal fun SnmpDeviceDialog(viewModel: AppViewModel, draft: SnmpDeviceDraft, o
     /** The device as entered, for Save and Test: only the chosen version's secrets are kept. */
     fun entered(): SnmpDeviceEntity {
         val port = portText.toIntOrNull() ?: 0
-        return if (d.version == 2) d.copy(port = port, user = "", authProtocol = "", authPassword = "", privProtocol = "", privPassword = "")
-        else d.copy(port = port, community = "", authPassword = d.authPassword.takeIf { d.authProtocol.isNotEmpty() }.orEmpty(),
+        val now = DeviceHostLinks.shown(d, savedServers).copy(port = port)
+        return if (d.version == 2) now.copy(user = "", authProtocol = "", authPassword = "", privProtocol = "", privPassword = "")
+        else now.copy(community = "", authPassword = d.authPassword.takeIf { d.authProtocol.isNotEmpty() }.orEmpty(),
             privPassword = d.privPassword.takeIf { d.privProtocol.isNotEmpty() }.orEmpty())
     }
     val done: () -> Unit = { draft.testState.cancelAndForget(); onDone() }
@@ -336,11 +364,20 @@ internal fun SnmpDeviceDialog(viewModel: AppViewModel, draft: SnmpDeviceDraft, o
     DeviceFormDialog(
         stringResource(if (start.id == 0) R.string.snmp_add_title else R.string.snmp_edit_title), "snmp", error, saving, draft::hasChanges, ::save, done,
     ) {
+        DeviceHostLinkFields(
+            savedServers, profiles, tunnels, d.hostId, "snmp", "SNMP", R.string.snmp_host_tunnel_note, use = null,
+            onPick = { id ->
+                savedServers.find { it.id == id }?.let { host ->
+                    d = DeviceHostLinks.shown(d.copy(name = nameWithHost(d.name, d.hostId, host, savedServers), hostId = id), savedServers)
+                    error = null
+                }
+            },
+            onUnlink = { d = DeviceHostLinks.unlinked(d, savedServers); error = null },
+        )
         NameAddressPortFields(
             d.name, { d = d.copy(name = it) }, d.host, { d = d.copy(host = it) }, portText, { portText = it },
             stringResource(R.string.snmp_address), stringResource(R.string.snmp_port), "snmp",
-            profiles = profiles,
-            savedServers = savedServers,
+            showAddress = d.hostId == null,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(d.version == 2, { d = d.copy(version = 2) }, label = { Text("v2c") }, modifier = Modifier.testTag("snmp.version.2"))
@@ -371,9 +408,9 @@ internal fun SnmpDeviceDialog(viewModel: AppViewModel, draft: SnmpDeviceDraft, o
                 }
             }
         }
-        TunnelChoice(viewModel, d.tunnelId, { d = d.copy(tunnelId = it) }, stringResource(R.string.snmp_tunnel_note), "snmp", tunnelsEnabled = TUNNELS_CARRY_UDP)
+        if (d.hostId == null) TunnelChoice(viewModel, d.tunnelId, { d = d.copy(tunnelId = it) }, stringResource(R.string.snmp_tunnel_note), "snmp", tunnelsEnabled = TUNNELS_CARRY_UDP)
         OutlinedTextField(d.notes, { d = d.copy(notes = it) }, label = { Text(stringResource(R.string.notes_optional)) }, modifier = Modifier.fillMaxWidth())
-        DeviceFormTest("snmp", entered(), draft.testState) {
+        DeviceFormTest("snmp", entered(), draft.testState, { HostDisplay.problem(entered(), it) }) {
             when (val outcome = viewModel.snmpOutcome(entered())) {
                 is SnmpDevices.Outcome.Answered -> null
                 is SnmpDevices.Outcome.Failed -> outcome.reason

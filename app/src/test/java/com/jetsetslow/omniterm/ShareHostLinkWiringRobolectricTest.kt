@@ -1,8 +1,6 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
-import android.net.Uri
-import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
@@ -11,20 +9,14 @@ import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.ssh.JschSftp
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.ui.AppViewModel
-import com.jetsetslow.omniterm.ui.BackupSelection
 import com.jetsetslow.omniterm.ui.ConfirmController
 import com.jetsetslow.omniterm.ui.HostDisplay
 import com.jetsetslow.omniterm.ui.hostDeleteMessage
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -38,10 +30,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import java.io.ByteArrayOutputStream
-import java.util.concurrent.Executors
 
 /**
  * An SFTP share that uses a saved host: it is saved without a login of its own, connects exactly as
@@ -57,7 +46,7 @@ class ShareHostLinkWiringRobolectricTest {
     private val application: Application get() = ApplicationProvider.getApplicationContext()
 
     @Test
-    fun linkingASavedShareClearsItsOwnLogin() = withModel { model, _, repo ->
+    fun linkingASavedShareClearsItsOwnLogin() = withAppModel { model, _, repo ->
         val host = repo.insertServer(nas()).toInt()
         val id = repo.insertNetworkShare(typed()).toInt()
         val saved = model.persistNetworkShare(typed().copy(id = id, hostId = host)) { error(it) }
@@ -76,7 +65,7 @@ class ShareHostLinkWiringRobolectricTest {
     }
 
     @Test
-    fun aLinkedShareConnectsAsItsHostDoesAndFollowsItsEdits() = withModel { model, main, repo ->
+    fun aLinkedShareConnectsAsItsHostDoesAndFollowsItsEdits() = withAppModel { model, main, repo ->
         val jump = repo.insertServer(ServerEntity(name = "bastion", host = "bastion.invalid", port = 2203, username = "j", authType = "password", authPassword = "fixture-jump-secret")).toInt()
         val host = repo.insertServer(
             nas().copy(proxyType = "ssh", proxyHost = "bastion.invalid", proxyPort = 2203, proxyUser = "j", jumpHostId = jump),
@@ -105,7 +94,7 @@ class ShareHostLinkWiringRobolectricTest {
     }
 
     @Test
-    fun deletingTheHostNamesTheShareAndLeavesItWithoutALogin() = withModel { model, main, repo ->
+    fun deletingTheHostNamesTheShareAndLeavesItWithoutALogin() = withAppModel { model, main, repo ->
         val host = repo.insertServer(nas()).toInt()
         val id = repo.insertNetworkShare(typed().copy(hostId = host)).toInt()
         val confirm = ConfirmController().apply { resources = application.resources }
@@ -123,7 +112,7 @@ class ShareHostLinkWiringRobolectricTest {
     }
 
     @Test
-    fun testingALinkedShareHidesItsHostsAddress() = withModel { model, main, repo ->
+    fun testingALinkedShareHidesItsHostsAddress() = withAppModel { model, main, repo ->
         val host = repo.insertServer(nas().copy(host = "127.0.0.1", port = 9)).toInt()
         repo.insertNetworkShare(typed().copy(hostId = host))
         // Saved as Settings does: the model may still be loading its settings, which would switch a bare flag off again.
@@ -139,37 +128,30 @@ class ShareHostLinkWiringRobolectricTest {
     }
 
     @Test
-    fun aRestoreRepointsTheShareAtTheRestoredHostWithNoSecretInTheShare() = withModel { model, main, repo ->
+    fun aRestoreRepointsTheShareAtTheRestoredHostWithNoSecretInTheShare() = withAppModel { model, main, repo ->
         repo.insertServer(nas().copy(id = 90))
         repo.insertNetworkShare(typed().copy(hostId = 90))
-        val uri = Uri.parse("content://backup-fixture/share-host.json")
-        val bytes = ByteArrayOutputStream()
-        shadowOf(application.contentResolver).registerOutputStream(uri, bytes)
-        val exported = CompletableDeferred<Pair<Boolean, String>>()
-        withContext(main) { model.exportBackup(uri, PASSPHRASE, application, BackupSelection()) { ok, text -> exported.complete(ok to text) } }
-        val (ok, text) = withTimeout(10_000) { exported.await() }
-        assertTrue(text, ok)
-        waitWhileOnMain(main) { model.backupExportRunning }
+        val backup = exportBackup(model, main)
 
         withContext(Dispatchers.IO) { AppDatabase.getDatabase(application).clearAllTables() }
         // The host is already here under another id, and another host has the backup's id.
         val here = repo.insertServer(nas().copy(id = 7)).toInt()
         repo.insertServer(nas().copy(id = 90, name = "unrelated", host = "unrelated.invalid"))
-        restore(model, main, bytes.toString(Charsets.UTF_8))
+        restoreBackup(model, main, backup)
         assertEquals(here to "nas.invalid", share(repo).let { it.hostId to it.address })
         // Again: the same share, not a second one.
-        restore(model, main, bytes.toString(Charsets.UTF_8))
+        restoreBackup(model, main, backup)
         assertEquals(here, share(repo).hostId)
     }
 
     @Test
-    fun aRestoreWithoutTheHostDropsTheLinkAndTheShareNeedsALogin() = withModel { model, main, repo ->
+    fun aRestoreWithoutTheHostDropsTheLinkAndTheShareNeedsALogin() = withAppModel { model, main, repo ->
         repo.insertServer(nas().copy(id = 77, name = "unrelated", host = "unrelated.invalid"))
         val shares = JSONArray().put(
             JSONObject().put("id", 4).put("name", "media").put("protocol", "SFTP").put("address", "nas.invalid").put("port", 2222)
                 .put("sharePath", "srv/media").put("username", "admin").put("anonymous", false).put("hostId", 77),
         )
-        val said = restore(model, main, JSONObject().put("format", "omniterm-backup").put("schema", 1).put("networkShares", shares).toString())
+        val said = restoreBackup(model, main, JSONObject().put("format", "omniterm-backup").put("schema", 1).put("networkShares", shares).toString())
         assertTrue(said, "media" in said && "login" in said)
         val restored = share(repo)
         assertNull("the backup's id is not this phone's", restored.hostId)
@@ -196,39 +178,5 @@ class ShareHostLinkWiringRobolectricTest {
         val error = runCatching { model.routedShareClient(share) }.exceptionOrNull()
         assertNotNull("the share must not get a connection", error)
         return error!!.message.orEmpty()
-    }
-
-    private suspend fun restore(model: AppViewModel, main: CoroutineDispatcher, backup: String): String {
-        val restored = CompletableDeferred<Pair<Boolean, String>>()
-        withContext(main) { model.restoreEncryptedBackup(backup, PASSPHRASE, BackupSelection()) { ok, text -> restored.complete(ok to text) } }
-        val (ok, text) = withTimeout(10_000) { restored.await() }
-        assertTrue(text, ok)
-        waitWhileOnMain(main) { model.backupRestoreRunning }
-        return text
-    }
-
-    private fun withModel(block: suspend (AppViewModel, CoroutineDispatcher, AppRepository) -> Unit) = runBlocking {
-        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
-        Dispatchers.setMain(main)
-        val store = ViewModelStore()
-        val db = AppDatabase.getDatabase(application)
-        try {
-            withContext(Dispatchers.IO) { db.clearAllTables() }
-            val model = withContext(main) { AppViewModel(application) }
-            store.put("share-host-link", model)
-            block(model, main, AppRepository(db))
-        } finally {
-            try {
-                clearViewModelsAndAwaitTerminalJobs(store, main)
-                withContext(Dispatchers.IO) { db.clearAllTables() }
-            } finally {
-                Dispatchers.resetMain()
-                main.close()
-            }
-        }
-    }
-
-    private companion object {
-        const val PASSPHRASE = "share-host-link-backup-passphrase"
     }
 }
