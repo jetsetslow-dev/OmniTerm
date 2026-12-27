@@ -68,6 +68,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.alpha
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.focus.FocusRequester
@@ -2017,20 +2018,21 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
             )
         )
         Spacer(Modifier.width(6.dp))
-        Text(
-            label,
-            color = if (isFocused) chrome.text else chrome.mutedText,
-            fontSize = 11.sp,
-            fontFamily = OmniFonts.mono,
-            fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        if (session != null) {
-            TunnelRouteBadge(session.serverId, modifier = Modifier.padding(start = 4.dp), compact = true, use = LiveRoutes.terminal(session.id))
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                label,
+                color = if (isFocused) chrome.text else chrome.mutedText,
+                fontSize = 11.sp,
+                fontFamily = OmniFonts.mono,
+                fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (session != null) {
+                TunnelRouteBadge(session.serverId, modifier = Modifier.padding(start = 4.dp), compact = true, use = LiveRoutes.terminal(session.id))
+            }
         }
-        Spacer(Modifier.weight(1f))
         MultiSshPanePicker(viewModel, paneIndex, session, compact = true)
         if (session != null) {
             Spacer(Modifier.width(2.dp))
@@ -2246,6 +2248,7 @@ private fun MultiSshEmptyPane(viewModel: AppViewModel, paneIndex: Int) {
         Modifier
             .fillMaxSize()
             .clickable { viewModel.setMultiSshFocus(paneIndex) }
+            .verticalScrollWithIndicators(rememberScrollState())
             .padding(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -4148,7 +4151,7 @@ private fun TerminalFindBar(
 }
 
 @Composable
-private fun TerminalCanvas(
+internal fun TerminalCanvas(
     snapshot: TerminalSnapshot,
     palette: TerminalPalette,
     cursorOn: Boolean,
@@ -4205,7 +4208,8 @@ private fun TerminalCanvas(
             color = findBorderArgb
         }
     }
-    Canvas(modifier.background(palette.background)) {
+    // Clipped: drawColor and the extra row otherwise paint over what is above, a split pane's header.
+    Canvas(modifier.clipToBounds().background(palette.background)) {
         // One extra row while fractionally offset so the edge the content moves away from
         // still draws a row instead of a background strip.
         val rowsToDraw = ceil(size.height / cellHeightPx).toInt()
