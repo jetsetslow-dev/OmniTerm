@@ -111,6 +111,29 @@ class HostDisplayMaskingTest {
         assertFalse(HostDisplay.name(unnamed).contains("192.168.1.50"))
     }
 
+    /** The port between two colons was taken for an IPv6 address, and the name put in its place too. */
+    @Test
+    fun aHiddenProblemKeepsItsPortTimesAndPunctuation() {
+        HostDisplay.hideSensitiveInfo = true
+        val byAddress = ProxmoxServerEntity(name = "Rack", host = "192.0.2.4")
+        listOf(
+            "Could not reach 192.0.2.4:8006: Failed to connect to /192.0.2.4:8006" to "Could not reach Rack:8006: Failed to connect to Rack:8006",
+            "Failed to connect to /192.0.2.40:8006" to "Failed to connect to Rack:8006",
+            "to 2001:db8::4: timeout" to "to Rack: timeout",
+            "to 2001:db8:0:0:0:0:0:4: timeout" to "to Rack: timeout",
+            "to ::ffff:192.0.2.4 (port 8006)" to "to Rack (port 8006)",
+            "to [::1]:8006" to "to Rack:8006",
+            "at 12:30:45: timeout" to "at 12:30:45: timeout",
+        ).forEach { (text, shown) -> assertEquals(shown, HostDisplay.problem(byAddress, text)) }
+    }
+
+    @Test
+    fun aChangedAddressIsNamedOnlyWhileNothingIsHidden() {
+        assertEquals("Host address changed from a:22 to b:22.", HostDisplay.addressChanged("a:22", "b:22"))
+        HostDisplay.hideSensitiveInfo = true
+        assertEquals("Host address changed.", HostDisplay.addressChanged("a:22", "b:22"))
+    }
+
     @Test
     fun aDeviceProblemNamesNoAddressWhileHidden() {
         val proxmox = ProxmoxServerEntity(name = "Rack \$1", host = "pve.lan.example")
@@ -125,6 +148,8 @@ class HostDisplayMaskingTest {
             listOf("pve.lan", "192.0.2.4", "2001").forEach { assertFalse("$it in: $shown", shown.contains(it)) }
             assertEquals("the reason and port stay", true, shown.startsWith("Failed to connect to Rack \$1") && shown.endsWith(":8006"))
         }
+        assertEquals("Failed to connect to Rack \$1:8006", HostDisplay.problem(proxmox, v4))
+        assertEquals("Failed to connect to Rack \$1:8006", HostDisplay.problem(proxmox, v6))
         assertEquals("Core switch could not be resolved", HostDisplay.problem(snmp, "switch.lan.example could not be resolved"))
     }
 }

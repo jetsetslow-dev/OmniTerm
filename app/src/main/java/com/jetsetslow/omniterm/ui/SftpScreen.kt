@@ -146,9 +146,9 @@ fun SftpScreen(viewModel: AppViewModel) {
         // Subtab order puts the Bookmarks jump list first, then the two browsing surfaces
         // (SFTP host, then network Shares), and the Transfers activity log last.
         if (!typing) SubtabRow(pages, scrollableWhenOverflow = true, edgePadding = 0.dp) {
-            Tab(selected = viewModel.activeSftpTab == 0, onClick = { viewModel.activeSftpTab = 0 }) { Text(stringResource(R.string.bookmarks), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(horizontal = LocalSubtabLabelInset.current, vertical = 8.dp)) }
-            Tab(selected = viewModel.activeSftpTab == 1, enabled = srv != null, onClick = { viewModel.activeSftpTab = 1 }) { Text(stringResource(R.string.sftp), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(horizontal = LocalSubtabLabelInset.current, vertical = 8.dp)) }
-            Tab(selected = viewModel.activeSftpTab == 2, onClick = { viewModel.activeSftpTab = 2 }) { Text(stringResource(R.string.shares), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(horizontal = LocalSubtabLabelInset.current, vertical = 8.dp)) }
+            Tab(selected = viewModel.activeSftpTab == 0, onClick = { viewModel.activeSftpTab = 0 }) { SubtabLabel(stringResource(R.string.bookmarks)) }
+            Tab(selected = viewModel.activeSftpTab == 1, enabled = srv != null, onClick = { viewModel.activeSftpTab = 1 }) { SubtabLabel(stringResource(R.string.sftp)) }
+            Tab(selected = viewModel.activeSftpTab == 2, onClick = { viewModel.activeSftpTab = 2 }) { SubtabLabel(stringResource(R.string.shares)) }
             Tab(selected = viewModel.activeSftpTab == 3, onClick = { viewModel.activeSftpTab = 3 }) {
                 Row(Modifier.padding(horizontal = LocalSubtabLabelInset.current), verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.transfers), fontSize = OmniTextSize.Dense, maxLines = 1)
@@ -2940,7 +2940,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 ) { viewModel.sftpExtractArchive(file) }
                             }
                         }
-                        FileActionButton(R.string.rename_node, Icons.Filled.DriveFileRenameOutline, "sftp.file.rename", enabled = !viewModel.sftpOpRunning) {
+                        FileActionButton(R.string.rename, Icons.Filled.DriveFileRenameOutline, "sftp.file.rename", enabled = !viewModel.sftpOpRunning) {
                             selectedFileForOption = null
                             renameInput = file.name
                             renameTargetName = file.name
@@ -2991,7 +2991,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                             }
                         }
                         FileActionButton(
-                            R.string.delete_node,
+                            R.string.delete,
                             Icons.Filled.Delete,
                             "sftp.file.delete",
                             enabled = !viewModel.sftpOpRunning,

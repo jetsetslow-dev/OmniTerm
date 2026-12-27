@@ -820,9 +820,7 @@
     <string name="empty_directory">"Empty Directory"</string>
     <string name="extract_here">"Extract here"</string>
     <string name="bookmark_directory">"Bookmark Directory"</string>
-    <string name="rename_node">"Rename node"</string>
     <string name="compress_to_tar_gz">"Compress to .tar.gz"</string>
-    <string name="delete_node">"Delete node"</string>
     <string name="enable_sudo_mode">"Enable sudo mode?"</string>
     <string name="all_file_operations_will_run_as">"All file operations will run as root. Only enable this if you intend to edit protected system files."</string>
     <string name="don_t_show_again">"Don't show again"</string>
