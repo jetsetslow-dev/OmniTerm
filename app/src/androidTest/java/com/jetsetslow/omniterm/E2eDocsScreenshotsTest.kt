@@ -89,14 +89,17 @@ class E2eDocsScreenshotsTest {
                 approveHostKey(vm)
                 !vm.isBroadcastExecuting && vm.broadcastResults.size == 2
             }
+            // Fleet counts only the hosts that are online, so its button and header wait for all three.
+            val shown = listOf("lab-docker", "lab-podman", "lab-direct")
+            await("hosts online", 60_000) {
+                approveHostKey(vm)
+                vm.servers.value.filter { it.name in shown }.let { rows -> rows.size == 3 && rows.all { it.status == "online" } }
+            }
             composeRule.onNodeWithText("lab-docker").performClick()
             composeRule.onNodeWithText("lab-podman").performClick()
             shoot("fleet-broadcast")
 
             // Host list.
-            await("hosts online", 40_000, soft = true) {
-                vm.servers.value.filter { it.id == docker.id || it.id == podman.id }.all { it.status == "online" }
-            }
             composeRule.runOnUiThread { vm.navigateTo(Screen.Servers) }
             shoot("host-list")
 
@@ -117,6 +120,13 @@ class E2eDocsScreenshotsTest {
             vm.pasteText("uname -srm; uptime\n")
             await("command output", 15_000) { vm.terminalBufferTextFor(session, full = true).contains("load average") }
             hideIme(instrumentation)
+            // The view publishes the rows it shows only while the test lets it draw.
+            await("output on screen", 15_000) {
+                composeRule.waitForIdle()
+                composeRule.runOnUiThread {
+                    session.terminalScreen.rows.any { row -> row.spans.joinToString("") { it.text }.contains("load average") }
+                }
+            }
             androidx.core.app.NotificationManagerCompat.from(context).cancelAll()
             shoot("terminal")
 
@@ -187,18 +197,33 @@ class E2eDocsScreenshotsTest {
         composeRule.runOnUiThread { if (vm.pendingHostKeyApproval != null) vm.approveHostKey(true) }
     }
 
-    /** The terminal asks for the keyboard; Back closes just the keyboard while it is showing. */
+    /**
+     * The terminal asks for the keyboard once it is drawn, so this waits for the keyboard before it
+     * closes it; Back closes just the keyboard while it is showing.
+     */
     private suspend fun hideIme(instrumentation: android.app.Instrumentation) {
-        repeat(3) {
-            if (!DeviceShell.run("dumpsys input_method").contains("mInputShown=true")) return
-            instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
-            delay(800)
+        val imeShown = { DeviceShell.run("dumpsys input_method").contains("mInputShown=true") }
+        await("keyboard opens", 10_000, soft = true) {
+            composeRule.waitForIdle()
+            imeShown()
         }
+        if (imeShown()) {
+            instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        }
+        await("keyboard closes") {
+            composeRule.waitForIdle()
+            !imeShown()
+        }
+        // Without this the later pictures can show a focus highlight on the app title.
+        instrumentation.setInTouchMode(true)
     }
 
     private suspend fun shoot(name: String) {
-        composeRule.waitForIdle()
-        delay(800)
+        // What the first draw starts (a row count, a scroll position) is drawn by the next one.
+        repeat(3) {
+            composeRule.waitForIdle()
+            delay(400)
+        }
         composeRule.saveScreen("$SHOTS/$name")
     }
 
