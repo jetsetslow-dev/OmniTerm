@@ -837,12 +837,8 @@ fun FleetBroadcastView(
                     keptChars = BROADCAST_OUTPUT_MAX_CHARS,
                     modifier = Modifier.animateItem(fadeInSpec = OmniMotion.effects(), placementSpec = OmniMotion.listPlacement, fadeOutSpec = OmniMotion.effects()),
                 ) { accent ->
-                    BroadcastHostFooter(viewModel, item, accent)
-                    // A failed host's own Retry; a card of hosts that failed the same way retries them all.
-                    if (!viewModel.isBroadcastExecuting && item.didNotSucceed) {
-                        FleetRetryButton(same.size, accent, Modifier.testTag("fleet.output.${item.serverId}.retry")) {
-                            confirmRetryFailed(same.map { it.serverId })
-                        }
+                    BroadcastHostFooter(viewModel, item, accent, same.size) {
+                        confirmRetryFailed(same.map { it.serverId })
                     }
                 }
             }
@@ -1775,8 +1771,15 @@ fun MetricLineChart(
  * be done about it (reconnect to a dropped tmux run, attach to a running one, or deal with a host
  * that has no tmux).
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun BroadcastHostFooter(viewModel: AppViewModel, item: BroadcastResultItem, accent: Color) {
+private fun BroadcastHostFooter(
+    viewModel: AppViewModel,
+    item: BroadcastResultItem,
+    accent: Color,
+    retryCount: Int = 0,
+    onRetry: (() -> Unit)? = null,
+) {
     item.note?.let {
         Text(
             it,
@@ -1801,9 +1804,22 @@ private fun BroadcastHostFooter(viewModel: AppViewModel, item: BroadcastResultIt
             BroadcastStatus.Success, BroadcastStatus.Failure, BroadcastStatus.Waiting, BroadcastStatus.NotRun -> Unit
         }
     }
-    if (actions.isNotEmpty()) {
-        Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val showRetry = onRetry != null && !viewModel.isBroadcastExecuting && item.didNotSucceed
+    if (actions.isNotEmpty() || showRetry) {
+        androidx.compose.foundation.layout.FlowRow(
+            Modifier.padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             actions.forEach { (label, onClick) -> OmniActionButton(label = label, onClick = onClick, containerColor = accent, small = true) }
+            if (showRetry) {
+                OmniActionButton(
+                    label = if (retryCount == 1) stringResource(R.string.broadcast_retry_host) else stringResource(R.string.broadcast_retry_group, retryCount),
+                    onClick = onRetry!!,
+                    containerColor = accent,
+                    small = true,
+                    modifier = Modifier.testTag("fleet.output.${item.serverId}.retry"),
+                )
+            }
         }
     }
 }
@@ -1983,6 +1999,7 @@ private fun BroadcastResultCard(
                 modifier = Modifier.heightIn(min = 72.dp, max = 260.dp),
                 look = StreamOutputLook.Terminal,
                 fontSize = 12.sp,
+                scrollIndicators = false,
             )
         }
         footer(accent)

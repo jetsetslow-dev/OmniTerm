@@ -2317,6 +2317,7 @@ private fun PaneTerminalContent(
     val palette = currentTerminalPalette(viewModel.terminalTheme)
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val linkContext = LocalContext.current
     val linkResources = LocalResources.current
     val linkToolbarColor = MaterialTheme.colorScheme.surface.toArgb()
@@ -3882,7 +3883,10 @@ private fun PaneTerminalContent(
         }
 
         currentSession.copyDialogKind?.let { kind ->
-            SafeLaunchedEffect(kind) { keyboard?.hide() }
+            SafeLaunchedEffect(kind) {
+                focusManager.clearFocus(force = true)
+                keyboard?.hide()
+            }
             val title = stringResource(
                 when (kind) {
                     CopyDialogKind.Visible -> R.string.visible_screen

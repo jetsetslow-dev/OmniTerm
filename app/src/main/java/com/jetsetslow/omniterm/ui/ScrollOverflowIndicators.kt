@@ -174,8 +174,8 @@ fun ScrollToTopOnChange(state: LazyListState, key: String) {
 }
 
 /** Persistent viewport-edge cues, including before the first drag and after content changes. */
-fun Modifier.verticalScrollWithIndicators(state: ScrollState): Modifier =
-    scrollOverflowIndicators(state).verticalScroll(state)
+fun Modifier.verticalScrollWithIndicators(state: ScrollState, enabled: Boolean = true): Modifier =
+    if (enabled) scrollOverflowIndicators(state).verticalScroll(state) else this.verticalScroll(state)
 
 /**
  * The highest a part above a list may get on a screen too low for both: [share] of the height on offer,
