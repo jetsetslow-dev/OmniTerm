@@ -279,10 +279,12 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
     }
     // A live reading knows the OS; without one, the OS the last probe knew still decides which scripts fit.
     val filterMetrics = quickScriptFilterMetrics(metrics, hostOs)
-    val visibleScripts = scripts
-        .filter { quickScriptMatchesHost(it, filterMetrics) }
-        .sortedWith(compareBy<QuickScriptEntity> { it.category }.thenBy { it.sortOrder }.thenBy { it.name.lowercase() })
-    val grouped = visibleScripts.groupBy { it.category.ifBlank { "General" } }
+    val visibleScripts = remember(scripts, filterMetrics) {
+        scripts
+            .filter { quickScriptMatchesHost(it, filterMetrics) }
+            .sortedWith(compareBy<QuickScriptEntity> { it.category }.thenBy { it.sortOrder }.thenBy { it.name.lowercase() })
+    }
+    val grouped = remember(visibleScripts) { visibleScripts.groupBy { it.category.ifBlank { "General" } } }
 
     OverflowLazyColumn(
         verticalArrangement = Arrangement.spacedBy(10.dp),

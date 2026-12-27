@@ -5,10 +5,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertTouchHeightIsEqualTo
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onParent
@@ -18,6 +21,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
@@ -371,6 +375,25 @@ class TerminalTouchGesturesRobolectricTest {
         shell.writes.clear()
         withContext(main) { model.terminalSendPageKeysFor(session, up = true, count = 1) }
         assertEquals("\u001B[5~", sentAfter(main, shell, session, "\u001B[5~"))
+    }
+
+    /**
+     * UI-15: the split-pane header's chips (leave/background, the destructive disconnect and the
+     * session picker) were 28 dp layouts at 9 sp, under the 48 dp floor, and the adjacent chips'
+     * expanded touch targets overlapped. Every one of them is a 48 dp layout target now, the
+     * empty pane's clickable header row included.
+     */
+    @Test
+    fun splitPaneHeaderActionsMeetThe48dpFloor() = withTerminal(mouseApp = false) { main, _, session, _ ->
+        withContext(main) { model.enterMultiSsh() }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Send ${session.serverName} to background").assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithContentDescription("Disconnect ${session.serverName}").assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithContentDescription("Choose a session or host for pane 1").assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithContentDescription("Choose a session or host for pane 2").assertHeightIsAtLeast(48.dp)
+        compose.onAllNodesWithText("Empty pane").assertCountEquals(2)
+        compose.onAllNodesWithText("Empty pane")[0].assertHeightIsAtLeast(48.dp)
+        compose.onAllNodesWithText("Empty pane")[1].assertHeightIsAtLeast(48.dp)
     }
 
     private lateinit var model: AppViewModel
