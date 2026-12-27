@@ -18,7 +18,11 @@ import com.jetsetslow.omniterm.ui.AlertsPopup
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertNull
 import org.junit.Assume.assumeFalse
@@ -28,6 +32,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.Executors
 
 /**
  * The alerts popup keeps incidents, but a host's rules are reachable from it too: a Rules tab
@@ -36,6 +41,7 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35])
+@OptIn(ExperimentalCoroutinesApi::class)
 class AlertsPopupRulesRobolectricTest {
 
     @get:Rule val composeTestRule = createComposeRule()
@@ -84,6 +90,8 @@ class AlertsPopupRulesRobolectricTest {
             System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
                 System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
         )
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
         val store = ViewModelStore()
         val application = ApplicationProvider.getApplicationContext<Application>()
         val db = AppDatabase.getDatabase(application)
@@ -93,8 +101,8 @@ class AlertsPopupRulesRobolectricTest {
                 val repo = AppRepository(db)
                 withContext(Dispatchers.IO) {
                     db.clearAllTables()
-                    repo.insertServer(ServerEntity(name = "alpha", host = "10.0.0.1", username = "fixture"))
-                    repo.insertServer(ServerEntity(name = "beta", host = "10.0.0.2", username = "fixture"))
+                    repo.insertServer(ServerEntity(name = "alpha", host = "alpha.invalid", username = "fixture"))
+                    repo.insertServer(ServerEntity(name = "beta", host = "beta.invalid", username = "fixture"))
                 }
                 val servers = withContext(Dispatchers.IO) { repo.getAllServers() }
                 val alpha = servers.first { it.name == "alpha" }.id
@@ -106,13 +114,18 @@ class AlertsPopupRulesRobolectricTest {
                     repo.insertRule(AlertRuleEntity(serverId = alpha, metricName = "CPU Usage", thresholdValue = 90f, severity = "CRITICAL"))
                     repo.insertRule(AlertRuleEntity(serverId = 0, metricName = "Disk Usage", thresholdValue = 90f, severity = "CRITICAL"))
                 }
-                AppViewModel(application, QuietHosts()).also {
-                    if (host == null) it.openAlertsPopup() else it.openAlertsPopup(alpha)
-                }.also { store.put("test", it) }
+                withContext(main) {
+                    AppViewModel(application, QuietHosts()).also {
+                        if (host == null) it.openAlertsPopup() else it.openAlertsPopup(alpha)
+                    }.also { store.put("test", it) }
+                }
             }
+            runBlocking { waitWhileOnMain(main, 10_000) { model.servers.value.none { it.name == "alpha" } } }
             composeTestRule.setContent {
                 MyApplicationTheme {
-                    if (popupOpen.value) AlertsPopup(model, onDismiss = {})
+                    OnAnyThreadLifecycle {
+                        if (popupOpen.value) AlertsPopup(model, onDismiss = {})
+                    }
                 }
             }
             composeTestRule.waitUntil(10_000) { model.servers.value.any { it.name == "alpha" } }
@@ -124,10 +137,12 @@ class AlertsPopupRulesRobolectricTest {
             }
             runBlocking {
                 try {
-                    clearViewModelsAndAwaitTerminalJobs(store, Dispatchers.Main.immediate)
+                    clearViewModelsAndAwaitTerminalJobs(store, main)
                     withContext(Dispatchers.IO) { db.clearAllTables() }
                 } finally {
                     store.clear()
+                    Dispatchers.resetMain()
+                    main.close()
                 }
             }
         }
