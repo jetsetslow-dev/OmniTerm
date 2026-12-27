@@ -422,7 +422,7 @@ internal fun ProxmoxServerDialog(viewModel: AppViewModel, draft: ProxmoxServerDr
         OmniPasswordField(s.tokenSecret, { s = s.copy(tokenSecret = it.trim()) }, stringResource(R.string.proxmox_token_secret), Modifier.fillMaxWidth().testTag("proxmox.field.tokenSecret"))
         if (s.hostId == null) TunnelChoice(viewModel, s.tunnelId, { s = s.copy(tunnelId = it) }, stringResource(R.string.proxmox_tunnel_note), "proxmox", use = TunnelUse.OTHER)
         if (s.hostId == null && s.tunnelId != null) {
-            OutlinedTextField(s.tunnelHost, { s = s.copy(tunnelHost = it.trim()) }, label = { Text(stringResource(R.string.proxmox_tunnel_host)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("proxmox.field.tunnelHost"))
+            TunnelHostField(s.tunnelHost, { s = s.copy(tunnelHost = it) }, stringResource(R.string.proxmox_tunnel_host), "proxmox.field.tunnelHost", trim = true)
         }
         OutlinedTextField(s.notes, { s = s.copy(notes = it) }, label = { Text(stringResource(R.string.notes_optional)) }, modifier = Modifier.fillMaxWidth())
         // The form never offers to trust a certificate: only the saved server's card does, with its fingerprint.
