@@ -1066,15 +1066,15 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
-                SubtabRow(pages) {
+                SubtabRow(pages, scrollableWhenOverflow = true, edgePadding = 0.dp) {
                     Tab(
                         selected = shownScriptTab == 0,
                         onClick = { viewModel.activeScriptsTab = 0 }
-                    ) { Text(stringResource(R.string.quick_scripts), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
+                    ) { SubtabLabel(stringResource(R.string.quick_scripts)) }
                     Tab(
                         selected = shownScriptTab == 1,
                         onClick = { viewModel.activeScriptsTab = 1 }
-                    ) { Text(stringResource(R.string.fleet_commands), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
+                    ) { SubtabLabel(stringResource(R.string.fleet_commands)) }
                 }
                 SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { activeScriptTab ->
                     Column(modifier = Modifier.fillMaxSize()) {

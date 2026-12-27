@@ -103,7 +103,7 @@ fun FleetScreen(viewModel: AppViewModel) {
                         selected = viewModel.fleetTabIndex == tab.ordinal,
                         onClick = { viewModel.fleetTabIndex = tab.ordinal },
                         modifier = Modifier.testTag(tab.testTag),
-                    ) { Text(stringResource(tab.label), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
+                    ) { SubtabLabel(stringResource(tab.label)) }
                 }
             }
         }
