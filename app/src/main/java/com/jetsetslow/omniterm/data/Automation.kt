@@ -38,7 +38,7 @@ object Automation {
     const val EXTRA_ERROR = "com.jetsetslow.omniterm.extra.ERROR"
 
     /** A run stops waiting for its hosts after this, so it ends inside Android's limit for a background job. */
-    const val RUN_TIMEOUT_MS = 9 * 60_000L
+    const val RUN_TIMEOUT_MS = AutomationDefaults.RUN_TIMEOUT_MS
     /** How long a Tasker task waits for the result: the run's limit plus time to start and reply. */
     const val TASKER_TIMEOUT_MS = 10 * 60_000
     /** The exit status a run reports for a host it could not reach or sign in to, as ssh(1) does. */
@@ -54,7 +54,7 @@ object Automation {
     /** Hosts run at once. */
     const val PARALLEL_HOSTS = 8
     /** Uses kept per token, newest first. */
-    const val KEEP_USES = 300
+    const val KEEP_USES = AutomationDefaults.KEEP_USES
     /** The longest [AutomationUseEntity.detail] and [McpCallEntity.detail]. */
     const val USE_DETAIL_CHARS = 160
 
@@ -199,31 +199,5 @@ object Automation {
             putString(VAR_FAILED_HOSTS, result.failed.joinToString(",") { it.name })
             result.errorMessage?.takeUnless { result.succeeded }?.let { putString(VAR_ERRMSG, it) }
         }
-    }
-}
-
-/**
- * Whether a run another app or an AI assistant started shows a notification: chosen per automation
- * token, and once for the AI assistant (user, Nov 9). A tap on it opens the run in Fleet's history.
- */
-object RunNotify {
-    const val OFF = "off"
-    /** Progress while it runs; gone when every host succeeds, kept naming the failed hosts when one fails. New tokens start here. */
-    const val FAILURES = "failures"
-    /** Progress while it runs, and the result kept however it ends. */
-    const val ALWAYS = "always"
-
-    val ALL = listOf(OFF, FAILURES, ALWAYS)
-
-    /** [value] when it is one of [ALL]; anything else, a missing setting included, is [FAILURES]. */
-    fun of(value: String?): String = value?.takeIf { it in ALL } ?: FAILURES
-
-    fun showsProgress(policy: String): Boolean = of(policy) != OFF
-
-    /** Whether the result stays on screen once the run is over. */
-    fun keepsResult(policy: String, succeeded: Boolean): Boolean = when (of(policy)) {
-        ALWAYS -> true
-        FAILURES -> !succeeded
-        else -> false
     }
 }

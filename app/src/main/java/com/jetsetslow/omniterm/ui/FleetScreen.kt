@@ -2218,8 +2218,9 @@ private fun FleetRunDetailsDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item {
-                    if (run.pushedFile != null) {
-                        Text(viewModel.fleetPushHeading(run.pushedFile, run.command), fontSize = 12.sp)
+                    val pushedFile = run.pushedFile
+                    if (pushedFile != null) {
+                        Text(viewModel.fleetPushHeading(pushedFile, run.command), fontSize = 12.sp)
                     } else {
                         Text(viewModel.fleetPrompt(run.sudo) + run.command, fontFamily = OmniFonts.mono, fontSize = 12.sp)
                     }

@@ -4,6 +4,7 @@ import androidx.room.Entity
 import androidx.room.Ignore
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import kotlin.time.Clock
 
 /**
  * A persistent (tmux-backed) terminal session that should be re-offered after an app restart.
@@ -20,12 +21,12 @@ data class PersistentSessionEntity(
     val tmuxName: String,
     val serverId: Int,
     val serverName: String,
-    val createdAt: Long = System.currentTimeMillis(),
+    val createdAt: Long = Clock.System.now().toEpochMilliseconds(),
     // When this session was most recently left running in the background. Unlike [createdAt] —
     // which dates the tmux session itself and survives resume/background cycles — this restarts
     // every time the user backgrounds the session again, so "backgrounded since" answers "how long
     // has it been sitting there since I last used it?".
-    val backgroundedAt: Long = System.currentTimeMillis(),
+    val backgroundedAt: Long = Clock.System.now().toEpochMilliseconds(),
     /**
      * The session was already running on the host and the user attached to it. OmniTerm leaves
      * its tmux options alone (its own sessions get mouse off and a history limit), because the
@@ -59,7 +60,7 @@ data class StackRegistryEntity(
     val project: String,     // compose project name (the -p flag)
     val workingDir: String,  // com.docker.compose.project.working_dir (or first config file's parent)
     val configFiles: String, // com.docker.compose.project.config_files, comma-separated
-    val lastSeenAt: Long = System.currentTimeMillis(),
+    val lastSeenAt: Long = Clock.System.now().toEpochMilliseconds(),
 )
 
 @Entity(tableName = "servers")
@@ -148,7 +149,7 @@ data class ServerEntity(
  * construction. The data-class copy stays the sole copy owner; sites that copy a flagged
  * entity call this on the result.
  */
-internal fun ServerEntity.carryUnreadableFlagFrom(source: ServerEntity): ServerEntity = apply {
+fun ServerEntity.carryUnreadableFlagFrom(source: ServerEntity): ServerEntity = apply {
     authPasswordUnreadable = source.authPasswordUnreadable && authPassword == source.authPassword
 }
 
@@ -187,7 +188,7 @@ data class FleetScheduleEntity(
     val tags: String = "[]",
     val allTags: Boolean = false,
     // FleetScheduleTiming.EVERY, DAILY or WEEKLY.
-    val repeat: String = FleetScheduleTiming.DAILY,
+    val repeat: String = "daily",
     val everyMinutes: Int = 60,
     // Minutes after local midnight, for DAILY and WEEKLY.
     val minuteOfDay: Int = 3 * 60,
@@ -281,7 +282,7 @@ data class CredentialProfileEntity(
  * [ServerEntity.carryUnreadableFlagFrom]): the generated copy resets body properties, so a
  * copied profile silently lost its unreadable flag while its password field was unchanged.
  */
-internal fun CredentialProfileEntity.carryUnreadableFlagFrom(source: CredentialProfileEntity): CredentialProfileEntity = apply {
+fun CredentialProfileEntity.carryUnreadableFlagFrom(source: CredentialProfileEntity): CredentialProfileEntity = apply {
     passwordUnreadable = source.passwordUnreadable && password == source.password
     sudoPasswordUnreadable = source.sudoPasswordUnreadable && sudoPassword == source.sudoPassword
 }
@@ -673,7 +674,7 @@ object FleetRunHistory {
      * A live run still "running" this long after it started was cut off with its process (a run
      * that ends normally, or is stopped, always saves its end): the longest run's limit and a margin.
      */
-    const val STALE_RUNNING_MS = Automation.RUN_TIMEOUT_MS + 2 * 60_000L
+    const val STALE_RUNNING_MS = AutomationDefaults.RUN_TIMEOUT_MS + 2 * 60_000L
 
     /** [output]'s end, at most [OUTPUT_CHARS], as one host's row; [runId] is set when the run is saved. */
     fun host(serverId: Int, serverName: String, status: String, note: String?, output: String, truncated: Boolean, attempt: Int = 1) =
@@ -713,7 +714,7 @@ data class AutomationGrantEntity(
 /**
  * One use of an automation token: when, and what came of it ([UseOutcome]). [detail] names the
  * hosts it ran on, why it failed, or why it was refused; [runKey] is the Fleet run it started,
- * when it got that far. The newest [Automation.KEEP_USES] per token are kept, and go with it.
+ * when it got that far. The newest [AutomationDefaults.KEEP_USES] per token are kept, and go with it.
  */
 @Entity(tableName = "automation_uses", indices = [Index(value = ["grantId", "at"])])
 data class AutomationUseEntity(
@@ -779,7 +780,7 @@ data class TunnelEntity(
     val name: String,
     val kind: String = TunnelKinds.WIREGUARD,
     val config: String,
-    val createdAt: Long = System.currentTimeMillis(),
+    val createdAt: Long = Clock.System.now().toEpochMilliseconds(),
     val directWifi: String = "",
     val nodeState: String = "",
 ) {
