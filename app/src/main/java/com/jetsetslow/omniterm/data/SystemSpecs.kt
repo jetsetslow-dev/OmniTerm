@@ -40,6 +40,8 @@ data class SpecSection(
     val fields: List<SpecField> = emptyList(),
     val items: List<SpecItem> = emptyList(),
     val notices: List<SpecNotice> = emptyList(),
+    /** Why some of its devices are missing, in the host's words. */
+    val problem: String? = null,
 )
 
 /** Everything the specs probe learned about one host. */
@@ -70,6 +72,7 @@ data class SystemSpecs(
                 append('\n')
                 item.fields.forEach { appendField(it, "    ") }
             }
+            section.problem?.lines()?.forEach { append("  ").append(it).append('\n') }
         }
     }
 
@@ -147,12 +150,12 @@ object SystemSpecsCommands {
 
     private fun linux(sudoPassword: String?): String = buildString {
         append(elevated(privileged(LINUX_DRIVES), sudoPassword))
-        append(RemoteCommands.OT_HELPER)
+        append(RemoteCommands.OT_HELPER + PartialReads.STORAGE)
         append("echo '@OS'; uname -srm 2>/dev/null; ")
         append("echo '@HOSTNAME'; hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null; ")
         append("echo '@RELEASE'; cat /etc/os-release 2>/dev/null; ")
         append("echo '@UPTIME'; cat /proc/uptime 2>/dev/null; ")
-        append("echo '@VIRT'; systemd-detect-virt 2>/dev/null; ")
+        append("echo '@VIRT'; ot 10 systemd-detect-virt 2>/dev/null; ")
         // Readable without root, except the serial numbers, which are left out.
         append("echo '@DMI'; for f in sys_vendor product_name product_version product_family board_vendor board_name ")
         append("board_version bios_vendor bios_version bios_date chassis_type; do [ -r /sys/class/dmi/id/\$f ] && ")
@@ -172,18 +175,18 @@ object SystemSpecsCommands {
         append("echo '@SWAPS'; tail -n +2 /proc/swaps 2>/dev/null; ")
         // lsblk's key="value" pairs; older lsblk lacks some columns, and BusyBox has no lsblk, so
         // /sys/block stands in with the same pairs.
-        append("echo '@BLOCK'; lsblk -b -P -o NAME,PKNAME,TYPE,SIZE,MODEL,SERIAL,VENDOR,REV,TRAN,ROTA,RM,FSTYPE,LABEL,MOUNTPOINT,PHY-SEC,LOG-SEC 2>/dev/null || ")
-        append("lsblk -b -P -o NAME,TYPE,SIZE,MODEL,ROTA,RM,FSTYPE,MOUNTPOINT 2>/dev/null || ")
+        append("echo '@BLOCK'; ot 10 lsblk -b -P -o NAME,PKNAME,TYPE,SIZE,MODEL,SERIAL,VENDOR,REV,TRAN,ROTA,RM,FSTYPE,LABEL,MOUNTPOINT,PHY-SEC,LOG-SEC 2>/dev/null || ")
+        append("ot 10 lsblk -b -P -o NAME,TYPE,SIZE,MODEL,ROTA,RM,FSTYPE,MOUNTPOINT 2>/dev/null || ")
         append("for b in /sys/block/*; do n=\${b##*/}; printf 'NAME=\"%s\" TYPE=\"disk\" SIZE=\"%s\" MODEL=\"%s\" ROTA=\"%s\" RM=\"%s\"\\n' ")
         append("\$n \"\$((\$(cat \$b/size 2>/dev/null || echo 0) * 512))\" \"\$(cat \$b/device/model 2>/dev/null)\" ")
         append("\"\$(cat \$b/queue/rotational 2>/dev/null)\" \"\$(cat \$b/removable 2>/dev/null)\"; done; ")
-        append("echo '@DF'; ot 5 df -PB1 2>/dev/null || ot 5 df -Pk 2>/dev/null | sed 's/^/KB1024 /'; ")
+        append("echo '@DF'; ot_disks -PB1; ")
         // Graphics: each DRM card's PCI ids, driver, video memory (AMD) and slot; lspci names them.
         append("echo '@DRM'; for c in /sys/class/drm/card[0-9]*; do case \${c##*/} in *-*) continue;; esac; d=\$c/device; ")
         append("printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \${c##*/} \"\$(cat \$d/vendor 2>/dev/null)\" \"\$(cat \$d/device 2>/dev/null)\" ")
         append("\"\$(basename \"\$(readlink \$d/driver 2>/dev/null)\" 2>/dev/null)\" \"\$(cat \$d/mem_info_vram_total 2>/dev/null)\" ")
         append("\"\$(basename \"\$(readlink -f \$d 2>/dev/null)\" 2>/dev/null)\"; done; ")
-        append("echo '@LSPCI'; lspci -mm 2>/dev/null | grep -iE '\"(VGA|3D|Display|Ethernet|Network)'; ")
+        append("echo '@LSPCI'; ot 10 lspci -mm 2>/dev/null | grep -iE '\"(VGA|3D|Display|Ethernet|Network)'; ")
         append("echo '@NVIDIA'; if command -v nvidia-smi >/dev/null 2>&1; then ot 10 nvidia-smi --query-gpu=pci.bus_id,name,driver_version,")
         append("memory.total,vbios_version,pcie.link.gen.max,pcie.link.width.max,power.limit,temperature.gpu --format=csv,noheader 2>/dev/null; ")
         append("elif [ -e /proc/driver/nvidia/version ] && [ -e /dev/nvidiactl ]; then echo '$MISSING'; fi; ")
@@ -204,6 +207,7 @@ object SystemSpecsCommands {
 
     private fun bsd(sudoPassword: String?): String = buildString {
         append(elevated(privileged("\$(sysctl -n kern.disks 2>/dev/null | tr ' ' '\\n' | grep -vE '^(cd|md)')"), sudoPassword))
+        append(RemoteCommands.OT_HELPER + PartialReads.STORAGE)
         append("echo '@OS'; uname -srm 2>/dev/null; ")
         append("echo '@HOSTNAME'; hostname 2>/dev/null; ")
         append("echo '@RELEASE'; freebsd-version 2>/dev/null; ")
@@ -216,7 +220,7 @@ object SystemSpecsCommands {
         append("echo '@DMESG'; grep -E '^(CPU:|  Origin|  Features|  AMD Features|  Structured Extended|  AMD Extended)' /var/run/dmesg.boot 2>/dev/null; ")
         append("echo '@SWAP'; { swapinfo -k 2>/dev/null || swapctl -lk 2>/dev/null; } | tail -n +2; ")
         append("echo '@GEOM'; geom disk list 2>/dev/null; ")
-        append("echo '@DF'; df -Pk 2>/dev/null; ")
+        append("echo '@DF'; ot_disks -Pk; ")
         append("echo '@MOUNT'; mount -p 2>/dev/null || mount 2>/dev/null; ")
         append("echo '@PCI'; pciconf -lv 2>/dev/null; ")
         append("echo '@IFCONFIG'; ifconfig -a 2>/dev/null; true")
@@ -233,6 +237,7 @@ object SystemSpecsCommands {
 
     // system_profiler names the memory modules and drives (with SMART status) without root.
     private val DARWIN = buildString {
+        append(RemoteCommands.OT_HELPER + PartialReads.STORAGE)
         append("echo '@OS'; uname -srm 2>/dev/null; ")
         append("echo '@HOSTNAME'; hostname 2>/dev/null; ")
         append("echo '@SWVERS'; sw_vers 2>/dev/null; ")
@@ -240,7 +245,7 @@ object SystemSpecsCommands {
         append("echo '@SYSCTL'; ").append(sysctlFields(DARWIN_SYSCTLS))
         append("echo '@PROFILER'; system_profiler SPHardwareDataType SPMemoryDataType SPStorageDataType SPDisplaysDataType 2>/dev/null; ")
         // -P drops macOS's inode columns, which would otherwise end up in the mount point.
-        append("echo '@DF'; df -Pk 2>/dev/null; ")
+        append("echo '@DF'; ot_disks -Pk; ")
         append("echo '@HWPORTS'; networksetup -listallhardwareports 2>/dev/null; ")
         append("echo '@IFCONFIG'; ifconfig -a 2>/dev/null; true")
     }
@@ -297,10 +302,15 @@ object SystemSpecsParser {
         } else {
             null
         }
-        return specs.copy(sections = specs.sections.filter { it.fields.isNotEmpty() || it.items.isNotEmpty() || it.notices.isNotEmpty() }, sudoError = sudoError)
+        return specs.copy(sections = specs.sections.filter { it.fields.isNotEmpty() || it.items.isNotEmpty() || it.notices.isNotEmpty() || it.problem != null }, sudoError = sudoError)
     }
 
     // ── shared helpers ──────────────────────────────────────────────────────────────────────
+
+    /** Why the mounts of `@DF` are missing, all or some, or null. */
+    private fun storageProblem(df: String?): String? =
+        PartialReads.reason(df.orEmpty())
+            ?: df?.lineSequence()?.firstOrNull { it.startsWith("!UNAVAILABLE ") }?.substringAfter(' ')?.trim()
 
     private fun field(label: String, value: String?): SpecField? =
         value?.trim()?.takeIf { it.isNotEmpty() }?.let { SpecField(label, it) }
@@ -795,6 +805,7 @@ object SystemSpecsParser {
             summary = dotted(drives.takeIf { it.isNotEmpty() }?.let { count(it.size, "drive", "drives") }, bytes(total)),
             items = items + listOfNotNull(other.takeIf { it.isNotEmpty() }?.let { SpecItem("Other filesystems", count(it.size, "mount", "mounts"), it) }),
             notices = if (drives.isEmpty()) emptyList() else driveNotices(privilegedRan, s["SMART"]),
+            problem = storageProblem(s["DF"]),
         )
     }
 
@@ -1002,6 +1013,7 @@ object SystemSpecsParser {
             summary = dotted(drives.takeIf { it.isNotEmpty() }?.let { count(it.size, "drive", "drives") }),
             items = drives + listOfNotNull(filesystems.takeIf { it.isNotEmpty() }?.let { SpecItem("Filesystems", count(it.size, "mount", "mounts"), it) }),
             notices = if (drives.isEmpty()) emptyList() else driveNotices(privilegedRan, s["SMART"]),
+            problem = storageProblem(s["DF"]),
         )
 
         val gpus = pci.filter { it.fields["class"] == "display" }.map { p ->

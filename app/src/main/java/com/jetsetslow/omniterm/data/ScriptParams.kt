@@ -5,9 +5,11 @@ package com.jetsetslow.omniterm.data
  * `{{service=nginx}}` offers `nginx` as the default. Quick Scripts and Fleet ask for the values
  * once; each host gets them quoted for its own shell.
  *
- * Values are always passed as one shell word, so a placeholder must not sit inside quotes of its
+ * Values are always passed as one shell word, so a placeholder should not sit inside quotes of its
  * own: `systemctl status {{service}}`, not `systemctl status "{{service}}"`. That quoting is what
- * keeps a value such as `x; rm -rf /` an argument instead of a second command.
+ * keeps a value such as `x; rm -rf /` an argument instead of a second command. Inside quotes the
+ * same quoted word is escaped once more for them ([ShellContext]), and where no quoting is safe (a
+ * here-document, backticks) only a plain word is accepted.
  *
  * `{{host.name}}` and the other [HOST_VARS] are never asked: each host fills them in with its own
  * details ([HostVars]), quoted the same way.
@@ -67,6 +69,12 @@ object ScriptParams {
     // $var and `escapes, so a Windows value holding any of these cannot be quoted for both shells.
     private val WINDOWS_UNQUOTABLE = Regex("""["%!$`\r\n]""")
 
+    // What sh still reads inside "…".
+    private val DOUBLE_QUOTE_SPECIAL = Regex("""[\\"$`]""")
+
+    // What cmd acts on where a quote before it has closed.
+    private const val WINDOWS_OPERATORS = "&|<>^;()"
+
     private const val MAX_VALUE_LENGTH = 4096
 
     /** The placeholders in [command], in the order they first appear; a repeated name is asked once. */
@@ -95,20 +103,52 @@ object ScriptParams {
             val hostKey = match.groupValues[1]
             if (hostKey.isNotEmpty()) {
                 val value = host?.value(hostKey) ?: return@replace match.value
-                quote("host.$hostKey", value, shell)
+                quoteAfter("host.$hostKey", value, shell, command, match)
             } else {
                 val name = match.groupValues[2]
-                quote(name, values[name] ?: match.groupValues[3].trim(), shell)
+                quoteAfter(name, values[name] ?: match.groupValues[3].trim(), shell, command, match)
             }
         }
+
+    /** [quote], and escaped once more for the quotes that [command] leaves open before [at]. */
+    private fun quoteAfter(name: String, value: String, shell: Shell, command: String, at: MatchResult): String {
+        val word = quote(name, value, shell)
+        if (BARE_WORD.matches(value)) return word
+        val before = TOKEN.replace(command.substring(0, at.range.first), "x")
+        val context = if (shell == Shell.Posix) ShellContext.posix(before) else ShellContext.windows(before)
+        return when (context) {
+            ShellContext.Plain -> word
+            ShellContext.Double -> if (shell == Shell.Posix) {
+                word.replace(DOUBLE_QUOTE_SPECIAL, "\\\\$0")
+            } else if (value.none { it in WINDOWS_OPERATORS }) {
+                value
+            } else {
+                throw UnsafeValueException(name, insideQuotes(name))
+            }
+            ShellContext.Single -> if (shell == Shell.Posix) {
+                word.replace("'", "'\\''")
+            } else if (value.none { it == '\'' || it in WINDOWS_OPERATORS }) {
+                value
+            } else {
+                throw UnsafeValueException(name, insideQuotes(name))
+            }
+            ShellContext.Unsure -> throw UnsafeValueException(name, insideQuotes(name))
+        }
+    }
+
+    private fun insideQuotes(name: String) =
+        "The value for $name cannot be passed safely here. Put {{$name}} in the script on its own, outside quotes."
 
     /** Fills [command] for display in a confirmation dialog, the way a Unix host will receive it. */
     fun preview(command: String, values: Map<String, String>): String =
         runCatching { fill(command, values, Shell.Posix) }.getOrDefault(command)
 
-    /** Why [value] cannot be used for [name] on [shell], or null when it can. */
-    fun problem(name: String, value: String, shell: Shell): String? =
-        runCatching { quote(name, value, shell) }.exceptionOrNull()?.message
+    /** Why [value] cannot be used for [name] on [shell], where [command] has it, or null when it can. */
+    fun problem(name: String, value: String, shell: Shell, command: String = ""): String? =
+        runCatching {
+            quote(name, value, shell)
+            TOKEN.findAll(command).filter { it.groupValues[2] == name }.forEach { quoteAfter(name, value, shell, command, it) }
+        }.exceptionOrNull()?.message
 
     fun shellFor(os: String): Shell = if (RemoteCommands.hasUnixShell(os)) Shell.Posix else Shell.Windows
 

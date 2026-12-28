@@ -82,9 +82,11 @@ object ImageUpdates {
      * `!NOCURL` when the host has no curl to ask registries with.
      */
     val LIST: String = buildString {
-        append(RemoteCommands.OT_HELPER)
-        append("for r in docker podman; do command -v \"\$r\" >/dev/null 2>&1 && ot 10 \"\$r\" ps >/dev/null 2>&1 || continue; echo \"!RUNTIME \$r\"; ")
-        append("ot 15 \"\$r\" ps -a --format '{{.Image}}' 2>/dev/null | sort -u | while IFS= read -r i; do [ -n \"\$i\" ] || continue; ")
+        append(RemoteCommands.OT_HELPER + PartialReads.LATE)
+        append("for r in docker podman; do command -v \"\$r\" >/dev/null 2>&1 || continue; ot 10 \"\$r\" ps >/dev/null 2>&1; c=\$?; ")
+        append("if ot_late \$c; then echo \"${PartialReads.MARKER} \$r did not answer within 10s\"; fi; [ \$c = 0 ] || continue; echo \"!RUNTIME \$r\"; ")
+        append("l=\$(ot 15 \"\$r\" ps -a --format '{{.Image}}' 2>/dev/null) || echo \"${PartialReads.MARKER} \$r did not list its containers\"; ")
+        append("printf '%s\\n' \"\$l\" | sort -u | while IFS= read -r i; do [ -n \"\$i\" ] || continue; ")
         append("d=\$(ot 10 \"\$r\" image inspect --format '{{json .RepoDigests}}' \"\$i\" 2>/dev/null) || d='!MISSING'; ")
         append("printf '%s\\t%s\\t%s\\n' \"\$r\" \"\$i\" \"\$d\"; done; done; ")
         append("command -v curl >/dev/null 2>&1 || echo '!NOCURL'; true")
@@ -93,7 +95,13 @@ object ImageUpdates {
     /** An image a container uses, with the digests the host recorded for it. */
     data class Local(val runtime: String, val reference: String, val digests: Set<String>?, val missing: Boolean = false)
 
-    data class Listing(val images: List<Local>, val curl: Boolean, val runtimes: Set<String> = setOf("docker"))
+    data class Listing(
+        val images: List<Local>,
+        val curl: Boolean,
+        val runtimes: Set<String> = setOf("docker"),
+        /** Which runtime could not say what it runs, and why. */
+        val partial: String? = null,
+    )
 
     private val json = Moshi.Builder().build().adapter(Any::class.java).lenient()
 
@@ -107,7 +115,7 @@ object ImageUpdates {
             Local(cells[0], cells[1].trim(), digests, missing)
         }.toList()
         val runtimes = raw.lineSequence().mapNotNull { it.trim().removePrefix("!RUNTIME ").takeIf { r -> it.trim().startsWith("!RUNTIME ") } }.toSet()
-        return Listing(images, curl = raw.lineSequence().none { it.trim() == "!NOCURL" }, runtimes = runtimes)
+        return Listing(images, curl = raw.lineSequence().none { it.trim() == "!NOCURL" }, runtimes = runtimes, partial = PartialReads.reason(raw))
     }
 
     private const val ACCEPT = "application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json," +
@@ -192,6 +200,8 @@ object ImageUpdates {
         val overLimit: Int = 0,
         /** Whether an action changed images after the check, so it must not stand in for a new one. */
         val outdated: Boolean = false,
+        /** Which runtime's images are missing here, and why. */
+        val partial: String? = null,
     ) {
         val updates: List<Status> get() = images.filter { it.state == State.UPDATE }
         /** Whether any image was compared at all; when none was, the check says nothing. */
@@ -268,7 +278,7 @@ object ImageUpdates {
                 }
             }
         }
-        return Report(now, statuses, overLimit = leftOut.size)
+        return Report(now, statuses, overLimit = leftOut.size, partial = listing.partial)
     }
 
     /** The reading for an alert rule: how many images have an update. */

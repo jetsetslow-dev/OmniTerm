@@ -30,6 +30,9 @@ data class McpApprovalRequest(
     val dangerHits: List<String>,
 )
 
+/** A host's containers, and in [missing] which runtime did not list its own, and why. */
+data class McpContainers(val rows: List<SimContainer>, val missing: String? = null)
+
 /**
  * What the tools need from the app. Only the hosts the user picked for AI assistants are ever
  * passed in or out; the tools never see an address, a user name, a password, a key or a note.
@@ -50,7 +53,7 @@ interface McpBackend {
      */
     suspend fun currentTokenHash(): String?
     /** The host's containers, or the reason they could not be listed. */
-    suspend fun containers(server: ServerEntity): Result<List<SimContainer>>
+    suspend fun containers(server: ServerEntity): Result<McpContainers>
     /** Asks on the phone; false when the user says no or does not answer in time. */
     suspend fun approve(request: McpApprovalRequest): Boolean
     /** The danger list's hits for [command], shown when approving. */
@@ -152,11 +155,11 @@ class McpTools(private val backend: McpBackend) {
         readOnly = true, destructive = false, idempotent = true, openWorld = true,
     ) { args, _ ->
         val srv = host(args.requiredInt("host_id"))
-        val containers = backend.containers(srv).getOrElse {
+        val listed = backend.containers(srv).getOrElse {
             throw McpToolError(it.message ?: "Could not list containers on ${srv.name}", refused = false)
         }
         val rows = buildJsonArray {
-            containers.forEach { c ->
+            listed.rows.forEach { c ->
                 add(
                     buildJsonObject {
                         put("name", c.name)
@@ -169,7 +172,7 @@ class McpTools(private val backend: McpBackend) {
                 )
             }
         }
-        structured(buildJsonObject { put("host", hostJson(srv)); put("containers", rows) })
+        structured(buildJsonObject { put("host", hostJson(srv)); put("containers", rows); listed.missing?.let { put("incomplete", it) } })
     }
 
     private val listScripts = McpTool(
@@ -274,7 +277,10 @@ class McpTools(private val backend: McpBackend) {
         savedScriptId: Int? = null,
     ): McpToolResult {
         val approved = backend.approve(
-            McpApprovalRequest(caller.clientName, action, hosts.map { it.name }, shown, backend.dangerHits(shown)),
+            McpApprovalRequest(
+                VisibleText.of(caller.clientName), VisibleText.of(action), hosts.map { VisibleText.of(it.name) },
+                VisibleText.of(shown), backend.dangerHits(shown),
+            ),
         )
         if (!approved) throw McpToolError("The OmniTerm user did not approve this run, so nothing ran")
         // The user may have changed the settings while deciding (the wait is up to two minutes):

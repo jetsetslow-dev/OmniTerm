@@ -77,6 +77,8 @@ expect("incoming" in suites([APP + "incoming/IncomingActivity.kt"]), True, "Inco
 expect("key-install" in suites([APP + "data/KeyInstall.kt"]), True, "KeyInstall selects key-install")
 expect("backup-checks" in suites([APP + "data/BackupChecks.kt"]), True, "BackupChecks selects backup-checks")
 expect("host-checks" in suites([APP + "data/HostChecks.kt"]), True, "HostChecks selects host-checks")
+for path in ("data/PartialReads.kt", "ui/PartialNote.kt", "data/SystemSpecs.kt", "data/RemoteParsers.kt"):
+    expect("partial-reads" in suites([APP + path]), True, f"{path} selects partial-reads")
 expect("script-check" in suites([APP + "data/ScriptChecks.kt"]), True, "ScriptChecks selects script-check")
 expect("remote-files-stress" in suites([APP + "ui/SftpScreen.kt"]), True, "SftpScreen selects a shares suite")
 expect(suites(["app/src/androidTest/java/com/jetsetslow/omniterm/E2eShareTunnelTest.kt"]),

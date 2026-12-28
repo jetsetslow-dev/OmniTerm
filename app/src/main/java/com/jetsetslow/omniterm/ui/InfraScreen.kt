@@ -178,12 +178,16 @@ fun InfraScreen(viewModel: AppViewModel) {
                             hint = null,
                             onRetry = { viewModel.loadDocker() },
                         )
-                    else -> when (page) {
-                        0 -> StacksView(viewModel, viewModel.dockerContainers)
-                        2 -> ImageList(viewModel, viewModel.dockerImages)
-                        3 -> VolumeList(viewModel, viewModel.dockerVolumes)
-                        4 -> NetworkList(viewModel, viewModel.dockerNetworks)
-                        else -> StacksView(viewModel, viewModel.dockerContainers)
+                    else -> Column(Modifier.fillMaxSize()) {
+                        viewModel.dockerNotes[page]?.let { PartialNote(it, "infra.partial.$page") }
+                        Box(Modifier.fillMaxWidth().weight(1f)) {
+                            when (page) {
+                                INFRA_TAB_IMAGES -> ImageList(viewModel, viewModel.dockerImages)
+                                INFRA_TAB_VOLUMES -> VolumeList(viewModel, viewModel.dockerVolumes)
+                                INFRA_TAB_NETWORKS -> NetworkList(viewModel, viewModel.dockerNetworks)
+                                else -> StacksView(viewModel, viewModel.dockerContainers)
+                            }
+                        }
                     }
                 }
             }

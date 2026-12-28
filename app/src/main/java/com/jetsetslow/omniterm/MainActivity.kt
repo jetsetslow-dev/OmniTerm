@@ -15,8 +15,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.incoming.Incoming
+import com.jetsetslow.omniterm.incoming.LaunchProof
 import com.jetsetslow.omniterm.ui.AppLockGrace
 import com.jetsetslow.omniterm.ui.AppLockLeave
 import com.jetsetslow.omniterm.ui.AppViewModel
@@ -185,7 +190,10 @@ class MainActivity : AppCompatActivity() {
 
   private fun handleIntent(intent: android.content.Intent?) {
     intent ?: return
+    // Only our own shortcuts and widgets connect at once; for anyone else OmniTerm asks first.
+    val fromUs = LaunchProof.isOn(this, intent)
     val requests = buildList {
+      fun addOwn(request: ExternalLaunchRequest) = add(if (fromUs) request else ExternalLaunchRequest.AskFirst(request))
       intent.getStringExtra(SessionService.EXTRA_SESSION_ID)
         ?.let { add(ExternalLaunchRequest.ResumeSession(it)) }
 
@@ -224,7 +232,7 @@ class MainActivity : AppCompatActivity() {
 
       intent.getIntExtra("shortcut_server_id", 0)
         .takeIf { intent.hasExtra("shortcut_server_id") && it > 0 }
-        ?.let { add(ExternalLaunchRequest.ConnectServer(it)) }
+        ?.let { addOwn(ExternalLaunchRequest.ConnectServer(it)) }
 
       val splitId1 = intent.getIntExtra("shortcut_split_server1_id", 0)
       val splitId2 = intent.getIntExtra("shortcut_split_server2_id", 0)
@@ -234,12 +242,12 @@ class MainActivity : AppCompatActivity() {
         splitId1 > 0 &&
         splitId2 > 0
       ) {
-        add(ExternalLaunchRequest.OpenSplit(splitId1, splitId2))
+        addOwn(ExternalLaunchRequest.OpenSplit(splitId1, splitId2))
       }
 
       intent.getIntExtra("shortcut_share_id", 0)
         .takeIf { intent.hasExtra("shortcut_share_id") && it > 0 }
-        ?.let { add(ExternalLaunchRequest.OpenShare(it)) }
+        ?.let { addOwn(ExternalLaunchRequest.OpenShare(it)) }
 
       // A link or share, usually passed on by IncomingActivity. This activity is exported, so it
       // applies the same rules again rather than trusting whoever started it.
@@ -259,6 +267,7 @@ class MainActivity : AppCompatActivity() {
     intent.removeExtra("shortcut_split_server1_id")
     intent.removeExtra("shortcut_split_server2_id")
     intent.removeExtra("shortcut_share_id")
+    LaunchProof.consume(intent)
     if (intent.data?.scheme == "omniterm" && intent.data?.host == "notification") {
       intent.data = null
     }
@@ -387,7 +396,18 @@ class MainActivity : AppCompatActivity() {
     }
   }
 
+  /**
+   * This screen comes before App Lock, so with the lock on it must not show or share the report. The
+   * report is in Crash history, behind the lock. When the database itself cannot be read there is no
+   * lock screen to get past either, and the report is the only way to learn why.
+   */
+  private fun reportIsBehindAppLock(): Boolean = runCatching {
+    runBlocking(Dispatchers.IO) { AppRepository(AppDatabase.getDatabase(applicationContext)).appLockIsOn() }
+  }.getOrDefault(false)
+
   private fun showCrashReport(report: String) {
+    val locked = reportIsBehindAppLock()
+    if (locked) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
     val content = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
       setPadding(32, 32, 32, 32)
@@ -398,7 +418,9 @@ class MainActivity : AppCompatActivity() {
       setTypeface(typeface, android.graphics.Typeface.BOLD)
     })
     content.addView(TextView(this).apply {
-      text = if (BuildConfig.DEBUG)
+      text = if (locked)
+        getString(R.string.crash_behind_app_lock)
+      else if (BuildConfig.DEBUG)
         "The crash report below was saved on this device. Clear it, then try opening the app again."
       else
         "A crash report was saved on this device. Clear it and try opening the app again. " +
@@ -422,6 +444,11 @@ class MainActivity : AppCompatActivity() {
         recreate()
       }
     })
+    if (locked) {
+      content.addView(buttonRow)
+      setContentView(ScrollView(this).apply { addView(content) })
+      return
+    }
     buttonRow.addView(Button(this).apply {
       text = getString(R.string.crash_report_github)
       setOnClickListener { openGitHubIssue(report) }

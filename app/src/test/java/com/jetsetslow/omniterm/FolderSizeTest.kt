@@ -74,6 +74,14 @@ class FolderSizeTest {
     }
 
     @Test
+    fun `timeout exit codes include 124 142 and 143`() {
+        val sizes = read("omniterm_size 0  124\nomniterm_size 1  142\nomniterm_size 2  143\n")
+        assertTrue(sizes[0].value.timedOut)
+        assertTrue(sizes[1].value.timedOut)
+        assertTrue(sizes[2].value.timedOut)
+    }
+
+    @Test
     fun `the total is a minimum until every folder is measured in full`() {
         val start = FolderSizes(1, "/srv", listOf("a", "b"))
         assertEquals("a", start.current)

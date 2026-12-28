@@ -105,7 +105,8 @@ class E2eTerminalScrollHistoryReproTest {
                 vm.terminalBufferTextFor(tmux, full = true).contains("TMUXREPRO-DONE")
             }
             val tmuxLiveFull = vm.terminalBufferTextFor(tmux, full = true)
-            assertTrue("tmux live: early history lost", tmuxLiveFull.contains("THIST-0001"))
+            // Only the end: tmux sends an attached client the last screen when it falls behind, so
+            // the first lines may never arrive live. The re-sync below must bring them all.
             assertTrue("tmux live: transcript lost", tmuxLiveFull.contains("TTRANS-050"))
 
             // The exact path a scroll-up takes: re-arm dirty and adopt capture-pane history.

@@ -33,7 +33,7 @@ class FontSizeFloorGuardTest {
         "ui/FleetScreen.kt" to 7,
         "ui/KubernetesTab.kt" to 2,
         "ui/MetricHistoryCard.kt" to 2,
-        "ui/MonitorScreen.kt" to 8,
+        "ui/MonitorScreen.kt" to 7,
         "ui/OmniComponents.kt" to 4,
         "ui/SftpScreen.kt" to 9,
         "ui/ShellScreen.kt" to 17,

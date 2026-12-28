@@ -71,12 +71,19 @@ private class DrainingEmptyComposeRule(private val rule: ComposeTestRule) : Comp
     override fun waitUntil(conditionDescription: String, timeoutMillis: Long, condition: () -> Boolean) =
         waitUntilHolding(timeoutMillis, "Condition ($conditionDescription) still not satisfied after $timeoutMillis ms", condition)
 
-    /** Compose's own wait, with Main held for each look and frame and free to work in between. */
+    /**
+     * Compose's own wait, with Main held for each look and frame and free to work in between. It
+     * also runs what is due on the main looper, as a phone does by itself: a condition that only
+     * looks at a flag never would, and an answer posted there meanwhile stayed queued.
+     */
     private fun waitUntilHolding(timeoutMillis: Long, timedOut: String, condition: () -> Boolean) {
         val start = System.nanoTime()
         while (true) {
             val met = withMainHeld {
-                condition().also { if (!it && rule.mainClock.autoAdvance) rule.mainClock.advanceTimeByFrame() }
+                condition().also { met ->
+                    if (!met && rule.mainClock.autoAdvance) rule.mainClock.advanceTimeByFrame()
+                    if (!met) shadowOf(Looper.getMainLooper()).idle()
+                }
             }
             if (met) return
             Thread.sleep(10)

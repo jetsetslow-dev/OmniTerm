@@ -474,6 +474,13 @@ fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 60
 
+[suite.partial-reads]
+run = "E2ePartialReadsTest"
+args = ["omniterm_e2e_partial_reads=yes"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 90
+
 [suite.data-safety]
 run = "E2eDataSafetyTest"
 args = ["omniterm_e2e_data_safety=yes", "user", "pass"]
@@ -825,13 +832,13 @@ suites = ["fleet-tags", "host-sort", "bulk-host-edit", "ux-screens", "crash-smok
 suites = ["alert-pause", "crash-smoke", "alert-forwarding", "alert-lifecycle-stress", "alert-runbook"]
 
 [area.monitor]
-suites = ["auto-refresh", "history-retention", "host-power", "host-sort", "bulk-host-edit", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
+suites = ["auto-refresh", "history-retention", "host-power", "host-sort", "bulk-host-edit", "partial-reads", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
 
 [area.smoke]
 suites = ["app-surfaces", "back-navigation", "crash-smoke", "crash-capture", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
 
 [area.containers]
-suites = ["compose-builder-ui-stress", "compose-builder-back-navigation", "compose-builder-state-sync", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke", "ansible-playbook", "terraform-plan", "automation-editors", "data-safety"]
+suites = ["compose-builder-ui-stress", "compose-builder-back-navigation", "compose-builder-state-sync", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "partial-reads", "crash-smoke", "ansible-playbook", "terraform-plan", "automation-editors", "data-safety"]
 
 [area.kubernetes]
 suites = ["kubernetes-cluster", "kubernetes-via-host", "kube-telnet-tunnel", "crash-smoke"]
@@ -1047,6 +1054,10 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/MetricHistoryCard.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/RefreshOutcome.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/HostChecks.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/PartialReads.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/SystemSpecs.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/PartialNote.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/SystemSpecsView.kt",
 ]
 areas = ["monitor"]
 

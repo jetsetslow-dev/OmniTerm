@@ -131,8 +131,8 @@ fun MonitorScreen(viewModel: AppViewModel) {
                 when (MonitorTab.entries.getOrNull(page)) {
                     MonitorTab.Overview, null -> OverviewTab(viewModel, srv)
                     MonitorTab.Specs -> SpecsTab(viewModel, srv)
-                    MonitorTab.Processes -> ProcessesTab(viewModel, srv)
-                    MonitorTab.Services -> ServicesTab(viewModel, srv)
+                    MonitorTab.Processes -> ProcessesTab(viewModel, srv, active = viewModel.activeMonitorTab == page)
+                    MonitorTab.Services -> ServicesTab(viewModel, srv, active = viewModel.activeMonitorTab == page)
                     MonitorTab.Logs -> LogsTab(viewModel)
                     MonitorTab.Scripts -> QuickScriptsMonitorTab(viewModel, srv)
                     MonitorTab.Cron -> CronMonitorTab(viewModel, srv)
@@ -958,7 +958,7 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
         if (metricsAvailable) {
         item {
             OmniCard(modifier = Modifier.fillMaxWidth()) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(stringResource(R.string.disk_mounts), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                     if (m.diskReadPerSec > 0 || m.diskWritePerSec > 0) {
                         Text(
@@ -986,9 +986,10 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
                 } else {
                     mounts.forEach { d ->
                         Spacer(modifier = Modifier.height(6.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Text(d.mount, fontSize = 14.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        // The figures go below a mount that leaves them no room.
+                        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(d.mount, modifier = Modifier.weight(1f, fill = false), fontSize = 14.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 if (d.health.isNotBlank()) {
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
@@ -1010,9 +1011,11 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
                     // explain the partial result rather than quietly showing one row.
                     if (m.disks.isEmpty() && disksUnavailable != null) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text(disksUnavailable, fontSize = 10.sp, color = OmniTheme.status.warn)
+                        PartialNote(disksUnavailable, "monitor.disks.unavailable")
                     }
                 }
+                m.partial["DISKS"]?.let { PartialNote(it, "monitor.disks.partial") }
+                m.partial["SMART"]?.let { PartialNote(it, "monitor.disks.health.partial") }
             }
         }
 
@@ -1108,10 +1111,10 @@ private fun killWordings(windows: Boolean): List<KillWording> = if (windows) lis
 )
 
 @Composable
-fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
+fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity, active: Boolean = true) {
     // Real process list from `ps` over SSH, with a second of disk and GPU sampling; reloads on
     // host change. A sort change re-sorts what is loaded.
-    SafeLaunchedEffect(srv.id) { viewModel.loadProcesses() }
+    SafeLaunchedEffect(srv.id, active) { if (active) viewModel.loadProcesses() }
     val simProcesses = viewModel.processes
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
@@ -1149,6 +1152,9 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             // They scroll with the list: fixed above it, they left it no room on a low screen with large text.
+            viewModel.processesError?.takeIf { simProcesses.isNotEmpty() }?.let { why ->
+                item(key = "partial") { PartialNote(why, "monitor.processes.partial") }
+            }
             viewModel.processMissingTool?.takeIf { !firstRead && it == HostTool.NvidiaSmi }?.let { tool ->
                 item(key = "tool") {
                     HostToolNotice(
@@ -1309,8 +1315,8 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
 }
 
 @Composable
-fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
-    SafeLaunchedEffect(srv.id) { viewModel.loadServices() }
+fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity, active: Boolean = true) {
+    SafeLaunchedEffect(srv.id, active) { if (active) viewModel.loadServices() }
     val simServices = viewModel.services
     // One stream at a time: a second tap superseded (cancelled and restarted) the command that
     // was still running, so the row's controls wait for it instead.
@@ -1350,8 +1356,14 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
         }
         OverflowLazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f),
+            state = rememberTopAnchoredLazyListState(
+                order = "name",
+                keys = simServices.map { it.name },
+            ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // The rows are right as far as they go; this says what the host did not answer.
+            if (servicesError != null && simServices.isNotEmpty()) item(key = "partial") { PartialNote(servicesError, "monitor.services.partial") }
             if (!viewModel.servicesLoading && simServices.isEmpty()) item { EmptyState(stringResource(R.string.no_services_returned)) }
             uniqueItems(simServices, key = { it.name }) { svc ->
                 OmniCard(modifier = Modifier.fillMaxWidth().animateItem(fadeInSpec = OmniMotion.effects(), placementSpec = OmniMotion.listPlacement, fadeOutSpec = OmniMotion.effects())) {

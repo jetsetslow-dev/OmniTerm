@@ -46,11 +46,13 @@ internal class SshSessionPool(
 
     /**
      * [reused]: the session was connected before this lease, so its network may have gone away
-     * since without JSch noticing; a new one has just signed in.
+     * since without JSch noticing; a new one has just signed in. [signedInByUser]: the user answered
+     * its sign-in questions, so it cannot simply be replaced.
      */
     internal class Lease internal constructor(
         val session: Session,
         val reused: Boolean = false,
+        val signedInByUser: Boolean = false,
         private val releaseAction: () -> Unit,
     ) : AutoCloseable {
         private val released = AtomicBoolean(false)
@@ -149,7 +151,7 @@ internal class SshSessionPool(
                 release(entry)
                 error("SSH session pool was reset while acquiring a session")
             }
-            Lease(entry.session, reused) { release(entry) }
+            Lease(entry.session, reused, entry.signedInByUser) { release(entry) }
             }
         } finally {
             synchronized(locks) {
@@ -245,7 +247,7 @@ internal class SshSessionPool(
             release(entry)
             return null
         }
-        return Lease(entry.session) { release(entry) }
+        return Lease(entry.session, signedInByUser = true) { release(entry) }
     }
 
     /**
@@ -265,7 +267,7 @@ internal class SshSessionPool(
             if (published) {
                 current?.let(::retire)
                 needsUserUntil.remove(k)
-                return Lease(session) { release(entry) }
+                return Lease(session, signedInByUser = true) { release(entry) }
             }
         }
     }

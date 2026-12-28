@@ -39,7 +39,7 @@ fun ScriptParamsDialog(
     val values = remember(command) { mutableStateMapOf<String, String>().apply { params.forEach { put(it.name, it.default) } } }
     fun problemFor(name: String): String? {
         val value = values[name].orEmpty()
-        return shells.firstNotNullOfOrNull { ScriptParams.problem(name, value, it) }
+        return shells.firstNotNullOfOrNull { ScriptParams.problem(name, value, it, command) }
     }
     val canRun = params.all { problemFor(it.name) == null }
 

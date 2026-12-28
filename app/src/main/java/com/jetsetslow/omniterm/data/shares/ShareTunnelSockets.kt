@@ -23,8 +23,16 @@ import org.apache.commons.net.ftp.FTPClient
  * goes through the tunnel, by name.
  */
 internal object ShareTunnelSockets {
-    /** smbj's settings for [host], with every connection through [route]'s tunnel when it has one. */
+    /**
+     * smbj's settings for [host], with every connection through [route]'s tunnel when it has one.
+     *
+     * smbj's folder cache (directory leases, on by default, granted by Samba 4.22 and newer) stays
+     * off: after this client's own mkdir/delete it answered the next listing from the old cache, so
+     * the change did not show, and its handling of the server's "folder changed" notice could stall
+     * the connection until the request timeout.
+     */
     fun smb(config: SmbConfig.Builder, host: String, route: ShareRoute): SmbConfig.Builder {
+        config.withDirectoryLeasingEnabled(false)
         val tunnelId = route.tunnelId ?: return config
         return config.withSocketFactory(factory(tunnelId, HostRoute.rename(host.trim(), route.tunnelHost), route))
     }

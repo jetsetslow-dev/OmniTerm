@@ -1,16 +1,34 @@
 package com.jetsetslow.omniterm
 
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.jetsetslow.omniterm.data.DiskUsage
 import com.jetsetslow.omniterm.data.HostMetrics
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.SpecKind
+import com.jetsetslow.omniterm.data.SpecSection
+import com.jetsetslow.omniterm.data.SystemSpecs
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.OmniCard
 import com.jetsetslow.omniterm.ui.OverviewTab
+import com.jetsetslow.omniterm.ui.PartialNote
 import com.jetsetslow.omniterm.ui.ServicesTab
+import com.jetsetslow.omniterm.ui.SystemSpecsContent
+import com.jetsetslow.omniterm.ui.SystemSpecsState
 import com.jetsetslow.omniterm.data.SimService
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import io.mockk.every
@@ -66,6 +84,47 @@ class MonitorSmallRowsRobolectricTest {
         }
         assertTrue("no laid-out \"19%\" text was found", lines.isNotEmpty())
         assertTrue("the percent sign is on another line: $lines", lines.all { it == 1 })
+    }
+
+    /** Disk Mounts: beside its figures a mount was cut to "/…". */
+    @Test
+    fun aDiskMountShowsItsWholeName() {
+        val srv = ServerEntity(name = "fixture", host = "fixture.invalid", username = "fixture")
+        val model = mockk<AppViewModel>(relaxed = true) {
+            every { currentMetricsForServer(srv.id) } returns
+                HostMetrics(19f, 0, 0, 0, 0, 0f, 0f, 0f, 0, 0, disks = listOf(DiskUsage("/srv/backups", "/dev/sdb1", 914_800_000_000, 504_600_000_000)))
+            every { fetchCachedSparkline(any()) } returns emptyList()
+            every { fetchCachedRamSparkline(any()) } returns emptyList()
+            every { fetchCachedSparklineTimestamps(any()) } returns emptyList()
+        }
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) { OverviewTab(model, srv) }
+            }
+        }
+        compose.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasAnyDescendant(hasText("/srv/backups")))
+        val mount = compose.onNodeWithText("/srv/backups", useUnmergedTree = true).fetchSemanticsNode().textLayouts().single()
+        assertTrue("the mount is cut", !mount.isCut() && mount.lineCount == 1)
+    }
+
+    /** System specs: a section says what could not be read before it is opened. */
+    @Test
+    fun aClosedSpecsSectionShowsWhatIsMissing() {
+        val srv = ServerEntity(name = "fixture", host = "fixture.invalid", username = "fixture")
+        val storage = SpecSection(SpecKind.Storage, summary = "1 disk", problem = "df did not answer within 5s")
+        val model = mockk<AppViewModel>(relaxed = true) {
+            every { systemSpecs } returns mutableStateMapOf(srv.id to SystemSpecsState(SystemSpecs(listOf(storage))))
+        }
+        compose.setContent { MyApplicationTheme { SystemSpecsContent(model, srv) } }
+        compose.onNodeWithTag("specs.problem.Storage").assertIsDisplayed()
+    }
+
+    /** The storage note lost its last sentence, the one that says what is still shown. */
+    @Test
+    fun theStorageNoteShowsItsWholeText() {
+        val note = "df did not answer within 5s - an unreachable network mount (NFS/SMB) blocks it. Only local storage is shown."
+        compose.setContent { MyApplicationTheme { OmniCard(Modifier.fillMaxWidth()) { PartialNote(note, "note") } } }
+        assertTrue("the note is cut", !compose.onNodeWithTag("note").fetchSemanticsNode().textLayouts().single().isCut())
     }
 
     /** Services: the state badge was squeezed to "ac…" beside the name and description. */

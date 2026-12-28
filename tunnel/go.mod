@@ -1,6 +1,6 @@
 module github.com/jetsetslow-dev/omniterm/tunnel
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/DefinedNet/dnsconfig v0.0.0-20261119194303-d9705e440e9c

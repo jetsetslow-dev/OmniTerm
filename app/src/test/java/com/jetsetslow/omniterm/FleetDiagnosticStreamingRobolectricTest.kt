@@ -50,7 +50,7 @@ class FleetDiagnosticStreamingRobolectricTest {
     fun uptimeStreamsWithoutDisturbingBroadcast() = checkDiagnostic(RemoteCommands.QuickCheck.Uptime, "uptime")
 
     @Test
-    fun diskFreeStreamsWithoutDisturbingBroadcast() = checkDiagnostic(RemoteCommands.QuickCheck.Disk, "df -h")
+    fun diskFreeStreamsWithoutDisturbingBroadcast() = checkDiagnostic(RemoteCommands.QuickCheck.Disk, RemoteCommands.quickCheck(RemoteCommands.QuickCheck.Disk, "Linux"))
 
     @Test
     fun processListStreamsWithoutDisturbingBroadcast() = checkDiagnostic(RemoteCommands.QuickCheck.Processes, "ps aux | head -5")

@@ -33,6 +33,18 @@ else
 fi
 TARGETS="${OMNITUNNEL_TARGETS:-android/arm64,android/arm,android/amd64}"
 
+# CI's test jobs share one library per set of sources (setup-android-gradle, reuse-tunnel). It goes
+# through the same check as a new one. Signed builds never set this.
+REUSE="${OMNITUNNEL_REUSE:-}"
+if [[ -n "$REUSE" && -z "$FIXTURE" && -z "${OMNITUNNEL_TARGETS:-}" && -s "$REUSE" ]]; then
+  python3 -I -B "$ROOT/scripts/check-tunnel-seam.py" "$REUSE"
+  mkdir -p "$(dirname "$OUT")"
+  cp "$REUSE" "$OUT.tmp.aar"
+  mv "$OUT.tmp.aar" "$OUT"
+  echo "build-tunnel: reused the library built from the same sources"
+  exit 0
+fi
+
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 if [[ -z "$SDK" && -f "$ROOT/local.properties" ]]; then
   SDK="$(sed -n 's/^sdk\.dir=//p' "$ROOT/local.properties" | tail -1)"
@@ -43,9 +55,12 @@ if [[ -z "$SDK" || ! -d "$SDK" ]]; then
 fi
 export ANDROID_HOME="$SDK"
 export ANDROID_NDK_HOME="$SDK/ndk/$NDK_VERSION"
-if [[ ! -d "$ANDROID_NDK_HOME" && -n "${CI:-}" && -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]]; then
+if [[ -n "${CI:-}" && -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]]; then
   # CI runners start without an NDK; a developer's machine is never changed behind their back.
-  "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" >/dev/null
+  # A corrupt download can leave a partial NDK, so CI verifies the install and reinstalls once
+  # (scripts/ensure-ndk.sh) instead of failing later in the Go build.
+  "$ROOT/scripts/ensure-ndk.sh" "$ANDROID_NDK_HOME" "$NDK_VERSION" \
+    "$SDK/cmdline-tools/latest/bin/sdkmanager"
 fi
 if [[ ! -d "$ANDROID_NDK_HOME" ]]; then
   echo "build-tunnel: NDK $NDK_VERSION is missing; install it with" >&2
@@ -86,4 +101,8 @@ else
 fi
 mv "$tmp" "$OUT"
 rm -f "${tmp%.aar}-sources.jar"
+if [[ -n "$REUSE" && -z "$FIXTURE" && -z "${OMNITUNNEL_TARGETS:-}" ]]; then
+  mkdir -p "$(dirname "$REUSE")"
+  cp "$OUT" "$REUSE"
+fi
 echo "build-tunnel: wrote $OUT ($TARGETS${FIXTURE:+, Cloudflare Access fixture})"

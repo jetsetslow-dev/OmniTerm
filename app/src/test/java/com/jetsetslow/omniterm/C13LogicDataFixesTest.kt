@@ -343,11 +343,12 @@ class C13LogicDataFixesTest {
         val dir = Files.createTempDirectory("archivegate").toFile()
         File(dir, "x.zip").writeBytes(byteArrayOf(1, 2, 3))
         val bin = Files.createTempDirectory("archivestubs").toFile()
-        // unzip lists names fine; zipinfo exists but fails (and a missing zipinfo takes the
-        // same || path): the whole listing must be marked failed, so a symlink zip cannot
-        // pass with an empty link scan.
+        // A busybox-shaped unzip: lists names (-l) but has no -Z and no permissions column;
+        // zipinfo exists but fails (and a missing zipinfo takes the same || path). No
+        // permissions-capable scan remains, so the whole listing must be marked failed and a
+        // symlink zip cannot pass with an empty link scan.
         File(bin, "unzip").apply {
-            writeText("#!/bin/sh\nprintf '%s\\n' 'evil-link'\n")
+            writeText("#!/bin/sh\ncase \"\$*\" in *-Z*) exit 1;; esac\nprintf '%s\\n' 'evil-link'\n")
             setExecutable(true)
         }
         File(bin, "zipinfo").apply {
@@ -359,5 +360,125 @@ class C13LogicDataFixesTest {
         assertNotEquals(0, exit)
         assertEquals(null, RemoteCommands.parseArchiveList("x.zip", out))
         assertTrue("failure sentinel present: $out", out.contains(RemoteCommands.ARCHIVE_LIST_FAILED))
+    }
+
+    @Test
+    fun archiveListCommandFallsBackToUnzipDetailListingForTheLinkScan() {
+        assumeTrue("needs sh", TestShell.sh != null)
+        val dir = Files.createTempDirectory("archivegate").toFile()
+        File(dir, "x.zip").writeBytes(byteArrayOf(1, 2, 3))
+        val bin = Files.createTempDirectory("archivestubs").toFile()
+        // No usable zipinfo, but this host's unzip prints a permissions-bearing detail
+        // listing (-Z -l): that must serve as the link scan (U2-12), flagging the symlink.
+        File(bin, "zipinfo").apply {
+            writeText("#!/bin/sh\nexit 1\n")
+            setExecutable(true)
+        }
+        File(bin, "unzip").apply {
+            writeText(
+                "#!/bin/sh\n" +
+                    "case \"\$*\" in\n" +
+                    "  *-Z1*) printf '%s\\n' 'evil-link' 'good.txt' ;;\n" +
+                    "  *-Z*) printf '%s\\n' 'lrwxrwxrwx 1 u g 4 Jan 1 2026 evil-link -> /etc/passwd' '-rw-r--r-- 1 u g 3 Jan 1 2026 good.txt' ;;\n" +
+                    "  *) printf '%s\\n' 'evil-link' 'good.txt' ;;\n" +
+                    "esac\n",
+            )
+            setExecutable(true)
+        }
+        val script = RemoteCommands.archiveListCommand(dir.absolutePath, "x.zip")
+        val (exit, out) = runSh(script, dir, env = mapOf("PATH" to "${bin.absolutePath}:/usr/bin:/bin"))
+        assertEquals("listing run failed: $out", 0, exit)
+        val entries = RemoteCommands.parseArchiveList("x.zip", out)
+        assertTrue("listing parsed: $out", entries != null)
+        assertTrue("symlink flagged: $entries", entries!!.any { it.isLink })
+        assertTrue(
+            "link refused: ${RemoteCommands.archiveEntryRefusal(entries)}",
+            RemoteCommands.archiveEntryRefusal(entries)?.contains("link") == true,
+        )
+    }
+
+    @Test
+    fun archiveListCommandDoesNotTrustPlainUnzipListingForTheLinkScan() {
+        assumeTrue("needs sh", TestShell.sh != null)
+        val dir = Files.createTempDirectory("archivegate").toFile()
+        File(dir, "x.zip").writeBytes(byteArrayOf(1, 2, 3))
+        val bin = Files.createTempDirectory("archivestubs").toFile()
+        File(bin, "zipinfo").apply {
+            writeText("#!/bin/sh\nexit 1\n")
+            setExecutable(true)
+        }
+        // Plain unzip -l has no trustworthy permissions column: a crafted filename line can
+        // imitate one. With no zipinfo and no -Z -l, the whole listing must fail closed instead
+        // of letting the plain text pass the link scan.
+        File(bin, "unzip").apply {
+            writeText(
+                "#!/bin/sh\n" +
+                    "case \"\$*\" in\n" +
+                    "  *-Z*) exit 1 ;;\n" +
+                    "  *-l*) printf '%s\\n' '-rw-r--r-- 2.0 unx 1 2026-01-01 00:00 crafted-name' ;;\n" +
+                    "  *) exit 1 ;;\n" +
+                    "esac\n",
+            )
+            setExecutable(true)
+        }
+        val script = RemoteCommands.archiveListCommand(dir.absolutePath, "x.zip")
+        val (exit, out) = runSh(script, dir, env = mapOf("PATH" to "${bin.absolutePath}:/usr/bin:/bin"))
+        assertNotEquals("plain unzip -l must not satisfy the link scan: $out", 0, exit)
+        assertEquals(null, RemoteCommands.parseArchiveList("x.zip", out))
+        assertTrue("failure sentinel present: $out", out.contains(RemoteCommands.ARCHIVE_LIST_FAILED))
+    }
+
+    @Test
+    fun archiveListCommandFallsBackToUnrarTechnicalListingForTheLinkScan() {
+        assumeTrue("needs sh", TestShell.sh != null)
+        val dir = Files.createTempDirectory("archivegate").toFile()
+        File(dir, "x.rar").writeBytes(byteArrayOf(1, 2, 3))
+        val bin = Files.createTempDirectory("archivestubs").toFile()
+        // No usable bsdtar, but unrar is present: its technical listing (lt) must serve as the
+        // link scan (U2-12). unrar lt prints Name/Type/Target/Attributes fields.
+        File(bin, "bsdtar").apply {
+            writeText("#!/bin/sh\nexit 1\n")
+            setExecutable(true)
+        }
+
+        fun runCase(name: String, ltLines: String) {
+            File(bin, "unrar").apply {
+                writeText(
+                    "#!/bin/sh\n" +
+                        "case \"\$*\" in\n" +
+                        "  *lb*) printf '%s\\n' '$name' 'safe.txt' ;;\n" +
+                        "  *lt*) printf '%s\\n' $ltLines '        Name: safe.txt' '        Type: File' ' Attributes: -rw-r--r--' ;;\n" +
+                        "  *) exit 1 ;;\n" +
+                        "esac\n",
+                )
+                setExecutable(true)
+            }
+            val script = RemoteCommands.archiveListCommand(dir.absolutePath, "x.rar")
+            val (exit, out) = runSh(script, dir, env = mapOf("PATH" to "${bin.absolutePath}:/usr/bin:/bin"))
+            assertEquals("$name listing run failed: $out", 0, exit)
+            val entries = RemoteCommands.parseArchiveList("x.rar", out)
+            assertTrue("$name listing parsed: $out", entries != null)
+            assertTrue(
+                "$name link refused: ${RemoteCommands.archiveEntryRefusal(entries!!)} out=$out",
+                RemoteCommands.archiveEntryRefusal(entries)?.contains("link") == true,
+            )
+        }
+
+        runCase(
+            "unix-link",
+            "'        Name: unix-link' '        Type: File' '        Target: /etc/passwd' ' Attributes: lrwxrwxrwx'",
+        )
+        runCase(
+            "win-link",
+            "'        Name: win-link' '        Type: Symbolic link' '        Target: ..\\\\target.txt' ' Attributes: -rw-r--r--'",
+        )
+        runCase(
+            "junction",
+            "'        Name: junction' '        Type: Junction' '        Target: C:\\\\target' ' Attributes: drwxr-xr-x'",
+        )
+        runCase(
+            "hardlink",
+            "'        Name: hardlink' '        Type: Hard link' '        Target: original.txt' ' Attributes: -rw-r--r--'",
+        )
     }
 }

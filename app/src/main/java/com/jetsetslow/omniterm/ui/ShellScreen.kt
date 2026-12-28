@@ -1185,8 +1185,14 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
         RemoteCommands.TmuxSessionNameProblem.Reserved -> reservedProblemText
     }
     val notPersistentText = stringResource(R.string.tmux_name_host_not_persistent)
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.cancelTmuxNameCheck() }
+    }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            viewModel.cancelTmuxNameCheck()
+            onDismiss()
+        },
         title = { Text(stringResource(R.string.new_session_choose_host)) },
         text = {
             if (hosts.isEmpty()) {
@@ -1337,7 +1343,12 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
         },
         confirmButton = {},
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+            // While a check runs, Cancel stops the check and stays in the picker.
+            TextButton(
+                onClick = {
+                    if (viewModel.tmuxNameCheckBusy) viewModel.cancelTmuxNameCheck() else onDismiss()
+                },
+            ) { Text(stringResource(R.string.cancel)) }
         },
     )
 }

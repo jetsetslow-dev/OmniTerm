@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm
 
+import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +65,28 @@ class ComposeRuleTeardownRobolectricTest {
             "work was due on the main looper after the rule's teardown; Robolectric drops it before the next test",
             shadowOf(Looper.getMainLooper()).isIdle,
         )
+    }
+
+    /**
+     * A wait on a plain flag sees what reaches Main while it waits. Compose's own wait draws frames
+     * but leaves Robolectric's main looper alone, so an answer that came after the tap had settled
+     * stayed queued until the wait ran out (saving an SNMP device, on a busy CI run, 2026-12-28).
+     */
+    @Test
+    fun aWaitSeesAnAnswerThatReachesMainWhileItWaits() {
+        val rule = createComposeRule()
+        val waiting = object : Statement() {
+            override fun evaluate() {
+                rule.setContent { MyApplicationTheme { } }
+                var looks = 0
+                var answered = false
+                rule.waitUntil(2_000) {
+                    if (++looks == 2) Handler(Looper.getMainLooper()).post { answered = true }
+                    answered
+                }
+            }
+        }
+        rule.apply(waiting, Description.createTestDescription(javaClass, "waiting for an answer on Main")).evaluate()
     }
 
     @Test

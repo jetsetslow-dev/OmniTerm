@@ -56,10 +56,10 @@ class McpToolsTest {
         override suspend fun containers(server: ServerEntity) = if (containersFail) {
             Result.failure(IllegalStateException("${server.name} did not answer"))
         } else Result.success(
-            listOf(
+            McpContainers(listOf(
                 SimContainer("abc", "jellyfin", "jellyfin/jellyfin", "8096->8096/tcp", "running", "media", server.id, health = "healthy"),
                 SimContainer("def", "db", "postgres:16", "", "exited", "standalone", server.id),
-            ),
+            ), missing = "podman did not answer within 10s"),
         )
         override suspend fun approve(request: McpApprovalRequest): Boolean {
             approvals += request
@@ -160,6 +160,8 @@ class McpToolsTest {
         assertThat(rows.first()["compose_project"]!!.jsonPrimitive.content).isEqualTo("media")
         assertThat(rows.last()["compose_project"].toString()).isEqualTo("null")
         assertThat(rows.last()["health"].toString()).isEqualTo("null")
+        assertWithMessage("what is missing is said").that(result.structured!!["incomplete"]!!.jsonPrimitive.content)
+            .isEqualTo("podman did not answer within 10s")
         assertThat(call("list_containers").isError).isTrue()
     }
 

@@ -17,13 +17,16 @@ This reads the files back (aapt2 and apksigner from the Android SDK's build tool
     APK and the bundle for all three, so none holds 32-bit x86;
   - every APK is the open-source package, the bundle the Play one, all with the tag's version name
     and the release's version code;
-  - every APK is signed, all by one certificate, as an update must be.
+  - every APK is signed, all by one certificate, as an update must be, and the bundle is signed;
+  - with --release-key, that certificate is the app's own (RELEASE_CERTIFICATE below). What is
+    published gets this; a dry run and a local build sign with a throwaway or debug key.
 
-  verify-release-apks.py --label vX.Y.Z[-SuffixN] --version-code N [--apks DIR] [--bundle AAB]
+  verify-release-apks.py --label vX.Y.Z[-SuffixN] --version-code N [--apks DIR] [--bundle AAB] [--release-key]
 
 The release workflow runs it on what it built; scripts/local-pr-check.sh --full on its own release
 build; scripts/test-verify-release-apks.py shows each rule failing on a wrong file. The build tools
-are the newest under ANDROID_HOME (or ANDROID_SDK_ROOT) unless --build-tools names a folder.
+are the newest under ANDROID_HOME (or ANDROID_SDK_ROOT) unless --build-tools names a folder. The
+bundle's signature is read with the JDK's jarsigner and keytool: apksigner reads APKs only.
 """
 from __future__ import annotations
 
@@ -40,6 +43,10 @@ from pathlib import Path
 ABIS = ("arm64-v8a", "armeabi-v7a", "x86_64")
 APK_PACKAGE = "com.jetsetslow.omniterm.app.oss"
 BUNDLE_PACKAGE = "com.jetsetslow.omniterm.app"
+# The SHA-256 digest of the certificate every published APK and Play bundle is signed with. It is
+# public: `apksigner verify --print-certs` shows it for any released APK. A file signed by another
+# key would not install over the app, and a new user could not tell it from the real one.
+RELEASE_CERTIFICATE = "9d68cffb3fb4e6cc1af85ca3338fc979230eb3f18f1d7b1d3e37a3b518c9f5f6"
 
 
 def expected_apks(label: str) -> dict[str, str | None]:
@@ -114,12 +121,28 @@ def certificates(tools: Path, apk: Path) -> set[str] | str:
     return set(re.findall(r"certificate SHA-256 digest: ([0-9a-f]{64})", out)) or "no signing certificate"
 
 
+def bundle_certificates(bundle: Path) -> set[str] | str:
+    """The same for a bundle, which carries a JAR signature."""
+    ok, out = run("jarsigner", "-J-Duser.language=en", "-verify", bundle)
+    if not ok or "jar verified." not in out:
+        why = next((line for line in out.splitlines() if line.strip()), "")
+        return f"not signed, or the signature does not verify: {why}"
+    if "unsigned entries" in out:
+        return "holds files its signature does not cover"
+    ok, out = run("keytool", "-J-Duser.language=en", "-printcert", "-jarfile", bundle)
+    # Each signer's own certificate comes first; one made by an authority lists that one after it.
+    signers = out.split("Signer #")[1:] if ok else []
+    found = {m.group(1).replace(":", "").lower() for s in signers if (m := re.search(r"SHA256: ([0-9A-F:]{95})", s))}
+    return found or "no signing certificate"
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--label", required=True, help="the release tag, vX.Y.Z[-SuffixN]")
     parser.add_argument("--version-code", required=True, type=int, help="the release's version code")
     parser.add_argument("--apks", type=Path, help="the folder holding the release's APKs")
     parser.add_argument("--bundle", type=Path, help="the Play bundle")
+    parser.add_argument("--release-key", action="store_true", help="the files must be signed with the app's release key")
     parser.add_argument("--build-tools", type=Path)
     args = parser.parse_args(argv)
     if not args.apks and not args.bundle:
@@ -136,6 +159,12 @@ def main(argv: list[str]) -> int:
         if found != (package, *want):
             problems.append(f"{name}: {found[0]} version {found[2]} ({found[1]}), expected {package} version {want[1]} ({want[0]})")
         return f"{found[2]} ({found[1]})"
+
+    def signature(name: str, certs: set[str] | str) -> None:
+        if isinstance(certs, str):
+            problems.append(f"{name}: {certs}")
+        elif args.release_key and certs != {RELEASE_CERTIFICATE}:
+            problems.append(f"{name}: signed by {', '.join(sorted(certs))}, not by the app's release key {RELEASE_CERTIFICATE}")
 
     def code_for(name: str, archive: Path, wanted: set[str]) -> str:
         try:
@@ -158,8 +187,7 @@ def main(argv: list[str]) -> int:
         for (name, apk, abi), certs in zip(files, signed):
             version = identity(name, APK_PACKAGE, badging(tools, apk))
             abis = code_for(name, apk, {abi} if abi else set(ABIS))
-            if isinstance(certs, str):
-                problems.append(f"{name}: {certs}")
+            signature(name, certs)
             rows.append((name, abi or "universal", version, abis, apk.stat().st_size))
         certified = {frozenset(c) for c in signed if not isinstance(c, str)}
         if len(certified) > 1:
@@ -169,6 +197,7 @@ def main(argv: list[str]) -> int:
         if args.bundle.is_file():
             version = identity(args.bundle.name, BUNDLE_PACKAGE, bundle_badging(tools, args.bundle))
             abis = code_for(args.bundle.name, args.bundle, set(ABIS))
+            signature(args.bundle.name, bundle_certificates(args.bundle))
             rows.append((args.bundle.name, "Play bundle", version, abis, args.bundle.stat().st_size))
         else:
             problems.append(f"missing {args.bundle}")
@@ -181,7 +210,8 @@ def main(argv: list[str]) -> int:
         print("verify-release-apks: the release files are wrong:\n  " + "\n  ".join(problems), file=sys.stderr)
         return 1
     print("verify-release-apks: every file has the release's version and exactly the architectures its name says"
-          + (", every APK signed alike" if args.apks else ""))
+          + (", every APK signed alike" if args.apks else "")
+          + (", all with the app's release key" if args.release_key else ""))
     return 0
 
 

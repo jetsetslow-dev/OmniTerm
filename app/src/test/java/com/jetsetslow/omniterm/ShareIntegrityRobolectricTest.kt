@@ -8,6 +8,7 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.NetworkShareEntity
+import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.SftpFile
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.decodeBookmarkPaths
@@ -600,6 +601,248 @@ class ShareIntegrityRobolectricTest {
     }
 
     @Test
+    fun rejectedShareCredentialsAreNotRetriedAutomaticallyOrInBackground() = withModel { model, main, repository ->
+        // A fake FTP server that refuses every login, counting each connection (each sign-in
+        // attempt the client makes is one connection here).
+        val signIns = java.util.concurrent.atomic.AtomicInteger(0)
+        val serverSocket = java.net.ServerSocket(0)
+        val serverThread = Thread {
+            try {
+                while (!serverSocket.isClosed) {
+                    val socket = serverSocket.accept()
+                    signIns.incrementAndGet()
+                    socket.use { conn ->
+                        val out = conn.getOutputStream()
+                        out.write("220 FakeFTP ready\r\n".toByteArray()); out.flush()
+                        val reader = conn.getInputStream().bufferedReader()
+                        reader.readLine()
+                        out.write("530 Login incorrect\r\n".toByteArray()); out.flush()
+                        runCatching { reader.readLine() }
+                    }
+                }
+            } catch (e: Exception) {
+                // socket closed at test end
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+        try {
+            val ftpId = repository.insertNetworkShare(
+                NetworkShareEntity(
+                    name = "fakeftp-retry", protocol = "FTP", address = "127.0.0.1",
+                    port = serverSocket.localPort, username = "alice", password = "wrong",
+                    anonymous = false,
+                ),
+            ).toInt()
+            val ftpShare = repository.getAllNetworkShares().single { it.id == ftpId }
+            withContext(main) { model.testNetworkShare(ftpShare) }
+            waitWhileOnMain(main, 15_000) { model.networkShareMessage == null }
+            assertEquals("unreachable", repository.getAllNetworkShares().single { it.id == ftpId }.lastStatus)
+            val afterManualTest = signIns.get()
+            assertTrue("the manual test signed in at least once", afterManualTest > 0)
+
+            withContext(main) {
+                model.dismissNetworkShareMessage()
+                model.refreshNetworkSharesAvailability()
+            }
+            waitWhileOnMain(main, 15_000) { model.networkShareMessage == null }
+            assertEquals("rejected credentials are not retried by a refresh", afterManualTest, signIns.get())
+
+            // Even with the credentials changed (so the suppression no longer applies), a
+            // backgrounded app must not probe at all.
+            val changed = ftpShare.copy(password = "wrong2")
+            repository.updateNetworkShare(changed)
+            model.setTelemetryProbingStopped(true)
+            withContext(main) {
+                model.dismissNetworkShareMessage()
+                model.refreshNetworkSharesAvailability()
+            }
+            waitWhileOnMain(main, 15_000) { model.networkShareMessage == null }
+            assertEquals("no probing while the app is backgrounded", afterManualTest, signIns.get())
+            model.setTelemetryProbingStopped(false)
+
+            withContext(main) {
+                model.dismissNetworkShareMessage()
+                model.testNetworkShare(changed)
+            }
+            waitWhileOnMain(main, 15_000) { model.networkShareMessage == null }
+            assertTrue("an explicit test signs in again", signIns.get() > afterManualTest)
+            assertEquals("unreachable", repository.getAllNetworkShares().single { it.id == ftpId }.lastStatus)
+
+            val profile = CredentialProfileEntity(
+                profileName = "ftp-profile",
+                username = "alice",
+                authType = "password",
+                password = "wrong",
+            )
+            val profileId = repository.insertProfile(profile).toInt()
+            val profileShareId = repository.insertNetworkShare(
+                NetworkShareEntity(
+                    name = "fakeftp-profile-retry",
+                    protocol = "FTP",
+                    address = "127.0.0.1",
+                    port = serverSocket.localPort,
+                    authProfileId = profileId,
+                    anonymous = false,
+                ),
+            ).toInt()
+            val profileShare = repository.getAllNetworkShares().single { it.id == profileShareId }
+            withContext(main) {
+                model.dismissNetworkShareMessage()
+                model.testNetworkShare(profileShare)
+            }
+            waitWhileOnMain(main, 15_000) { model.networkShareMessage == null }
+            val afterProfileTest = signIns.get()
+            withContext(main) {
+                model.dismissNetworkShareMessage()
+                model.refreshNetworkSharesAvailability()
+            }
+            waitWhileOnMain(main, 15_000) { model.networkShareMessage == null }
+            assertEquals("rejected profile credentials are not retried unchanged", afterProfileTest, signIns.get())
+
+            repository.insertProfile(profile.copy(id = profileId, password = "changed"))
+            withContext(main) {
+                model.dismissNetworkShareMessage()
+                model.refreshNetworkSharesAvailability()
+            }
+            waitWhileOnMain(main, 15_000) { model.networkShareMessage == null }
+            assertTrue("a changed profile password is eligible for a new sign-in", signIns.get() > afterProfileTest)
+        } finally {
+            runCatching { serverSocket.close() }
+        }
+    }
+
+
+    @Test
+    fun openWithRefusesATruncatedDownload() = withModel { model, main, repository ->
+        // U2-11: a fake WebDAV server lists clip.bin as 10 bytes but the GET ends after 3
+        // (what a browser close mid-download looks like from the client's side). Open-with
+        // must not hand that partial cache file to a viewer as if it were complete.
+        fun davResponse(href: String, collection: Boolean, size: Int): String =
+            "<D:response><D:href>$href</D:href><D:propstat><D:prop>" +
+                (if (collection) "<D:resourcetype><D:collection/></D:resourcetype>" else "<D:resourcetype/>") +
+                "<D:getcontentlength>$size</D:getcontentlength></D:prop>" +
+                "<D:propstat><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:propstat></D:response>"
+
+        val xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<D:multistatus xmlns:D=\"DAV:\">" +
+            davResponse("/", collection = true, size = 0) +
+            davResponse("/clip.bin", collection = false, size = 10) +
+            "</D:multistatus>"
+        val xmlBytes = xml.toByteArray(Charsets.UTF_8)
+        val getBody = java.util.concurrent.atomic.AtomicReference("abc".toByteArray())
+        val getGate = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch?>(null)
+        val getStarted = java.util.concurrent.atomic.AtomicReference(java.util.concurrent.CountDownLatch(0))
+        val serverSocket = java.net.ServerSocket(0)
+        val serverThread = Thread {
+            try {
+                while (!serverSocket.isClosed) {
+                    val socket = runCatching { serverSocket.accept() }.getOrNull() ?: break
+                    socket.use { conn ->
+                        val reader = conn.getInputStream().bufferedReader()
+                        var requestLine = ""
+                        var contentLength = 0
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (requestLine.isEmpty()) requestLine = line
+                            if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                            }
+                        }
+                        val body = CharArray(contentLength)
+                        var read = 0
+                        while (read < contentLength) {
+                            val chunk = reader.read(body, read, contentLength - read)
+                            if (chunk < 0) break
+                            read += chunk
+                        }
+                        val out = conn.getOutputStream()
+                        if (requestLine.startsWith("GET")) {
+                            val body = getBody.get()
+                            getGate.get()?.let { gate ->
+                                getStarted.get().countDown()
+                                gate.await(15, java.util.concurrent.TimeUnit.SECONDS)
+                            }
+                            out.write(
+                                "HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray() + body,
+                            )
+                        } else {
+                            out.write(
+                                ("HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml; charset=utf-8\r\n" +
+                                    "Content-Length: ${xmlBytes.size}\r\nConnection: close\r\n\r\n").toByteArray() + xmlBytes,
+                            )
+                        }
+                        out.flush()
+                    }
+                }
+            } catch (e: Exception) {
+                // socket closed at test end
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+        try {
+            val shareId = repository.insertNetworkShare(
+                NetworkShareEntity(
+                    name = "fakewebdav", protocol = "WEBDAV", address = "127.0.0.1",
+                    port = serverSocket.localPort, username = "", password = "", anonymous = true,
+                ),
+            ).toInt()
+            val share = repository.getAllNetworkShares().single { it.id == shareId }
+            withContext(main) { model.openShareBrowser(share) }
+            waitWhileOnMain(main, 15_000) { model.shareEntries.none { it.name == "clip.bin" } }
+            val entry = model.shareEntries.single { it.name == "clip.bin" }
+            assertEquals(10L, entry.size)
+            withContext(main) { model.openShareFileWithDevice(entry, application) }
+            waitWhileOnMain(main, 15_000) { model.openWithBusy }
+            assertTrue(
+                "truncated download is a failure, not an open: ${model.shareStatus}",
+                model.shareStatus.orEmpty().contains("Open failed"),
+            )
+            val previewDir = java.io.File(application.cacheDir, "remote-previews")
+            val handedOver = previewDir.listFiles().orEmpty()
+            assertTrue("no partial cache file handed over: ${handedOver.toList()}", handedOver.isEmpty())
+
+            // A file that grew since it was listed (a log) is complete, not cut short.
+            getBody.set("0123456789 and more".toByteArray())
+            withContext(main) { model.openShareFileWithDevice(entry, application) }
+            waitWhileOnMain(main, 15_000) { model.openWithBusy }
+            val grown = previewDir.listFiles().orEmpty()
+            assertEquals("a grown file opens: ${model.shareStatus}", listOf(19L), grown.map { it.length() })
+            grown.forEach { it.delete() }
+
+            // U2-11: closing and reopening the same share while a full-size GET is in flight
+            // changes the browsing generation; the completed file must still not be opened.
+            getBody.set("0123456789".toByteArray())
+            val gate = java.util.concurrent.CountDownLatch(1)
+            val started = java.util.concurrent.CountDownLatch(1)
+            getGate.set(gate)
+            getStarted.set(started)
+            try {
+                withContext(main) { model.openShareFileWithDevice(entry, application) }
+                assertTrue("GET started", started.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                withContext(main) {
+                    model.closeShareBrowser()
+                    model.openShareBrowser(share)
+                }
+            } finally {
+                gate.countDown()
+            }
+            waitWhileOnMain(main, 15_000) { model.openWithBusy }
+            assertTrue(
+                "close/reopen during download must not open: ${model.shareStatus}",
+                model.shareStatus.orEmpty().contains("share or host changed"),
+            )
+            val afterReopen = previewDir.listFiles().orEmpty()
+            assertTrue("no cache file handed over after reopen: ${afterReopen.toList()}", afterReopen.isEmpty())
+        } finally {
+            runCatching { serverSocket.close() }
+        }
+    }
+
+
+    @Test
     fun cancelAfterLandingReportsCancelledAfterLandingNotPlainSuccess() = withModel { model, main, _ ->
         withContext(main) {
             model.sftpTransfers.add(
@@ -669,6 +912,33 @@ class ShareIntegrityRobolectricTest {
         assertEquals(emptyList<String>(), decodeBookmarkPaths(""))
         assertEquals(emptyList<String>(), decodeBookmarkPaths(null))
         assertEquals(emptyList<String>(), decodeBookmarkPaths(encodeBookmarkPaths(emptyList())))
+    }
+
+    @Test
+    fun endpointBookmarkKeepsTrailingSpaceInFolderPath() = withModel { model, main, repository ->
+        val serverId = repository.insertServer(
+            ServerEntity(name = "bk-host", host = "127.0.0.1", port = 1, username = "fixture"),
+        ).toInt()
+        waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == serverId } }
+        withContext(main) { model.saveEndpointBookmark(serverId, null, "/home/data backlog ") }
+        waitWhileOnMain(main, 10_000) { model.allBookmarks.none { it.path == "/home/data backlog " } }
+        withContext(main) {
+            assertEquals(listOf("/home/data backlog "), model.allBookmarks.map { it.path })
+        }
+        assertEquals(
+            listOf("/home/data backlog "),
+            decodeBookmarkPaths(repository.getSetting("sftp_bookmarks_$serverId")),
+        )
+        withContext(main) {
+            model.removeEndpointBookmark(
+                AppViewModel.EndpointBookmark(serverId, null, "bk-host", "/home/data backlog "),
+            )
+        }
+        waitWhileOnMain(main, 10_000) { model.allBookmarks.any { it.path == "/home/data backlog " } }
+        assertEquals(
+            emptyList<String>(),
+            decodeBookmarkPaths(repository.getSetting("sftp_bookmarks_$serverId")),
+        )
     }
 
     @Test

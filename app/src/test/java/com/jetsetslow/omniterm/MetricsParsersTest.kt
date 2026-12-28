@@ -86,7 +86,7 @@ class MetricsParsersTest {
         // macOS df adds iused/ifree/%iused unless -P, and parseDisks would read them as the mount.
         for (os in listOf("Darwin", "FreeBSD")) {
             val command = RemoteCommands.metricsFor(os)
-            assertTrue(os, command.contains("df -Pk /") && command.contains("df -Pk 2>"))
+            assertTrue(os, command.contains("ot_root -Pk; ") && command.contains("ot_disks -Pk; "))
             assertTrue(os, !command.contains("df -k"))
         }
     }

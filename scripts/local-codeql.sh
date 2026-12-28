@@ -16,9 +16,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-CODEQL_VERSION=2.27.6
-CODEQL_JAVA_BUNDLE_SHA256=8682d0809eb607a4f08bd2038bde129463908bb8465dda9ae3f790b45b84e599
-CODEQL_GO_BUNDLE_SHA256=518c5c2797288c133f5f55126f5f456b9f5ad059ba326413171c7bf139ad23d5
+CODEQL_VERSION=2.27.7
+CODEQL_JAVA_BUNDLE_SHA256=9796271edcf3707a876d7c72bd89c15b126bc95d1e0d23997bf2f3283bf7e309
+CODEQL_GO_BUNDLE_SHA256=2061b1a25d8584518de74adc79b5e37c60a68da2c428428596fd8c2784bcb168
 CODEQL_CACHE="${OMNITERM_CODEQL_CACHE:-$ROOT/.go-toolchain}"
 CODEQL_JAVA_DIR="$CODEQL_CACHE/codeql-java-$CODEQL_VERSION"
 CODEQL_GO_DIR="$CODEQL_CACHE/codeql-$CODEQL_VERSION"
@@ -87,18 +87,11 @@ trap 'rm -rf "$work"' EXIT
 # The extractor sees only what the compiler actually runs, and a fresh CI checkout compiles
 # everything. Without the clean, up-to-date Kotlin tasks would leave the database nearly empty.
 ./gradlew clean --no-daemon --quiet
-# The workflow traces scripts/ci-gradle-gate.sh; on a pull request that is the compile of both
-# variants and nothing else. main's run also compiles the tests: its unit tests, lint and the Room
-# migration suite run under the same tracer. So an alert in test code showed only after a merge,
-# and alert 39 (ssh-keygen by relative path in SshSignInLiveTest) sat on main for six days. This
-# traces the pull request's compile and then the test sources main's run compiles.
+# The workflow traces the same command: the app and the test sources of both variants.
 cat > "$work/build.sh" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-GITHUB_EVENT_NAME=pull_request "$ROOT/scripts/ci-gradle-gate.sh"
-"$ROOT/gradlew" --no-daemon --no-build-cache --no-configuration-cache --quiet \\
-  :app:compileOpenSourceDebugUnitTestKotlin :app:compilePlayStoreDebugUnitTestKotlin \\
-  :app:compileOpenSourceDebugAndroidTestKotlin
+"$ROOT/scripts/ci-gradle-gate.sh" compile
 EOF
 chmod +x "$work/build.sh"
 # The repo-local Go toolchain's module cache (.go-toolchain/, ignored by git) holds gomobile's

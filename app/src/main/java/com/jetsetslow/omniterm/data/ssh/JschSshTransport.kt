@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm.data.ssh
 
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.ChannelShell
+import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.term.Utf8StreamDecoder
@@ -78,7 +79,7 @@ class JschSshTransport : SshTransport {
                 inFlight.get()?.abort()
             }
             try {
-                withTimeout(EXEC_TIMEOUT_MS + ABORT_GRACE_MS) { execOnce(creds, command, stdin, inFlight) }
+                withTimeout(EXEC_TIMEOUT_MS + ABORT_GRACE_MS) { againIfRefused { execOnce(creds, command, stdin, inFlight) } }
             } catch (e: TimeoutCancellationException) {
                 "SSH Error: command timed out"
             } catch (e: CancellationException) {
@@ -128,10 +129,10 @@ class JschSshTransport : SshTransport {
             val input = channel.inputStream
             val err = channel.errStream
             currentCoroutineContext().ensureActive()
-            channel.connect(CONNECT_TIMEOUT_MS)
+            connectCommand(channel, lease)
             readExecResult(input, err, channel)
         } catch (e: Throwable) {
-            if (shouldRetireAfterCommandFailure(e, session)) pool.evict(creds, session)
+            if (shouldRetireAfterCommandFailure(e, lease)) pool.evict(creds, session)
             throw e
         } finally {
             channel?.disconnect()
@@ -155,7 +156,7 @@ class JschSshTransport : SshTransport {
             val input = channel.inputStream
             val err = channel.errStream
             currentCoroutineContext().ensureActive()
-            channel.connect(CONNECT_TIMEOUT_MS)
+            connectCommand(channel, lease = null)
             readExecResult(input, err, channel)
         } finally {
             runCatching { channel?.disconnect() }
@@ -173,7 +174,7 @@ class JschSshTransport : SshTransport {
         // chunks are posted via the suspend onChunk (whose implementation marshals to Main).
         return withContext(Dispatchers.IO) {
             try {
-                withTimeout(STREAM_TIMEOUT_MS) { execStreamOnce(creds, command, stdin, onChunk) }
+                withTimeout(STREAM_TIMEOUT_MS) { againIfRefused { execStreamOnce(creds, command, stdin, onChunk) } }
             } catch (e: TimeoutCancellationException) {
                 val error = "SSH Error: command timed out"
                 onChunk(error)
@@ -217,7 +218,7 @@ class JschSshTransport : SshTransport {
             val stdoutStream = channel.inputStream
             val stderrStream = channel.errStream
             currentCoroutineContext().ensureActive()
-            channel.connect(CONNECT_TIMEOUT_MS)
+            connectCommand(channel, lease)
 
             val buf = ByteArray(4096)
             while (true) {
@@ -279,7 +280,7 @@ class JschSshTransport : SshTransport {
                 }
             }
         } catch (e: Throwable) {
-            if (lease != null && shouldRetireAfterCommandFailure(e, session)) pool.evict(creds, session)
+            if (lease != null && shouldRetireAfterCommandFailure(e, lease)) pool.evict(creds, session)
             throw e
         } finally {
             // Close only the channel — the pooled session stays for reuse. A jumped session is
@@ -290,9 +291,53 @@ class JschSshTransport : SshTransport {
         }
     }
 
-    /** A user Stop closes its channel, not a healthy connection shared with other work. */
-    private fun shouldRetireAfterCommandFailure(error: Throwable, session: Session): Boolean =
-        error !is CancellationException || error is TimeoutCancellationException || !session.isConnected
+    /**
+     * A user Stop closes its channel, not a healthy connection shared with other work. A full
+     * connection only the user can sign in to again is kept as well: its commands end by themselves.
+     */
+    private fun shouldRetireAfterCommandFailure(error: Throwable, lease: SshSessionPool.Lease): Boolean = when {
+        !lease.session.isConnected -> true
+        error is CommandRefusedException -> !lease.signedInByUser
+        else -> error !is CancellationException || error is TimeoutCancellationException
+    }
+
+    /**
+     * The host refused to start a command. It never ran, so sending it again cannot run it twice.
+     * [again]: another try may work, because the connection was already in use by other commands.
+     */
+    private class CommandRefusedException(val again: Boolean, cause: JSchException) : JSchException(
+        "the host refused to start another command; its SSH server limits how many run on one connection",
+        cause,
+    )
+
+    /** Starts [channel]'s command; [lease] is its place on a shared connection, null on its own one. */
+    private fun connectCommand(channel: ChannelExec, lease: SshSessionPool.Lease?) {
+        try {
+            channel.connect(CONNECT_TIMEOUT_MS)
+        } catch (e: JSchException) {
+            // JSch keeps the host's reason for a refusal (1 and up) here; it stays -1 without an answer.
+            if (channel.exitStatus > 0) throw CommandRefusedException(again = lease?.reused == true, cause = e)
+            throw e
+        }
+    }
+
+    /**
+     * Runs [command], again when the host had no room for it. An SSH server takes 10 commands per
+     * connection by default, and a cancelled one keeps its place until it ends on the host, so
+     * reloading a screen whose first commands hang fills the connection. The next try gets a new
+     * connection, or waits for room on one that only the user can sign in to.
+     */
+    private suspend fun againIfRefused(command: suspend () -> String): String {
+        for (pause in REFUSED_PAUSES_MS) {
+            try {
+                return command()
+            } catch (e: CommandRefusedException) {
+                if (!e.again) throw e
+            }
+            delay(pause)
+        }
+        return command()
+    }
 
     private suspend fun readExecResult(stdout: InputStream, stderr: InputStream, channel: ChannelExec): String {
         val out = CappedTextBuffer(EXEC_OUTPUT_MAX_CHARS)
@@ -495,6 +540,9 @@ class JschSshTransport : SshTransport {
         const val CONNECT_TIMEOUT_MS = 15_000
         const val TEST_COMMAND_TIMEOUT_MS = 10_000L
         const val EXEC_TIMEOUT_MS = 120_000L
+
+        /** Waits before a refused command is sent again; together longer than most checks may take. */
+        val REFUSED_PAUSES_MS = longArrayOf(250, 750, 2_000, 4_000, 8_000)
 
         /**
          * How long the outer bound outlives the watchdog. The watchdog aborts the socket at

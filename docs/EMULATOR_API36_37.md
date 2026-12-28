@@ -16,7 +16,7 @@ section.
 
 | Part | Checked (separate SDK) | The gate's SDK |
 | --- | --- | --- |
-| Emulator | 37.3.10.0 (build 16970787), latest stable | 37.2.12 |
+| Emulator | 37.3.10.0 (build 16970787), latest stable | same (since 2026-12-28; before that 37.2.12) |
 | platform-tools | 37.0.3 | 37.0.1 |
 | API 35 image | `google_apis;x86_64` r9, `AE3A.240806.043` | same |
 | API 36.1 image | `google_apis;x86_64` r4, `BE4B.251210.005` | same |

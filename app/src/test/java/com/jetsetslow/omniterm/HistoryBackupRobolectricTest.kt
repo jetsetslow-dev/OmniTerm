@@ -11,6 +11,7 @@ import com.jetsetslow.omniterm.data.AlertHistoryEntity
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.AlertSubjects
 import com.jetsetslow.omniterm.data.AnsiblePlaybookEntity
+import com.jetsetslow.omniterm.data.AlertForwarding
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
@@ -220,6 +221,30 @@ class HistoryBackupRobolectricTest {
         assertEquals(emptyList<Any>(), repo.fleetRunsForBackup())
         assertEquals(emptyList<Any>(), repo.getMetricsForServer(repo.getAllServers().single().id))
         assertEquals(emptyList<Any>(), repo.getMcpCalls())
+    }
+
+    @Test
+    fun aBackupsAlertAddressDoesNotGetThisPhonesToken() = withModel { model, main, repo, db ->
+        suspend fun saveForwarding(url: String, token: String?) {
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            repo.insertSetting(AlertForwarding.SETTING_KIND, AlertForwarding.KIND_WEBHOOK)
+            repo.insertSetting(AlertForwarding.SETTING_URL, url)
+            if (token != null) repo.insertSetting(AlertForwarding.SETTING_TOKEN, token)
+        }
+        saveForwarding("https://other.invalid/hook/private-path", token = null)
+        val backup = export(model, main, BackupSelection())
+
+        // The same address keeps its token, and nothing is reported.
+        saveForwarding("https://other.invalid/hook/private-path", token = "kept")
+        assertFalse(restore(model, main, backup, BackupSelection()).contains("token"))
+        assertEquals("kept", repo.getSetting(AlertForwarding.SETTING_TOKEN))
+
+        saveForwarding("https://mine.invalid/hook", token = "mine")
+        val report = restore(model, main, backup, BackupSelection())
+        assertEquals("https://other.invalid/hook/private-path", repo.getSetting(AlertForwarding.SETTING_URL))
+        assertEquals("the token stays with the address it was made for", "", repo.getSetting(AlertForwarding.SETTING_TOKEN))
+        assertTrue(report, report.contains("The backup sends alerts to other.invalid, so the token saved here"))
+        assertFalse("the webhook's path is a secret", report.contains("private-path"))
     }
 
     @Test

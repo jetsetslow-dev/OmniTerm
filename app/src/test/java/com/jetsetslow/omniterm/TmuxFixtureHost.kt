@@ -73,6 +73,12 @@ internal object HostKeyFixture {
         fun length(n: Int) = byteArrayOf(0, 0, 0, n.toByte())
         return length(type.size) + type + length(32) + ByteArray(32) { (it + seed).toByte() }
     }
+
+    /** An ssh-rsa public key blob of the right shape: the type name, the exponent, a short modulus. */
+    fun rsa(): ByteArray {
+        fun field(bytes: ByteArray) = byteArrayOf(0, 0, 0, bytes.size.toByte()) + bytes
+        return field("ssh-rsa".toByteArray()) + field(byteArrayOf(1, 0, 1)) + field(ByteArray(64) { (it + 1).toByte() })
+    }
 }
 
 private const val UNREACHABLE = "Connection refused"

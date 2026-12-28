@@ -134,7 +134,9 @@ internal fun GenerateKeyDialog(
     var requirePin by rememberSaveable { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        // Generation runs for seconds; a dismissal here would clear the caller's routing
+        // flags under the finishing callback.
+        onDismissRequest = { if (!viewModel.sshKeygenRunning) onDismiss() },
         title = { Text(stringResource(R.string.generate_cryptographic_keypair)) },
         text = {
             Column(

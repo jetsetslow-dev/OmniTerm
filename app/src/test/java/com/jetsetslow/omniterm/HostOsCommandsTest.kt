@@ -209,7 +209,7 @@ class HostOsCommandsTest {
             assertTrue(check.name, powershellScript(RemoteCommands.quickCheck(check, "Windows")).contains("Get-"))
         }
         assertEquals("uptime", RemoteCommands.quickCheck(RemoteCommands.QuickCheck.Uptime, "FreeBSD"))
-        assertEquals("df -h", RemoteCommands.quickCheck(RemoteCommands.QuickCheck.Disk, "Linux"))
+        assertTrue(RemoteCommands.quickCheck(RemoteCommands.QuickCheck.Disk, "Linux").endsWith("ot_space"))
     }
 
     @Test

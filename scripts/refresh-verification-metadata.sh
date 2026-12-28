@@ -72,8 +72,9 @@ resolve_release_sboms() {
 # and `buildEnvironment` never report. `symbol-processing-aa-embeddable` was missing from the
 # metadata for exactly this reason, and only CI found it, because only CI compiled.
 #
-# These are the tasks scripts/ci-gradle-gate.sh runs. Keep them in step: anything CI assembles has
-# to be resolved here, or the metadata is verified against a smaller graph than the one that ships.
+# These assemble what .github/workflows/test-gate.yml assembles. Keep them in step: anything CI
+# assembles has to be resolved here, or the metadata is verified against a smaller graph than the
+# one that ships. Its release lint adds no tools, and the release libraries are in the SBOM graphs.
 resolve_compile_graph() {
   local -a metadata_args=("$@")
   local log_file
