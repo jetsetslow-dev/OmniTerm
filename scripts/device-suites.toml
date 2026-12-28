@@ -999,7 +999,7 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/mcp/**",
   "app/src/main/java/com/jetsetslow/omniterm/data/mcp/**",
   "app/src/main/java/com/jetsetslow/omniterm/ui/McpScreen.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/KeyInstall.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/KeyInstall.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/ScriptChecks.kt",
 ]
 areas = ["fleet"]
@@ -1054,6 +1054,7 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/MetricHistoryCard.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/RefreshOutcome.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/HostChecks.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/SudoPasswordOf.kt",
 ]
 areas = ["monitor"]
 

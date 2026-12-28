@@ -74,7 +74,7 @@ expect("mcp" in suites([APP + "mcp/McpService.kt"]), True, "McpService selects m
 expect("mcp" in suites([APP + "data/mcp/McpHttpServer.kt"]), True, "data/mcp selects mcp")
 expect("mcp" in suites([APP + "ui/McpScreen.kt"]), True, "McpScreen selects mcp")
 expect("incoming" in suites([APP + "incoming/IncomingActivity.kt"]), True, "IncomingActivity selects incoming")
-expect("key-install" in suites([APP + "data/KeyInstall.kt"]), True, "KeyInstall selects key-install")
+expect("key-install" in suites(["shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/KeyInstall.kt"]), True, "KeyInstall selects key-install")
 expect("backup-checks" in suites([APP + "data/BackupChecks.kt"]), True, "BackupChecks selects backup-checks")
 expect("host-checks" in suites([APP + "data/HostChecks.kt"]), True, "HostChecks selects host-checks")
 expect("script-check" in suites(["shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/ScriptChecks.kt"]), True, "ScriptChecks selects script-check")
