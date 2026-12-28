@@ -1467,8 +1467,8 @@ object RemoteCommands {
      * installed. Combined stderr is returned.
      */
     fun archiveCreate(dir: String, archiveName: String, entries: List<String>, format: String): String {
-        val names = entries.joinToString(" ") { shellQuote(it) }
-        val out = shellQuote(archiveName)
+        val names = entries.joinToString(" ") { shellQuote(asPath(it)) }
+        val out = shellQuote(asPath(archiveName, isArchive = true))
         val body = when (format) {
             "zip" -> "zip -r -q $out $names"
             "tar" -> "tar -cf $out $names"
@@ -1477,6 +1477,14 @@ object RemoteCommands {
         }
         return "cd ${shellQuote(dir)} && $body 2>&1"
     }
+
+    /**
+     * [name] as archive tools can only read it: as a file. A file may be called
+     * `--checkpoint-action=exec=…` (tar runs that) or `@list` (7-Zip reads names from it), and tar
+     * takes an [isArchive] name with a colon for a file on another host. `./` in front stops all three.
+     */
+    private fun asPath(name: String, isArchive: Boolean = false): String =
+        if (name.startsWith("-") || name.startsWith("@") || (isArchive && ':' in name && !name.startsWith("/"))) "./$name" else name
 
     /** Run the first available 7-Zip binary with [args], or fail with a clear stderr message. */
     private fun sevenZipInvocation(args: String, quiet: Boolean = true): String {
@@ -1527,8 +1535,10 @@ object RemoteCommands {
             .removeSuffix(".tar.bz2").removeSuffix(".tbz2")
             .removeSuffix(".tar.xz").removeSuffix(".txz")
             .removeSuffix(".7z").removeSuffix(".rar").removeSuffix(".tar")
-        val a = shellQuote(archiveName)
-        val destQuoted = shellQuote(base)
+            // "...zip" would leave "..", the folder above, and "A.ZIP" the archive's own name.
+            .let { if (it in setOf("", ".", "..", archiveName)) "${archiveName}_extracted" else it }
+        val a = shellQuote(asPath(archiveName, isArchive = true))
+        val destQuoted = shellQuote(asPath(base))
         val lower = archiveName.lowercase()
         val extract = when {
             lower.endsWith(".zip") -> "unzip -o -q $a -d $destQuoted"
@@ -1573,7 +1583,7 @@ object RemoteCommands {
      * bytes land — the extraction tools' own path handling varies by build.
      */
     fun archiveListCommand(dir: String, archiveName: String): String {
-        val a = shellQuote(archiveName)
+        val a = shellQuote(asPath(archiveName, isArchive = true))
         val lower = archiveName.lowercase()
         val links = "true"
         // The link scan is a pipeline (`tool | awk`), whose exit status is awk's: a missing

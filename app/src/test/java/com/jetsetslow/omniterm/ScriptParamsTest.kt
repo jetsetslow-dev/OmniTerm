@@ -143,4 +143,59 @@ class ScriptParamsTest {
             assertEquals(value, "[$value]", TestShell.run(command, timeoutSeconds = 10).output)
         }
     }
+
+    @Test
+    fun aValueInsideTheScriptsOwnQuotesIsNeverRunByTheShell() {
+        assumeTrue("needs sh", TestShell.sh != null)
+        val marker = java.io.File.createTempFile("params", ".ran").apply { delete() }
+        val hostile = listOf("\$(touch $marker)", "`touch $marker`", "a; touch $marker", "x\"; touch $marker; \"", "x'; touch $marker; '", "\\\"; touch $marker #")
+        val scripts = listOf(
+            "printf '%s' \"{{v}}\"", "printf '%s' '{{v}}'", "printf '%s' \"a \$(printf '%s' {{v}}) b\"",
+            "printf '%s' \"a \$(printf '%s' \"{{v}}\") b\"", "sh -c \"printf '%s' {{v}}\"", "sh -c 'printf %s {{v}}'",
+            "# it's a note\nprintf '%s' {{v}}", "cat <<EOF\nit's\nEOF\nprintf '%s' {{v}}", "echo \\\"; printf '%s' {{v}}",
+        )
+        scripts.forEach { script ->
+            hostile.forEach { value ->
+                val filled = ScriptParams.fill(script, mapOf("v" to value), Shell.Posix)
+                val output = TestShell.run(filled, timeoutSeconds = 10).output
+                assertFalse("$script with $value ran it: $filled", marker.exists())
+                if ('\'' !in value) assertTrue("$script with $value: $output", value in output)
+            }
+        }
+    }
+
+    @Test
+    fun whereNoQuotingIsSafeOnlyAPlainWordIsAccepted() {
+        val scripts = listOf(
+            "cat <<EOF\n{{v}}\nEOF", "echo `echo {{v}}`", "echo \$(( {{v}} ))", "echo \"\${x:-\"{{v}}\"}\"", "true # {{v}}",
+            "echo \"\$(case a in a) echo {{v}};; esac)\"", "echo \$'{{v}}'",
+        )
+        scripts.forEach { script ->
+            assertEquals(script, script.replace("{{v}}", "nginx"), ScriptParams.fill(script, mapOf("v" to "nginx"), Shell.Posix))
+            assertThrows(script, ScriptParams.UnsafeValueException::class.java) {
+                ScriptParams.fill(script, mapOf("v" to "\$(id)"), Shell.Posix)
+            }
+        }
+    }
+
+    @Test
+    fun aValueInsideQuotesOnWindowsStaysInsideThem() {
+        assertEquals("echo \"two words\"", ScriptParams.fill("echo \"{{v}}\"", mapOf("v" to "two words"), Shell.Windows))
+        listOf("echo \"{{v}}\"", "echo '{{v}}'").forEach { script ->
+            assertThrows(script, ScriptParams.UnsafeValueException::class.java) {
+                ScriptParams.fill(script, mapOf("v" to "a & calc"), Shell.Windows)
+            }
+        }
+        assertThrows(ScriptParams.UnsafeValueException::class.java) {
+            ScriptParams.fill("echo '{{v}}'", mapOf("v" to "it's"), Shell.Windows)
+        }
+    }
+
+    @Test
+    fun theFormSaysWhereAValueCannotGoBeforeAnythingRuns() {
+        val script = "echo {{a}}; echo `echo {{v}}`"
+        assertNotNull(ScriptParams.problem("v", "two words", Shell.Posix, script))
+        assertNull(ScriptParams.problem("v", "nginx", Shell.Posix, script))
+        assertNull(ScriptParams.problem("a", "two words", Shell.Posix, script))
+    }
 }

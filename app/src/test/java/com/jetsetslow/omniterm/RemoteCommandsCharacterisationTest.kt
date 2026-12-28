@@ -135,8 +135,9 @@ class RemoteCommandsCharacterisationTest {
 
     @Test
     fun archiveCreateQuotesHostilePathsAndPreservesLiteralTilde() {
+        val asFile = "'./" + quotedHostileId.drop(1)
         assertEquals(
-            "cd $quotedHostileId && tar -cf $quotedHostileId $quotedHostileId '-leading' 2>&1",
+            "cd $quotedHostileId && tar -cf $asFile $asFile './-leading' 2>&1",
             RemoteCommands.archiveCreate(hostileId, hostileId, listOf(hostileId, "-leading"), "tar"),
         )
         assertEquals(
