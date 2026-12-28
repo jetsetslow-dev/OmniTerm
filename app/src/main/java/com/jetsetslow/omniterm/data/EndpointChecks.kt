@@ -221,10 +221,7 @@ object EndpointChecks {
      * [host] as `ping` should get it: trimmed, without the brackets around an IPv6 address. Null
      * unless it is one name or address, and never when it would read as an option (a leading `-`).
      */
-    fun pingHost(host: String): String? {
-        val t = host.trim().removeSurrounding("[", "]")
-        return t.takeIf { it.isNotEmpty() && !it.startsWith("-") && it.all { c -> c.isLetterOrDigit() || c in ".-:%_" } }
-    }
+    fun pingHost(host: String): String? = normalizePingHost(host)
 
     /**
      * The scheme, host and port of [url]: what [URI] reads, except that a host with an

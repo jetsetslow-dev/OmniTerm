@@ -965,7 +965,7 @@ areas = ["stream-connect"]
 
 [[rule]]
 paths = [
-  "app/src/main/java/com/jetsetslow/omniterm/data/PingEngine.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/PingEngine.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/SystemPingEngine.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/PingRun.kt",
 ]

@@ -1,6 +1,8 @@
 package com.jetsetslow.omniterm.data
 
 import kotlinx.coroutines.flow.Flow
+import kotlin.math.abs
+import kotlin.math.round
 import kotlin.math.roundToInt
 
 /**
@@ -10,6 +12,11 @@ import kotlin.math.roundToInt
  * iOS too) replaces `SystemPingEngine.kt` alone, [phonePingEngine] with it. Nothing here knows how
  * a ping is sent.
  */
+fun normalizePingHost(host: String): String? {
+    val t = host.trim().removeSurrounding("[", "]")
+    return t.takeIf { it.isNotEmpty() && !it.startsWith("-") && it.all { c -> c.isLetterOrDigit() || c in ".-:%_" } }
+}
+
 interface PingEngine {
     /**
      * Sends echo requests to [target], one a second: [count] of them, or until the collector stops
@@ -57,9 +64,20 @@ fun pingLine(event: PingEvent): String? = when (event) {
 
 /** A reply time as `ping` shows it: three digits after the point below 10 ms, fewer above. */
 private fun pingMs(ms: Float): String = when {
-    ms < 10f -> "%.3f".format(java.util.Locale.ROOT, ms)
-    ms < 100f -> "%.2f".format(java.util.Locale.ROOT, ms)
-    else -> "%.1f".format(java.util.Locale.ROOT, ms)
+    ms < 10f -> formatPingMs(ms, 3)
+    ms < 100f -> formatPingMs(ms, 2)
+    else -> formatPingMs(ms, 1)
+}
+
+private fun formatPingMs(value: Float, decimals: Int): String {
+    var factor = 1L
+    repeat(decimals) { factor *= 10L }
+    val scaled = round(value.toDouble() * factor).toLong()
+    val absScaled = abs(scaled)
+    val intPart = absScaled / factor
+    val frac = (absScaled % factor).toString().padStart(decimals, '0')
+    val sign = if (scaled < 0) "-" else ""
+    return "$sign$intPart.$frac"
 }
 
 /**
@@ -103,12 +121,12 @@ data class TracerouteHop(val line: String, val reachedDestination: Boolean)
  */
 fun tracerouteHop(ttl: Int, events: List<PingEvent>, elapsedMs: Double): TracerouteHop {
     events.filterIsInstance<PingEvent.Reply>().firstOrNull()?.let { reply ->
-        return TracerouteHop("%2d  %s  %s ms".format(ttl, reply.from, trimMs(reply.timeMs)), true)
+        return TracerouteHop("${ttl.toString().padStart(2, ' ')}  ${reply.from}  ${trimMs(reply.timeMs)} ms", true)
     }
     events.filterIsInstance<PingEvent.Expired>().firstOrNull()?.let { hop ->
-        return TracerouteHop("%2d  %s  ~%.0f ms".format(ttl, hop.from, elapsedMs), false)
+        return TracerouteHop("${ttl.toString().padStart(2, ' ')}  ${hop.from}  ~${round(elapsedMs).toLong()} ms", false)
     }
-    return TracerouteHop("%2d  *".format(ttl), false)
+    return TracerouteHop("${ttl.toString().padStart(2, ' ')}  *", false)
 }
 
 /** A time as the engine reported it, without trailing zeros ("26.4", "0.6"). */
