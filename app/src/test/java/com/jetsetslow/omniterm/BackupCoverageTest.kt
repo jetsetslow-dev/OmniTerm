@@ -154,7 +154,8 @@ class BackupCoverageTest {
 
     /** The keys the app's code saves or reads as settings, by literal or by a constant's value. */
     private fun settingKeys(): Set<String> {
-        val sources = code.walkTopDown().filter { it.extension == "kt" }.associate { it.nameWithoutExtension to it.readText() }
+        val sources = (code.walkTopDown() + sharedSources().walkTopDown())
+            .filter { it.extension == "kt" }.associate { it.nameWithoutExtension to it.readText() }
         // Name to (the file it is in, its value): two owners may use one name, `HostListDensity.SETTING_KEY`
         // and `BackgroundChecks.SETTING_KEY`, so such a constant is looked up in its owner's file.
         val constants = sources.flatMap { (file, text) ->

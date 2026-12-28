@@ -8,6 +8,11 @@ internal fun appSources(): File = generateSequence(File("").absoluteFile) { it.p
     .firstOrNull { it.isDirectory }
     ?: error("the app's sources were not found")
 
+internal fun sharedSources(): File = generateSequence(File("").absoluteFile) { it.parentFile }
+    .map { File(it, "shared/src/commonMain/kotlin/com/jetsetslow/omniterm") }
+    .firstOrNull { it.isDirectory }
+    ?: error("the shared sources were not found")
+
 /**
  * Comments go, their line breaks stay, so a hit's line number is the file's. Strings are kept and
  * skipped over, so a wildcard MIME type in quotes or a URL's `//` is not read as a comment.
