@@ -2533,10 +2533,12 @@ private fun PaneTerminalContent(
 
     // Font size is user-adjustable (UI buttons + volume keys); re-measure when it changes.
     val density = LocalDensity.current
+    val context = LocalContext.current
+    val terminalTypeface = remember(context) { OmniFonts.terminalTypeface(context) }
     val fontSizePx = with(density) { viewModel.terminalFontSize.sp.toPx() }
-    val cellMetrics = remember(fontSizePx) {
+    val cellMetrics = remember(fontSizePx, terminalTypeface) {
         val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = android.graphics.Typeface.MONOSPACE
+            typeface = terminalTypeface
             textSize = fontSizePx
         }
         val fm = p.fontMetrics
@@ -4023,7 +4025,7 @@ private fun PaneTerminalContent(
                                     isFillViewport = true
                                     val textView = android.widget.TextView(ctx).apply {
                                         tag = "terminal_copy_text"
-                                        typeface = android.graphics.Typeface.MONOSPACE
+                                        typeface = OmniFonts.terminalTypeface(ctx)
                                         textSize = 11f
                                         setLineSpacing(0f, 1.05f)
                                         setTextColor(textColor)
@@ -4207,17 +4209,20 @@ internal fun TerminalCanvas(
     // Hoisted out of the draw loop: allocating five Paints (and a Typeface) on every frame of a
     // streaming terminal is pure GC churn. Per-span attributes (color/skew/underline/strike/
     // alpha) are reset for every span below before use, and the rest are fixed per remember key.
-    val regularPaint = remember(fontSizePx, foregroundArgb) {
+    val context = LocalContext.current
+    val terminalTypeface = remember(context) { OmniFonts.terminalTypeface(context) }
+    val terminalBoldTypeface = remember(context) { OmniFonts.terminalBoldTypeface(context) }
+    val regularPaint = remember(fontSizePx, foregroundArgb, terminalTypeface) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.MONOSPACE
+            typeface = terminalTypeface
             textSize = fontSizePx
             color = foregroundArgb
             textAlign = Paint.Align.CENTER
         }
     }
-    val boldPaint = remember(fontSizePx, foregroundArgb) {
+    val boldPaint = remember(fontSizePx, foregroundArgb, terminalBoldTypeface) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            typeface = terminalBoldTypeface
             textSize = fontSizePx
             color = foregroundArgb
             textAlign = Paint.Align.CENTER
