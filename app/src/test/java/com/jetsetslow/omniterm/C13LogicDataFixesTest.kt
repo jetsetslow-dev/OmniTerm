@@ -434,32 +434,51 @@ class C13LogicDataFixesTest {
         val dir = Files.createTempDirectory("archivegate").toFile()
         File(dir, "x.rar").writeBytes(byteArrayOf(1, 2, 3))
         val bin = Files.createTempDirectory("archivestubs").toFile()
-        // No usable bsdtar, but unrar is present: its technical listing (lt) carries the
-        // entry attributes, so it must serve as the link scan (U2-12).
+        // No usable bsdtar, but unrar is present: its technical listing (lt) must serve as the
+        // link scan (U2-12). unrar lt prints Name/Type/Target/Attributes fields.
         File(bin, "bsdtar").apply {
             writeText("#!/bin/sh\nexit 1\n")
             setExecutable(true)
         }
-        File(bin, "unrar").apply {
-            writeText(
-                "#!/bin/sh\n" +
-                    "case \"\$*\" in\n" +
-                    "  *lb*) printf '%s\\n' 'evil-link' 'good.txt' ;;\n" +
-                    "  *lt*) printf '%s\\n' 'Path = evil-link' 'Attributes = lrwxrwxrwx' 'Path = good.txt' 'Attributes = -rw-r--r--' ;;\n" +
-                    "  *) exit 1 ;;\n" +
-                    "esac\n",
+
+        fun runCase(name: String, ltLines: String) {
+            File(bin, "unrar").apply {
+                writeText(
+                    "#!/bin/sh\n" +
+                        "case \"\$*\" in\n" +
+                        "  *lb*) printf '%s\\n' '$name' 'safe.txt' ;;\n" +
+                        "  *lt*) printf '%s\\n' $ltLines '        Name: safe.txt' '        Type: File' ' Attributes: -rw-r--r--' ;;\n" +
+                        "  *) exit 1 ;;\n" +
+                        "esac\n",
+                )
+                setExecutable(true)
+            }
+            val script = RemoteCommands.archiveListCommand(dir.absolutePath, "x.rar")
+            val (exit, out) = runSh(script, dir, env = mapOf("PATH" to "${bin.absolutePath}:/usr/bin:/bin"))
+            assertEquals("$name listing run failed: $out", 0, exit)
+            val entries = RemoteCommands.parseArchiveList("x.rar", out)
+            assertTrue("$name listing parsed: $out", entries != null)
+            assertTrue(
+                "$name link refused: ${RemoteCommands.archiveEntryRefusal(entries!!)} out=$out",
+                RemoteCommands.archiveEntryRefusal(entries)?.contains("link") == true,
             )
-            setExecutable(true)
         }
-        val script = RemoteCommands.archiveListCommand(dir.absolutePath, "x.rar")
-        val (exit, out) = runSh(script, dir, env = mapOf("PATH" to "${bin.absolutePath}:/usr/bin:/bin"))
-        assertEquals("listing run failed: $out", 0, exit)
-        val entries = RemoteCommands.parseArchiveList("x.rar", out)
-        assertTrue("listing parsed: $out", entries != null)
-        assertTrue("symlink flagged: $entries", entries!!.any { it.isLink })
-        assertTrue(
-            "link refused: ${RemoteCommands.archiveEntryRefusal(entries)}",
-            RemoteCommands.archiveEntryRefusal(entries)?.contains("link") == true,
+
+        runCase(
+            "unix-link",
+            "'        Name: unix-link' '        Type: File' '        Target: /etc/passwd' ' Attributes: lrwxrwxrwx'",
+        )
+        runCase(
+            "win-link",
+            "'        Name: win-link' '        Type: Symbolic link' '        Target: ..\\\\target.txt' ' Attributes: -rw-r--r--'",
+        )
+        runCase(
+            "junction",
+            "'        Name: junction' '        Type: Junction' '        Target: C:\\\\target' ' Attributes: drwxr-xr-x'",
+        )
+        runCase(
+            "hardlink",
+            "'        Name: hardlink' '        Type: Hard link' '        Target: original.txt' ' Attributes: -rw-r--r--'",
         )
     }
 }

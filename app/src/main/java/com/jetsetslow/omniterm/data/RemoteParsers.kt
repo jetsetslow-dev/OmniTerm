@@ -1608,7 +1608,7 @@ object RemoteCommands {
                     "((command -v bsdtar >/dev/null 2>&1 && bsdtar -tvf $a >/dev/null 2>&1) && " +
                     "(bsdtar -tvf $a 2>/dev/null | awk '/^[lh]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}')) || " +
                     "((command -v unrar >/dev/null 2>&1 && unrar lt $a >/dev/null 2>&1) && " +
-                    "(unrar lt $a 2>/dev/null | awk '/(^|[ =:])[lh][rwx-]{9}/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}'))"
+                    "(unrar lt $a 2>/dev/null | awk '/(^|[ =:])[lh][rwx-]{9}|^ *Target:|^ *Type:.*([Ll]ink|[Jj]unction)/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}'))"
                 )
             else -> "false" to links
         }
