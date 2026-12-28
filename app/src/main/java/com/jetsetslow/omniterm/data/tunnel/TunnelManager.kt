@@ -38,15 +38,6 @@ data class TunnelStatus(
     val advice: String = "",
 )
 
-/** What a connection through a tunnel carries. Every caller of [TunnelManager.dial] says which. */
-enum class TunnelUse {
-    /** The host's SSH session, with SFTP, port forwards and jump hosts inside it. */
-    SSH,
-
-    /** Anything else: a port or certificate check, a web API, a test of a port. */
-    OTHER,
-}
-
 /**
  * Whose connection goes through a tunnel: a host's ([HOST]) or a network share's ([share]). A
  * tunnel that no longer exists is named as that one's, with where to pick another.

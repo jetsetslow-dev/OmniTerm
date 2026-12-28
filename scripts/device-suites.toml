@@ -872,6 +872,7 @@ areas = ["tunnels"]
 # The app's own tunnel code and screens: the tunnel suites, and the smoke set as for any screen.
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/tunnel/**",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/tunnel/TunnelRules.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/VpnTunnelsScreen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/NebulaConfigTest.kt",
   "app/src/main/java/com/jetsetslow/omniterm/incoming/IncomingActivity.kt",
