@@ -1281,8 +1281,8 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                                     }
                                                 }
                                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    if (s.availableForQuick) OmniBadge("Quick", color = OmniTheme.status.ok)
-                                                    if (s.availableForFleet) OmniBadge("Fleet", color = OmniTheme.status.info)
+                                                    if (s.availableForQuick) OmniBadge(stringResource(R.string.badge_quick), color = OmniTheme.status.ok)
+                                                    if (s.availableForFleet) OmniBadge(stringResource(R.string.badge_fleet), color = OmniTheme.status.info)
                                                     if (!s.targetOs.equals("Any", ignoreCase = true)) OmniBadge(s.targetOs, color = OmniTheme.status.warn)
                                                     if (!s.targetSystem.equals("Any", ignoreCase = true)) OmniBadge(s.targetSystem, color = OmniTheme.status.accent)
                                                 }
@@ -1517,7 +1517,7 @@ internal fun HostScanPanel(viewModel: AppViewModel, networkTools: Boolean = true
             ScannedHostCard(
                 host = host,
                 trailingIcon = Icons.Filled.MoreVert,
-                trailingDesc = "Actions for this host",
+                trailingDesc = stringResource(R.string.actions_for_this_host),
                 onClick = { actionsFor = host },
                 modifier = Modifier.testTag("hostScan.host.${host.ip}"),
             )
@@ -5358,7 +5358,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                                         runCatching { com.jetsetslow.omniterm.data.CrashLog.shareReport(context, entry.report) }
                                             .onFailure {
                                                 feedbackIsError = true
-                                                feedback = "Couldn't open share sheet."
+                                                feedback = context.getString(R.string.crash_share_failed)
                                             }
                                     },
                                     modifier = Modifier.weight(1f),
@@ -5372,7 +5372,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                                     onClick = {
                                         copyToClipboard(entry.report)
                                         feedbackIsError = false
-                                        feedback = "Report copied to clipboard."
+                                        feedback = context.getString(R.string.crash_report_copied)
                                     },
                                     modifier = Modifier.weight(1f),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
@@ -5396,7 +5396,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                             entries = emptyList()
                             expandedIndex = -1
                             feedbackIsError = false
-                            feedback = "Crash history cleared."
+                            feedback = context.getString(R.string.crash_history_cleared)
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
