@@ -114,9 +114,12 @@ class SmbTransportDeadTest {
             client.cancelActiveTransfers()
             readMayReturn.countDown()
             assertTrue("download finished", done.await(10, TimeUnit.SECONDS))
-            failure.get()?.let { throw it }
+            assertTrue(
+                "cancelled transfer must fail: ${failure.get()}",
+                failure.get() is IOException && failure.get()?.message == "Transfer cancelled",
+            )
             assertEquals("a cancelled transfer writes no chunk read after cancel", 0, output.size())
-            assertEquals(0L, copied.get())
+            assertEquals(-1L, copied.get())
             assertTrue(
                 "stream must not be closed by the cancel thread: $closeThreads",
                 closeThreads.none { it === cancelThread },

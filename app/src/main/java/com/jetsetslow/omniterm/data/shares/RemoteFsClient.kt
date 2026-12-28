@@ -160,13 +160,13 @@ internal fun copyWithProgress(
     var lastReportedBytes = 0L
     var lastReportedAt = System.currentTimeMillis()
     while (true) {
-        if (isCancelled()) break
+        if (isCancelled()) throw IOException("Transfer cancelled")
         val read = input.read(buffer)
         if (read < 0) break
-        if (isCancelled()) break
+        if (isCancelled()) throw IOException("Transfer cancelled")
         output.write(buffer, 0, read)
         copied += read
-        if (isCancelled()) break
+        if (isCancelled()) throw IOException("Transfer cancelled")
         if (onProgress != null) {
             val now = System.currentTimeMillis()
             if (copied - lastReportedBytes >= 64 * 1024 || now - lastReportedAt >= 150) {
