@@ -5,6 +5,15 @@ name: Test gate
 # In one job it took about 50 minutes, almost all of it one test class after another (2026-12-28).
 on:
   workflow_call:
+    inputs:
+      passed:
+        description: Checks that need not run again, as JSON names (scripts/already-passed.py)
+        type: string
+        default: "[]"
+      only:
+        description: Test parts that need just these classes, as a JSON object of check to classes
+        type: string
+        default: "{}"
 
 permissions:
   contents: read
@@ -41,14 +50,23 @@ jobs:
           # Compiles the release variants before the merge, and spares the signed build their lint.
           - name: Release lint
             tasks: :app:lintVitalOpenSourceRelease :app:lintVitalPlayStoreRelease
+    env:
+      # A part with nothing to run still reports, so the next commit can build on it.
+      RUNS: ${{ !contains(fromJSON(inputs.passed), format('Tests / {0}', matrix.name)) }}
 
     steps:
+      - name: Say why this part has nothing to run
+        if: env.RUNS != 'true'
+        run: echo "Nothing it covers changed since it last passed; see Detect code changes."
+
       - name: Check out repository
+        if: env.RUNS == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Android Gradle
+        if: env.RUNS == 'true'
         uses: ./.github/actions/setup-android-gradle
         with:
           # Nine jobs would publish nine copies of the same cache.
@@ -58,20 +76,23 @@ jobs:
       # Verification builds never need signing continuity. Always use an ephemeral key so untrusted
       # build/test code cannot access the stable sideload signing key.
       - name: Provide ephemeral debug keystore
+        if: env.RUNS == 'true'
         run: |
           umask 077
           keytool -genkeypair -keystore debug.keystore -storepass android -keypass android \
             -alias androiddebugkey -dname CN=Android-Debug -keyalg RSA -keysize 2048 -validity 1
 
       - name: Run unit tests and Android lint
+        if: env.RUNS == 'true'
         env:
           GATE_TASKS: ${{ matrix.tasks }}
+          GATE_ONLY: ${{ fromJSON(inputs.only)[format('Tests / {0}', matrix.name)] }}
         # Unquoted on purpose: the matrix above holds several words.
         run: ./scripts/ci-gradle-gate.sh test $GATE_TASKS
 
       # Says how many tests this part ran, and fails when it ran none.
       - name: Count the tests that ran
-        if: contains(matrix.tasks, 'testShard')
+        if: env.RUNS == 'true' && contains(matrix.tasks, 'testShard')
         run: ./scripts/check-connected-test-results.sh app/build/test-results
 
       - name: Delete debug keystore
