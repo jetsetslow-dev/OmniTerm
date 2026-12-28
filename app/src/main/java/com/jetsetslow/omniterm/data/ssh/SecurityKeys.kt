@@ -4,80 +4,29 @@ import java.math.BigInteger
 import org.bouncycastle.asn1.ASN1Integer
 import org.bouncycastle.asn1.ASN1Sequence
 
-/** The two kinds of SSH key a FIDO security key holds; [coseAlgorithm] is what CTAP calls them. */
-enum class SkKeyType(val sshName: String, val coseAlgorithm: Int, val label: String) {
-    Ed25519("sk-ssh-ed25519@openssh.com", -8, "ED25519-SK"),
-    EcdsaP256("sk-ecdsa-sha2-nistp256@openssh.com", -7, "ECDSA-SK"),
-    ;
-
-    companion object {
-        fun of(sshName: String): SkKeyType? = entries.firstOrNull { it.sshName == sshName }
-    }
-}
-
-/**
- * An SSH key that lives on a FIDO security key, as OpenSSH's `ssh-keygen -t ed25519-sk` makes it
- * (PROTOCOL.u2f). The private key never leaves the security key: OmniTerm keeps [keyHandle], which
- * the security key needs to find it, and has the key sign each sign-in.
- */
-class SkKey(
-    val type: SkKeyType,
-    /** 32 bytes for Ed25519; an uncompressed P-256 point (65 bytes) for ECDSA. */
-    val publicKey: ByteArray,
-    /** The FIDO relying party the key was made for: "ssh:" unless the user chose another. */
-    val application: String,
-    val flags: Int,
-    val keyHandle: ByteArray,
-) {
-    val requiresTouch: Boolean get() = flags and USER_PRESENCE_REQUIRED != 0
-    val requiresPin: Boolean get() = flags and USER_VERIFICATION_REQUIRED != 0
-
-    val publicBlob: ByteArray
-        get() = SshWriter().string(type.sshName).apply {
-            if (type == SkKeyType.EcdsaP256) string("nistp256")
-        }.bytes(publicKey).string(application).toByteArray()
-
-    /** This key as an `id_ed25519_sk` file: no secret in it, but useless without the security key. */
-    fun keyFile(comment: String): String = OpenSshKeyFile.write(
-        OpenSshKeyFile.Contents(publicBlob, type.sshName, privateFields(), comment),
-    )
-
-    private fun privateFields(): ByteArray = SshWriter().apply {
+val SkKey.publicBlob: ByteArray
+    get() = SshWriter().string(type.sshName).apply {
         if (type == SkKeyType.EcdsaP256) string("nistp256")
-    }.bytes(publicKey).string(application).byte(flags).bytes(keyHandle).bytes(ByteArray(0)).toByteArray()
+    }.bytes(publicKey).string(application).toByteArray()
 
-    companion object {
-        const val USER_PRESENCE_REQUIRED = 0x01
-        const val USER_VERIFICATION_REQUIRED = 0x04
-        const val DEFAULT_APPLICATION = "ssh:"
-
-        /** The security key in an OpenSSH key file's private fields ([OpenSshKeyFile.Contents]). */
-        internal fun fromFile(contents: OpenSshKeyFile.Contents): SkKey {
-            val type = SkKeyType.of(contents.keyType) ?: throw IllegalArgumentException("This is not a security key file.")
-            val reader = SshReader(contents.keyFields)
-            if (type == SkKeyType.EcdsaP256 && reader.string() != "nistp256") {
-                throw IllegalArgumentException("This security key file names a curve OmniTerm does not know.")
-            }
-            return SkKey(type, reader.bytes(), reader.string(), reader.byte(), reader.bytes())
-        }
-    }
-}
-
-/** What a security key signs to sign in: [key]'s handle and the hash of the SSH sign-in data. */
-class SecurityKeySignRequest(
-    /** Where the key signs in to, as `user@host`; for a [forwarded] request, the host that asks. */
-    val destination: String,
-    val key: SkKey,
-    /** SHA-256 of the data SSH signs; CTAP's clientDataHash, as OpenSSH sends it. */
-    val clientDataHash: ByteArray,
-    /** A program on [destination] asks through agent forwarding, to sign in somewhere else. */
-    val forwarded: Boolean = false,
-    /** The user a [forwarded] request signs in as there, when the data it signs says so. */
-    val forwardedUser: String? = null,
+/** This key as an `id_ed25519_sk` file: no secret in it, but useless without the security key. */
+fun SkKey.keyFile(comment: String): String = OpenSshKeyFile.write(
+    OpenSshKeyFile.Contents(publicBlob, type.sshName, privateFields(), comment),
 )
 
-/** A security key's answer: CTAP authenticator data and the signature over it and the client data hash. */
-class SecurityKeyAssertion(val authenticatorData: ByteArray, val signature: ByteArray)
+private fun SkKey.privateFields(): ByteArray = SshWriter().apply {
+    if (type == SkKeyType.EcdsaP256) string("nistp256")
+}.bytes(publicKey).string(application).byte(flags).bytes(keyHandle).bytes(ByteArray(0)).toByteArray()
+
+/** The security key in an OpenSSH key file's private fields ([OpenSshKeyFile.Contents]). */
+internal fun SkKey.Companion.fromFile(contents: OpenSshKeyFile.Contents): SkKey {
+    val type = SkKeyType.of(contents.keyType) ?: throw IllegalArgumentException("This is not a security key file.")
+    val reader = SshReader(contents.keyFields)
+    if (type == SkKeyType.EcdsaP256 && reader.string() != "nistp256") {
+        throw IllegalArgumentException("This security key file names a curve OmniTerm does not know.")
+    }
+    return SkKey(type, reader.bytes(), reader.string(), reader.byte(), reader.bytes())
+}
 
 internal object SecurityKeySignatures {
     /** Bits of the authenticator data's flags byte (WebAuthn): the user touched the key, and the key checked who they are. */

@@ -17,6 +17,9 @@ import com.jetsetslow.omniterm.data.ssh.SkKeyType
 import com.jetsetslow.omniterm.data.ssh.SshKeyMaterial
 import com.jetsetslow.omniterm.data.ssh.SshWire
 import com.jetsetslow.omniterm.data.ssh.SshWriter
+import com.jetsetslow.omniterm.data.ssh.fromFile
+import com.jetsetslow.omniterm.data.ssh.keyFile
+import com.jetsetslow.omniterm.data.ssh.publicBlob
 import com.jetsetslow.omniterm.data.ssh.signInFailureMessage
 import kotlinx.coroutines.awaitCancellation
 import org.junit.Test

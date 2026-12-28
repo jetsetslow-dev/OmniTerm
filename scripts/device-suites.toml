@@ -873,6 +873,7 @@ areas = ["tunnels"]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/tunnel/**",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/tunnel/TunnelRules.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/tunnel/TunnelOwner.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/VpnTunnelsScreen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/NebulaConfigTest.kt",
   "app/src/main/java/com/jetsetslow/omniterm/incoming/IncomingActivity.kt",
@@ -933,6 +934,8 @@ areas = ["proxmox"]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/ssh/**",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/ssh/CappedTextBuffer.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/ssh/SshTransport.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/ssh/WaitingForUser.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/term/**",
   "app/src/main/java/com/jetsetslow/omniterm/ui/Terminal*.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/Shell*.kt",

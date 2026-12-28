@@ -123,6 +123,8 @@ import com.jetsetslow.omniterm.data.ssh.SecurityKeySignRequest
 import com.jetsetslow.omniterm.data.ssh.SkKeyType
 import com.jetsetslow.omniterm.data.ssh.SshKeyMaterial
 import com.jetsetslow.omniterm.data.ssh.SshWire
+import com.jetsetslow.omniterm.data.ssh.keyFile
+import com.jetsetslow.omniterm.data.ssh.publicBlob
 import com.jetsetslow.omniterm.data.ssh.sshCommandExit
 import com.jetsetslow.omniterm.data.ssh.sshCommandOutput
 import com.jetsetslow.omniterm.data.fido.SecurityKeyCtap

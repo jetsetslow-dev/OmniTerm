@@ -156,11 +156,12 @@ internal fun buildJschSession(
         setHostKeyRepository(hostKeys ?: SshHostKeyTrust.repository())
     }
     val signIn = KeyboardInteractiveUserInfo(creds.password, interactiveAuth)
-    val algorithms = if (!creds.privateKeyPem.isNullOrBlank()) {
+    val privateKeyPem = creds.privateKeyPem
+    val algorithms = if (!privateKeyPem.isNullOrBlank()) {
         addKeyIdentities(
             jsch,
             "key_${creds.host}_${creds.username}",
-            creds.privateKeyPem,
+            privateKeyPem,
             creds.passphrase,
             creds.certificate,
             "${creds.username}@${creds.host}",
@@ -290,11 +291,12 @@ internal fun buildJumpedJschSession(
     val jumpUser = creds.proxyUser.ifEmpty { creds.username }
     // A bastion may ask for its own one-time code, or its own security key's touch.
     val jumpSignIn = KeyboardInteractiveUserInfo(creds.proxyPassword, interactiveAuth)
-    val jumpAlgorithms = if (!creds.proxyKeyPem.isNullOrBlank()) {
+    val proxyKeyPem = creds.proxyKeyPem
+    val jumpAlgorithms = if (!proxyKeyPem.isNullOrBlank()) {
         addKeyIdentities(
             jumpJsch,
             "jump_${creds.proxyHost.trim()}_$jumpUser",
-            creds.proxyKeyPem,
+            proxyKeyPem,
             null,
             creds.proxyCertificate,
             "$jumpUser@${creds.proxyHost.trim()}",

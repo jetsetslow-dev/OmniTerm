@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.concurrent.Volatile
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
@@ -30,10 +31,11 @@ private const val LIMIT_STEP_MS = 500L
  * sign-in code, a security key. The coroutine the connection runs for carries it (see
  * [withTimeOutsideQuestions]).
  */
-internal class WaitingForUser : AbstractCoroutineContextElement(WaitingForUser) {
+class WaitingForUser : AbstractCoroutineContextElement(WaitingForUser) {
     companion object Key : CoroutineContext.Key<WaitingForUser>
 
-    private val questions = MutableStateFlow(0)
+    @PublishedApi
+    internal val questions = MutableStateFlow(0)
 
     /** True while a question of this connection is open. */
     val waiting: Flow<Boolean> = questions.map { it > 0 }.distinctUntilChanged()
@@ -56,7 +58,7 @@ internal class WaitingForUser : AbstractCoroutineContextElement(WaitingForUser) 
  * user does not count: nobody can compare a fingerprint in what is left of a connection's limit, and
  * each question has a limit of its own. Cancelling the caller cancels [connect] and its question.
  */
-internal suspend fun <T : Any> withTimeOutsideQuestions(
+suspend fun <T : Any> withTimeOutsideQuestions(
     limitMs: Long,
     connect: suspend CoroutineScope.(WaitingForUser) -> T,
 ): T? = coroutineScope {
@@ -86,7 +88,7 @@ internal suspend fun <T : Any> withTimeOutsideQuestions(
 }
 
 /** This one for the connection the calling coroutine makes; see [askingFor]. */
-internal suspend fun InteractiveAuth.askingForCaller(): InteractiveAuth {
+suspend fun InteractiveAuth.askingForCaller(): InteractiveAuth {
     val caller = currentCoroutineContext()
     return askingFor(caller[WaitingForUser] ?: WaitingForUser(), caller.job)
 }
@@ -97,7 +99,7 @@ internal suspend fun InteractiveAuth.askingForCaller(): InteractiveAuth {
  * A forwarded security-key request is not one of them: it comes from a program on the host once the
  * connection is up and [connection] is done, and has a limit of its own.
  */
-internal fun InteractiveAuth.askingFor(user: WaitingForUser, connection: Job): InteractiveAuth {
+fun InteractiveAuth.askingFor(user: WaitingForUser, connection: Job): InteractiveAuth {
     val auth = this
     return object : InteractiveAuth {
         override suspend fun answer(request: InteractiveAuthRequest): List<String>? = ask { auth.answer(request) }

@@ -18,6 +18,8 @@ import com.jetsetslow.omniterm.data.ssh.SshKeyMaterial
 import com.jetsetslow.omniterm.data.ssh.SshWire
 import com.jetsetslow.omniterm.data.ssh.buildJschSession
 import com.jetsetslow.omniterm.data.ssh.createEmptyFile
+import com.jetsetslow.omniterm.data.ssh.keyFile
+import com.jetsetslow.omniterm.data.ssh.publicBlob
 import com.jetsetslow.omniterm.data.ssh.signInFailureMessage
 import java.io.ByteArrayInputStream
 import java.io.File
