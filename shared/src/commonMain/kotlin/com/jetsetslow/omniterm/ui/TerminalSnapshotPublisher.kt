@@ -57,6 +57,6 @@ class TerminalSnapshotPublisher(
     companion object {
         const val DEFAULT_INTERVAL_MS = 16L
 
-        private fun monotonicNowMs(): Long = System.nanoTime() / 1_000_000
+        private fun monotonicNowMs(): Long = com.jetsetslow.omniterm.data.monotonicNowMs()
     }
 }

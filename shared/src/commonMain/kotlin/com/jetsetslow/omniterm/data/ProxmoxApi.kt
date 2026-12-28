@@ -166,7 +166,7 @@ object Proxmox {
         for (line in lines) {
             val l = line.trim()
             // A guest ID too long for a number is no guest of this job: the line is skipped.
-            STARTED.find(l)?.let { val vmid = it.groupValues[1].toIntOrNull() ?: continue; open += vmid; result.putIfAbsent(vmid, null) }
+            STARTED.find(l)?.let { val vmid = it.groupValues[1].toIntOrNull() ?: continue; open += vmid; if (vmid !in result) result[vmid] = null }
             FINISHED.find(l)?.let { val vmid = it.groupValues[1].toIntOrNull() ?: continue; open -= vmid; result[vmid] = null }
             FAILED.find(l)?.let { val vmid = it.groupValues[1].toIntOrNull() ?: continue; open -= vmid; result[vmid] = it.groupValues[2].trim().ifEmpty { "failed" } }
         }
