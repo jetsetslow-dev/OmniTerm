@@ -14594,6 +14594,10 @@ class AppViewModel @JvmOverloads constructor(
                         for (event in controlParser.feed(bytes)) when (event) {
                             is TmuxControlEvent.Output ->
                                 if (event.paneId == shellSession.activePaneId) {
+                                    // A history capture on its way may have been taken before
+                                    // these bytes, and adopting it drops the rows they scrolled
+                                    // off. Marked before the feed, so the history is read again.
+                                    if (shellSession.scrollbackSyncMutex.isLocked) shellSession.scrollbackDirty = true
                                     // tmux answers its panes' queries itself; a reply here would
                                     // reach tmux as a control command.
                                     synchronized(emulator) { emulator.feed(event.data); emulator.takeReplies() }
@@ -14638,8 +14642,9 @@ class AppViewModel @JvmOverloads constructor(
                                 shellSession.controlExitReason = event.reason
                             }
                         }
-                        // No scrollbackDirty here: control mode streams every byte, so the
-                        // capture-pane re-sync is only needed after a reconnect (set there).
+                        // No other scrollbackDirty here: control mode streams every byte, so the
+                        // capture-pane re-sync is only needed after a reconnect (set there) and
+                        // for output that arrives during one (set above).
                         if (!fed) return@collect
                     } else {
                         synchronized(emulator) { emulator.feed(bytes); emulator.takeReplies() }

@@ -497,6 +497,55 @@ class Round2TerminalRobolectricTest {
     // ── N13: host-limit import recheck + dismiss cancels the tmux install ──
 
     @Test
+    fun controlModeOutputDuringAHistoryCaptureReadsTheHistoryAgain() = runBlocking {
+        val transport = gatedKillTransport(lands = true)
+        val releaseCapture = CompletableDeferred<Unit>()
+        transport.execStreamImpl = { _, command, _, onChunk ->
+            if (command.contains("capture-pane")) {
+                transport.captureStarted.complete(Unit)
+                releaseCapture.await()
+                onChunk("before the capture\n")
+            }
+            ""
+        }
+        withHarness(
+            transport,
+            ServerEntity(name = "Control", host = "control.invalid", username = "fixture", persistentSession = true),
+            setup = { repo, id ->
+                repo.upsertPersistentSession(PersistentSessionEntity(KILL_NAME, id, "Control", controlMode = true))
+            },
+        ) { model, _, id, main, _ ->
+            waitWhileOnMain(main, 10_000) { model.restorablePersistentSessions.none { it.tmuxName == KILL_NAME } }
+            withContext(main) { model.resumePersistentSession(id, KILL_NAME) }
+            val (_, shell) = withTimeout(10_000) { transport.shells.receive() }
+            withTimeout(10_000) { shell.reading.await() }
+            waitWhileOnMain(main, 10_000) { model.isTerminalConnecting }
+            val session = withContext(main) { model.activeSessions.single { it.tmuxName == KILL_NAME } }
+            assertTrue(session.controlMode)
+            session.activePaneId = "%1"
+
+            // Without a capture under way every byte arrives, so nothing has to be read again.
+            session.scrollbackDirty = false
+            shell.emit("%output %1 first\\015\\012\n")
+            awaitTrue { model.terminalBufferTextFor(session, full = true).contains("first") }
+            assertFalse(session.scrollbackDirty)
+
+            session.scrollbackDirty = true
+            coroutineScope {
+                val sync = async { model.resyncTmuxScrollbackFor(session) }
+                withTimeout(10_000) { transport.captureStarted.await() }
+                assertFalse(session.scrollbackDirty)
+                shell.emit("%output %1 meanwhile\\015\\012\n")
+                awaitTrue { model.terminalBufferTextFor(session, full = true).contains("meanwhile") }
+                releaseCapture.complete(Unit)
+                sync.await()
+            }
+            assertTrue("adopted", model.terminalBufferTextFor(session, full = true).contains("before the capture"))
+            assertTrue("the older capture is not the last word", session.scrollbackDirty)
+        }
+    }
+
+    @Test
     fun importStopsAtTheHostLimit() = runBlocking {
         val transport = Round2Transport()
         withHarness(
@@ -721,6 +770,7 @@ class Round2TerminalRobolectricTest {
             closed.value = true
             bytes.close()
         }
+        suspend fun emit(text: String) = bytes.send(text.toByteArray())
         fun drop() {
             closed.value = true
             bytes.close(IOException("Connection reset"))

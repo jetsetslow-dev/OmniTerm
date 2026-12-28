@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -145,7 +146,7 @@ fun SystemSpecsContent(
                         Text(stringResource(R.string.reading_system_specs), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = OmniTextSize.Meta)
                     }
                 }
-                else -> OverflowLazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                else -> OverflowLazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).testTag("specs.list"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     state.error?.let { error ->
                         item { Text(stringResource(R.string.could_not_read_specs, error), color = OmniTheme.status.error, fontSize = OmniTextSize.Meta) }
                     }

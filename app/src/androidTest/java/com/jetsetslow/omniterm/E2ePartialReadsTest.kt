@@ -7,7 +7,6 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -74,8 +73,9 @@ class E2ePartialReadsTest {
             assertNull(specs.error)
             val storage = requireNotNull(specs.specs).sections.single { it.kind == SpecKind.Storage }
             assertTrue("$storage", storage.problem.orEmpty().startsWith("df did not answer within 5s"))
-            composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag(SPECS_NOTE).fetchSemanticsNodes().isNotEmpty() }
-            composeRule.onNodeWithTag(SPECS_NOTE).performScrollTo().assertIsDisplayed()
+            composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("specs.list").fetchSemanticsNodes().isNotEmpty() }
+            composeRule.onNodeWithTag("specs.list").performScrollToNode(hasTestTag(SPECS_NOTE))
+            composeRule.onNodeWithTag(SPECS_NOTE).assertIsDisplayed()
             composeRule.saveScreen("partial-specs")
             open { vm.closeSystemSpecs() }
 
