@@ -84,8 +84,8 @@ private fun addOne(digits: String): String {
             i--
         } else {
             chars[i] = chars[i] + 1
-            return String(chars)
+            return chars.concatToString()
         }
     }
-    return "1" + String(chars)
+    return "1" + chars.concatToString()
 }
