@@ -2470,7 +2470,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                         askToDeleteHosts(
                                             ids,
                                             title = if (ids.size == 1) confirm.str(R.string.delete_one_host) else confirm.str(R.string.delete_n_hosts, ids.size),
-                                            lead = confirm.str(R.string.remove_these_host_connections_and_their),
+                                            lead = confirm.str(if (ids.size == 1) R.string.remove_this_host_connection_and_its else R.string.remove_these_host_connections_and_their),
                                             tmuxOne = R.string.also_end_the_tmux_session_on_the_removed_hosts,
                                             tmuxMany = R.string.also_end_the_tmux_sessions_on_the_removed_hosts,
                                         ) { endTmux -> viewModel.deleteSelectedServers(endTmuxSessions = endTmux) }
