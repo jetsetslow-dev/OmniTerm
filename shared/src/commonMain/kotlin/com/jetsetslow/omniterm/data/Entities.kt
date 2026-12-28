@@ -530,6 +530,7 @@ data class WolTargetEntity(
     val lastWokenTime: Long = 0L,
     // Optional SecureOn password (AMD SecureOn / password-protected magic packet): six bytes as
     // twelve lowercase hex digits, appended after the 16 MACs when set. Null = plain packet.
+    // Stored encrypted ([AppRepository.insertWolTarget]).
     val secureOnPassword: String? = null
 )
 

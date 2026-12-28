@@ -201,7 +201,8 @@ private fun ProxmoxOverviewView(id: Int, overview: Proxmox.Overview, onGuest: (P
     }
     Spacer(Modifier.size(4.dp))
     Text(stringResource(R.string.proxmox_backups), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-    if (overview.backups.isEmpty()) Text(stringResource(R.string.proxmox_no_backups), fontSize = 11.sp)
+    overview.partial?.let { PartialNote(it, "proxmox.partial.$id") }
+    if (overview.backups.isEmpty() && overview.partial == null) Text(stringResource(R.string.proxmox_no_backups), fontSize = 11.sp)
     overview.backups.forEachIndexed { i, t ->
         val result = when {
             t.running -> stringResource(R.string.proxmox_backup_running)

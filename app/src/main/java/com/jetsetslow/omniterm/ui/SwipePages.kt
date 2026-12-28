@@ -60,7 +60,6 @@ import com.jetsetslow.omniterm.ui.theme.OmniMotion
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -298,16 +297,9 @@ class SubtabPages internal constructor(internal val pager: PagerState) {
     internal var alpha by mutableFloatStateOf(1f)
         private set
 
-    /** Where the indicator is during a fade-through, in tabs; null while it follows the pages. */
-    private var jump by mutableStateOf<Float?>(null)
-
     /** The page a released swipe is settling on, which [selected] already names. */
     private var settlingTo = -1
     private var following: Job? = null
-
-    /** Where the tab indicator sits, in tabs: under the pages while they move. */
-    val indicatorPosition: Float
-        get() = jump ?: (pager.currentPage + pager.currentPageOffsetFraction)
 
     private val lastPage: Int get() = max(pager.pageCount - 1, 0)
 
@@ -354,21 +346,16 @@ class SubtabPages internal constructor(internal val pager: PagerState) {
             if (abs(page - position) <= 1f) {
                 pager.animateScrollToPage(page, animationSpec = OmniMotion.settleAfterTap())
             } else {
-                fadeThrough(page, position)
+                fadeThrough(page)
             }
         } finally {
             alpha = 1f
-            jump = null
             following = null
         }
     }
 
-    // No sliding past every page between: the pages fade out, jump, and fade in; the indicator moves across.
-    private suspend fun fadeThrough(page: Int, from: Float) = coroutineScope {
-        jump = from
-        launch {
-            animate(from, page.toFloat(), animationSpec = tween(OmniMotion.PAGE_MS, easing = OmniMotion.Standard)) { value, _ -> jump = value }
-        }
+    // No sliding past every page between: the pages fade out, jump to the target, and fade in.
+    private suspend fun fadeThrough(page: Int) {
         animate(1f, 0f, animationSpec = OmniMotion.fadeOut()) { value, _ -> alpha = value }
         pager.scrollToPage(page)
         animate(0f, 1f, animationSpec = OmniMotion.fadeIn(delayMillis = 0)) { value, _ -> alpha = value }

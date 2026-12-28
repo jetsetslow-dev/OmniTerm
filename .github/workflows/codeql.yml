@@ -74,7 +74,7 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           match=0
-          grep -qE '^(app/|shared/|tunnel/|gradle/|scripts/|\.github/actions/|\.github/workflows/codeql\.yml$|gradle\.properties|build\.gradle\.kts|settings\.gradle\.kts|gradlew$|gradlew\.bat$)' "$changed_list" || match=$?
+          grep -qE '^(app/|shared/|tunnel/|gradle/|scripts/|\.github/actions/|\.github/workflows/(codeql|test-gate)\.yml$|gradle\.properties|build\.gradle\.kts|settings\.gradle\.kts|gradlew$|gradlew\.bat$)' "$changed_list" || match=$?
           rm -f "$changed_list"
           if [ "$match" -eq 0 ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
@@ -112,6 +112,7 @@ jobs:
         uses: ./.github/actions/setup-android-gradle
         with:
           install-sdk-packages: "true"
+          reuse-tunnel: "true"
 
       - name: Provide debug keystore
         run: |
@@ -129,7 +130,9 @@ jobs:
           dependency-caching: false
           queries: security-extended
 
+      # Pull requests run these in PR Check's "Release and CI tooling" and in Secret scan.
       - name: Validate release and CI tooling
+        if: github.event_name != 'pull_request'
         run: |
           ./scripts/test-release-version.sh
           ./scripts/test-change-detectors.sh
@@ -139,20 +142,82 @@ jobs:
       # This workflow is the automatic prerelease gate, so secret-history validation must be part
       # of this same aggregate result rather than a concurrent workflow that could fail later.
       - name: Scan complete history for committed secrets
+        if: github.event_name != 'pull_request'
         run: ./scripts/secret-scan.sh --pull
 
-      # The script keeps the CodeQL compile phase identical on PRs and main. Main then runs the
-      # exact-SHA unit/lint release gate in a fresh Gradle process, preventing compiler and lint
-      # state from accumulating in one heap while retaining the aggregate publication precondition.
-      - name: Compile both variants and run the main release gate
-        run: ./scripts/ci-gradle-gate.sh
+      # The app and the test sources of both variants. The tests run in the test-gate job below.
+      - name: Compile both variants and their tests
+        run: ./scripts/ci-gradle-gate.sh compile
 
-      # Automatic prereleases are gated on this workflow, so migration validation belongs in the
-      # same aggregate result on main rather than a concurrent check that could fail after
-      # publication. Pull requests already run the identical required emulator gate in PR Check;
-      # do not boot two software-emulated API-35 devices for the same unmerged commit.
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:java-kotlin"
+
+      - name: Delete debug keystore
+        if: always()
+        run: rm -f debug.keystore
+
+  # The prerelease gate for the exact merged commit: automatic prereleases wait for this whole
+  # workflow to pass, so the tests, lint and migrations belong to it rather than to a workflow that
+  # could fail after publication. Beside the analysis, not inside it: in one job they took 55
+  # minutes and hit the limit of 60 after #236. Pull requests run the same in PR Check.
+  # Skipped when the pull request already passed all of it on exactly these files.
+  tested:
+    name: Look for the pull request's result
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
+    outputs:
+      reuse: ${{ steps.look.outputs.reuse }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare this commit with the pull request it came from
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/pr-already-tested.sh "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+  test-gate:
+    name: Tests
+    # A failed or skipped lookup is not a result to reuse: only its own "true" skips the gate.
+    needs: tested
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.tested.outputs.reuse != 'true' }}
+    uses: ./.github/workflows/test-gate.yml
+
+  migrations:
+    name: Room migrations
+    needs: tested
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.tested.outputs.reuse != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Android Gradle
+        uses: ./.github/actions/setup-android-gradle
+        with:
+          cache-read-only: "true"
+          reuse-tunnel: "true"
+
+      - name: Provide debug keystore
+        run: |
+          umask 077
+          keytool -genkeypair -keystore debug.keystore -storepass android -keypass android \
+            -alias androiddebugkey -dname CN=Android-Debug -keyalg RSA -keysize 2048 -validity 1
+
       - name: Enable KVM acceleration
-        if: github.event_name != 'pull_request'
         run: |
           if [ -e /dev/kvm ] && sudo chmod a+rw /dev/kvm && \
              test -r /dev/kvm && test -w /dev/kvm; then
@@ -162,7 +227,6 @@ jobs:
           fi
 
       - name: Validate Room migration matrix
-        if: github.event_name != 'pull_request'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           # Keep in step with android-pr-check.yml's migration matrix, which documents why this
@@ -176,11 +240,6 @@ jobs:
           script: |
             ./gradlew connectedOpenSourceDebugAndroidTest --no-daemon -Domniterm.publishScan=true -Pandroid.testInstrumentationRunnerArguments.package=com.jetsetslow.omniterm.data
             ./scripts/check-connected-test-results.sh app/build/outputs/androidTest-results/connected
-
-      - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
-        with:
-          category: "/language:java-kotlin"
 
       - name: Delete debug keystore
         if: always()

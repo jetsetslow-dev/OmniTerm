@@ -148,7 +148,7 @@ services:
   # An engine whose storage and socket are both fixture-owned. The SSH gateway below sees only this
   # socket, so destructive container actions can never reach the developer's personal daemon.
   runtime-docker-engine:
-    image: docker:29-dind@sha256:ff6bd2b68a433ad63bb88db1db2087d0e6d1a5a913b3ca42dfe3cb3bd6475881
+    image: docker:29-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c
     container_name: omniterm-test-runtime-docker-engine
     privileged: true
     environment:
@@ -349,7 +349,7 @@ services:
   # the map, not its own, so the app (Tailscale 1.106, hybrid post-quantum handshakes) took the older
   # router below for one that has them too, and no handshake ever completed (headscale#3724).
   headscale:
-    image: headscale/headscale:0.29.8@sha256:f549a444481d7ab0ad8b506a7ee43cadb00001a20fbaec34b56f8ccb136735e0
+    image: headscale/headscale:0.29.9@sha256:283bc78297214ae91da36c90ac0ee71c81a98afc2d47e0f4bd1eecde049ae1c8
     container_name: omniterm-test-headscale
     command: serve
     restart: "no"

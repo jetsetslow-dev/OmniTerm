@@ -23,6 +23,7 @@ scope = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scope)
 CONFIG = scope.load_map()
 APP = "app/src/main/java/com/jetsetslow/omniterm/"
+SHARED = "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/"
 
 
 def expect(got, want, what):
@@ -74,10 +75,12 @@ expect("mcp" in suites([APP + "mcp/McpService.kt"]), True, "McpService selects m
 expect("mcp" in suites([APP + "data/mcp/McpHttpServer.kt"]), True, "data/mcp selects mcp")
 expect("mcp" in suites([APP + "ui/McpScreen.kt"]), True, "McpScreen selects mcp")
 expect("incoming" in suites([APP + "incoming/IncomingActivity.kt"]), True, "IncomingActivity selects incoming")
-expect("key-install" in suites(["shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/KeyInstall.kt"]), True, "KeyInstall selects key-install")
+expect("key-install" in suites([SHARED + "KeyInstall.kt"]), True, "KeyInstall selects key-install")
 expect("backup-checks" in suites([APP + "data/BackupChecks.kt"]), True, "BackupChecks selects backup-checks")
 expect("host-checks" in suites([APP + "data/HostChecks.kt"]), True, "HostChecks selects host-checks")
-expect("script-check" in suites(["shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/ScriptChecks.kt"]), True, "ScriptChecks selects script-check")
+expect("script-check" in suites([SHARED + "ScriptChecks.kt"]), True, "ScriptChecks selects script-check")
+for path in (SHARED + "PartialReads.kt", APP + "ui/PartialNote.kt", APP + "data/SystemSpecs.kt", SHARED + "RemoteParsers.kt"):
+    expect("partial-reads" in suites([path]), True, f"{path} selects partial-reads")
 expect("remote-files-stress" in suites([APP + "ui/SftpScreen.kt"]), True, "SftpScreen selects a shares suite")
 expect(suites(["app/src/androidTest/java/com/jetsetslow/omniterm/E2eShareTunnelTest.kt"]),
        ["share-wireguard", "share-tailscale", "share-nebula"], "every suite that runs a changed class")
@@ -105,7 +108,6 @@ expect(suites([], ["com.hierynomus:smbj"]), SHARES + ["crash-smoke"], "SMB libra
 expect(suites([], ["io.github.takahirom.roborazzi:roborazzi", "junit:junit"]), [], "test tools")
 expect(suites([], ["com.android.application"]), SMOKE, "the Android Gradle Plugin")
 # OC-U7-ci-tests-4: the shared module's files route to the areas they serve, not smoke alone.
-SHARED = "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/"
 expect("auto-refresh" in suites([SHARED + "RefreshOutcome.kt"]), True, "shared RefreshOutcome selects monitor")
 expect("host-checks" in suites([SHARED + "HealthScoring.kt"]), True, "shared HealthScoring selects monitor")
 expect("terminal" in suites([SHARED + "SshConfig.kt"]), True, "shared SshConfig selects terminal")

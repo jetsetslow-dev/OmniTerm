@@ -149,6 +149,31 @@ class ProxmoxApiTest {
         assertThat(snapshots[1].description).isEqualTo("first")
     }
 
+    /** One node that hangs used to lose the guests and the other nodes' backups as well. */
+    @Test
+    fun aNodeThatDoesNotGiveItsTasksIsNamedAndTheRestIsShown() = runBlocking {
+        val transport = object : ProxmoxTransport {
+            var refusal: Exception = ProxmoxException("timeout")
+            override suspend fun call(method: ProxmoxTransport.Method, path: List<String>, query: Map<String, String>, form: Map<String, String>): Any? = when (path) {
+                listOf("version") -> mapOf("version" to "8.4.1")
+                listOf("nodes") -> listOf("pve1", "pve2").map { mapOf("node" to it, "status" to "online") }
+                listOf("cluster", "resources") -> listOf(mapOf("node" to "pve1", "vmid" to 100, "type" to "qemu", "name" to "web", "status" to "running"))
+                listOf("nodes", "pve1", "tasks") -> listOf(
+                    mapOf("upid" to "UPID:pve1:1", "node" to "pve1", "type" to "vzdump", "id" to "100", "user" to "root@pam", "starttime" to 1, "endtime" to 61, "status" to "OK"),
+                )
+                listOf("nodes", "pve2", "tasks") -> throw refusal
+                else -> emptyList<Any>()
+            }
+        }
+        val overview = ProxmoxApi(transport).overview()
+        assertThat(overview.partial).isEqualTo("pve2: timeout")
+        assertThat(overview.guests.map { it.label }).containsExactly("VM 100 (web)")
+        assertThat(overview.backups.map { it.node }).containsExactly("pve1")
+        // A certificate that changed is never a detail of the list.
+        transport.refusal = ProxmoxUntrusted(FINGERPRINT, true)
+        assertThat(runCatching { ProxmoxApi(transport).overview() }.exceptionOrNull()).isInstanceOf(ProxmoxUntrusted::class.java)
+    }
+
     @Test
     fun actionsGoToTheirEndpointsAndWaitForTheirTask() = runBlocking {
         val api = api(server())

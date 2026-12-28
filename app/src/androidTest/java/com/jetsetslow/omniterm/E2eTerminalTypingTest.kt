@@ -4,6 +4,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -110,7 +111,8 @@ class E2eTerminalTypingTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("terminal.typing.banner.${first.id}").assertIsDisplayed()
             composeRule.onNodeWithTag("terminal.typing.banner.${second.id}").assertIsDisplayed().performClick()
-            composeRule.onNodeWithText("Left out: input locked").assertIsDisplayed()
+            // The dialog's nodes exist before its window is laid out, so its text is waited for, not read at once.
+            composeRule.waitUntil(10_000) { composeRule.onNodeWithText("Left out: input locked").isDisplayed() }
             composeRule.onNodeWithText("Cancel").performClick()
             composeRule.runOnUiThread { typeMarker("ONLY-", "UNLOCKED") }
             await("unlocked fixture output") { vm.terminalBufferTextFor(first, true).contains("ONLY-UNLOCKED") }

@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 
 /** What a grant restore added, and the labels of the tokens this phone already had (kept as they were). */
@@ -823,9 +824,45 @@ class AppRepository(private val db: AppDatabase) {
         db.snmpDeviceDao().deleteSnmpDevice(id)
     }
 
-    val wolTargetsFlow: Flow<List<WolTargetEntity>> = db.wolTargetDao().getAllWolTargetsFlow()
-    suspend fun getAllWolTargets(): List<WolTargetEntity> = db.wolTargetDao().getAllWolTargets()
-    suspend fun insertWolTarget(target: WolTargetEntity): Long = db.wolTargetDao().insertWolTarget(target)
+    val wolTargetsFlow: Flow<List<WolTargetEntity>> =
+        db.wolTargetDao().getAllWolTargetsFlow().map { list -> list.map(::decryptWolTarget) }.flowOn(Dispatchers.Default)
+    suspend fun getAllWolTargets(): List<WolTargetEntity> = db.wolTargetDao().getAllWolTargets().map(::decryptWolTarget)
+    suspend fun insertWolTarget(target: WolTargetEntity): Long = db.withTransaction {
+        val existing = if (target.id > 0) db.wolTargetDao().getSecureOnPassword(target.id) else null
+        db.wolTargetDao().insertWolTarget(target.copy(secureOnPassword = encryptPreserving(target.secureOnPassword, existing)))
+    }
+
+    /** Encrypts the SecureOn passwords that older versions saved as plain text. */
+    suspend fun encryptSavedWolPasswords() = replacingPlainText {
+        val plain = db.wolTargetDao().getAllWolTargets().filter { isStoredPlain(it.secureOnPassword) }
+        plain.forEach { db.wolTargetDao().updateSecureOnPassword(it.id, SecretStore.encrypt(it.secureOnPassword)) }
+        plain.isNotEmpty()
+    }
+
+    /** Encrypts the alert forwarding address (a webhook's address is itself a key) older versions saved as plain text. */
+    suspend fun encryptSavedAlertAddress() = replacingPlainText {
+        val plain = db.appSettingDao().getSetting(AlertForwarding.SETTING_URL)?.takeIf { isStoredPlain(it.value) }
+        plain?.let { db.appSettingDao().insertSetting(encryptSetting(it)) }
+        plain != null
+    }
+
+    /**
+     * Runs [update], which says whether it replaced anything. The database file keeps the old text
+     * until SQLite's log is written back into it, which on a quiet app can take days: do it now.
+     */
+    private suspend fun replacingPlainText(update: suspend () -> Boolean) {
+        if (!db.withTransaction { update() }) return
+        withContext(Dispatchers.IO) {
+            db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+        }
+    }
+
+    private fun isStoredPlain(stored: String?) = !stored.isNullOrEmpty() && !SecretStore.isEncrypted(stored)
+
+    // A password not converted yet ([encryptSavedWolPasswords]) is used as it is.
+    private fun decryptWolTarget(target: WolTargetEntity): WolTargetEntity =
+        if (isStoredPlain(target.secureOnPassword)) target
+        else target.copy(secureOnPassword = SecretStore.decrypt(target.secureOnPassword))
     suspend fun updateLastWoken(id: Int, time: Long) = db.wolTargetDao().updateLastWoken(id, time)
     suspend fun deleteWolTarget(target: WolTargetEntity) = db.wolTargetDao().deleteWolTarget(target)
 
@@ -886,6 +923,11 @@ class AppRepository(private val db: AppDatabase) {
         val decrypted = SecretStore.decrypt(row.value)
         return if (decrypted.isNullOrBlank()) AppPinRead.Unreadable else AppPinRead.Present(decrypted)
     }
+
+    /** App Lock is switched on and has a PIN; one this phone can no longer read still locks. */
+    suspend fun appLockIsOn(): Boolean =
+        getSetting("app_lock_enabled") == "true" && readAppPin() != AppPinRead.Absent
+
     suspend fun insertSetting(key: String, value: String) =
         db.appSettingDao().insertSetting(encryptSetting(AppSettingEntity(key, value)))
     suspend fun deleteSetting(key: String) = db.appSettingDao().deleteSetting(key)
@@ -1014,14 +1056,18 @@ class AppRepository(private val db: AppDatabase) {
         return row.copy(password = encryptPreserving(row.password, existingCipher) ?: "")
     }
 
-    private fun decryptSetting(setting: AppSettingEntity): AppSettingEntity =
-        if (setting.key in secureSettingKeys) setting.copy(value = SecretStore.decrypt(setting.value) ?: "") else setting
+    private fun decryptSetting(setting: AppSettingEntity): AppSettingEntity = when {
+        setting.key !in secureSettingKeys -> setting
+        // An address not converted yet ([encryptSavedAlertAddress]) is used as it is.
+        setting.key == AlertForwarding.SETTING_URL && isStoredPlain(setting.value) -> setting
+        else -> setting.copy(value = SecretStore.decrypt(setting.value) ?: "")
+    }
 
     private fun encryptSetting(setting: AppSettingEntity): AppSettingEntity =
         if (setting.key in secureSettingKeys) setting.copy(value = SecretStore.encrypt(setting.value) ?: "") else setting
 
     companion object {
-        private val secureSettingKeys = setOf("app_pin", AlertForwarding.SETTING_TOKEN)
+        private val secureSettingKeys = setOf("app_pin", AlertForwarding.SETTING_URL, AlertForwarding.SETTING_TOKEN)
     }
 }
 

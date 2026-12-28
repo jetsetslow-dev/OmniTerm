@@ -195,7 +195,7 @@ class AppLockPinFixesRobolectricTest {
         val lockout = pinLockoutAfterFailure(PIN_MAX_ATTEMPTS, clock.now, clock.boot)
         assertTrue(isPinLockoutActive(lockout, clock.now + PIN_LOCKOUT_MS - 1, clock.boot))
         assertFalse(isPinLockoutActive(lockout, clock.now + PIN_LOCKOUT_MS, clock.boot))
-        assertFalse("another boot cannot recompute it", isPinLockoutActive(lockout, clock.now, clock.boot?.plus(1)))
+        assertFalse("another boot, up longer than the wait", isPinLockoutActive(lockout, clock.now, clock.boot?.plus(1)))
 
         val vm = harness.open()
         val deadlineElapsed = clock.now + PIN_LOCKOUT_MS
@@ -212,10 +212,10 @@ class AppLockPinFixesRobolectricTest {
 
         // Even the correct PIN is refused while the elapsed deadline holds...
         val refused = withContext(main) { vm.verifyPinForSensitiveAction("4826") }
-        assertEquals("Too many attempts — wait a moment", refused)
+        assertEquals("Too many attempts — wait 30 seconds", refused)
         clock.now += PIN_LOCKOUT_MS - 1
         val stillRefused = withContext(main) { vm.verifyPinForSensitiveAction("4826") }
-        assertEquals("Too many attempts — wait a moment", stillRefused)
+        assertEquals("Too many attempts — wait 1 second", stillRefused)
         // ...and accepted once real elapsed time passes it. The wall clock never moved.
         clock.now += 1
         val accepted = withContext(main) { vm.verifyPinForSensitiveAction("4826") }
@@ -262,9 +262,9 @@ class AppLockPinFixesRobolectricTest {
             while (repository.getSetting("pin_failed_attempts") != PIN_MAX_ATTEMPTS.toString()) delay(20)
         }
         // And the lockout the stale list lacked is still in memory: the next attempt is
-        // refused before it can count another failure ("a moment", not "30 seconds").
+        // refused before it can count another failure, which would lock for a minute.
         assertEquals(
-            "Too many attempts — wait a moment",
+            "Too many attempts — wait 30 seconds",
             withContext(main) { vm.verifyPinForSensitiveAction("0000") },
         )
     }
@@ -309,7 +309,48 @@ class AppLockPinFixesRobolectricTest {
         assertFalse("now side null lapses", isPinLockoutActive(stored, clock.now, null))
         assertFalse("stored side null lapses", isPinLockoutActive(storedNullBoot, clock.now, clock.boot))
         assertFalse("both null lapses", isPinLockoutActive(storedNullBoot, clock.now, null))
-        assertFalse("different boot lapses", isPinLockoutActive(stored, clock.now, clock.boot?.plus(1)))
+    }
+
+    @Test
+    fun restartingThePhoneStartsTheWaitAgain() {
+        val stored = pinLockoutAfterFailure(PIN_MAX_ATTEMPTS + 2, clock.now, clock.boot)
+        val nextBoot = clock.boot?.plus(1)
+        assertTrue("just restarted", isPinLockoutActive(stored, 40_000L, nextBoot))
+        assertTrue(isPinLockoutActive(stored, 5 * 60_000L - 1, nextBoot))
+        assertFalse("over once the phone has been up that long", isPinLockoutActive(stored, 5 * 60_000L, nextBoot))
+    }
+
+    @Test
+    fun eachFurtherWrongPinWaitsLongerAndARestartOfTheAppOrPhoneDoesNotShortenIt() = withLock(hashPinForStorage("4826")) { harness ->
+        val repository = harness.repository
+        val vm = harness.open()
+        repeat(PIN_MAX_ATTEMPTS - 1) {
+            assertEquals("Incorrect PIN", withContext(main) { vm.verifyPinForSensitiveAction("0000") })
+        }
+        val waits = listOf("30 seconds", "1 minute", "5 minutes", "15 minutes", "30 minutes", "60 minutes", "60 minutes")
+        waits.forEachIndexed { index, wait ->
+            assertEquals("Too many attempts — wait $wait", withContext(main) { vm.verifyPinForSensitiveAction("0000") })
+            if (index < waits.lastIndex) clock.now += 60 * 60_000L
+        }
+        assertEquals((PIN_MAX_ATTEMPTS + waits.lastIndex).toString(), repository.getSetting("pin_failed_attempts"))
+
+        // The phone restarts: its clock starts at zero, in another boot. The app starts with it.
+        clock.boot = clock.boot?.plus(1)
+        clock.now = 60_000L
+        val store = ViewModelStore()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        try {
+            val restarted = withContext(main) { AppViewModel(application).also { store.put("restarted", it) } }
+            waitWhileOnMain(main, 10_000) { !restarted.securitySettingsLoaded }
+            assertEquals(
+                "Too many attempts — wait 59 minutes",
+                withContext(main) { restarted.verifyPinForSensitiveAction("4826") },
+            )
+            clock.now = 60 * 60_000L
+            assertNull(withContext(main) { restarted.verifyPinForSensitiveAction("4826") })
+        } finally {
+            clearViewModelsAndAwaitTerminalJobs(store, main)
+        }
     }
 
     @Test
@@ -332,7 +373,7 @@ class AppLockPinFixesRobolectricTest {
             val restarted = withContext(main) { AppViewModel(application).also { store2.put("vm2", it) } }
             waitWhileOnMain(main, 10_000) { !restarted.securitySettingsLoaded }
             val refused = withContext(main) { restarted.verifyPinForSensitiveAction("4826") }
-            assertEquals("Too many attempts — wait a moment", refused)
+            assertEquals("Too many attempts — wait 30 seconds", refused)
         } finally {
             runBlocking { clearViewModelsAndAwaitTerminalJobs(store2, main) }
         }

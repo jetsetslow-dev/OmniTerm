@@ -64,7 +64,7 @@ class FolderSizeReader {
     }
 
     private companion object {
-        /** `timeout`'s own exit code, and a shell's for the SIGALRM of the perl fallback. */
-        val TIMED_OUT = setOf(124, 142)
+        /** `timeout`'s exit code, SIGALRM from the perl fallback, and SIGTERM. */
+        val TIMED_OUT = setOf(124, 142, 143)
     }
 }

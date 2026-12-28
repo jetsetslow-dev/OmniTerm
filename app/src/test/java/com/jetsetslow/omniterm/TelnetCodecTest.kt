@@ -80,4 +80,16 @@ class TelnetCodecTest {
         assertArrayEquals(bytes(13, 10), codec.encode(bytes(13, 10)))
         assertArrayEquals(bytes(255, 255), codec.encode(bytes(255)))
     }
+
+    @Test
+    fun aSubnegotiationThatNeverEndsHoldsLittleMemory() {
+        val codec = TelnetCodec(80, 24)
+        codec.decode(byteArrayOf(-1, -6, 24), 3, java.io.ByteArrayOutputStream())
+        val junk = ByteArray(64 * 1024) { 65 }
+        repeat(16) { codec.decode(junk, junk.size, java.io.ByteArrayOutputStream()) }
+        assertTrue("held ${codec.heldSubBytes} bytes", codec.heldSubBytes <= TelnetCodec.MAX_SUB_BYTES)
+        // The end is still recognised, and the text after it is shown.
+        val after = codec.decode(byteArrayOf(-1, -16, 'o'.code.toByte(), 'k'.code.toByte()), 4, java.io.ByteArrayOutputStream())
+        assertEquals("ok", String(after))
+    }
 }

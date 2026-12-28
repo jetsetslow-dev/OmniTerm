@@ -262,6 +262,7 @@ class BackupCoverageTest {
             "data/CrashLog.kt" to "crash logs: the backup's opt-in Crash logs section",
             "data/ssh/SshHostKeyTrust.kt" to "trusted host keys: the backup's knownHosts, with the hosts",
             "data/tunnel/CurrentWifi.kt" to "the Wi-Fi this phone is on, for background checks; never sent anywhere (PRIVACY.md)",
+            "incoming/LaunchProof.kt" to "the random value OmniTerm knows its own shortcuts and widgets by; made on each phone, never sent or backed up",
             "ui/AppLockGrace.kt" to "when OmniTerm was last left on this phone, for App Lock's grace time",
             "ui/widget/OmniTermWidget.kt" to WIDGETS,
             "ui/widget/OmniTermWidgetConfigActivity.kt" to WIDGETS,

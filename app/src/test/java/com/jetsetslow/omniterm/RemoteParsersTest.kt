@@ -979,8 +979,8 @@ class RemoteParsersTest {
         assertTrue(c.METRICS_BSD.contains("LANG=C top"))
         assertTrue(c.METRICS_DARWIN.contains("LANG=C top"))
         // BSD/macOS df bounded too, and the ps header is not counted as a process.
-        assertTrue(c.METRICS_BSD.contains("ot 5 df -Pk"))
-        assertTrue(c.METRICS_DARWIN.contains("ot 5 df -Pk"))
+        assertTrue(c.METRICS_BSD.contains("ot 5 df \"\$1\""))
+        assertTrue(c.METRICS_DARWIN.contains("ot 5 df \"\$1\""))
         assertTrue(c.METRICS_BSD.contains("ps -ax 2>/dev/null | tail -n +2 | wc -l"))
         assertTrue(c.METRICS_DARWIN.contains("ps -ax 2>/dev/null | tail -n +2 | wc -l"))
         // The ss count is tested, so the /proc fallback can actually run.

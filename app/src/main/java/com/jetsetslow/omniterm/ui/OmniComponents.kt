@@ -724,6 +724,33 @@ fun OmniCard(
 }
 
 /**
+ * A card's text with its buttons beside it, or below it when large text or a narrow screen would
+ * leave less than [textMin] (at normal text size) beside [actionsWidth] of buttons.
+ */
+@Composable
+fun TextWithActions(
+    actionsWidth: Dp,
+    textMin: Dp,
+    modifier: Modifier = Modifier,
+    text: @Composable ColumnScope.() -> Unit,
+    actions: @Composable RowScope.() -> Unit,
+) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        if (maxWidth - actionsWidth >= textMin * LocalDensity.current.fontScale) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), content = text)
+                Row(verticalAlignment = Alignment.CenterVertically, content = actions)
+            }
+        } else {
+            Column {
+                text()
+                Row(Modifier.fillMaxWidth(), Arrangement.End, Alignment.CenterVertically, content = actions)
+            }
+        }
+    }
+}
+
+/**
  * A screen's title with its summary (counts, freshness) on the same line, the summary right-aligned
  * and dropping under the title only when the width runs out (large font sizes), so no part of it is
  * cut. Hosts uses it; Fleet's boxed summary is the same idea with a border.

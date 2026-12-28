@@ -1242,6 +1242,7 @@ private fun AppWideDialogs(viewModel: AppViewModel) {
 
     // An ssh:// link another app opened, over whatever screen is showing.
     SshLinkDialog(viewModel)
+    UnprovenLaunchDialog(viewModel)
     // A new key, shown only once: here it stays through a rotation, whichever screen made it.
     GeneratedKeyDialog(viewModel)
     KeyInstallDialog(viewModel)
@@ -2469,7 +2470,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                         askToDeleteHosts(
                                             ids,
                                             title = if (ids.size == 1) confirm.str(R.string.delete_one_host) else confirm.str(R.string.delete_n_hosts, ids.size),
-                                            lead = confirm.str(R.string.remove_these_host_connections_and_their),
+                                            lead = confirm.str(if (ids.size == 1) R.string.remove_this_host_connection_and_its else R.string.remove_these_host_connections_and_their),
                                             tmuxOne = R.string.also_end_the_tmux_session_on_the_removed_hosts,
                                             tmuxMany = R.string.also_end_the_tmux_sessions_on_the_removed_hosts,
                                         ) { endTmux -> viewModel.deleteSelectedServers(endTmuxSessions = endTmux) }
@@ -2539,7 +2540,14 @@ fun ServersMainView(viewModel: AppViewModel) {
             // Outside the empty-list branch: a filter that shows no hosts for a moment (the Online
             // chip while the last online host is re-checked) must not throw the position away.
             val hostListState = rememberTopAnchoredLazyListState(
-                order = Triple(HostOrder(viewModel.hostSort, viewModel.hostSortDirection), viewModel.serverSearchText, viewModel.selectedGroupChips),
+                order = listOf(
+                    HostOrder(viewModel.hostSort, viewModel.hostSortDirection),
+                    viewModel.serverSearchText,
+                    viewModel.selectedGroupChips,
+                    viewModel.serversStatusChip,
+                    viewModel.selectedTagChips,
+                    viewModel.serversTagsMatchAll,
+                ),
                 keys = filteredList.map { it.id },
             )
             if (filteredList.isEmpty()) {
@@ -2888,7 +2896,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 Text(hostCheckingText(viewModel, server.id), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
                                             viewModel.tunnelDownReasons[server.id]?.let { tunnelDown ->
-                                                TunnelDownNotice(tunnelDown, "server.tunnelDown.${server.id}") { viewModel.navigateTo(Screen.VpnTunnels) }
+                                                TunnelDownNotice(tunnelDown, "server.tunnelDown.${server.id}") { viewModel.tunnelsPopupOpen = true }
                                             }
                                         }
                                     } else {
@@ -4699,11 +4707,13 @@ fun AddServerSheet(
         },
     )
 
+    // Captured when the dialog opens: route by this, not by flags that dismissal can clear.
+    val generateForJumpHost = showGenerateJumpKey
     if (showGenerateKeyForHost || showGenerateJumpKey) {
         GenerateKeyDialog(
             viewModel = viewModel,
             onDismiss = { showGenerateKeyForHost = false; showGenerateJumpKey = false },
-            onGenerated = { alias -> if (showGenerateJumpKey) proxyKeyAlias = alias else selectedKey = alias },
+            onGenerated = { alias -> if (generateForJumpHost) proxyKeyAlias = alias else selectedKey = alias },
         )
     }
     if (showImportKeyForHost || showImportJumpKey) {

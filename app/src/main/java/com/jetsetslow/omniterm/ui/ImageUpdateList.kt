@@ -140,6 +140,7 @@ internal fun ImageUpdatesHeader(report: ImageUpdates.Report?, checking: Boolean,
                 Text(checkSummary(report, checking, unreachable), fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 if (report != null && !checking) {
                     Note(ageText(R.string.image_updates_checked_ago, R.string.image_updates_checked_just_now, report.checkedAt))
+                    report.partial?.let { PartialNote(it, "$tag.partial") }
                     if (report.overLimit > 0) Note(stringResource(R.string.image_updates_over_limit, ImageUpdates.MAX_IMAGES, report.overLimit))
                     if (report.outdated) Note(stringResource(R.string.image_updates_outdated))
                 }

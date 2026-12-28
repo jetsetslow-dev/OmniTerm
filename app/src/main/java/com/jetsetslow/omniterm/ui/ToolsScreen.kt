@@ -1281,8 +1281,8 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                                     }
                                                 }
                                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    if (s.availableForQuick) OmniBadge("Quick", color = OmniTheme.status.ok)
-                                                    if (s.availableForFleet) OmniBadge("Fleet", color = OmniTheme.status.info)
+                                                    if (s.availableForQuick) OmniBadge(stringResource(R.string.badge_quick), color = OmniTheme.status.ok)
+                                                    if (s.availableForFleet) OmniBadge(stringResource(R.string.badge_fleet), color = OmniTheme.status.info)
                                                     if (!s.targetOs.equals("Any", ignoreCase = true)) OmniBadge(s.targetOs, color = OmniTheme.status.warn)
                                                     if (!s.targetSystem.equals("Any", ignoreCase = true)) OmniBadge(s.targetSystem, color = OmniTheme.status.accent)
                                                 }
@@ -1517,7 +1517,7 @@ internal fun HostScanPanel(viewModel: AppViewModel, networkTools: Boolean = true
             ScannedHostCard(
                 host = host,
                 trailingIcon = Icons.Filled.MoreVert,
-                trailingDesc = "Actions for this host",
+                trailingDesc = stringResource(R.string.actions_for_this_host),
                 onClick = { actionsFor = host },
                 modifier = Modifier.testTag("hostScan.host.${host.ip}"),
             )
@@ -2204,12 +2204,8 @@ private fun WolTab(viewModel: AppViewModel) {
             if (targetComputers.isEmpty()) item { EmptyState(stringResource(R.string.no_wol_targets)) }
             items(targetComputers) { target ->
                 OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    TextWithActions(wolActionsWidth(), WOL_TEXT_MIN, Modifier.padding(16.dp), text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             WolStatusDot(viewModel, target.ipAddress)
                             Column {
                                 Text(target.name, fontWeight = FontWeight.Bold)
@@ -2240,36 +2236,35 @@ private fun WolTab(viewModel: AppViewModel) {
                                 }
                             }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Button(
-                                // A magic packet is a single UDP send, so a spinner would only
-                                // flash; disabling while in flight is enough to stop double-taps.
-                                enabled = !viewModel.wolSendRunning,
-                                onClick = { confirmAndWake(confirm, viewModel, target, context) },
-                                colors = statusButtonColors(OmniTheme.status.ok),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                modifier = Modifier.height(48.dp),
-                            ) {
-                                Icon(Icons.Filled.Power, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.wake), fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                            }
-                            IconButton(onClick = { viewModel.beginWolDialog(target, null) }) {
-                                Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit_wol_target), tint = OmniTheme.status.info)
-                            }
-                            IconButton(
-                                onClick = {
-                                    confirm.ask(
-                                        confirm.str(R.string.delete_wol_target_2),
-                                        confirm.str(R.string.delete_from_wake_on_lan_targets, target.name),
-                                        confirmLabel = confirm.str(R.string.delete),
-                                    ) { viewModel.deleteWolTarget(target) }
-                                }
-                            ) {
-                                Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_wol_target), tint = OmniTheme.status.error)
-                            }
+                    }, actions = {
+                        Button(
+                            // A magic packet is a single UDP send, so a spinner would only
+                            // flash; disabling while in flight is enough to stop double-taps.
+                            enabled = !viewModel.wolSendRunning,
+                            onClick = { confirmAndWake(confirm, viewModel, target, context) },
+                            colors = statusButtonColors(OmniTheme.status.ok),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier.height(48.dp),
+                        ) {
+                            Icon(Icons.Filled.Power, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.wake), fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
-                    }
+                        IconButton(onClick = { viewModel.beginWolDialog(target, null) }) {
+                            Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit_wol_target), tint = OmniTheme.status.info)
+                        }
+                        IconButton(
+                            onClick = {
+                                confirm.ask(
+                                    confirm.str(R.string.delete_wol_target_2),
+                                    confirm.str(R.string.delete_from_wake_on_lan_targets, target.name),
+                                    confirmLabel = confirm.str(R.string.delete),
+                                ) { viewModel.deleteWolTarget(target) }
+                            }
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_wol_target), tint = OmniTheme.status.error)
+                        }
+                    })
                 }
             }
         }
@@ -2418,6 +2413,13 @@ private fun WolTab(viewModel: AppViewModel) {
         )
     }
 }
+
+/** The least room a Wake-on-LAN target's text needs beside its buttons, at normal text size. */
+private val WOL_TEXT_MIN = 104.dp
+
+/** Wake, Edit and Delete side by side; only the word on Wake grows with the text size. */
+@Composable
+private fun wolActionsWidth() = 146.dp + 28.dp * LocalDensity.current.fontScale
 
 // ── Live online-status dot for a saved WoL target. Polls the host IP (ICMP, ARP-cache fallback)
 // every 10s while visible. Grey = no IP configured / checking; green = up; red = no response. ──
@@ -3887,7 +3889,14 @@ fun SettingsToolView(viewModel: AppViewModel) {
     var pinResetError by remember { mutableStateOf<String?>(null) }
     val settingsScope = rememberSafeCoroutineScope("ToolsScreen")
     val settingsContext = LocalContext.current
-    val pinResetDeviceAvailable = remember { DeviceCredentialGate.isAvailable(settingsContext) }
+    // Asked again on return to the app: the screen lock may just have been set up in Android's settings.
+    var pinResetDeviceAvailable by remember(showPinResetGate) {
+        mutableStateOf(DeviceCredentialGate.isAvailable(settingsContext))
+    }
+    androidx.lifecycle.compose.LifecycleResumeEffect(showPinResetGate) {
+        if (showPinResetGate) pinResetDeviceAvailable = DeviceCredentialGate.isAvailable(settingsContext)
+        onPauseOrDispose {}
+    }
     // The screen-lock check that opens the PIN reset form (the lock screen's flow): only a
     // passed device credential replaces an unreadable stored PIN.
     val askDevicePinReset: () -> Unit = {
@@ -5358,7 +5367,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                                         runCatching { com.jetsetslow.omniterm.data.CrashLog.shareReport(context, entry.report) }
                                             .onFailure {
                                                 feedbackIsError = true
-                                                feedback = "Couldn't open share sheet."
+                                                feedback = resources.getString(R.string.crash_share_failed)
                                             }
                                     },
                                     modifier = Modifier.weight(1f),
@@ -5372,7 +5381,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                                     onClick = {
                                         copyToClipboard(entry.report)
                                         feedbackIsError = false
-                                        feedback = "Report copied to clipboard."
+                                        feedback = resources.getString(R.string.crash_report_copied)
                                     },
                                     modifier = Modifier.weight(1f),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
@@ -5396,7 +5405,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                             entries = emptyList()
                             expandedIndex = -1
                             feedbackIsError = false
-                            feedback = "Crash history cleared."
+                            feedback = resources.getString(R.string.crash_history_cleared)
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),

@@ -227,6 +227,30 @@ class HostCheckAlertsRobolectricTest {
     }
 
     /**
+     * A full disk whose mount then stops answering was not seen to recover: its incident stays open
+     * while the rest of the disk list is still read, and closes once the mount reads below the limit.
+     */
+    @Test
+    fun aDiskIncidentStaysOpenWhileItsMountDoesNotAnswer() {
+        val full = "/dev/sdb 100 95 5 95% /mnt/nas\n"
+        val host = AnsweringHost().apply { disks = full }
+        withModel(host) { repository, model, hostId ->
+            withContext(main) { model.addAlertRule(hostId, "Disk Usage", "/mnt/nas", 80f, "WARNING", "0m") }
+            refreshUntil(model, hostId) { repository.getActiveAlerts().isNotEmpty() }
+
+            host.disks = "!PARTIAL df did not answer within 5s - an unreachable network mount (NFS/SMB) blocks it. Not read: /mnt/nas\n"
+            refreshUntil(model, hostId) { withContext(main) { model.hostMetricsById[hostId]?.disksUnread == true } }
+            val polled = host.metricsRuns.get()
+            refreshUntil(model, hostId) { host.metricsRuns.get() >= polled + 3 }
+            model.awaitAlertSampleApplied()
+            assertEquals("not measured is not recovered", 1, repository.getActiveAlerts().size)
+
+            host.disks = full.replace("95 5 95%", "20 80 20%")
+            refreshUntil(model, hostId) { repository.getActiveAlerts().isEmpty() }
+        }
+    }
+
+    /**
      * A failing Script Check opens an incident with the script's exit status and the line it printed,
      * and the metrics polls that follow leave it open. The script runs once a minute; the probe,
      * which no rule needs, never runs.
@@ -918,6 +942,8 @@ class HostCheckAlertsRobolectricTest {
         val commands = ConcurrentLinkedQueue<String>()
         val backupInputs = ConcurrentLinkedQueue<String>()
         val registryChecks = AtomicInteger()
+        /** Rows of the metrics' disk list, after the root one. */
+        @Volatile var disks = ""
 
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
             commands.add(command)
@@ -951,7 +977,7 @@ class HostCheckAlertsRobolectricTest {
                 }
                 "echo '@MEM'" in command -> {
                     metricsRuns.incrementAndGet()
-                    "@OS\nLinux\n@CPU\n100.0 id\n@MEM\nMem: 100 20 0 0 0 80\n@DISK\n/dev/root 100 10 90 10% /\n"
+                    "@OS\nLinux\n@CPU\n100.0 id\n@MEM\nMem: 100 20 0 0 0 80\n@DISK\n/dev/root 100 10 90 10% /\n@DISKS\n/dev/root 100 10 90 10% /\n$disks"
                 }
                 else -> "Linux\n/bin/bash\n"
             }

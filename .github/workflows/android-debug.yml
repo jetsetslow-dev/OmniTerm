@@ -142,13 +142,16 @@ jobs:
           testOpenSourceDebugUnitTest :shared:testAndroidHostTest :app:assembleOpenSourceDebug
           --no-daemon --no-configuration-cache
           -Dorg.gradle.jvmargs=-Xmx4g
-          -Domniterm.publishScan=true
+          -Domniterm.publishScan=false
 
       - name: Delete debug keystore
         if: always()
         run: rm -f debug.keystore
 
       - name: Verify and stage debug artifacts
+        env:
+          PUBLISH_EXTERNAL: ${{ inputs.publish_artifacts }}
+          DEBUG_CERTIFICATE: 84623949cc44fbf745decc1f4b7efab4e6c1ff36d67383d39e1f9262097d35bd
         run: |
           set -euo pipefail
           APK="app/build/outputs/apk/openSource/debug/app-openSource-debug.apk"
@@ -157,7 +160,16 @@ jobs:
             exit 1
           }
 
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK"
+          # A published debug APK must update the one before it, so it has to carry the stable debug
+          # key's certificate (public). A dry run signs with a throwaway key.
+          CERTS="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK")"
+          echo "$CERTS"
+          if [ "$PUBLISH_EXTERNAL" = "true" ]; then
+            grep -q "certificate SHA-256 digest: $DEBUG_CERTIFICATE\$" <<< "$CERTS" || {
+              echo "This APK is not signed with the stable debug key ($DEBUG_CERTIFICATE)" >&2
+              exit 1
+            }
+          fi
           test "$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest application-id "$APK")" \
             = "com.jetsetslow.omniterm.app.oss"
           test "$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest version-name "$APK")" \

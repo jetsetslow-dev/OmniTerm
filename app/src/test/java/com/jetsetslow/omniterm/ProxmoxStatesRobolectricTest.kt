@@ -101,6 +101,15 @@ class ProxmoxStatesRobolectricTest {
         compose.onNodeWithText("No snapshots.").assertExists()
     }
 
+    @Test
+    fun aNodeWhoseBackupsAreUnreadIsNamedInsteadOfNoBackups() {
+        val fixture = Fixture(server, overview(listOf(guest())).copy(partial = "pve2: timeout"))
+        show(fixture.model)
+        compose.onNodeWithTag("proxmox.partial.3").assertExists()
+        compose.onNodeWithText("pve2: timeout").assertExists()
+        compose.onNodeWithTag("proxmox.guest.3.100").assertExists()
+    }
+
     /** ST-TO-6: a failed refresh left the previous overview on screen as if it were current. */
     @Test
     fun aFailedRefreshKeepsTheOldOverviewAndDatesIt() {

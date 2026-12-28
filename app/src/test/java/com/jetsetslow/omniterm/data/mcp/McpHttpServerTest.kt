@@ -234,6 +234,16 @@ class McpHttpServerTest {
     }
 
     @Test
+    fun silentConnectionsWithoutATokenDoNotKeepAnAuthorisedCallOut() {
+        val silent = List(McpHttpServer.MAX_UNCHECKED * 2) { java.net.Socket("127.0.0.1", server.port!!) }
+        try {
+            assertThat(request().status).isEqualTo(200)
+        } finally {
+            silent.forEach { it.close() }
+        }
+    }
+
+    @Test
     fun aMissingOrWrongTokenIsRefusedBeforeTheBodyIsRead() {
         listOf(
             good() - "Authorization",

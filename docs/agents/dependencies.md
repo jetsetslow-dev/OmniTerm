@@ -53,5 +53,5 @@ Rules live in `AGENTS.md`, "Dependency, checksum and supply-chain policy" and "R
   reviewed `main`, default to a non-publishing dry run, use only `debug-*` tags, and never upload to Google Play.
 - A published debug APK uses the stable `ANDROID_DEBUG_KEYSTORE_BASE64` secret from the `debug` environment and requires a
   successful exact-SHA main gate. Dry runs use an ephemeral key.
-- Verify the APK signature, package ID, version name/code, debuggable flag and SHA-256 checksums before uploading or creating a
+- Verify the APK signature (a published APK must carry the stable debug key's certificate, `DEBUG_CERTIFICATE` in the workflow), package ID, version name/code, debuggable flag and SHA-256 checksums before uploading or creating a
   GitHub prerelease.

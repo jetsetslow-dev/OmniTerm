@@ -1,0 +1,79 @@
+name: Test gate
+
+# The unit tests and Android lint of both variants, on several machines at once. The PR Check calls
+# it before a merge and the CodeQL workflow on main before a prerelease, so both run the same gate.
+# In one job it took about 50 minutes, almost all of it one test class after another (2026-12-28).
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      # Every part reports its own failures, so one failing test does not hide another part's.
+      fail-fast: false
+      matrix:
+        # The parts of one variant are told apart by omniterm.testShard (app/build.gradle.kts):
+        # each test class belongs to exactly one part. scripts/test-workflow-guards.sh checks that
+        # every part of both variants, the shared tests and both lints are here.
+        include:
+          - name: OpenSource tests 1/3
+            tasks: :app:testOpenSourceDebugUnitTest -Pomniterm.testShard=1/3
+          - name: OpenSource tests 2/3
+            tasks: :app:testOpenSourceDebugUnitTest -Pomniterm.testShard=2/3
+          - name: OpenSource tests 3/3
+            tasks: :app:testOpenSourceDebugUnitTest -Pomniterm.testShard=3/3
+          - name: PlayStore tests 1/3
+            tasks: :app:testPlayStoreDebugUnitTest -Pomniterm.testShard=1/3
+          - name: PlayStore tests 2/3
+            tasks: :app:testPlayStoreDebugUnitTest -Pomniterm.testShard=2/3
+          - name: PlayStore tests 3/3
+            tasks: :app:testPlayStoreDebugUnitTest -Pomniterm.testShard=3/3
+          - name: OpenSource lint and shared tests
+            tasks: :shared:testAndroidHostTest :app:lintOpenSourceDebug :app:assembleOpenSourceDebug
+          - name: PlayStore lint
+            tasks: :app:lintPlayStoreDebug :app:assemblePlayStoreDebug
+          # Compiles the release variants before the merge, and spares the signed build their lint.
+          - name: Release lint
+            tasks: :app:lintVitalOpenSourceRelease :app:lintVitalPlayStoreRelease
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Android Gradle
+        uses: ./.github/actions/setup-android-gradle
+        with:
+          # Nine jobs would publish nine copies of the same cache.
+          cache-read-only: "true"
+          reuse-tunnel: "true"
+
+      # Verification builds never need signing continuity. Always use an ephemeral key so untrusted
+      # build/test code cannot access the stable sideload signing key.
+      - name: Provide ephemeral debug keystore
+        run: |
+          umask 077
+          keytool -genkeypair -keystore debug.keystore -storepass android -keypass android \
+            -alias androiddebugkey -dname CN=Android-Debug -keyalg RSA -keysize 2048 -validity 1
+
+      - name: Run unit tests and Android lint
+        env:
+          GATE_TASKS: ${{ matrix.tasks }}
+        # Unquoted on purpose: the matrix above holds several words.
+        run: ./scripts/ci-gradle-gate.sh test $GATE_TASKS
+
+      # Says how many tests this part ran, and fails when it ran none.
+      - name: Count the tests that ran
+        if: contains(matrix.tasks, 'testShard')
+        run: ./scripts/check-connected-test-results.sh app/build/test-results
+
+      - name: Delete debug keystore
+        if: always()
+        run: rm -f debug.keystore
