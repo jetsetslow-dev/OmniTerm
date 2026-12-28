@@ -932,6 +932,7 @@ areas = ["proxmox"]
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/ssh/**",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/ssh/CappedTextBuffer.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/term/**",
   "app/src/main/java/com/jetsetslow/omniterm/ui/Terminal*.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/Shell*.kt",

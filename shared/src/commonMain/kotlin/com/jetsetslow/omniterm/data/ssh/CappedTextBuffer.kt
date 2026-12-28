@@ -1,6 +1,6 @@
 package com.jetsetslow.omniterm.data.ssh
 
-internal class CappedTextBuffer(private val maxChars: Int) {
+class CappedTextBuffer(private val maxChars: Int) {
     private val builder = StringBuilder()
     var truncated: Boolean = false
         private set
@@ -9,7 +9,7 @@ internal class CappedTextBuffer(private val maxChars: Int) {
         if (value.isEmpty()) return
         builder.append(value)
         if (builder.length > maxChars) {
-            builder.delete(0, builder.length - maxChars)
+            builder.deleteRange(0, builder.length - maxChars)
             truncated = true
         }
     }
