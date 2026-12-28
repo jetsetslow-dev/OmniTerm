@@ -3,6 +3,7 @@
 apksigner the way a release has them, and each rule seen failing on a release with one file wrong.
 Needs ANDROID_HOME with build tools and a platform, and keytool (the JDK)."""
 import contextlib
+import hashlib
 import importlib.util
 import io
 import os
@@ -56,7 +57,18 @@ def apk(work: Path, out: Path, abis, key="release", package=verify.APK_PACKAGE, 
     out.with_name(out.name + ".idsig").unlink(missing_ok=True)
 
 
-def bundle(work: Path, out: Path, abis, code=CODE, package=verify.BUNDLE_PACKAGE):
+def certificate(work: Path, key: str) -> str:
+    """The SHA-256 digest of [key]'s certificate, as the verifier compares it."""
+    der = work / f"{key}.der"
+    sh("keytool", "-exportcert", "-keystore", work / f"{key}.jks", "-storepass", "android", "-alias", key, "-file", der)
+    return hashlib.sha256(der.read_bytes()).hexdigest()
+
+
+def sign_bundle(work: Path, out: Path, key: str):
+    sh("jarsigner", "-keystore", work / f"{key}.jks", "-storepass", "android", out, key)
+
+
+def bundle(work: Path, out: Path, abis, code=CODE, package=verify.BUNDLE_PACKAGE, key="release"):
     proto = work / "proto.apk"
     link(work, proto, package, code, "1.2.3-rc.2", proto=True)
     with zipfile.ZipFile(proto) as src, zipfile.ZipFile(out, "w") as z:
@@ -65,6 +77,13 @@ def bundle(work: Path, out: Path, abis, code=CODE, package=verify.BUNDLE_PACKAGE
         z.writestr("base/dex/classes.dex", b"dex\n035\x00")
         for abi in abis:
             z.writestr(f"base/lib/{abi}/libgojni.so", b"\x7fELF" + abi.encode())
+    if key:
+        sign_bundle(work, out, key)
+
+
+def add_file(archive: Path):
+    with zipfile.ZipFile(archive, "a") as z:
+        z.writestr("base/assets/added.txt", b"added after signing")
 
 
 def run(*args) -> tuple[int, str]:
@@ -116,6 +135,25 @@ with tempfile.TemporaryDirectory() as tmp:
     expect("the bundle alone", run(*args, "--bundle", work / "good.aab"), 0)
     expect("neither", run(*args), 2)
 
+    # The app's real certificate is only on the release runner, so the test's own key stands in.
+    real = verify.RELEASE_CERTIFICATE
+    both = ("--apks", good, "--bundle", work / "good.aab", "--release-key")
+    expect("a release by a key that is not the app's", run(*args, *both), 1, f"not by the app's release key {real}")
+    verify.RELEASE_CERTIFICATE = certificate(work, "release")
+    expect("a release by the app's key", run(*args, *both), 0)
+    alike = work / "alike"
+    alike.mkdir()
+    apk(work, alike / universal, verify.ABIS, key="other")
+    for abi, name in per_abi.items():
+        apk(work, alike / name, [abi], key="other")
+    expect("APKs all signed by another key, in a dry run", run(*args, "--apks", alike), 0)
+    expect("APKs all signed by another key, to be published", run(*args, "--apks", alike, "--release-key"), 1,
+           f"{universal}: signed by {certificate(work, 'other')}, not by the app's release key")
+    bundle(work, work / "other.aab", verify.ABIS, key="other")
+    expect("a bundle signed by another key", run(*args, "--bundle", work / "other.aab", "--release-key"), 1,
+           "other.aab: signed by")
+    verify.RELEASE_CERTIFICATE = real
+
     x86_64 = per_abi["x86_64"]
     cases = [
         ("an APK for another architecture under this one's name", {x86_64: lambda p: apk(work, p, ["arm64-v8a"])},
@@ -150,6 +188,9 @@ with tempfile.TemporaryDirectory() as tmp:
         ("another version code in the bundle", lambda p: bundle(work, p, verify.ABIS, code=CODE + 1), f"({CODE + 1})"),
         ("the open-source package as the bundle", lambda p: bundle(work, p, verify.ABIS, package=verify.APK_PACKAGE), f"{verify.APK_PACKAGE} version"),
         ("a bundle without its manifest", lambda p: zipfile.ZipFile(p, "w").writestr("base/dex/classes.dex", b""), "no base module manifest"),
+        ("an unsigned bundle", lambda p: bundle(work, p, verify.ABIS, key=None), "wrong.aab: not signed"),
+        ("a bundle with a file added after signing", lambda p: (bundle(work, p, verify.ABIS), add_file(p)),
+         "files its signature does not cover"),
     ]:
         made = work / "wrong.aab"
         make(made)
@@ -160,5 +201,5 @@ with tempfile.TemporaryDirectory() as tmp:
 if failures:
     print("test-verify-release-apks: failed:\n  " + "\n  ".join(failures), file=sys.stderr)
     sys.exit(1)
-print(f"test-verify-release-apks: the release as built passes, {len(cases) + 7} wrong ones are refused"
+print(f"test-verify-release-apks: the release as built passes, {len(cases) + 12} wrong ones are refused"
       f" (build tools {TOOLS.name}, {ANDROID_JAR.parent.name})")

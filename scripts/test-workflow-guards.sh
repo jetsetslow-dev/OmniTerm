@@ -4,7 +4,8 @@
 # and putting the pinned go in front of that wrapper afterwards left CodeQL seeing no Go at all
 # ("CodeQL could not process any code written in Go", PR #147). The release job must build one APK
 # per architecture and check what it built (scripts/verify-release-apks.py) before any of it is
-# hashed, attested or uploaded. The vulnerability scans must stay in required jobs and run on every
+# hashed, attested or uploaded, against the app's own certificate when it publishes. Neither job that
+# holds a signing key (release, debug) publishes a Gradle build scan. The vulnerability scans must stay in required jobs and run on every
 # pull request: govulncheck and the advisory check in Dependency review's job, after the pinned Go
 # toolchain, and the advisory check on both release graphs in PR Check's SBOM job, after they are
 # built. On a pull request with no build-affecting change that SBOM job skips, so Dependency review
@@ -33,6 +34,7 @@ PR_CHECK="$ROOT/.github/workflows/android-pr-check.yml"
 TEST_GATE="$ROOT/.github/workflows/test-gate.yml"
 FIXUP="$ROOT/.github/workflows/dependabot-verification-metadata.yml"
 DOCS="$ROOT/.github/workflows/deploy-docs.yml"
+DEBUG="$ROOT/.github/workflows/android-debug.yml"
 LOCAL_GATE="$ROOT/scripts/local-pr-check.sh"
 
 check() {
@@ -86,9 +88,13 @@ verify = first(lambda l: re.search(r"python3 (-I )?scripts/verify-release-apks\.
 collect = first(lambda l: "scripts/collect-release-apks.sh" in l)
 publish = first(lambda l: "sha256sum" in l or re.search(
     r"uses: (actions/(upload-artifact|attest-[\w-]+)|r0adkll/upload-google-play)@|gh release (create|upload)", l))
+if build is not None and not any("-Domniterm.publishScan=false" in l for l in steps[build][1]):
+    problems.append("the job that holds the signing key does not pass -Domniterm.publishScan=false")
 if verify is None:
     problems.append("no step runs scripts/verify-release-apks.py")
 else:
+    if not re.search(r'if \[ "\$PUBLISH_EXTERNAL" = "true" \]; then\s+ARGS\+=\(--release-key\)\s+fi', "\n".join(steps[verify][1])):
+        problems.append("a published release is not checked against the app's own certificate")
     if publish is not None and publish < verify:
         problems.append(f"'{steps[publish][0]}' runs before the release files are verified")
     if collect is None or collect > verify:
@@ -97,6 +103,17 @@ for p in problems:
     print(f"android-release.yml release: {p}")
 sys.exit(1 if problems else 0)
 PY
+}
+
+# check_debug <android-debug.yml>: no build scan from the job that holds the debug key, and a
+# published APK carries that key's certificate.
+check_debug() {
+  local ok=0
+  grep -q '^ *-Domniterm.publishScan=false$' "$1" && ! grep -q 'publishScan=true' "$1" || {
+    echo "android-debug.yml: the job that holds the debug key does not pass -Domniterm.publishScan=false"; ok=1; }
+  grep -qF 'grep -q "certificate SHA-256 digest: $DEBUG_CERTIFICATE' "$1" || {
+    echo "android-debug.yml: a published debug APK is not checked against the stable debug key"; ok=1; }
+  return "$ok"
 }
 
 # check_release_scan <android-release.yml>: nothing is published before both scans have passed on
@@ -601,6 +618,7 @@ check_docs "$DOCS"
 check_repeats "$PR_CHECK"
 check_triggers "$FIXUP" "$ROOT"/.github/workflows/*.yml
 check_release "$RELEASE"
+check_debug "$DEBUG"
 check_release_scan "$RELEASE"
 check_scans "$REVIEW" "$PR_CHECK"
 check_screenshots "$PR_CHECK" "$LOCAL_GATE"
@@ -616,6 +634,7 @@ expect_failure() {
   local checker=check source="$WORKFLOW"
   case "$1" in
     --release) checker=check_release source="$RELEASE"; shift ;;
+    --debug) checker=check_debug source="$DEBUG"; shift ;;
     --release-scan) checker=check_release_scan source="$RELEASE"; shift ;;
     --review) checker=check_scans source="$REVIEW"; shift ;;
     --pr-check) checker=check_scans source="$PR_CHECK"; shift ;;
@@ -685,6 +704,22 @@ import sys
 s = open(sys.argv[1]).read()
 s = s.replace(" -Pomniterm.abiSplits=true", "")
 open(sys.argv[2], "w").write(s)'
+expect_failure --release signing-job-publishes-scan '
+import sys
+s = open(sys.argv[1]).read()
+open(sys.argv[2], "w").write(s.replace("-Domniterm.publishScan=false", "-Domniterm.publishScan=true"))'
+expect_failure --release any-signing-key '
+import sys
+s = open(sys.argv[1]).read()
+open(sys.argv[2], "w").write(s.replace("ARGS+=(--release-key)", ":"))'
+expect_failure --debug debug-publishes-scan '
+import sys
+s = open(sys.argv[1]).read()
+open(sys.argv[2], "w").write(s.replace("-Domniterm.publishScan=false", "-Domniterm.publishScan=true"))'
+expect_failure --debug any-debug-key '
+import sys
+s = open(sys.argv[1]).read()
+open(sys.argv[2], "w").write(s.replace("$DEBUG_CERTIFICATE\\$", ""))'
 expect_failure --release no-verify "
 import re, sys
 s = open(sys.argv[1]).read()

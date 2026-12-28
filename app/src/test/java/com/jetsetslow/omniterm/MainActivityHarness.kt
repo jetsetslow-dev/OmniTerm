@@ -19,6 +19,9 @@ import org.robolectric.android.controller.ActivityController
  * The test thread is the main thread here, so ViewModel state read from it is read on main;
  * [idleUntil] runs the main looper's queued work until a condition holds. Every screen opened is
  * closed again by [closeAll], and every app setting written by [setting] is removed by [cleanUp].
+ *
+ * A new test class uses it with native graphics and [createEmptyComposeRule], as the others do: tests
+ * of a ViewModel alone run in the sandbox without them, and can leave Compose's dispatcher stuck there.
  */
 internal class MainActivityHarness {
     val application: Application = ApplicationProvider.getApplicationContext()

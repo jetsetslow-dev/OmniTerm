@@ -17,6 +17,7 @@ import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.incoming.LaunchProof
 import com.jetsetslow.omniterm.ui.MeasurementSystem
 import com.jetsetslow.omniterm.ui.OperationGeneration
 import com.jetsetslow.omniterm.ui.formatAge
@@ -288,7 +289,8 @@ object OmniTermWidgetUpdater {
             appWidgetId,
             Intent(context, MainActivity::class.java)
                 .setAction(Intent.ACTION_VIEW)
-                .setData(widgetUri(appWidgetId, "server")),
+                .setData(widgetUri(appWidgetId, "server"))
+                .also { LaunchProof.addTo(context, it) },
             PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag,
         )
     }

@@ -61,6 +61,26 @@ internal fun SshLinkDialog(viewModel: AppViewModel) {
     )
 }
 
+/** Another app, or a shortcut older than [com.jetsetslow.omniterm.incoming.LaunchProof], asks to open a saved host or share. */
+@Composable
+internal fun UnprovenLaunchDialog(viewModel: AppViewModel) {
+    val launch = viewModel.pendingUnprovenLaunch ?: return
+    AlertDialog(
+        onDismissRequest = { viewModel.answerUnprovenLaunch(open = false) },
+        modifier = Modifier.testTag("unprovenLaunch.dialog"),
+        title = { Text(stringResource(R.string.unproven_launch_title, launch.name)) },
+        text = { Text(stringResource(R.string.unproven_launch_text)) },
+        confirmButton = {
+            TextButton(onClick = { viewModel.answerUnprovenLaunch(open = true) }, modifier = Modifier.testTag("unprovenLaunch.open")) {
+                Text(stringResource(R.string.connect))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { viewModel.answerUnprovenLaunch(open = false) }) { Text(stringResource(R.string.cancel)) }
+        },
+    )
+}
+
 /**
  * Files another app shared, waiting to be uploaded. With [onUpload] (SFTP → Files, in the folder
  * the user opened) it offers Upload here; without, it says where to go.

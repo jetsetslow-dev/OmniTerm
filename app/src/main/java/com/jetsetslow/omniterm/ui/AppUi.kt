@@ -1242,6 +1242,7 @@ private fun AppWideDialogs(viewModel: AppViewModel) {
 
     // An ssh:// link another app opened, over whatever screen is showing.
     SshLinkDialog(viewModel)
+    UnprovenLaunchDialog(viewModel)
     // A new key, shown only once: here it stays through a rotation, whichever screen made it.
     GeneratedKeyDialog(viewModel)
     KeyInstallDialog(viewModel)

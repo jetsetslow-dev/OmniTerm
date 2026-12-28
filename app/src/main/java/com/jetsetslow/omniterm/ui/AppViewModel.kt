@@ -1216,6 +1216,8 @@ sealed interface ExternalLaunchRequest {
     data class ConnectServer(val serverId: Int) : ExternalLaunchRequest
     data class OpenSplit(val firstServerId: Int, val secondServerId: Int) : ExternalLaunchRequest
     data class OpenShare(val shareId: Int) : ExternalLaunchRequest
+    /** [request] from an app that is not OmniTerm: nothing connects until the user agrees. */
+    data class AskFirst(val request: ExternalLaunchRequest) : ExternalLaunchRequest
     data object AddServer : ExternalLaunchRequest
     data object OpenSftp : ExternalLaunchRequest
     data object OpenTransfers : ExternalLaunchRequest
@@ -1953,9 +1955,22 @@ private const val PIN_PBKDF2_ITERATIONS = 210_000
 // Throttle policy for failed PIN attempts (internal so the policy itself is unit-testable).
 internal const val PIN_MAX_ATTEMPTS = 5
 
+/** Failures are counted no further than this: well past the longest wait, far from overflowing. */
+private const val MAX_COUNTED_PIN_FAILURES = 1_000
+
 /** The refusal every PIN entry shows for an unreadable stored PIN: it can never match, and trying counts nothing. */
 internal const val UNREADABLE_PIN_MESSAGE = "Stored PIN could not be read — reset it with your screen lock"
 internal const val PIN_LOCKOUT_MS = 30_000L
+
+/** The wait after the [PIN_MAX_ATTEMPTS]th wrong PIN and after each one that follows; the last one repeats. */
+private val PIN_LOCKOUT_STEPS_MS = longArrayOf(
+    PIN_LOCKOUT_MS, 60_000L, 5 * 60_000L, 15 * 60_000L, 30 * 60_000L, 60 * 60_000L,
+)
+
+/** How long [failedAttempts] wrong PINs in a row lock PIN entry; 0 below the limit. */
+internal fun pinLockoutMs(failedAttempts: Int): Long =
+    if (failedAttempts < PIN_MAX_ATTEMPTS) 0L
+    else PIN_LOCKOUT_STEPS_MS[(failedAttempts - PIN_MAX_ATTEMPTS).coerceAtMost(PIN_LOCKOUT_STEPS_MS.lastIndex)]
 
 /**
  * An embedded [ESC][201~ would close a bracketed paste early (and the rest would be read as typed
@@ -1992,12 +2007,15 @@ internal fun bracketedPastePayload(normalized: String, bracketed: Boolean): Stri
 /** True while PIN entry is throttled after too many failures. Both times are elapsed-realtime. */
 internal fun isPinThrottled(lockedUntilMs: Long, nowMs: Long): Boolean = nowMs < lockedUntilMs
 
-/** Lockout deadline after a failed attempt: locks for [PIN_LOCKOUT_MS] at [PIN_MAX_ATTEMPTS]. */
+/** Lockout deadline after a failed attempt: locks for [pinLockoutMs] from [PIN_MAX_ATTEMPTS] on. */
 internal fun pinLockoutAfterFailure(failedAttempts: Int, nowMs: Long): Long =
-    if (failedAttempts >= PIN_MAX_ATTEMPTS) nowMs + PIN_LOCKOUT_MS else 0L
+    pinLockoutMs(failedAttempts).let { wait -> if (wait > 0L) nowMs + wait else 0L }
 
-/** Stored lockout: an elapsed-realtime deadline and the boot it belongs to (mirrors AppLockGrace). */
-internal data class PinLockout(val elapsedDeadlineMs: Long, val bootCount: Int?)
+/**
+ * Stored lockout: an elapsed-realtime deadline and the boot it belongs to (mirrors AppLockGrace),
+ * and the whole wait, which starts again when the phone was restarted meanwhile.
+ */
+internal data class PinLockout(val elapsedDeadlineMs: Long, val bootCount: Int?, val waitMs: Long)
 
 /** Setting key for [PinLockout.elapsedDeadlineMs]; device-local, never backed up. */
 internal const val PIN_LOCKOUT_ELAPSED_KEY = "pin_locked_until_elapsed_ms"
@@ -2007,30 +2025,35 @@ internal const val PIN_LOCKOUT_BOOT_KEY = "pin_lockout_boot_count"
 
 /** The lockout a failure leaves, in elapsed-realtime terms for [bootCount]; null below the limit. */
 internal fun pinLockoutAfterFailure(failedAttempts: Int, elapsedNowMs: Long, bootCount: Int?): PinLockout? =
-    pinLockoutAfterFailure(failedAttempts, elapsedNowMs).takeIf { it > 0L }?.let { PinLockout(it, bootCount) }
+    pinLockoutAfterFailure(failedAttempts, elapsedNowMs)
+        .takeIf { it > 0L }?.let { PinLockout(it, bootCount, pinLockoutMs(failedAttempts)) }
+
+/** True while [lockout] still holds at [elapsedNowMs] in boot [bootCount]. */
+internal fun isPinLockoutActive(lockout: PinLockout?, elapsedNowMs: Long, bootCount: Int?): Boolean =
+    pinLockoutRemainingMs(lockout, elapsedNowMs, bootCount) > 0L
 
 /**
- * True while [lockout] still holds at [elapsedNowMs] in boot [bootCount]. A deadline from another
- * boot (or one side reporting no boot count) cannot be recomputed in elapsed terms, so it lapses:
- * the failed-attempt count still stands, so the next wrong PIN locks again at once. The wall clock
- * plays no part, so moving it cannot shorten the lockout.
+ * What is left of [lockout] at [elapsedNowMs] in boot [bootCount], 0 when it is over. A deadline from
+ * another boot cannot be recomputed in elapsed terms, so its whole wait counts from this boot's start:
+ * restarting the phone must not buy another try. With one side reporting no boot count it lapses. The
+ * wall clock plays no part, so moving it cannot shorten the lockout.
  */
-internal fun isPinLockoutActive(lockout: PinLockout?, elapsedNowMs: Long, bootCount: Int?): Boolean {
-    if (lockout == null || lockout.elapsedDeadlineMs <= 0L) return false
+internal fun pinLockoutRemainingMs(lockout: PinLockout?, elapsedNowMs: Long, bootCount: Int?): Long {
+    if (lockout == null || lockout.elapsedDeadlineMs <= 0L) return 0L
     // A null boot count on either side cannot prove this deadline belongs to this boot, so it
     // lapses — including both sides null, which a plain equality check would treat as "same
     // boot". The failed-attempt count still stands, so the next wrong PIN locks again at once.
-    val storedBoot = lockout.bootCount ?: return false
-    val nowBoot = bootCount ?: return false
-    if (storedBoot != nowBoot) return false
-    return elapsedNowMs < lockout.elapsedDeadlineMs
+    val storedBoot = lockout.bootCount ?: return 0L
+    val nowBoot = bootCount ?: return 0L
+    val until = if (storedBoot == nowBoot) lockout.elapsedDeadlineMs else lockout.waitMs
+    return (until - elapsedNowMs).coerceAtLeast(0L)
 }
 
 /** [PinLockout] from its stored setting values; null when no lockout is stored. */
-internal fun parsePinLockout(elapsedRaw: String?, bootRaw: String?): PinLockout? {
+internal fun parsePinLockout(elapsedRaw: String?, bootRaw: String?, failedAttempts: Int): PinLockout? {
     val deadline = elapsedRaw?.toLongOrNull()?.coerceAtLeast(0L) ?: return null
     if (deadline <= 0L) return null
-    return PinLockout(deadline, bootRaw?.toIntOrNull()?.takeIf { it >= 0 })
+    return PinLockout(deadline, bootRaw?.toIntOrNull()?.takeIf { it >= 0 }, pinLockoutMs(failedAttempts))
 }
 
 /**
@@ -2047,7 +2070,7 @@ internal fun migratedPinLockout(
     if (legacyWallDeadlineMs <= 0L) return null
     val remaining = (legacyWallDeadlineMs - wallNowMs).coerceIn(0L, PIN_LOCKOUT_MS)
     if (remaining <= 0L) return null
-    return PinLockout(elapsedNowMs + remaining, bootCount)
+    return PinLockout(elapsedNowMs + remaining, bootCount, remaining)
 }
 
 /** How App Lock stands for a stored PIN row: engaged only with a usable PIN, or fail-closed. */
@@ -5685,7 +5708,7 @@ class AppViewModel @JvmOverloads constructor(
     init {
         resumeMcpServer()
         loadPingCounts()
-        encryptSavedWolPasswords()
+        updateOlderData()
         TunnelManager.attach(repository)
         TunnelManager.follow(application)
         // The shares of a tunnel whose hosts just moved route move with them (RouteChanges).
@@ -9105,12 +9128,24 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // PIN LOCK & SECURITY LOGIC
-    private val pinThrottledNow: Boolean
-        get() = isPinLockoutActive(
+    private val pinWaitRemainingMs: Long
+        get() = pinLockoutRemainingMs(
             pinLockout,
             appLockGrace.clock.elapsedRealtimeMs(),
             appLockGrace.clock.bootCount(),
         )
+
+    private val pinThrottledNow: Boolean get() = pinWaitRemainingMs > 0L
+
+    /** What a locked PIN entry says: how long is left, rounded up to seconds or minutes. */
+    private fun tooManyPinAttempts(): String {
+        val seconds = ((pinWaitRemainingMs + 999L) / 1_000L).toInt().coerceAtLeast(1)
+        val minutes = (seconds + 59) / 60
+        val resources = getApplication<Application>().resources
+        val wait = if (seconds < 60) resources.getQuantityString(R.plurals.pin_wait_seconds, seconds, seconds)
+        else resources.getQuantityString(R.plurals.pin_wait_minutes, minutes, minutes)
+        return resources.getString(R.string.pin_too_many_attempts, wait)
+    }
 
     /** Test read: whether the throttle is armed right now, as the lock screen sees it. */
     internal val pinThrottledForTest: Boolean get() = pinThrottledNow
@@ -9118,10 +9153,14 @@ class AppViewModel @JvmOverloads constructor(
     /** Failed attempts and lockout from a stored-settings [list], shared by both start-up reads. */
     private fun applyStoredPinThrottle(list: List<AppSettingEntity>) {
         failedPinAttempts = list.find { it.key == "pin_failed_attempts" }
-            ?.value?.toIntOrNull()?.coerceIn(0, PIN_MAX_ATTEMPTS) ?: failedPinAttempts
+            ?.value?.toIntOrNull()?.coerceIn(0, MAX_COUNTED_PIN_FAILURES) ?: failedPinAttempts
         val elapsedRaw = list.find { it.key == PIN_LOCKOUT_ELAPSED_KEY }?.value
         if (elapsedRaw != null) {
-            pinLockout = parsePinLockout(elapsedRaw, list.find { it.key == PIN_LOCKOUT_BOOT_KEY }?.value)
+            pinLockout = parsePinLockout(
+                elapsedRaw,
+                list.find { it.key == PIN_LOCKOUT_BOOT_KEY }?.value,
+                failedPinAttempts,
+            )
             return
         }
         // Legacy wall-clock deadline (before the elapsed-realtime lockout): convert what wall time
@@ -9196,7 +9235,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** One more wrong PIN: counts it, locks at the limit in elapsed terms, and persists both before returning. */
     private suspend fun recordPinFailure() {
-        failedPinAttempts += 1
+        failedPinAttempts = (failedPinAttempts + 1).coerceAtMost(MAX_COUNTED_PIN_FAILURES)
         pinLockoutAfterFailure(
             failedPinAttempts,
             appLockGrace.clock.elapsedRealtimeMs(),
@@ -9230,7 +9269,7 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         if (pinThrottledNow) {
-            lockScreenError = "Too many attempts — wait a moment"
+            lockScreenError = tooManyPinAttempts()
             return
         }
         if (currentPinInput.length < 8) {
@@ -9253,7 +9292,7 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         if (pinThrottledNow) {
-            lockScreenError = "Too many attempts — wait a moment"
+            lockScreenError = tooManyPinAttempts()
             return
         }
         // Capture the input now: the verify runs later, after other state may have moved.
@@ -9272,7 +9311,7 @@ class AppViewModel @JvmOverloads constructor(
         val failed = pinVerifyMutex.withLock {
             if (pinThrottledNow) {
                 pinVerificationBusy = false
-                lockScreenError = "Too many attempts — wait a moment"
+                lockScreenError = tooManyPinAttempts()
                 return@withLock false
             }
             try {
@@ -9293,7 +9332,7 @@ class AppViewModel @JvmOverloads constructor(
                     false
                 } else {
                     recordPinFailure()
-                    lockScreenError = if (failedPinAttempts >= PIN_MAX_ATTEMPTS) "Too many attempts — wait 30 seconds" else "Incorrect PIN — try again"
+                    lockScreenError = if (failedPinAttempts >= PIN_MAX_ATTEMPTS) tooManyPinAttempts() else "Incorrect PIN — try again"
                     dotsFlashRed = true
                     true
                 }
@@ -9339,7 +9378,7 @@ class AppViewModel @JvmOverloads constructor(
     private suspend fun verifyPinClaimed(pin: String): String? {
         if (pinStorageUnreadable) return UNREADABLE_PIN_MESSAGE
         return pinVerifyMutex.withLock {
-            if (pinThrottledNow) return@withLock "Too many attempts — wait a moment"
+            if (pinThrottledNow) return@withLock tooManyPinAttempts()
             val stored = savedPin
             val (ok, upgraded) = withContext(Dispatchers.Default) {
                 val verified = verifyStoredPin(stored, pin)
@@ -9351,7 +9390,7 @@ class AppViewModel @JvmOverloads constructor(
                 null
             } else {
                 recordPinFailure()
-                if (failedPinAttempts >= PIN_MAX_ATTEMPTS) "Too many attempts — wait 30 seconds" else "Incorrect PIN"
+                if (failedPinAttempts >= PIN_MAX_ATTEMPTS) tooManyPinAttempts() else "Incorrect PIN"
             }
         }
     }
@@ -9404,6 +9443,7 @@ class AppViewModel @JvmOverloads constructor(
                 is ExternalLaunchRequest.OpenSplit ->
                     openMultiSshByServerIds(request.firstServerId, request.secondServerId)
                 is ExternalLaunchRequest.OpenShare -> openShareBrowserById(request.shareId)
+                is ExternalLaunchRequest.AskFirst -> askBeforeOpening(request.request)
                 ExternalLaunchRequest.AddServer -> requestAddServerFromShortcut()
                 ExternalLaunchRequest.OpenSftp -> navigateTo(Screen.SFTP)
                 ExternalLaunchRequest.OpenTransfers -> {
@@ -9430,6 +9470,39 @@ class AppViewModel @JvmOverloads constructor(
 
     // LINKS AND SHARES FROM OTHER APPS (incoming/Incoming.kt). Each opens a screen; nothing
     // connects, saves or uploads until the user taps.
+
+    /** What another app asked to open, waiting in [UnprovenLaunchDialog]; [name] is the host's or share's. */
+    class UnprovenLaunch(val request: ExternalLaunchRequest, val name: String)
+
+    var pendingUnprovenLaunch by mutableStateOf<UnprovenLaunch?>(null)
+        private set
+
+    private fun askBeforeOpening(request: ExternalLaunchRequest) {
+        safeScope.launch {
+            suspend fun host(id: Int) = repository.getServerById(id)?.let(HostDisplay::name)
+            val name = when (request) {
+                is ExternalLaunchRequest.ConnectServer -> host(request.serverId)
+                is ExternalLaunchRequest.OpenSplit ->
+                    host(request.firstServerId)?.let { first -> host(request.secondServerId)?.let { "$first / $it" } }
+                is ExternalLaunchRequest.OpenShare ->
+                    repository.getAllNetworkShares().firstOrNull { it.id == request.shareId }?.let(HostDisplay::shareName)
+                else -> null
+            }
+            if (name != null) {
+                pendingUnprovenLaunch = UnprovenLaunch(request, name)
+            } else {
+                shortcutTargetMissingToast(
+                    if (request is ExternalLaunchRequest.OpenShare) R.string.shortcut_share_missing else R.string.shortcut_host_missing,
+                )
+            }
+        }
+    }
+
+    fun answerUnprovenLaunch(open: Boolean) {
+        val launch = pendingUnprovenLaunch ?: return
+        pendingUnprovenLaunch = null
+        if (open) handleExternalLaunch(launch.request)
+    }
 
     /** An `ssh://` link another app opened, waiting in [SshLinkDialog] for the user's choice. */
     var pendingSshLink by mutableStateOf<SshLink?>(null)
@@ -11301,15 +11374,24 @@ class AppViewModel @JvmOverloads constructor(
         return null
     }
 
-    /** Until it succeeds the passwords keep working as they are, and the next start tries again. */
-    private fun encryptSavedWolPasswords() {
-        safeScope.launch {
-            try {
-                repository.encryptSavedWolPasswords()
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.w("AppViewModel", "Saved Wake-on-LAN passwords not encrypted yet: ${e.javaClass.simpleName}")
+    /**
+     * Encrypts what older versions saved as plain text, and gives their shortcuts [LaunchProof]. Until
+     * a step succeeds, what it updates keeps working as it is, and the next start tries again.
+     */
+    private fun updateOlderData() {
+        listOf<Pair<String, suspend () -> Unit>>(
+            "Wake-on-LAN passwords" to { repository.encryptSavedWolPasswords() },
+            "alert address" to { repository.encryptSavedAlertAddress() },
+            "shortcuts" to { withContext(Dispatchers.IO) { ShortcutHelper.proveOlderShortcuts(getApplication()) } },
+        ).forEach { (what, update) ->
+            safeScope.launch(Dispatchers.Main) {
+                try {
+                    update()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("AppViewModel", "Older $what not updated yet: ${e.javaClass.simpleName}")
+                }
             }
         }
     }
@@ -31540,11 +31622,30 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /**
+     * A backup without the alert forwarding token can still bring another address. This phone's token
+     * belongs to the address it had, so it must not travel to the new one: it goes, and the returned
+     * line for the restore report says so. Null when the token stays or there is none.
+     */
+    private suspend fun dropAlertTokenOfAnotherAddress(settings: org.json.JSONObject): String? {
+        if (!settings.has(AlertForwarding.SETTING_URL) || settings.has(AlertForwarding.SETTING_TOKEN)) return null
+        val incoming = settings.getString(AlertForwarding.SETTING_URL).trim()
+        val here = repository.getSetting(AlertForwarding.SETTING_URL).orEmpty().trim()
+        if (incoming == here || repository.getSetting(AlertForwarding.SETTING_TOKEN).isNullOrEmpty()) return null
+        repository.insertSetting(AlertForwarding.SETTING_TOKEN, "")
+        val app = getApplication<Application>()
+        // Only the server's name: the rest of a webhook's address is as good as a password.
+        val server = EndpointChecks.schemeHostPort(incoming.ifEmpty { AlertForwarding.DEFAULT_NTFY_SERVER }).second
+            ?: app.getString(R.string.restore_alert_other_address)
+        return app.getString(R.string.restore_alert_token_removed, server)
+    }
+
     private suspend fun restoreBackupSettings(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState, crashLogsBefore: List<CrashLog.Entry>) {
         // App settings / config (overwrite by key — full restore of preferences).
         val settingsObj = root.optJSONObject("settings")
         state.importedSettings = 0
         if (settingsObj != null && closedSelection.settings) {
+            dropAlertTokenOfAnotherAddress(settingsObj)?.let { state.keptHistoryNotes += it }
             // Defensive: never restore device-local settings even if an old backup carried them.
             val it = settingsObj.keys()
             // Per-endpoint settings are keyed by the OLD server/share id; re-point them

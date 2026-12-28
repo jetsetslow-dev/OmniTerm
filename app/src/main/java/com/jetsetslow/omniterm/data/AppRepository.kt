@@ -833,16 +833,22 @@ class AppRepository(private val db: AppDatabase) {
 
     /** Encrypts the SecureOn passwords that older versions saved as plain text. */
     suspend fun encryptSavedWolPasswords() = db.withTransaction {
-        db.wolTargetDao().getAllWolTargets().filter { isPlainSecureOn(it.secureOnPassword) }.forEach {
+        db.wolTargetDao().getAllWolTargets().filter { isStoredPlain(it.secureOnPassword) }.forEach {
             db.wolTargetDao().updateSecureOnPassword(it.id, SecretStore.encrypt(it.secureOnPassword))
         }
     }
 
-    private fun isPlainSecureOn(stored: String?) = !stored.isNullOrEmpty() && !SecretStore.isEncrypted(stored)
+    /** Encrypts the alert forwarding address (a webhook's address is itself a key) older versions saved as plain text. */
+    suspend fun encryptSavedAlertAddress() = db.withTransaction {
+        db.appSettingDao().getSetting(AlertForwarding.SETTING_URL)?.takeIf { isStoredPlain(it.value) }
+            ?.let { db.appSettingDao().insertSetting(encryptSetting(it)) }
+    }
+
+    private fun isStoredPlain(stored: String?) = !stored.isNullOrEmpty() && !SecretStore.isEncrypted(stored)
 
     // A password not converted yet ([encryptSavedWolPasswords]) is used as it is.
     private fun decryptWolTarget(target: WolTargetEntity): WolTargetEntity =
-        if (isPlainSecureOn(target.secureOnPassword)) target
+        if (isStoredPlain(target.secureOnPassword)) target
         else target.copy(secureOnPassword = SecretStore.decrypt(target.secureOnPassword))
     suspend fun updateLastWoken(id: Int, time: Long) = db.wolTargetDao().updateLastWoken(id, time)
     suspend fun deleteWolTarget(target: WolTargetEntity) = db.wolTargetDao().deleteWolTarget(target)
@@ -904,6 +910,11 @@ class AppRepository(private val db: AppDatabase) {
         val decrypted = SecretStore.decrypt(row.value)
         return if (decrypted.isNullOrBlank()) AppPinRead.Unreadable else AppPinRead.Present(decrypted)
     }
+
+    /** App Lock is switched on and has a PIN; one this phone can no longer read still locks. */
+    suspend fun appLockIsOn(): Boolean =
+        getSetting("app_lock_enabled") == "true" && readAppPin() != AppPinRead.Absent
+
     suspend fun insertSetting(key: String, value: String) =
         db.appSettingDao().insertSetting(encryptSetting(AppSettingEntity(key, value)))
     suspend fun deleteSetting(key: String) = db.appSettingDao().deleteSetting(key)
@@ -1032,14 +1043,18 @@ class AppRepository(private val db: AppDatabase) {
         return row.copy(password = encryptPreserving(row.password, existingCipher) ?: "")
     }
 
-    private fun decryptSetting(setting: AppSettingEntity): AppSettingEntity =
-        if (setting.key in secureSettingKeys) setting.copy(value = SecretStore.decrypt(setting.value) ?: "") else setting
+    private fun decryptSetting(setting: AppSettingEntity): AppSettingEntity = when {
+        setting.key !in secureSettingKeys -> setting
+        // An address not converted yet ([encryptSavedAlertAddress]) is used as it is.
+        setting.key == AlertForwarding.SETTING_URL && isStoredPlain(setting.value) -> setting
+        else -> setting.copy(value = SecretStore.decrypt(setting.value) ?: "")
+    }
 
     private fun encryptSetting(setting: AppSettingEntity): AppSettingEntity =
         if (setting.key in secureSettingKeys) setting.copy(value = SecretStore.encrypt(setting.value) ?: "") else setting
 
     companion object {
-        private val secureSettingKeys = setOf("app_pin", AlertForwarding.SETTING_TOKEN)
+        private val secureSettingKeys = setOf("app_pin", AlertForwarding.SETTING_URL, AlertForwarding.SETTING_TOKEN)
     }
 }
 

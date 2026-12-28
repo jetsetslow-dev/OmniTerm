@@ -24,7 +24,7 @@ The public Git history was intentionally reset after `v0.9.239` to remove creden
    The script requires a fully published prerelease for the same SHA and base version, then promotes it to the suffix-free build-99 tag. It pushes only the tag and never pushes `main`, which prevents duplicate branch-plus-tag release races.
 4. Verify the internal Play release and install the open-source APK. Promote to wider Play tracks in Play Console only after smoke testing.
 
-For an explicit version use `./scripts/release.sh --tag vMAJOR.MINOR.PATCH[-SUFFIX]`. For an additional prerelease line use `./scripts/release.sh --prerelease rc.2`. The helper refuses non-increasing versions and existing tags.
+For an explicit version use `./scripts/release.sh --tag vMAJOR.MINOR.PATCH[-SUFFIX]`. For an additional prerelease line use `./scripts/release.sh --prerelease rc.2`, which starts a manual run of the release workflow from `main`; a pushed prerelease tag is refused, because the `testing` environment accepts `main` only. The helper refuses non-increasing versions and existing tags.
 
 ## Release freeze
 
@@ -66,6 +66,6 @@ Do not delete or move release tags or their GitHub Releases. They are immutable 
 
 ## Required environments and secrets
 
-Use `testing`, `production`, and `dry-run` GitHub Environments. Store the signing/password, AdMob, Play service account, and stable debug-keystore secrets only in the environments/jobs that need them. Leave `ADMOB_TEST_DEVICE_IDS` unset in production. Protect the production environment with a maintainer approval and restrict deployment branches/tags.
+Use `testing`, `production`, and `dry-run` GitHub Environments. Store the signing/password, AdMob, Play service account, and stable debug-keystore secrets only in the environments/jobs that need them. Leave `ADMOB_TEST_DEVICE_IDS` unset in production. Protect the production environment with a maintainer approval and restrict deployment branches/tags: `testing` to `main` only (it holds the signing key and has no approval, and a run started by a tag uses the workflow file of the tagged commit, reviewed or not), `production` to `main` and `v*`.
 
 Repository settings that must be configured outside Git are listed in [REPOSITORY_SECURITY.md](REPOSITORY_SECURITY.md).

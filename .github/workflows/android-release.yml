@@ -450,10 +450,12 @@ jobs:
           # -Xmx4g, as the test step above: the Kotlin daemon takes Gradle's heap, and at 2g both
           # flavors' release compilations ran out of memory after 28 minutes ("Not enough memory to
           # run compilation"), measured on this build before it was raised.
+          # publishScan=false: no build scan from the job that holds the signing key, not even of a
+          # failed build. The test jobs publish theirs.
           # The release lint ran on this code in test-gate.yml; here it held the build for 5 minutes.
           ./scripts/gradle-with-offline-fallback.sh "${TASKS[@]}" --no-daemon \
             -x :app:lintVitalPlayStoreRelease -x :app:lintVitalOpenSourceRelease \
-            -Dorg.gradle.jvmargs=-Xmx4g -Domniterm.publishScan=true -Pomniterm.abiSplits=true
+            -Dorg.gradle.jvmargs=-Xmx4g -Domniterm.publishScan=false -Pomniterm.abiSplits=true
 
       # Signing is done; remove the decoded keystore immediately so no later step (artifact
       # upload, third-party actions) can ever see it, even though the runner is ephemeral.
@@ -472,7 +474,8 @@ jobs:
           find app/build/outputs/bundle -name "*.aab" -exec cp {} "playstore-artifacts/OmniTerm-PlayStore-${RELEASE_LABEL}.aab" \;
 
       # Before anything is uploaded: every APK there, each with exactly the architectures its name
-      # says, all signed alike and, like the bundle, with this release's version name and code.
+      # says, all signed alike and, like the bundle, with this release's version name and code. What
+      # is published must also carry the app's own certificate; a dry run signs with a throwaway key.
       - name: Verify release APKs and bundle
         env:
           BUILD_APK: ${{ inputs.build_apk }}
@@ -481,6 +484,9 @@ jobs:
             --bundle "playstore-artifacts/OmniTerm-PlayStore-${RELEASE_LABEL}.aab")
           if [ "$BUILD_APK" = "true" ] || [ -z "$BUILD_APK" ]; then
             ARGS+=(--apks github-artifacts)
+          fi
+          if [ "$PUBLISH_EXTERNAL" = "true" ]; then
+            ARGS+=(--release-key)
           fi
           python3 scripts/verify-release-apks.py "${ARGS[@]}"
 
