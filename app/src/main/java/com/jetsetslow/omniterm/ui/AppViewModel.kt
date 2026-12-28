@@ -24495,8 +24495,14 @@ class AppViewModel @JvmOverloads constructor(
                 if (sftpSudo) RemoteCommands.sudoRefusal(listOut)?.let { sftpError = "Extract refused: $it"; return@launch }
                 val entries = RemoteCommands.parseArchiveList(file.name, listOut)
                 if (entries == null) {
-                    sftpError = "Extract refused: \"${file.name}\" could not be listed on this host, so its contents were not checked. " +
-                        "A listing tool (zipinfo, unzip, tar or bsdtar) may be missing on this host. Nothing was extracted."
+                    val listingTool = when {
+                        file.name.lowercase(Locale.ROOT).endsWith(".rar") -> "bsdtar or unrar"
+                        file.name.lowercase(Locale.ROOT).endsWith(".zip") -> "zipinfo or unzip"
+                        else -> "tar, zipinfo, unzip, bsdtar or unrar"
+                    }
+                    sftpError = getApplication<Application>().getString(
+                        R.string.sftp_extract_refused_unlisted, file.name, listingTool,
+                    )
                     return@launch
                 }
                 RemoteCommands.archiveEntryRefusal(entries)?.let { refusal ->

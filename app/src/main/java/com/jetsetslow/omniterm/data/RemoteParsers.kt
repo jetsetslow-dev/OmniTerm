@@ -1581,12 +1581,18 @@ object RemoteCommands {
         // let a symlink entry through unchecked. Each link step therefore first runs its tool
         // for status alone (`tool >/dev/null`, twice-run: a listing is cheap next to an
         // unchecked extraction) and only then the emitting pipeline, `&&`-chained so any
-        // scan failure fails the whole step and the caller refuses the extraction.
+        // scan failure fails the whole step and the caller refuses the extraction. Fallbacks
+        // count only when they can actually show permissions (U2-12): zipinfo's -l and
+        // unzip's -Z -l detail listing, plus unrar's technical listing for .rar when
+        // bsdtar is absent. Plain `unzip -l` is not a fallback: it has no trustworthy
+        // permissions column, and a crafted filename line can pose as a link row.
         val (names, linkLines) = when {
             lower.endsWith(".zip") -> (
                 "(unzip -Z1 -- $a 2>/dev/null || unzip -l -- $a 2>/dev/null)" to
-                    "(command -v zipinfo >/dev/null 2>&1 && zipinfo -l -- $a >/dev/null 2>&1) && " +
-                    "(zipinfo -l -- $a 2>/dev/null | awk '/^l[rwx-]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}')"
+                    "((command -v zipinfo >/dev/null 2>&1 && zipinfo -l -- $a >/dev/null 2>&1) && " +
+                    "(zipinfo -l -- $a 2>/dev/null | awk '/^l[rwx-]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}')) || " +
+                    "((unzip -Z -l -- $a >/dev/null 2>&1) && " +
+                    "(unzip -Z -l -- $a 2>/dev/null | awk '/^l[rwx-]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}'))"
                 )
             // No `--` after tar's -f: the next token is taken as the archive file itself.
             lower.endsWith(".tar.gz") || lower.endsWith(".tgz") || lower.endsWith(".tar.bz2") ||
@@ -1599,8 +1605,10 @@ object RemoteCommands {
             lower.endsWith(".7z") -> sevenZipInvocation("l -slt $a", quiet = false) to links
             lower.endsWith(".rar") -> (
                 "(unrar lb $a 2>/dev/null || bsdtar -tf $a 2>/dev/null)" to
-                    "(command -v bsdtar >/dev/null 2>&1 && bsdtar -tvf $a >/dev/null 2>&1) && " +
-                    "(bsdtar -tvf $a 2>/dev/null | awk '/^[lh]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}')"
+                    "((command -v bsdtar >/dev/null 2>&1 && bsdtar -tvf $a >/dev/null 2>&1) && " +
+                    "(bsdtar -tvf $a 2>/dev/null | awk '/^[lh]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}')) || " +
+                    "((command -v unrar >/dev/null 2>&1 && unrar lt $a >/dev/null 2>&1) && " +
+                    "(unrar lt $a 2>/dev/null | awk '/(^|[ =:])[lh][rwx-]{9}/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}'))"
                 )
             else -> "false" to links
         }
