@@ -252,9 +252,11 @@ class FtpFsClient(
             val input = client.retrieveFileStream(path)
                 ?: throw IOException("FTP download failed: ${client.replyString?.trim()}")
             activeDataStream = input
-            if (!client.isConnected) throw IOException("cancelled")
             try {
-                val copied = input.use { copyWithProgress(it, output, total, onProgress) }
+                val copied = input.use {
+                    if (!client.isConnected) throw IOException("cancelled")
+                    copyWithProgress(it, output, total, onProgress)
+                }
                 client.check(client.completePendingCommand(), "download")
                 copied
             } finally {
@@ -267,9 +269,11 @@ class FtpFsClient(
             val out = client.storeFileStream(path)
                 ?: throw IOException("FTP upload failed: ${client.replyString?.trim()}")
             activeDataStream = out
-            if (!client.isConnected) throw IOException("cancelled")
             try {
-                out.use { copyWithProgress(input, it, totalBytes, onProgress) }
+                out.use {
+                    if (!client.isConnected) throw IOException("cancelled")
+                    copyWithProgress(input, it, totalBytes, onProgress)
+                }
                 client.check(client.completePendingCommand(), "upload")
             } finally {
                 if (activeDataStream === out) activeDataStream = null

@@ -28,6 +28,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
@@ -37,7 +38,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * A Services list scrolled down returns to the top when the order changes (U5-2).
+ * A service that comes or goes (U5-2): a Services list at its top stays there and shows a new first
+ * service; one scrolled down stays on the services being read.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -47,7 +49,7 @@ class ServicesTopAnchorSourceTest {
     @get:Rule val composeTestRule = createComposeRule()
 
     @Test
-    fun reorderingAfterScrollingShowsTheTopService() {
+    fun aNewFirstServiceShowsAtTheTopAndDoesNotMoveAScrolledList() {
         assumeFalse("Robolectric native runtime is not available on Linux aarch64 hosts.", isLinuxAarch64())
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
@@ -76,29 +78,29 @@ class ServicesTopAnchorSourceTest {
                 }
             }
             composeTestRule.waitUntil(10_000) {
-                composeTestRule.onAllNodesWithText("svc00").fetchSemanticsNodes().isNotEmpty()
+                composeTestRule.onAllNodesWithText("svc01").fetchSemanticsNodes().isNotEmpty()
             }
-
-            composeTestRule.onNode(hasScrollAction()).performScrollToIndex(25)
-            composeTestRule.waitForIdle()
-
-            transport.ascending = false
-            runBlocking { withContext(main) { model.loadServices() } }
-            composeTestRule.waitUntil(10_000) {
-                model.services.firstOrNull()?.name == "svc29"
+            fun reload(first: Int) {
+                transport.first = first
+                runBlocking { withContext(main) { model.loadServices() } }
+                composeTestRule.waitUntil(10_000) { model.services.firstOrNull()?.name == "svc%02d".format(first) }
+                composeTestRule.waitForIdle()
             }
-            composeTestRule.waitForIdle()
-
-            val visible = (0..29).map { "svc%02d".format(it) }.mapNotNull { name ->
+            fun topRow(): String? = (0..29).map { "svc%02d".format(it) }.mapNotNull { name ->
                 composeTestRule.onAllNodesWithText(name).fetchSemanticsNodes()
                     .firstOrNull { it.boundsInRoot.height > 0 }
                     ?.let { name to it.boundsInRoot.top }
-            }
-            assertEquals(
-                "after the re-order the top row is ${visible.minByOrNull { it.second }}",
-                "svc29",
-                visible.minByOrNull { it.second }?.first,
-            )
+            }.minByOrNull { it.second }?.first
+
+            reload(first = 0)
+            assertEquals("a list at its top shows the new first service", "svc00", topRow())
+
+            composeTestRule.onNode(hasScrollAction()).performScrollToIndex(15)
+            composeTestRule.waitForIdle()
+            val reading = topRow()
+            assertNotEquals("the list was scrolled", "svc00", reading)
+            reload(first = 1)
+            assertEquals("a service that went away does not move a scrolled list", reading, topRow())
         } finally {
             runBlocking {
                 try {
@@ -117,13 +119,12 @@ class ServicesTopAnchorSourceTest {
             System.getProperty("os.arch").equals("aarch64", ignoreCase = true)
 
     private class ServicesTransport : SshTransport {
-        @Volatile var ascending: Boolean = true
+        @Volatile var first: Int = 1
 
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
             return buildString {
                 appendLine("---SERVICE-TABLE---")
-                val range = if (ascending) (0..29) else (29 downTo 0)
-                for (i in range) {
+                for (i in first..29) {
                     appendLine("svc%02d\trunning\tenabled\tService %02d".format(i, i))
                 }
             }

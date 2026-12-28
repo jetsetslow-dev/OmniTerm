@@ -231,7 +231,8 @@ class RemoteCommandShellSyntaxTest {
             fun run(script: String, stdin: String = ""): TestShell.Result =
                 TestShell.run(script, stdin = stdin, shell = sh, tmuxSocket = socket)
 
-            assertEquals(0, run("tmux new-session -d -s clipprobe").exit)
+            // A plain sh in the pane: not this machine's login shell, its rc files or its prompt.
+            assertEquals(0, run("tmux new-session -d -s clipprobe sh").exit)
             val text = "héllo tmux\nsecond line"
             assertEquals(0, run(RemoteCommands.tmuxSetBufferCommand("clipprobe"), stdin = text).exit)
             var shown = run(RemoteCommands.tmuxShowBufferCommand("clipprobe"))
@@ -254,7 +255,14 @@ class RemoteCommandShellSyntaxTest {
                 0,
                 run(RemoteCommands.tmuxPasteNamedBufferCommand("clipprobe", "omniterm-paste-probe")).exit,
             )
-            val screen = run("tmux capture-pane -p -t clipprobe:").output
+            // The pane echoes the paste on its own time, so read the screen until it shows,
+            // bounded; -J joins a line the pane wrapped, which split the text after a long prompt.
+            val deadline = System.nanoTime() + 5_000L * 1_000_000
+            var screen = run("tmux capture-pane -p -J -t clipprobe:").output
+            while (!screen.contains("via base64") && System.nanoTime() < deadline) {
+                Thread.sleep(20)
+                screen = run("tmux capture-pane -p -J -t clipprobe:").output
+            }
             assertTrue(screen, screen.contains("via base64"))
             assertFalse(screen, screen.contains("changed default"))
         } finally {

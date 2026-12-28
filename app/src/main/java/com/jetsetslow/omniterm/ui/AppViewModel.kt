@@ -22588,7 +22588,7 @@ class AppViewModel @JvmOverloads constructor(
         val serverId = selectedServer?.id
         val path = joinPath(sftpPath, file.name)
         openRemoteFileWithDevice(
-            file.name, file.size, context,
+            file.name, openWithListedSize(file), context,
             onStatus = { sftpStatus = it },
             stillCurrent = { selectedServer?.id == serverId },
         ) { out, onProgress ->
@@ -22603,13 +22603,16 @@ class AppViewModel @JvmOverloads constructor(
         val generation = shareBrowserGeneration
         val path = shareEntryPath(file)
         openRemoteFileWithDevice(
-            file.name, file.size, context,
+            file.name, openWithListedSize(file), context,
             onStatus = { shareStatus = it },
             stillCurrent = { browsingShare?.id == shareId && shareBrowserGeneration == generation },
         ) { out, onProgress ->
             browserClient(share).downloadTo(path, out, onProgress)
         }
     }
+
+    /** A link's listing gives the size of the link itself, not of the file it opens: 0, not known. */
+    private fun openWithListedSize(file: SftpFile): Long = if (file.isSymbolicLink) 0L else file.size
 
     private fun openRemoteFileWithDevice(
         name: String,
@@ -22656,8 +22659,9 @@ class AppViewModel @JvmOverloads constructor(
                             copiedBytes = out.size
                         }
                         // A download can end without throwing yet short — a closed browsing
-                        // client reads as EOF — and that partial file must not reach a viewer.
-                        if (sizeBytes > 0 && copiedBytes != sizeBytes) {
+                        // client reads as EOF — and that partial file must not reach a viewer. More
+                        // than listed is a file that grew since, such as a log, and is complete.
+                        if (copiedBytes < sizeBytes) {
                             throw java.io.IOException(
                                 appContext.getString(
                                     R.string.share_open_with_download_ended_early, copiedBytes, sizeBytes,

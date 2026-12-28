@@ -804,6 +804,14 @@ class ShareIntegrityRobolectricTest {
             val handedOver = previewDir.listFiles().orEmpty()
             assertTrue("no partial cache file handed over: ${handedOver.toList()}", handedOver.isEmpty())
 
+            // A file that grew since it was listed (a log) is complete, not cut short.
+            getBody.set("0123456789 and more".toByteArray())
+            withContext(main) { model.openShareFileWithDevice(entry, application) }
+            waitWhileOnMain(main, 15_000) { model.openWithBusy }
+            val grown = previewDir.listFiles().orEmpty()
+            assertEquals("a grown file opens: ${model.shareStatus}", listOf(19L), grown.map { it.length() })
+            grown.forEach { it.delete() }
+
             // U2-11: closing and reopening the same share while a full-size GET is in flight
             // changes the browsing generation; the completed file must still not be opened.
             getBody.set("0123456789".toByteArray())

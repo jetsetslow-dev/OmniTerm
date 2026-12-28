@@ -3887,7 +3887,14 @@ fun SettingsToolView(viewModel: AppViewModel) {
     var pinResetError by remember { mutableStateOf<String?>(null) }
     val settingsScope = rememberSafeCoroutineScope("ToolsScreen")
     val settingsContext = LocalContext.current
-    val pinResetDeviceAvailable = remember { DeviceCredentialGate.isAvailable(settingsContext) }
+    // Asked again on return to the app: the screen lock may just have been set up in Android's settings.
+    var pinResetDeviceAvailable by remember(showPinResetGate) {
+        mutableStateOf(DeviceCredentialGate.isAvailable(settingsContext))
+    }
+    androidx.lifecycle.compose.LifecycleResumeEffect(showPinResetGate) {
+        if (showPinResetGate) pinResetDeviceAvailable = DeviceCredentialGate.isAvailable(settingsContext)
+        onPauseOrDispose {}
+    }
     // The screen-lock check that opens the PIN reset form (the lock screen's flow): only a
     // passed device credential replaces an unreadable stored PIN.
     val askDevicePinReset: () -> Unit = {
