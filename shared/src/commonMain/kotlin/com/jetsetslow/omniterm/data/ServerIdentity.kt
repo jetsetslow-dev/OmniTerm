@@ -1,7 +1,5 @@
 package com.jetsetslow.omniterm.data
 
-import java.util.Locale
-
 /**
  * A display name and stored secret are not connection identity. SSH usernames are case-sensitive.
  * The [route] is: one machine may be saved once directly and once through a VPN tunnel (or through
@@ -19,7 +17,7 @@ const val DIRECT_ROUTE = "direct"
 
 /** How a host is reached: directly, or through tunnel [tunnelId] at [tunnelHost] inside it. */
 fun serverRoute(tunnelId: Int?, tunnelHost: String): String =
-    tunnelId?.let { "tunnel:$it@${tunnelHost.trim().lowercase(Locale.ROOT)}" } ?: DIRECT_ROUTE
+    tunnelId?.let { "tunnel:$it@${tunnelHost.trim().lowercase()}" } ?: DIRECT_ROUTE
 
 fun serverIdentity(server: ServerEntity, profiles: List<CredentialProfileEntity>): ServerIdentity? {
     val profile = if (server.authType == "profile") {
@@ -33,13 +31,13 @@ fun serverIdentity(server: ServerEntity, profiles: List<CredentialProfileEntity>
         // detection for every such host: two hosts on the same deleted profile still collide,
         // hosts on different deleted profiles never do, and neither matches a direct login.
         return ServerIdentity(
-            server.host.trim().lowercase(Locale.ROOT), server.port,
+            server.host.trim().lowercase(), server.port,
             server.username, "profile:${server.authProfileId ?: "none"}",
             serverRoute(server.tunnelId, server.tunnelHost),
         )
     }
     return ServerIdentity(
-        server.host.trim().lowercase(Locale.ROOT), server.port,
+        server.host.trim().lowercase(), server.port,
         profile?.username ?: server.username, profile?.authType ?: server.authType,
         serverRoute(server.tunnelId, server.tunnelHost),
     )
@@ -53,7 +51,7 @@ fun serverIdentity(server: ServerEntity, profiles: List<CredentialProfileEntity>
  */
 fun sshConfigImportIdentity(host: SshConfigHost, defaultUser: String, keyAlias: String?): ServerIdentity =
     ServerIdentity(
-        host.hostName.trim().lowercase(Locale.ROOT),
+        host.hostName.trim().lowercase(),
         host.port,
         host.user.ifBlank { defaultUser.trim() },
         if (keyAlias != null) "key" else "password",

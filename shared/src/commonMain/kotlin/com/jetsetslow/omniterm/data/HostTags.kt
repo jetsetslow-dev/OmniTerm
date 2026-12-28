@@ -1,7 +1,5 @@
 package com.jetsetslow.omniterm.data
 
-import java.util.Locale
-
 /**
  * A host's tags ([ServerEntity.tags]): short labels such as `db` or `prod`, any number per host, so
  * Fleet can run on every host with a tag, or with several. Stored as "db, prod". Tags compare
@@ -18,7 +16,7 @@ object HostTags {
         raw.split(',')
             .map { it.trim().take(MAX_LENGTH).trim() }
             .filter { it.isNotEmpty() }
-            .distinctBy { it.lowercase(Locale.ROOT) }
+            .distinctBy { it.lowercase() }
             .take(MAX_TAGS)
 
     /**
@@ -39,5 +37,5 @@ object HostTags {
 
     /** Every tag on [hosts], once each, sorted, in the first spelling found. */
     fun all(hosts: List<ServerEntity>): List<String> =
-        hosts.flatMap { parse(it.tags) }.distinctBy { it.lowercase(Locale.ROOT) }.sortedBy { it.lowercase(Locale.ROOT) }
+        hosts.flatMap { parse(it.tags) }.distinctBy { it.lowercase() }.sortedBy { it.lowercase() }
 }
