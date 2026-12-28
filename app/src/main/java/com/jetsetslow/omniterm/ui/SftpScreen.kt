@@ -681,16 +681,20 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
     var menuForName by rememberSaveable { mutableStateOf<String?>(null) }
     val copyToClipboard = rememberClipboardCopy()
     val selectionMode = viewModel.shareSelectionMode
-    val selectedShareFiles = viewModel.shareEntries.filter { it.name in viewModel.shareSelected && !it.isDirectory }
-    val selectedShareFileNames = selectedShareFiles.map { it.name }
+    val shareAllPickKeys = filePickKeys(viewModel.shareEntries, viewModel.sharePath)
+    val selectedSharePairs = viewModel.shareEntries.mapIndexedNotNull { i, f ->
+        if (shareAllPickKeys[i] in viewModel.shareSelected && !f.isDirectory) shareAllPickKeys[i] to f else null
+    }
+    val selectedShareFileKeys = selectedSharePairs.map { it.first }
+    val selectedShareFiles = selectedSharePairs.map { it.second }
     val selectedShareBytes = selectedShareFiles.sumOf { it.size.coerceAtLeast(0L) }
 
     // Batch download of selected share files into a SAF-picked folder.
     val downloadFolderLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
-        if (uri != null && selectedShareFileNames.isNotEmpty()) {
-            viewModel.shareDownloadSelectedToFolder(selectedShareFileNames, uri, context)
+        if (uri != null && selectedShareFileKeys.isNotEmpty()) {
+            viewModel.shareDownloadSelectedToFolder(selectedShareFileKeys, uri, context)
         }
     }
 
@@ -700,7 +704,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
             title = { Text(stringResource(R.string.large_download_selection)) },
             text = {
                 Text(
-                    pluralStringResource(R.plurals.you_selected_file_s_about_this, selectedShareFileNames.size, selectedShareFileNames.size, formatBytes(selectedShareBytes)),
+                    pluralStringResource(R.plurals.you_selected_file_s_about_this, selectedShareFileKeys.size, selectedShareFileKeys.size, formatBytes(selectedShareBytes)),
                     fontSize = 14.sp,
                     modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 )
@@ -780,10 +784,10 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                             MenuAction(
                                 stringResource(R.string.download_selected_files),
                                 "share.selection.download",
-                                enabled = selectedShareFileNames.isNotEmpty() && !viewModel.shareTransferRunning,
+                                enabled = selectedShareFileKeys.isNotEmpty() && !viewModel.shareTransferRunning,
                                 icon = Icons.Filled.Download,
                             ) {
-                                if (selectedShareFileNames.size >= largeBatchFileThreshold || selectedShareBytes >= largeBatchBytesThreshold) {
+                                if (selectedShareFileKeys.size >= largeBatchFileThreshold || selectedShareBytes >= largeBatchBytesThreshold) {
                                     pendingLargeDownloadConfirm = true
                                 } else {
                                     downloadFolderLauncher.launchOrTell(null, context)
@@ -1172,9 +1176,10 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                 }
             }
             else -> {
+                val sharePickKeys = remember(displayedFiles, viewModel.sharePath) { filePickKeys(displayedFiles, viewModel.sharePath) }
                 OverflowLazyColumn(modifier = Modifier.fillMaxWidth().weight(1f), state = listState) {
-                    uniqueItems(displayedFiles, key = { it.name }) { file ->
-                        val isSelected = file.name in viewModel.shareSelected
+                    uniqueItemsIndexed(displayedFiles, key = { i, _ -> sharePickKeys[i] }) { i, file ->
+                        val isSelected = sharePickKeys[i] in viewModel.shareSelected
                         val selectLabel = stringResource(R.string.select_file)
                         val multiSelectLabel = stringResource(R.string.multi_select)
                         Row(
@@ -1184,12 +1189,12 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                 .combinedClickable(
                                     onClick = {
                                         when {
-                                            selectionMode -> viewModel.shareToggleSelect(file.name)
+                                            selectionMode -> viewModel.shareToggleSelect(sharePickKeys[i])
                                             file.isDirectory && !viewModel.shareLoading -> viewModel.shareNavigateInto(file.name)
                                             !file.isDirectory -> menuForName = file.name
                                         }
                                     },
-                                    onLongClick = { viewModel.shareToggleSelect(file.name) },
+                                    onLongClick = { viewModel.shareToggleSelect(sharePickKeys[i]) },
                                     onLongClickLabel = multiSelectLabel,
                                 )
                                 // Inside the combinedClickable so the action merges into its node:
@@ -1200,7 +1205,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                     if (!selectionMode) {
                                         customActions = listOf(
                                             CustomAccessibilityAction(selectLabel) {
-                                                viewModel.shareToggleSelect(file.name)
+                                                viewModel.shareToggleSelect(sharePickKeys[i])
                                                 true
                                             },
                                         )
@@ -2004,10 +2009,12 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     val filesList = viewModel.sftpVisibleEntries
     val currentPath = viewModel.sftpPath.ifBlank { "~" }
     val selectionMode = viewModel.sftpSelectionMode
-    val selectedRemoteFileNames = filesList
-        .filter { it.name in viewModel.sftpSelected && !it.isDirectory }
-        .map { it.name }
-    val selectedRemoteFiles = filesList.filter { it.name in viewModel.sftpSelected && !it.isDirectory }
+    val sftpAllPickKeys = filePickKeys(filesList, viewModel.sftpPath)
+    val selectedRemotePairs = filesList.mapIndexedNotNull { i, f ->
+        if (sftpAllPickKeys[i] in viewModel.sftpSelected && !f.isDirectory) sftpAllPickKeys[i] to f else null
+    }
+    val selectedRemoteFileKeys = selectedRemotePairs.map { it.first }
+    val selectedRemoteFiles = selectedRemotePairs.map { it.second }
     val selectedRemoteBytes = selectedRemoteFiles.sumOf { it.size.coerceAtLeast(0L) }
     val largeBatchFileThreshold = viewModel.sftpLargeBatchFileThreshold
     val largeBatchBytesThreshold = viewModel.sftpLargeBatchBytesThreshold
@@ -2137,11 +2144,11 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                     MenuAction(
                                         stringResource(R.string.download_selected_files),
                                         "sftp.selection.download",
-                                        enabled = selectedRemoteFileNames.isNotEmpty() && !hasHostTransfers,
+                                        enabled = selectedRemoteFileKeys.isNotEmpty() && !hasHostTransfers,
                                         icon = Icons.Filled.Download,
                                     ) {
-                                        pendingFolderDownloadNames = selectedRemoteFileNames
-                                        if (selectedRemoteFileNames.size >= largeBatchFileThreshold || selectedRemoteBytes >= largeBatchBytesThreshold) {
+                                        pendingFolderDownloadNames = selectedRemoteFileKeys
+                                        if (selectedRemoteFileKeys.size >= largeBatchFileThreshold || selectedRemoteBytes >= largeBatchBytesThreshold) {
                                             pendingLargeDownloadConfirm = true
                                         } else {
                                             downloadFolderLauncher.launchOrTell(null, context)
@@ -2480,7 +2487,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                 title = { Text(stringResource(R.string.large_download_selection)) },
                 text = {
                     Text(
-                        pluralStringResource(R.plurals.you_selected_file_s_about_this_2, selectedRemoteFileNames.size, selectedRemoteFileNames.size, formatBytes(selectedRemoteBytes)),
+                        pluralStringResource(R.plurals.you_selected_file_s_about_this_2, selectedRemoteFileKeys.size, selectedRemoteFileKeys.size, formatBytes(selectedRemoteBytes)),
                         fontSize = 14.sp,
                         modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                     )
@@ -2748,6 +2755,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                     onMeasureAgain = { viewModel.retrySftpFolderSizes() },
                 )
             }
+            val sftpPickKeys = remember(displayedFiles, viewModel.sftpPath) { filePickKeys(displayedFiles, viewModel.sftpPath) }
             OverflowLazyColumn(
                 state = fileListState,
                 modifier = Modifier
@@ -2755,8 +2763,8 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                     .weight(1f),
                 verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
-                uniqueItems(displayedFiles, key = { it.name }) { file ->
-                    val isSelected = file.name in viewModel.sftpSelected
+                uniqueItemsIndexed(displayedFiles, key = { i, _ -> sftpPickKeys[i] }) { i, file ->
+                    val isSelected = sftpPickKeys[i] in viewModel.sftpSelected
                     val selectLabel = stringResource(R.string.select_file)
                     val multiSelectLabel = stringResource(R.string.multi_select)
                     // Direction A: hairline file rows (the ShareBrowser row pattern), not cards.
@@ -2768,12 +2776,12 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 .combinedClickable(
                                     onClick = {
                                         when {
-                                            selectionMode -> viewModel.sftpToggleSelect(file.name)
+                                            selectionMode -> viewModel.sftpToggleSelect(sftpPickKeys[i])
                                             file.isDirectory -> if (!viewModel.sftpLoading) viewModel.sftpCd(file.name)
                                             else -> selectedFileForOption = file
                                         }
                                     },
-                                    onLongClick = { viewModel.sftpToggleSelect(file.name) },
+                                    onLongClick = { viewModel.sftpToggleSelect(sftpPickKeys[i]) },
                                     onLongClickLabel = multiSelectLabel,
                                 )
                                 // Inside the combinedClickable so the action merges into its node:
@@ -2784,7 +2792,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                     if (!selectionMode) {
                                         customActions = listOf(
                                             CustomAccessibilityAction(selectLabel) {
-                                                viewModel.sftpToggleSelect(file.name)
+                                                viewModel.sftpToggleSelect(sftpPickKeys[i])
                                                 true
                                             },
                                         )
