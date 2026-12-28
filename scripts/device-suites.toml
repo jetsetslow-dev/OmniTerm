@@ -891,7 +891,7 @@ areas = ["shares"]
 # Host Scan.
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/LanScan.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/LanNetwork.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/LanNetwork.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/AndroidLanLinks.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/PortProbe.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/SnmpDiscovery.kt",
@@ -1112,7 +1112,7 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/StackCards.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/StackModel.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreens.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/AutomationGen.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/AutomationGen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/ComposeBuilder.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/ImageUpdates.kt",
   "app/src/androidTest/java/com/jetsetslow/omniterm/ComposeBuilderBackNavigationTest.kt",

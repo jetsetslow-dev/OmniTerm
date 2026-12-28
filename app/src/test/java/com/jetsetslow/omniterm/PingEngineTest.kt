@@ -5,7 +5,9 @@ import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.data.PingEvent
 import com.jetsetslow.omniterm.data.PingTally
 import com.jetsetslow.omniterm.data.SystemPingEngine
+import com.jetsetslow.omniterm.data.TracerouteHop
 import com.jetsetslow.omniterm.data.pingLine
+import com.jetsetslow.omniterm.data.tracerouteHop
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -59,6 +61,20 @@ class PingEngineTest {
             listOf("PING nas (10.0.0.5)", "64 bytes from 10.0.0.5: icmp_seq=1 ttl=64 time=0.420 ms", "No reply for icmp_seq=2"),
             events.take(3).mapNotNull(::pingLine),
         )
+    }
+
+    @Test
+    fun pingLineFormatsReplyTimes() {
+        assertEquals("64 bytes from 10.0.0.5: icmp_seq=1 ttl=64 time=0.000 ms", pingLine(PingEvent.Reply(1, "10.0.0.5", 0f, ttl = 64, bytes = 64)))
+        assertEquals("64 bytes from 10.0.0.5: icmp_seq=2 ttl=64 time=12.35 ms", pingLine(PingEvent.Reply(2, "10.0.0.5", 12.345f, ttl = 64, bytes = 64)))
+        assertEquals("64 bytes from 10.0.0.5: icmp_seq=3 ttl=64 time=123.5 ms", pingLine(PingEvent.Reply(3, "10.0.0.5", 123.456f, ttl = 64, bytes = 64)))
+    }
+
+    @Test
+    fun tracerouteHopFormatsLines() {
+        assertEquals(TracerouteHop(" 1  10.0.0.1  26.4 ms", true), tracerouteHop(1, listOf(PingEvent.Reply(1, "10.0.0.1", 26.4f)), 0.0))
+        assertEquals(TracerouteHop(" 2  10.0.0.1  ~15 ms", false), tracerouteHop(2, listOf(PingEvent.Expired(1, "10.0.0.1")), 15.0))
+        assertEquals(TracerouteHop(" 3  *", false), tracerouteHop(3, emptyList(), 0.0))
     }
 
     /**

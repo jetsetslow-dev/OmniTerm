@@ -1,6 +1,6 @@
 package com.jetsetslow.omniterm.data
 
-import java.util.Locale
+
 
 /**
  * The local network a LAN sweep covers: the IPv4 subnet of the Wi-Fi or Ethernet network the phone
@@ -56,8 +56,8 @@ object LanNetwork {
         if (prefixLength < WIDEST_PREFIX) {
             val size = 1L shl (32 - prefixLength)
             return Scope.Refused(
-                "This network is a /$prefixLength (${"%,d".format(Locale.ROOT, size)} addresses), wider than the " +
-                    "/$WIDEST_PREFIX (${"%,d".format(Locale.ROOT, (1L shl (32 - WIDEST_PREFIX)) - 2)} addresses) a scan covers, " +
+                "This network is a /$prefixLength (${grouped(size)} addresses), wider than the " +
+                    "/$WIDEST_PREFIX (${grouped((1L shl (32 - WIDEST_PREFIX)) - 2)} addresses) a scan covers, " +
                     "so it was not scanned.",
             )
         }
@@ -163,6 +163,8 @@ object LanNetwork {
     }
 
     private const val TYPED = "Enter an address, or a subnet like 192.168.1.0/24 (a /22 to a /30), or leave it blank on Wi-Fi or Ethernet."
+
+    private fun grouped(n: Long): String = n.toString().reversed().chunked(3).joinToString(",").reversed()
 
     private fun parse(address: String): Long? {
         val parts = address.trim().split('.')

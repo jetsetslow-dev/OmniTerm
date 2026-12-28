@@ -39,6 +39,14 @@ class AutomationGenTest {
     }
 
     @Test
+    fun generatedYamlEscapesControlCharacters() {
+        val yaml = generatePlaybookYaml(PlaybookForm(name = "a\u0001\u001fb", group = "g", tasks = emptyList()))
+        assertTrue(yaml.contains("\"a\\u0001\\u001fb\""))
+        val parsed = parsePlaybookYaml(yaml)
+        assertEquals("a\u0001\u001fb", parsed.form.name)
+    }
+
+    @Test
     fun blankGroupGeneratesAllAndParsesBackBlank() {
         val parsed = parsePlaybookYaml(generatePlaybookYaml(form.copy(group = "")))
         assertEquals("", parsed.form.group)
