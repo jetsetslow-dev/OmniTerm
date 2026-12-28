@@ -16,7 +16,10 @@ import com.jetsetslow.omniterm.data.tunnel.TunnelManager
 import com.jetsetslow.omniterm.data.tunnel.TunnelNode
 import com.jetsetslow.omniterm.data.tunnel.TunnelOwner
 import com.jetsetslow.omniterm.data.tunnel.TunnelUse
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.apache.commons.net.ftp.FTPClient
 import org.junit.After
 import org.junit.Assert.assertThrows
@@ -25,11 +28,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 
 /**
@@ -141,6 +146,39 @@ class ShareTunnelSocketsTest {
             }
             assertWithMessage("OPTS UTF8 ON attempted once").that(ftp.optsCommands).isEqualTo(1)
             assertWithMessage("redialled once in the default encoding, then listed").that(ftp.connections).isEqualTo(2)
+        }
+    }
+
+    @Test
+    fun ftpCancelClosesTheDataStreamAndUnblocksAStalledDownload() {
+        // U2-13: the fake RETR sends a few bytes then never sends more and never closes, so
+        // the client's copy loop blocks reading the data socket. Cancelling must close that
+        // data stream (disconnecting the control socket alone does not wake it).
+        FakeFtp().use { ftp ->
+            ftp.pasvAddress = "127,0,0,1"
+            ftp.stallDownload = true
+            val client = FtpFsClient("127.0.0.1", ftp.port, "lab", "pw", anonymous = false)
+            var outcome: Result<Long>? = null
+            try {
+                outcome = runBlocking {
+                    // Detached scope: if the cancel does not unblock the download, the timed
+                    // await below must be able to give up without runBlocking waiting on the
+                    // still-stalled child.
+                    val scope = kotlinx.coroutines.CoroutineScope(Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
+                    val job = scope.async {
+                        runCatching { client.downloadTo("/big.bin", ByteArrayOutputStream()) }
+                    }
+                    assertThat(ftp.downloadStarted.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue()
+                    client.cancelActiveTransfers()
+                    withTimeoutOrNull(5_000) { job.await() }
+                }
+            } finally {
+                // Release the stall from the server side too, so a failure above cannot hang teardown.
+                runCatching { ftp.stalledDataSocket?.close() }
+                client.close()
+            }
+            assertWithMessage("cancel unblocked the stalled download instead of waiting out the socket timeout")
+                .that(outcome).isNotNull()
         }
     }
 
@@ -284,6 +322,9 @@ class ShareTunnelSocketsTest {
         @Volatile var pasvAddress = "192,0,2,9"
         @Volatile var optsCommands = 0
         @Volatile var connections = 0
+        @Volatile var stallDownload = false
+        val downloadStarted = CountDownLatch(1)
+        @Volatile var stalledDataSocket: Socket? = null
 
         init {
             thread(isDaemon = true) {
@@ -328,6 +369,29 @@ class ShareTunnelSocketsTest {
                                 dataConnections++
                                 dataSocket.getOutputStream().write("-rw-r--r--   1 lab      lab             5 Nov 24 10:00 hello.txt\r\n".toByteArray())
                             }
+                            listener.close()
+                            data = null
+                            reply("226 done")
+                        }
+                    }
+                    "RETR" -> {
+                        val listener = data
+                        if (listener == null) {
+                            reply("425 use PASV first")
+                        } else {
+                            reply("150 here it comes")
+                            val dataSocket = listener.accept()
+                            dataConnections++
+                            stalledDataSocket = dataSocket
+                            dataSocket.getOutputStream().write("abc".toByteArray())
+                            dataSocket.getOutputStream().flush()
+                            downloadStarted.countDown()
+                            if (stallDownload) {
+                                // Never send more and never close: block until the client
+                                // closes its end or the test tears the socket down.
+                                runCatching { dataSocket.getInputStream().read() }
+                            }
+                            runCatching { dataSocket.close() }
                             listener.close()
                             data = null
                             reply("226 done")
