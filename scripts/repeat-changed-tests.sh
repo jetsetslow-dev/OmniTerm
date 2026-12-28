@@ -5,7 +5,7 @@
 # the identical tree, 2ed805c. Repeating the classes a change touches catches most such tests
 # before the merge. scripts/test-repeat-changed-tests.sh pins this behaviour.
 #
-# Usage: repeat-changed-tests.sh --base <ref> [--runs N] [--cpus N] [--worktree] [--list] [-- <gradle args>]
+# Usage: repeat-changed-tests.sh --base <ref> [--runs N] [--cpus N] [--part I/N] [--worktree] [--list] [-- <gradle args>]
 #   --base      what the change is measured from: the PR's base commit, or origin/main locally
 #   --runs      how many more times to run them (default 5)
 #   --cpus      run the repeats on only the first N processors (Linux), as a slower CI runner would.
@@ -14,18 +14,20 @@
 #               passed every local repeat and failed on its first CI run; on one processor it
 #               failed 3 of 13 runs, on two none of 5. The app and its tests are compiled first on
 #               every processor; only the test runs are held to N.
+#   --part      only every N-th class, from the I-th: N machines share the classes between them
 #   --worktree  also count uncommitted and untracked test files (the local preflight)
 #   --list      print the classes and stop
 set -euo pipefail
 
 usage() {
-  echo "Usage: $0 --base <ref> [--runs N] [--cpus N] [--worktree] [--list] [-- <gradle args>]" >&2
+  echo "Usage: $0 --base <ref> [--runs N] [--cpus N] [--part I/N] [--worktree] [--list] [-- <gradle args>]" >&2
   exit 2
 }
 
 BASE=""
 RUNS=5
 CPUS=""
+PART=1/1
 WORKTREE=false
 LIST=false
 GRADLE_ARGS=()
@@ -34,6 +36,7 @@ while [[ $# -gt 0 ]]; do
     --base) [[ $# -ge 2 ]] || usage; BASE="$2"; shift 2 ;;
     --runs) [[ $# -ge 2 ]] || usage; RUNS="$2"; shift 2 ;;
     --cpus) [[ $# -ge 2 ]] || usage; CPUS="$2"; shift 2 ;;
+    --part) [[ $# -ge 2 ]] || usage; PART="$2"; shift 2 ;;
     --worktree) WORKTREE=true; shift ;;
     --list) LIST=true; shift ;;
     --) shift; GRADLE_ARGS=("$@"); break ;;
@@ -43,6 +46,9 @@ done
 [[ -n "$BASE" ]] || usage
 [[ "$RUNS" =~ ^[1-9][0-9]*$ ]] || { echo "--runs must be a positive whole number" >&2; exit 2; }
 [[ -z "$CPUS" || "$CPUS" =~ ^[1-9][0-9]*$ ]] || { echo "--cpus must be a positive whole number" >&2; exit 2; }
+[[ "$PART" =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] && ((BASH_REMATCH[1] <= BASH_REMATCH[2])) ||
+  { echo "--part must be a part like 2/3" >&2; exit 2; }
+PART_INDEX="${BASH_REMATCH[1]}" PARTS="${BASH_REMATCH[2]}"
 
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
@@ -74,6 +80,9 @@ while IFS= read -r path; do
   CLASSES+=("${class//\//.}")
 # The C locale, so the order is the same on every machine: en_US sorts inner/ before LocalTest.kt.
 done < <(changed_paths | LC_ALL=C sort -u)
+MINE=()
+for ((i = PART_INDEX - 1; i < ${#CLASSES[@]}; i += PARTS)); do MINE+=("${CLASSES[i]}"); done
+CLASSES=(${MINE[@]+"${MINE[@]}"})
 
 if [[ "$LIST" == "true" ]]; then
   [[ ${#CLASSES[@]} -eq 0 ]] || printf '%s\n' "${CLASSES[@]}"

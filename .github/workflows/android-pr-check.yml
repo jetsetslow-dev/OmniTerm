@@ -35,8 +35,14 @@ jobs:
     name: Detect code changes
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read # scripts/already-passed.py reads what passed on this pull request's commits
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      passed: ${{ steps.lookup.outputs.passed }}
+      only: ${{ steps.lookup.outputs.only }}
+      repeat_base: ${{ steps.lookup.outputs.repeat_base }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,6 +93,13 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"
           fi
 
+      # The jobs below leave out what already passed on the same files. Any doubt runs it again.
+      - name: Look up what already passed
+        id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/already-passed.py plan >> "$GITHUB_OUTPUT"
+
   # The scripts' own tests, the Go tunnel library's tests and the duplicate check.
   tooling:
     name: Release and CI tooling
@@ -108,6 +121,7 @@ jobs:
           ./scripts/test-release-version.sh
           ./scripts/test-change-detectors.sh
           ./scripts/test-ci-gradle-gate.sh
+          python3 -I -B ./scripts/test-already-passed.py
           ./scripts/test-pr-already-tested.sh
           ./scripts/test-secret-scan.sh
           ./scripts/test-check-duplicates.sh
@@ -142,16 +156,19 @@ jobs:
           app/src/main/java app/src/playStore/java app/src/openSource/java benchmark/src
 
   # The unit tests and lint of both variants, in parts on several machines. The changed-test
-  # repeats live only in repeat-one-cpu below (backlog 2026-12-06 deduplication), not here.
+  # repeats live only in repeat-one-cpu below (backlog 2026-12-06 deduplication), not here. Every
+  # part reports on every pull request; one that covers nothing the change touches has no steps.
   tests:
     name: Tests
     needs: changes
-    if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/test-gate.yml
+    with:
+      passed: ${{ needs.changes.outputs.passed }}
+      only: ${{ needs.changes.outputs.only }}
 
-  # The required check. It always reports: green only when the change detector worked and either
-  # nothing build-affecting changed or both jobs above passed in full. A cancelled or skipped part
-  # is not a pass.
+  # The required check. It always reports: green only when the change detector worked and both jobs
+  # above passed in full; the tooling may be left out when nothing build-affecting changed. A
+  # cancelled part is not a pass.
   build-and-test:
     name: Build & Test
     needs: [changes, tooling, tests]
@@ -168,10 +185,8 @@ jobs:
         run: |
           echo "changes=$CHANGES code=$CODE tooling=$TOOLING tests=$TESTS"
           [ "$CHANGES" = success ] || exit 1
-          if [ "$CODE" = false ]; then
-            echo "No build-affecting files changed; nothing to build or test."; exit 0
-          fi
-          [ "$TOOLING" = success ] && [ "$TESTS" = success ]
+          [ "$TESTS" = success ] || exit 1
+          [ "$TOOLING" = success ] || { [ "$CODE" = false ] && [ "$TOOLING" = skipped ]; }
 
   # The changed test classes five more times on ONE processor — the only repeats in PR Check:
   # a test racing a thread it starts can win every time on several processors and lose on one, as
@@ -180,62 +195,66 @@ jobs:
   # Build & Test no longer repeats them on four processors as well (backlog 2026-12-06: the
   # one-processor set alone has caught what the four-processor set caught). One repeat takes
   # 1.37 times as long pinned as unpinned (measured on the 91 classes of #162 and #163), so #162's
-  # 87 classes need about 25 minutes here, plus setup; no class cap, since this job's 75-minute
-  # limit binds first, at about 150 changed classes. It needs nothing from Build & Test, so it
+  # 87 classes need about 25 minutes, plus setup; three machines share them. Classes that passed
+  # here on an earlier commit are not repeated while nothing else they cover changes. It needs nothing from Build & Test, so it
   # runs beside it. The unit tests compile on every processor first; only the test runs are
   # pinned (scripts/repeat-changed-tests.sh).
   repeat-one-cpu:
-    name: Repeat changed tests on one processor
+    name: Repeat changed tests on one processor ${{ matrix.part }}
     needs: changes
-    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1/3, 2/3, 3/3]
+    env:
+      BASE_SHA: ${{ needs.changes.outputs.repeat_base }}
+      PASSED: ${{ contains(fromJSON(needs.changes.outputs.passed), 'Repeat changed tests on one processor') }}
+      PART: ${{ matrix.part }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Find the classes to repeat
+        id: classes
+        run: |
+          if [ "$PASSED" = true ]; then echo "They passed here already"; exit 0; fi
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          classes="$(./scripts/repeat-changed-tests.sh --base "$BASE_SHA" --part "$PART" --list)"
+          [ -z "$classes" ] || { echo "$classes"; echo "any=true" >> "$GITHUB_OUTPUT"; }
+
       - name: Set up Android Gradle
+        if: steps.classes.outputs.any == 'true'
         uses: ./.github/actions/setup-android-gradle
         with:
           reuse-tunnel: "true"
 
       - name: Provide ephemeral debug keystore
+        if: steps.classes.outputs.any == 'true'
         run: |
           umask 077
           keytool -genkeypair -keystore debug.keystore -storepass android -keypass android \
             -alias androiddebugkey -dname CN=Android-Debug -keyalg RSA -keysize 2048 -validity 1
 
       - name: Repeat changed unit tests on one processor
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        if: steps.classes.outputs.any == 'true'
         run: |
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          ./scripts/repeat-changed-tests.sh --base "$BASE_SHA" --runs 5 --cpus 1 -- \
+          ./scripts/repeat-changed-tests.sh --base "$BASE_SHA" --runs 5 --cpus 1 --part "$PART" -- \
             --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs=-Xmx4g -Proborazzi.test.verify=true
 
       - name: Delete debug keystore
         if: always()
         run: rm -f debug.keystore
 
-  repeat-one-cpu-skip:
-    # Companion no-op, so the check can be made required like Build & Test without holding up PRs
-    # that change no code.
-    name: Repeat changed tests on one processor
-    needs: changes
-    if: needs.changes.outputs.code != 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - run: echo "No build-affecting files changed; no test classes to repeat."
-
   migration-test:
     name: Validate Room migrations
     # CodeQL retains the migration matrix on main. PRs run it only after the cheaper build,
     # dependency-verification, unit-test, and lint gate succeeds, avoiding wasted emulator time.
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && !contains(fromJSON(needs.changes.outputs.passed), 'Validate Room migrations')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -301,14 +320,15 @@ jobs:
         run: rm -f debug.keystore
 
   migration-test-skip:
-    # Companion no-op: satisfies the required "Validate Room migrations" check on no-code PRs.
+    # Companion no-op: satisfies the required "Validate Room migrations" check when nothing it
+    # covers changed since it last passed.
     name: Validate Room migrations
     needs: changes
-    if: needs.changes.outputs.code != 'true'
+    if: needs.changes.outputs.code != 'true' || contains(fromJSON(needs.changes.outputs.passed), 'Validate Room migrations')
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: echo "No build-affecting files changed; skipping Room migration matrix."
+      - run: echo "Nothing the Room migration matrix covers changed; see Detect code changes."
 
   sbom-check:
     name: Validate release SBOM generation

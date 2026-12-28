@@ -46,6 +46,16 @@ step 5 out (say so in the PR).
 - `scripts/test-local-pr-check.sh` fails if the gate stops taking a free lock first, stops releasing what it took, or releases a
   lock its caller held.
 
+## What PR Check leaves out
+- A test part, lint part, the Room migrations, the repeats and the iOS build are not run again when they passed on an earlier
+  commit of the pull request (or on main) and nothing they cover has changed since. When only test classes changed, their part
+  runs just those. `scripts/already-passed.py` decides; the job **Detect code changes** prints the reason for every check.
+- Every file counts for every check unless the script lists it as unrelated, and any doubt runs the check. Workflows and the
+  scripts CI runs always count, so a change to them runs everything. A branch behind main reuses nothing of its own.
+- A unit test that reads a file outside the app's sources goes into its `READERS`; `scripts/test-already-passed.py` fails otherwise.
+- Always run: secret scan, CodeQL, dependency review, the release SBOM check, and the tooling job on any build-affecting change.
+  Everything runs in full weekly on main (`codeql.yml`, schedule).
+
 ## Repeats on one processor
 - PR Check repeats every unit-test class the change adds or edits five more times, on one processor only
   (`scripts/repeat-changed-tests.sh`, job **Repeat changed tests on one processor**, `--cpus 1`): a timing-dependent test passed
@@ -53,11 +63,12 @@ step 5 out (say so in the PR).
   processors and lose on one.
 - `.github/workflows/test-gate.yml` holds the unit tests and lint, in parts on several machines; **Build & Test** only collects
   their results. A new part needs no other list: the guards and `scripts/pr-already-tested.sh` read the names there.
+- Three machines share the classes (`--part`). Classes that passed there are repeated again once anything else they cover changes.
 - Build & Test runs the suite once and does not repeat it (backlog 2026-12-06: the one-processor set alone caught what the
   four-processor set caught; `scripts/test-workflow-guards.sh` keeps Build & Test repeat-free). The push gate no longer runs them.
 - Measured on the 91 classes #162 and #163 changed (a 6-core desktop): one repeat took 3 min 27 s on four workers and 4 min 41 s on one
-  processor (1.37 times as long), so the job needs about 25 minutes for a change the size of #162's 87 classes, plus setup, beside
-  Build & Test. No class cap: its 75-minute limit binds first, at about 150 changed classes; split a change that large.
+  processor (1.37 times as long), so a change the size of #162's 87 classes needs about 25 minutes of repeats, shared by the three
+  machines, plus setup, beside Build & Test.
 - Fix such a test's race; never retry it until it passes.
 
 ## Checks every gate also makes

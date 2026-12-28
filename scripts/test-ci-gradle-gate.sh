@@ -69,6 +69,20 @@ assert_invocation_count 1
 assert_common_args 1
 diff -u <(printf '%s\n' :app:testOpenSourceDebugUnitTest -Pomniterm.testShard=2/3) <(tasks_of)
 
+# Only the classes named, in place of the part's share of all classes.
+: >"$INVOCATIONS"
+GATE_ONLY="com.example.ATest com.example.BTest" \
+  "$ROOT/scripts/ci-gradle-gate.sh" test :app:testOpenSourceDebugUnitTest -Pomniterm.testShard=2/3
+assert_invocation_count 1
+assert_common_args 1
+diff -u <(printf '%s\n' :app:testOpenSourceDebugUnitTest --tests com.example.ATest --tests com.example.BTest) <(tasks_of)
+: >"$INVOCATIONS"
+if GATE_ONLY=com.example.ATest "$ROOT/scripts/ci-gradle-gate.sh" test :app:lintPlayStoreDebug 2>/dev/null; then
+  echo "expected a lint run narrowed to test classes to fail" >&2
+  exit 1
+fi
+[[ ! -s "$INVOCATIONS" ]] || { echo "a refused narrow run started Gradle" >&2; exit 1; }
+
 # Nothing to run is an error, not a pass.
 for arguments in "" test everything; do
   : >"$INVOCATIONS"

@@ -54,6 +54,14 @@ case "${1:-}" in
     # The unit tests and lint, in the parts .github/workflows/test-gate.yml hands out.
     shift
     [[ $# -gt 0 ]] || { echo "ci-gradle-gate.sh test: name the tasks to run" >&2; exit 2; }
+    # GATE_ONLY names the only test classes this part has to run (scripts/already-passed.py): they
+    # replace its share of all classes, which may not hold them.
+    if [[ -n "${GATE_ONLY:-}" ]]; then
+      [[ "$1" == :app:test*UnitTest && $# -eq 2 && "$2" == -Pomniterm.testShard=* ]] ||
+        { echo "ci-gradle-gate.sh test: GATE_ONLY is for one part of the unit tests" >&2; exit 2; }
+      set -- "$1"
+      for class in $GATE_ONLY; do set -- "$@" --tests "$class"; done
+    fi
     run_gradle_direct "$@"
     ;;
   *)
