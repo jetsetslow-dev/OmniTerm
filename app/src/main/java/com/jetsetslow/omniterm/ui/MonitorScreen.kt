@@ -1350,6 +1350,10 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
         }
         OverflowLazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f),
+            state = rememberTopAnchoredLazyListState(
+                order = "name",
+                keys = simServices.map { it.name },
+            ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (!viewModel.servicesLoading && simServices.isEmpty()) item { EmptyState(stringResource(R.string.no_services_returned)) }
