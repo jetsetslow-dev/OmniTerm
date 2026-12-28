@@ -5,6 +5,12 @@ import kotlin.math.abs
 import kotlin.math.round
 import kotlin.math.roundToInt
 
+/** The trimmed host or address for a ping, or null when it is not a safe endpoint. */
+fun normalizePingHost(host: String): String? {
+    val t = host.trim().removeSurrounding("[", "]")
+    return t.takeIf { it.isNotEmpty() && !it.startsWith("-") && it.all { c -> c.isLetterOrDigit() || c in ".-:%_" } }
+}
+
 /**
  * Pings from the phone, whatever does the sending. Every ping in the app (Tools' Ping tab, a host's
  * Ping, the alert rules' ping checks, the hops of a traceroute without a traceroute binary, the
@@ -12,11 +18,6 @@ import kotlin.math.roundToInt
  * iOS too) replaces `SystemPingEngine.kt` alone, [phonePingEngine] with it. Nothing here knows how
  * a ping is sent.
  */
-fun normalizePingHost(host: String): String? {
-    val t = host.trim().removeSurrounding("[", "]")
-    return t.takeIf { it.isNotEmpty() && !it.startsWith("-") && it.all { c -> c.isLetterOrDigit() || c in ".-:%_" } }
-}
-
 interface PingEngine {
     /**
      * Sends echo requests to [target], one a second: [count] of them, or until the collector stops

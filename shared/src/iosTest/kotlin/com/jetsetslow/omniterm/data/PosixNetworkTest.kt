@@ -8,6 +8,7 @@ import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.value
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import platform.posix.AF_INET
@@ -24,6 +25,7 @@ import platform.posix.socklen_tVar
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.TimeSource
 
 @OptIn(ExperimentalForeignApi::class)
 class PosixNetworkTest {
@@ -81,6 +83,20 @@ class PosixNetworkTest {
     fun pingLoopback() = runBlocking {
         val events = PosixPingEngine().echo("127.0.0.1", count = 1, timeoutMs = 1000).toList()
         assertTrue(events.any { it is PingEvent.Reply })
+    }
+
+    @Test
+    fun pingLocalhostReportsNumericAddress() = runBlocking {
+        val events = PosixPingEngine().echo("localhost", count = 1, timeoutMs = 1000).toList()
+        val started = events.filterIsInstance<PingEvent.Started>().single()
+        assertTrue(started.address == "127.0.0.1" || started.address == "::1")
+    }
+
+    @Test
+    fun pingCountZeroStopsAfterCancel() = runBlocking {
+        val startedAt = TimeSource.Monotonic.markNow()
+        PosixPingEngine().echo("127.0.0.1", count = 0, timeoutMs = 1000).take(2).toList()
+        assertTrue(startedAt.elapsedNow().inWholeMilliseconds < 1000)
     }
 
     private fun portFromNetwork(value: UShort): Int {

@@ -3,7 +3,7 @@ package com.jetsetslow.omniterm.data
 data class IcmpEcho(val identifier: Int, val sequence: Int)
 
 sealed interface IcmpMessage {
-    data class EchoReply(val echo: IcmpEcho) : IcmpMessage
+    data class EchoReply(val echo: IcmpEcho, val ttl: Int? = null, val icmpBytes: Int? = null) : IcmpMessage
     data class TimeExceeded(val echo: IcmpEcho?) : IcmpMessage
     data class DestinationUnreachable(val echo: IcmpEcho?) : IcmpMessage
 }
@@ -44,19 +44,22 @@ fun icmpEchoRequest(isIpv6: Boolean, identifier: Int, sequence: Int, payload: By
 fun readIcmpMessage(bytes: ByteArray, isIpv6: Boolean): IcmpMessage? {
     if (bytes.isEmpty()) return null
     var offset = 0
+    var ttl: Int? = null
     if (!isIpv6) {
         val b0 = bytes[0].toInt() and 0xFF
         val version = b0 ushr 4
         val ihl = (b0 and 0x0F) * 4
         if (version == 4 && ihl >= 20 && bytes.size >= ihl + 8) {
+            ttl = bytes[8].toInt() and 0xFF
             offset = ihl
         }
     }
     if (bytes.size - offset < 8) return null
     val type = bytes[offset].toInt() and 0xFF
+    val icmpBytes = bytes.size - offset
     return when {
-        !isIpv6 && type == 0 -> IcmpMessage.EchoReply(readEcho(bytes, offset) ?: return null)
-        isIpv6 && type == 129 -> IcmpMessage.EchoReply(readEcho(bytes, offset) ?: return null)
+        !isIpv6 && type == 0 -> IcmpMessage.EchoReply(readEcho(bytes, offset) ?: return null, ttl, icmpBytes)
+        isIpv6 && type == 129 -> IcmpMessage.EchoReply(readEcho(bytes, offset) ?: return null, ttl, icmpBytes)
         !isIpv6 && type == 11 -> IcmpMessage.TimeExceeded(readInnerEcho(bytes, offset + 8, false))
         !isIpv6 && type == 3 -> IcmpMessage.DestinationUnreachable(readInnerEcho(bytes, offset + 8, false))
         isIpv6 && type == 3 -> IcmpMessage.TimeExceeded(readInnerEcho(bytes, offset + 8, true))
@@ -88,6 +91,41 @@ private fun readInnerEcho(bytes: ByteArray, offset: Int, isIpv6: Boolean): IcmpE
     val echoRequest = if (isIpv6) 128 else 8
     if (type != echoRequest) return null
     return readEcho(bytes, inner)
+}
+
+fun pingEventFor(
+    message: IcmpMessage,
+    identifier: Int,
+    sequence: Int,
+    sender: String,
+    elapsedMs: Float,
+): PingEvent? {
+    val wireSeq = sequence and 0xFFFF
+    return when (message) {
+        is IcmpMessage.EchoReply -> {
+            if (message.echo.identifier == identifier && message.echo.sequence == wireSeq) {
+                PingEvent.Reply(sequence, sender, elapsedMs, ttl = message.ttl, bytes = message.icmpBytes)
+            } else {
+                null
+            }
+        }
+        is IcmpMessage.TimeExceeded -> {
+            val echo = message.echo ?: return null
+            if (echo.identifier == identifier && echo.sequence == wireSeq) {
+                PingEvent.Expired(sequence, sender)
+            } else {
+                null
+            }
+        }
+        is IcmpMessage.DestinationUnreachable -> {
+            val echo = message.echo ?: return null
+            if (echo.identifier == identifier && echo.sequence == wireSeq) {
+                PingEvent.Lost(sequence, "Destination unreachable from $sender")
+            } else {
+                null
+            }
+        }
+    }
 }
 
 private fun readU16(bytes: ByteArray, offset: Int): Int? {

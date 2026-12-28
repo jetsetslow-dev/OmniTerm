@@ -17,12 +17,12 @@ import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
-import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import platform.posix.AF_INET
 import platform.posix.AF_INET6
@@ -34,6 +34,7 @@ import platform.posix.IPPROTO_IP
 import platform.posix.IPPROTO_IPV6
 import platform.posix.IP_TTL
 import platform.posix.IPV6_UNICAST_HOPS
+import platform.posix.NI_NUMERICHOST
 import platform.posix.POLLIN
 import platform.posix.SOCK_DGRAM
 import platform.posix.addrinfo
@@ -41,6 +42,7 @@ import platform.posix.close
 import platform.posix.errno
 import platform.posix.freeaddrinfo
 import platform.posix.getaddrinfo
+import platform.posix.getnameinfo
 import platform.posix.memcpy
 import platform.posix.memset
 import platform.posix.poll
@@ -52,46 +54,42 @@ import platform.posix.sockaddr
 import platform.posix.sockaddr_storage
 import platform.posix.socket
 import platform.posix.socklen_tVar
+import kotlin.random.Random
 import kotlin.time.TimeSource
 
 @OptIn(ExperimentalForeignApi::class)
 class PosixPingEngine : PingEngine {
 
-    override fun echo(target: String, count: Int, timeoutMs: Int, ttl: Int?): Flow<PingEvent> = callbackFlow {
+    override fun echo(target: String, count: Int, timeoutMs: Int, ttl: Int?): Flow<PingEvent> = flow {
         val host = normalizePingHost(target)
         if (host == null) {
-            trySend(PingEvent.Failed("not a host or address"))
-            close()
-            awaitClose {}
-            return@callbackFlow
+            emit(PingEvent.Failed("not a host or address"))
+            return@flow
         }
         val resolved = resolveHost(host)
         if (resolved == null) {
-            trySend(PingEvent.Failed("unknown host"))
-            close()
-            awaitClose {}
-            return@callbackFlow
+            emit(PingEvent.Failed("unknown host"))
+            return@flow
         }
-        trySend(PingEvent.Started(host, resolved.addressText))
+        emit(PingEvent.Started(host, resolved.addressText))
         val fd = openSocket(resolved, ttl)
         if (fd < 0) {
-            trySend(PingEvent.Failed("ping could not run"))
-            close()
-            awaitClose {}
-            return@callbackFlow
+            emit(PingEvent.Failed("ping could not run"))
+            return@flow
         }
-        val job = launch(Dispatchers.IO) {
-            val identifier = fd and 0xFFFF
+        try {
+            val identifier = Random.nextInt(0x10000)
             var seq = 1
             while (count == 0 || seq <= count) {
+                currentCoroutineContext().ensureActive()
                 val request = icmpEchoRequest(resolved.isIpv6, identifier, seq)
                 val sentAt = TimeSource.Monotonic.markNow()
                 val sent = sendPacket(fd, request, resolved)
                 if (sent < 0) {
-                    trySend(PingEvent.Lost(seq, "send failed"))
+                    emit(PingEvent.Lost(seq, "send failed"))
                 } else {
-                    val event = waitForReply(fd, resolved, identifier, seq, timeoutMs, sentAt)
-                    trySend(event ?: PingEvent.Lost(seq))
+                    val event = waitForReply(fd, resolved.isIpv6, identifier, seq, timeoutMs, sentAt)
+                    emit(event ?: PingEvent.Lost(seq))
                 }
                 if (count != 0 && seq == count) break
                 val elapsed = sentAt.elapsedNow().inWholeMilliseconds
@@ -99,13 +97,10 @@ class PosixPingEngine : PingEngine {
                 if (sleepMs > 0) delay(sleepMs)
                 seq++
             }
-            close()
-        }
-        awaitClose {
+        } finally {
             close(fd)
-            job.cancel()
         }
-    }.flowOn(Dispatchers.Default)
+    }.flowOn(Dispatchers.IO)
 
     override suspend fun reachable(target: String, timeoutMs: Int): Boolean = withContext(Dispatchers.IO) {
         val host = normalizePingHost(target) ?: return@withContext false
@@ -113,11 +108,11 @@ class PosixPingEngine : PingEngine {
         val fd = openSocket(resolved, null)
         if (fd < 0) return@withContext false
         try {
-            val identifier = fd and 0xFFFF
+            val identifier = Random.nextInt(0x10000)
             val request = icmpEchoRequest(resolved.isIpv6, identifier, 1)
             val sentAt = TimeSource.Monotonic.markNow()
             if (sendPacket(fd, request, resolved) < 0) return@withContext false
-            val event = waitForReply(fd, resolved, identifier, 1, timeoutMs, sentAt)
+            val event = waitForReply(fd, resolved.isIpv6, identifier, 1, timeoutMs, sentAt)
             event is PingEvent.Reply
         } finally {
             close(fd)
@@ -143,7 +138,22 @@ class PosixPingEngine : PingEngine {
                     bytes.usePinned { pinned ->
                         memcpy(pinned.addressOf(0), addr.ai_addr, addr.ai_addrlen.convert())
                     }
-                    return@memScoped ResolvedAddress(bytes, addr.ai_addrlen.convert(), isIpv6, host)
+                    val hostBuf = ByteArray(65)
+                    val rc = hostBuf.usePinned { pinned ->
+                        getnameinfo(
+                            addr.ai_addr,
+                            addr.ai_addrlen,
+                            pinned.addressOf(0),
+                            hostBuf.size.convert(),
+                            null,
+                            0.convert(),
+                            NI_NUMERICHOST,
+                        )
+                    }
+                    if (rc == 0) {
+                        val numeric = hostBuf.decodeToString().trimEnd('\u0000')
+                        return@memScoped ResolvedAddress(bytes, addr.ai_addrlen.convert(), isIpv6, numeric)
+                    }
                 }
                 info = addr.ai_next
             }
@@ -192,9 +202,9 @@ class PosixPingEngine : PingEngine {
         }
     }
 
-    private fun waitForReply(
+    private suspend fun waitForReply(
         fd: Int,
-        resolved: ResolvedAddress,
+        isIpv6: Boolean,
         identifier: Int,
         sequence: Int,
         timeoutMs: Int,
@@ -208,15 +218,17 @@ class PosixPingEngine : PingEngine {
             while (true) {
                 val remaining = (timeoutMs.toLong() - sentAt.elapsedNow().inWholeMilliseconds).toInt()
                 if (remaining <= 0) return null
+                val slice = if (remaining > 100) 100 else remaining
                 pfd.fd = fd
                 pfd.events = POLLIN.convert()
                 pfd.revents = 0
-                val pr = poll(pfd.ptr, 1u.convert(), remaining)
+                val pr = poll(pfd.ptr, 1u.convert(), slice)
                 if (pr < 0) {
                     if (errno == EINTR) continue
                     return PingEvent.Lost(sequence, "poll failed")
                 }
-                if (pr == 0) return null
+                currentCoroutineContext().ensureActive()
+                if (pr == 0) continue
                 fromLen.value = sizeOf<sockaddr_storage>().convert()
                 val n = buffer.usePinned { pinned ->
                     recvfrom(fd, pinned.addressOf(0), buffer.size.convert(), 0, from.ptr.reinterpret(), fromLen.ptr)
@@ -225,27 +237,24 @@ class PosixPingEngine : PingEngine {
                     if (errno == EINTR) continue
                     return PingEvent.Lost(sequence, "recv failed")
                 }
-                val message = readIcmpMessage(buffer.copyOf(n), resolved.isIpv6) ?: continue
-                when (message) {
-                    is IcmpMessage.EchoReply -> {
-                        if (message.echo.identifier == identifier && message.echo.sequence == sequence) {
-                            val ms = sentAt.elapsedNow().inWholeMilliseconds.toFloat()
-                            return PingEvent.Reply(sequence, resolved.addressText, ms, bytes = n)
-                        }
-                    }
-                    is IcmpMessage.TimeExceeded -> {
-                        val echo = message.echo
-                        if (echo != null && echo.identifier == identifier && echo.sequence == sequence) {
-                            return PingEvent.Expired(sequence, resolved.addressText)
-                        }
-                    }
-                    is IcmpMessage.DestinationUnreachable -> {
-                        val echo = message.echo
-                        if (echo != null && echo.identifier == identifier && echo.sequence == sequence) {
-                            return PingEvent.Lost(sequence, "Destination unreachable from ${resolved.addressText}")
-                        }
-                    }
+                val message = readIcmpMessage(buffer.copyOf(n), isIpv6) ?: continue
+                val senderBuf = ByteArray(65)
+                val senderRc = senderBuf.usePinned { pinned ->
+                    getnameinfo(
+                        from.ptr.reinterpret(),
+                        fromLen.value,
+                        pinned.addressOf(0),
+                        senderBuf.size.convert(),
+                        null,
+                        0.convert(),
+                        NI_NUMERICHOST,
+                    )
                 }
+                if (senderRc != 0) continue
+                val sender = senderBuf.decodeToString().trimEnd('\u0000')
+                val elapsedMs = sentAt.elapsedNow().inWholeMicroseconds / 1000f
+                val event = pingEventFor(message, identifier, sequence, sender, elapsedMs)
+                if (event != null) return event
             }
         }
     }
