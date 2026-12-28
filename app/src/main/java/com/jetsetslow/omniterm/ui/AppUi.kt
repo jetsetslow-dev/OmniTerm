@@ -2888,7 +2888,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 Text(hostCheckingText(viewModel, server.id), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
                                             viewModel.tunnelDownReasons[server.id]?.let { tunnelDown ->
-                                                TunnelDownNotice(tunnelDown, "server.tunnelDown.${server.id}") { viewModel.navigateTo(Screen.VpnTunnels) }
+                                                TunnelDownNotice(tunnelDown, "server.tunnelDown.${server.id}") { viewModel.tunnelsPopupOpen = true }
                                             }
                                         }
                                     } else {
