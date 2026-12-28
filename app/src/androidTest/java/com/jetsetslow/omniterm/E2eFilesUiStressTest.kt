@@ -88,8 +88,16 @@ class E2eFilesUiStressTest {
                 composeRule.onNodeWithTag("share.header.newFolder").performClick()
                 composeRule.onNode(hasText("Folder name") and hasSetTextAction()).performTextInput(originalName)
                 composeRule.onNodeWithText("Create").performClick()
-                await("$protocol create", 30_000) {
-                    !vm.shareOpRunning && vm.shareEntries.any { it.name == originalName && it.isDirectory }
+                val shown = { !vm.shareOpRunning && vm.shareEntries.any { it.name == originalName && it.isDirectory } }
+                try {
+                    await("$protocol create", 30_000, shown)
+                } catch (failure: AssertionError) {
+                    throw AssertionError(
+                        "$protocol create state: running=${vm.shareOpRunning}, loading=${vm.shareLoading}, " +
+                            "error=${vm.shareError}, status=${vm.shareStatus}, path=${vm.sharePath}, " +
+                            "entries=${vm.shareEntries.map { it.name }}",
+                        failure,
+                    )
                 }
                 assertTrue(vm.shareStatus?.contains(originalName) == true)
                 composeRule.runOnUiThread { vm.shareStatus = null }

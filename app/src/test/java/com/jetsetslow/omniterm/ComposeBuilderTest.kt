@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import com.jetsetslow.omniterm.ui.ComposeServiceDraft
 import com.jetsetslow.omniterm.ui.composeDeployAllowed
 import com.jetsetslow.omniterm.ui.ComposeStackDraft
+import com.jetsetslow.omniterm.ui.UiText
 import com.jetsetslow.omniterm.ui.TopLevelNetworkDraft
 import com.jetsetslow.omniterm.ui.composeRawEditsDiffer
 import com.jetsetslow.omniterm.ui.generateDockerComposeYaml
@@ -299,10 +300,10 @@ class ComposeBuilderTest {
                 ComposeServiceDraft(serviceName = "web", image = "", ports = mutableListOf("99999:80")),
             ),
         )
-        val issues = validateComposeDraft(d).joinToString("\n")
-        assertTrue(issues.contains("Duplicate active service name: web"))
-        assertTrue(issues.contains("needs an image"))
-        assertTrue(issues.contains("invalid port mapping"))
+        val issues = validateComposeDraft(d)
+        assertTrue(UiText.Res(R.string.compose_validation_duplicate_service, listOf("web")) in issues)
+        assertTrue(UiText.Res(R.string.compose_validation_image_required, listOf("web")) in issues)
+        assertTrue(UiText.Res(R.string.compose_validation_port_mapping_invalid, listOf("web", "99999:80")) in issues)
     }
 
     @Test
@@ -359,16 +360,16 @@ class ComposeBuilderTest {
             services = mutableListOf(ComposeServiceDraft(serviceName = "app", image = "busybox")),
         )
         // A new stack's project name must fit (and is trimmed first); an existing file's need not.
-        assertTrue(validateComposeDraft(draft("My Stack")).joinToString("\n").contains("Project name My Stack is invalid"))
-        assertFalse(validateComposeDraft(draft("  fresh  ")).joinToString("\n").contains("Project name"))
+        assertTrue(UiText.Res(R.string.compose_validation_project_name_invalid, listOf("My Stack")) in validateComposeDraft(draft("My Stack")))
+        assertFalse(validateComposeDraft(draft("  fresh  ")).any { it is UiText.Res && it.id == R.string.compose_validation_project_name_invalid })
         val parsed = parseDockerComposeYaml("services:\n  app:\n    image: busybox\n", "My Stack")
         assertFalse(
-            validateComposeDraft(parsed, parsed).joinToString("\n").contains("Project name"),
+            validateComposeDraft(parsed, parsed).any { it is UiText.Res && it.id == R.string.compose_validation_project_name_invalid },
         )
         // The top-level name: must be a lowercase-led word whenever it is set.
-        assertTrue(validateComposeDraft(draft("fresh", "MyStack")).joinToString("\n").contains("Stack name MyStack is invalid"))
-        assertFalse(validateComposeDraft(draft("fresh", "my-stack_1")).joinToString("\n").contains("Stack name"))
-        assertFalse(validateComposeDraft(draft("fresh", "")).joinToString("\n").contains("Stack name"))
+        assertTrue(UiText.Res(R.string.compose_validation_stack_name_invalid, listOf("MyStack")) in validateComposeDraft(draft("fresh", "MyStack")))
+        assertFalse(validateComposeDraft(draft("fresh", "my-stack_1")).any { it is UiText.Res && it.id == R.string.compose_validation_stack_name_invalid })
+        assertFalse(validateComposeDraft(draft("fresh", "")).any { it is UiText.Res && it.id == R.string.compose_validation_stack_name_invalid })
     }
 
     @Test
@@ -384,11 +385,11 @@ class ComposeBuilderTest {
                 TopLevelNetworkDraft(name = "front"),
             ),
         )
-        val issues = validateComposeDraft(d).joinToString("\n")
-        assertTrue(issues.contains("Top-level volumes cannot have blank names."))
-        assertTrue(issues.contains("Top-level volume has an invalid name: bad name"))
-        assertTrue(issues.contains("Duplicate top-level network name: front"))
-        assertTrue(issues.contains("front cannot set both external: true and driver."))
+        val issues = validateComposeDraft(d)
+        assertTrue(UiText.Res(R.string.compose_validation_top_volume_blank) in issues)
+        assertTrue(UiText.Res(R.string.compose_validation_top_volume_invalid, listOf("bad name")) in issues)
+        assertTrue(UiText.Res(R.string.compose_validation_duplicate_network, listOf("front")) in issues)
+        assertTrue(UiText.Res(R.string.compose_validation_external_driver, listOf("front")) in issues)
     }
 
     @Test
@@ -475,9 +476,9 @@ class ComposeBuilderTest {
         assertEquals("MyStack", baseline.stackName)
         // Compose normalises an existing project name; refusing it would block a visual deploy
         // of a file the user did not rename.
-        assertTrue(validateComposeDraft(baseline.copy(), baseline).none { "Stack name" in it })
+        assertTrue(validateComposeDraft(baseline.copy(), baseline).none { it is UiText.Res && it.id == R.string.compose_validation_stack_name_invalid })
         // A new stack still follows the lowercase rule.
-        assertTrue(validateComposeDraft(baseline.copy(stackName = "MyStack")).any { "Stack name" in it })
+        assertTrue(validateComposeDraft(baseline.copy(stackName = "MyStack")).any { it is UiText.Res && it.id == R.string.compose_validation_stack_name_invalid })
     }
 
     @Test
@@ -500,7 +501,7 @@ class ComposeBuilderTest {
         val edited = baseline.copy(
             services = baseline.services.map { if (it.serviceName == "app") it.copy(ports = mutableListOf("9090:90")) else it }.toMutableList(),
         )
-        assertTrue(validateComposeDraft(edited).any { "ports" in it })
+        assertTrue(UiText.Res(R.string.compose_validation_unmodeled_array, listOf("app", "ports")) in validateComposeDraft(edited))
         val out = renderComposeYaml(edited, baseline)
         assertEquals("one ports key:\n$out", 1, Regex("(?m)^\\s*ports:").findAll(out).count())
         assertTrue(out, out.contains("ports: [\"8080:80\"]"))
@@ -544,7 +545,7 @@ class ComposeBuilderTest {
             listOf("\${APP_PORT:-3001}:3000", "\${PROMETHEUS_PORT:-9394}:9394"),
             app.ports,
         )
-        assertEquals(emptyList<String>(), validateComposeDraft(draft))
+        assertEquals(emptyList<UiText>(), validateComposeDraft(draft))
     }
 
     @Test
@@ -552,7 +553,7 @@ class ComposeBuilderTest {
         val draft = parseDockerComposeYaml(interpolatedFile, "immich")
         val reconciled = reconcileTopLevelVolumes(draft)
         assertEquals(listOf("app_storage", "journal_data"), reconciled.topVolumes.map { it.name })
-        assertEquals(emptyList<String>(), validateComposeDraft(reconciled))
+        assertEquals(emptyList<UiText>(), validateComposeDraft(reconciled))
     }
 
     @Test
@@ -563,7 +564,7 @@ class ComposeBuilderTest {
         }.toMutableList()
         val edited = reconcileTopLevelVolumes(baseline.copy(services = services))
 
-        assertEquals(emptyList<String>(), validateComposeDraft(edited))
+        assertEquals(emptyList<UiText>(), validateComposeDraft(edited))
         // journal_data is now referenced only by a commented-out service, so it follows it out.
         assertEquals(
             mapOf("app_storage" to false, "journal_data" to true),

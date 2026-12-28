@@ -27,13 +27,13 @@ class FontSizeFloorGuardTest {
     /** Sub-floor literal sizes already in the tree, per file, when this guard was added. */
     private val baseline = mapOf(
         "ui/AppUi.kt" to 5,
-        "ui/AuthCreateDialogs.kt" to 3,
+        "ui/AuthCreateDialogs.kt" to 2,
         "ui/CodeEditor.kt" to 3,
         "ui/ComposeBuilder.kt" to 4,
         "ui/FleetScreen.kt" to 7,
         "ui/KubernetesTab.kt" to 2,
         "ui/MetricHistoryCard.kt" to 2,
-        "ui/MonitorScreen.kt" to 8,
+        "ui/MonitorScreen.kt" to 7,
         "ui/OmniComponents.kt" to 4,
         "ui/SftpScreen.kt" to 9,
         "ui/ShellScreen.kt" to 17,

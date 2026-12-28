@@ -8,11 +8,11 @@ import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.ServerEntity
-import com.jetsetslow.omniterm.data.SimContainer
 import com.jetsetslow.omniterm.data.mcp.McpAlert
 import com.jetsetslow.omniterm.data.mcp.McpApprovalRequest
 import com.jetsetslow.omniterm.data.mcp.McpBackend
 import com.jetsetslow.omniterm.data.mcp.McpCaller
+import com.jetsetslow.omniterm.data.mcp.McpContainers
 import com.jetsetslow.omniterm.data.mcp.McpToolError
 import com.jetsetslow.omniterm.data.mcp.McpToolResult
 import com.jetsetslow.omniterm.data.mcp.McpTools
@@ -160,7 +160,7 @@ class McpApprovalsRobolectricTest {
         }
         override suspend fun latestMetric(serverId: Int): MetricHistoryEntity? = null
         override suspend fun activeAlerts(serverId: Int): List<McpAlert> = emptyList()
-        override suspend fun containers(server: ServerEntity): Result<List<SimContainer>> =
+        override suspend fun containers(server: ServerEntity): Result<McpContainers> =
             Result.failure(IllegalStateException("containers are not under test here"))
         override fun dangerHits(command: String): List<String> = emptyList()
     }

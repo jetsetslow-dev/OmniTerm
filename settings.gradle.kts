@@ -38,9 +38,11 @@ develocity {
     termsOfUseAgree.set("yes")
     // Keep the predicate non-capturing so Gradle's configuration cache never tries to serialize
     // the settings script object itself. Publish one selected successful build per job, plus any
-    // failed CI build so its diagnostics are never lost.
+    // failed CI build so its diagnostics are never lost. A job that holds a signing key passes
+    // -Domniterm.publishScan=false: nothing about it goes to a third party, not even a failure.
     publishing.onlyIf {
       !System.getenv("CI").isNullOrBlank() &&
+        System.getProperty("omniterm.publishScan") != "false" &&
         (System.getProperty("omniterm.publishScan") == "true" || it.buildResult.failures.isNotEmpty())
     }
     uploadInBackground.set(false)

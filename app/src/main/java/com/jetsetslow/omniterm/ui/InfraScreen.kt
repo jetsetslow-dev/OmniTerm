@@ -135,11 +135,11 @@ fun InfraScreen(viewModel: AppViewModel) {
             edgePadding = 0.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Tab(selected = viewModel.activeInfraTab == 0, onClick = { viewModel.activeInfraTab = 0 }) { Text(stringResource(R.string.stacks), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), maxLines = 1) }
-            Tab(selected = viewModel.activeInfraTab == 1, onClick = { viewModel.activeInfraTab = 1 }) { Text(stringResource(R.string.builder), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), maxLines = 1) }
-            Tab(selected = viewModel.activeInfraTab == 2, onClick = { viewModel.activeInfraTab = 2 }) { Text(stringResource(R.string.images), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), maxLines = 1) }
-            Tab(selected = viewModel.activeInfraTab == 3, onClick = { viewModel.activeInfraTab = 3 }) { Text(stringResource(R.string.volumes), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), maxLines = 1) }
-            Tab(selected = viewModel.activeInfraTab == 4, onClick = { viewModel.activeInfraTab = 4 }) { Text(stringResource(R.string.networks), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), maxLines = 1) }
+            Tab(selected = viewModel.activeInfraTab == 0, onClick = { viewModel.activeInfraTab = 0 }) { SubtabLabel(stringResource(R.string.stacks)) }
+            Tab(selected = viewModel.activeInfraTab == 1, onClick = { viewModel.activeInfraTab = 1 }) { SubtabLabel(stringResource(R.string.builder)) }
+            Tab(selected = viewModel.activeInfraTab == 2, onClick = { viewModel.activeInfraTab = 2 }) { SubtabLabel(stringResource(R.string.images)) }
+            Tab(selected = viewModel.activeInfraTab == 3, onClick = { viewModel.activeInfraTab = 3 }) { SubtabLabel(stringResource(R.string.volumes)) }
+            Tab(selected = viewModel.activeInfraTab == 4, onClick = { viewModel.activeInfraTab = 4 }) { SubtabLabel(stringResource(R.string.networks)) }
         }
 
         when (viewModel.infraSection) {
@@ -178,12 +178,16 @@ fun InfraScreen(viewModel: AppViewModel) {
                             hint = null,
                             onRetry = { viewModel.loadDocker() },
                         )
-                    else -> when (page) {
-                        0 -> StacksView(viewModel, viewModel.dockerContainers)
-                        2 -> ImageList(viewModel, viewModel.dockerImages)
-                        3 -> VolumeList(viewModel, viewModel.dockerVolumes)
-                        4 -> NetworkList(viewModel, viewModel.dockerNetworks)
-                        else -> StacksView(viewModel, viewModel.dockerContainers)
+                    else -> Column(Modifier.fillMaxSize()) {
+                        viewModel.dockerNotes[page]?.let { PartialNote(it, "infra.partial.$page") }
+                        Box(Modifier.fillMaxWidth().weight(1f)) {
+                            when (page) {
+                                INFRA_TAB_IMAGES -> ImageList(viewModel, viewModel.dockerImages)
+                                INFRA_TAB_VOLUMES -> VolumeList(viewModel, viewModel.dockerVolumes)
+                                INFRA_TAB_NETWORKS -> NetworkList(viewModel, viewModel.dockerNetworks)
+                                else -> StacksView(viewModel, viewModel.dockerContainers)
+                            }
+                        }
                     }
                 }
             }

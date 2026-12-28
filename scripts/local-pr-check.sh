@@ -187,8 +187,10 @@ step_scripts() {
   ./scripts/test-change-detectors.sh
   ./scripts/test-release-version.sh
   ./scripts/test-ci-gradle-gate.sh
+  ./scripts/test-pr-already-tested.sh
   ./scripts/test-retry-network.sh
   ./scripts/test-wait-for-rekor.sh
+  ./scripts/test-ensure-ndk.sh
   ./scripts/test-gradle-offline-fallback.sh
   ./scripts/test-generate-release-sboms.sh
   python3 -I -B ./scripts/test-check-tunnel-seam.py
@@ -450,6 +452,7 @@ step_suites() {
 step_unit-lint() {
   ensure_keystore
   ./gradlew testOpenSourceDebugUnitTest testPlayStoreDebugUnitTest :shared:testAndroidHostTest lintOpenSourceDebug lintPlayStoreDebug \
+    :app:lintVitalOpenSourceRelease :app:lintVitalPlayStoreRelease \
     "${GRADLE_ARGS[@]}"
 }
 

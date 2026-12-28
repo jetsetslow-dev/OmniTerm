@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
@@ -23,6 +24,7 @@ import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.TabIndicatorScope
 import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -58,7 +60,6 @@ import com.jetsetslow.omniterm.ui.theme.OmniMotion
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -296,16 +297,9 @@ class SubtabPages internal constructor(internal val pager: PagerState) {
     internal var alpha by mutableFloatStateOf(1f)
         private set
 
-    /** Where the indicator is during a fade-through, in tabs; null while it follows the pages. */
-    private var jump by mutableStateOf<Float?>(null)
-
     /** The page a released swipe is settling on, which [selected] already names. */
     private var settlingTo = -1
     private var following: Job? = null
-
-    /** Where the tab indicator sits, in tabs: under the pages while they move. */
-    val indicatorPosition: Float
-        get() = jump ?: (pager.currentPage + pager.currentPageOffsetFraction)
 
     private val lastPage: Int get() = max(pager.pageCount - 1, 0)
 
@@ -352,21 +346,16 @@ class SubtabPages internal constructor(internal val pager: PagerState) {
             if (abs(page - position) <= 1f) {
                 pager.animateScrollToPage(page, animationSpec = OmniMotion.settleAfterTap())
             } else {
-                fadeThrough(page, position)
+                fadeThrough(page)
             }
         } finally {
             alpha = 1f
-            jump = null
             following = null
         }
     }
 
-    // No sliding past every page between: the pages fade out, jump, and fade in; the indicator moves across.
-    private suspend fun fadeThrough(page: Int, from: Float) = coroutineScope {
-        jump = from
-        launch {
-            animate(from, page.toFloat(), animationSpec = tween(OmniMotion.PAGE_MS, easing = OmniMotion.Standard)) { value, _ -> jump = value }
-        }
+    // No sliding past every page between: the pages fade out, jump to the target, and fade in.
+    private suspend fun fadeThrough(page: Int) {
         animate(1f, 0f, animationSpec = OmniMotion.fadeOut()) { value, _ -> alpha = value }
         pager.scrollToPage(page)
         animate(0f, 1f, animationSpec = OmniMotion.fadeIn(delayMillis = 0)) { value, _ -> alpha = value }
@@ -405,6 +394,17 @@ fun SubtabPager(pages: SubtabPages, modifier: Modifier = Modifier, page: @Compos
 
 /** Space beside a tab's label: none while the tabs share the row's width, some once each is only as wide as its label. */
 internal val LocalSubtabLabelInset = compositionLocalOf { 0.dp }
+
+/** A subtab's name on one line, with the room beside it the row asks for. */
+@Composable
+internal fun SubtabLabel(text: String) {
+    Text(
+        text,
+        fontSize = OmniTextSize.Dense,
+        maxLines = 1,
+        modifier = Modifier.padding(horizontal = LocalSubtabLabelInset.current, vertical = 8.dp),
+    )
+}
 
 /**
  * The tab row over [pages]: Material's primary tab row ([scrollable] for many tabs), with its

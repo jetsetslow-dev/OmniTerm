@@ -95,7 +95,7 @@ class AutomationRunnerRobolectricTest {
 
         val result = runner(transport).run(grant, hash)
 
-        assertEquals("Automation is off in OmniTerm. Turn it on in Tools → Automation.", result.error)
+        assertEquals("Automation is off in OmniTerm. Turn it on in Tools → Tasker & intents.", result.error)
         assertTrue("no host was contacted", transport.commands.isEmpty())
         assertTrue(repository.fleetRunsFlow.first().isEmpty())
     }
@@ -278,7 +278,7 @@ class AutomationRunnerRobolectricTest {
 
         val uses = repository.automationUsesFlow(grant).first()
         assertEquals(listOf(UseOutcome.REFUSED, UseOutcome.FAILED, UseOutcome.OK), uses.map { it.outcome })
-        assertEquals("Automation is off in OmniTerm. Turn it on in Tools → Automation.", uses[0].detail)
+        assertEquals("Automation is off in OmniTerm. Turn it on in Tools → Tasker & intents.", uses[0].detail)
         assertNull("nothing ran, so there is no run to open", uses[0].runKey)
         assertEquals("pi: Exited with status 3.", uses[1].detail)
         assertEquals("nas, pi", uses[2].detail)

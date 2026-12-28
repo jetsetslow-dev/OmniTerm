@@ -4,7 +4,7 @@
 // current (.github/dependabot.yml). tools.go makes it a direct requirement, which Dependabot updates.
 module github.com/jetsetslow-dev/omniterm/tunnel/tools
 
-go 1.27.4
+go 1.27.5
 
 require golang.org/x/vuln v1.11.0
 

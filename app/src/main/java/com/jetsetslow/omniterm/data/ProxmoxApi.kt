@@ -53,9 +53,17 @@ object Proxmox {
 
     /**
      * [backups] are the newest backup tasks, to show; [runs] are the finished ones of a longer
-     * history, each with its guests, for the backup checks and alerts.
+     * history, each with its guests, for the backup checks and alerts. [partial] names the nodes
+     * whose backup tasks could not be read, and why; the rest is still right.
      */
-    data class Overview(val version: String, val nodes: List<Node>, val guests: List<Guest>, val backups: List<Task>, val runs: List<BackupRun> = emptyList())
+    data class Overview(
+        val version: String,
+        val nodes: List<Node>,
+        val guests: List<Guest>,
+        val backups: List<Task>,
+        val runs: List<BackupRun> = emptyList(),
+        val partial: String? = null,
+    )
 
     /** The power actions, as the API names them. */
     enum class Power(val action: String) { START("start"), SHUTDOWN("shutdown"), REBOOT("reboot"), STOP("stop") }
@@ -269,22 +277,32 @@ class ProxmoxApi(private val transport: ProxmoxTransport, private val taskWaitMs
 
     /**
      * The version, nodes, guests and the backup tasks of the online nodes: the newest to show, and
-     * the finished ones of [Proxmox.BACKUP_HISTORY] with what each did for each guest.
+     * the finished ones of [Proxmox.BACKUP_HISTORY] with what each did for each guest. A node that
+     * does not give its tasks (one that just hung still counts as online) is named in
+     * [Proxmox.Overview.partial] instead of hiding the whole cluster.
      */
     suspend fun overview(): Proxmox.Overview {
         val version = get("version").text("version")
         val nodes = Proxmox.nodes(get("nodes"))
         val guests = Proxmox.guests(get("cluster", "resources", query = mapOf("type" to "vm")))
         val runs = mutableListOf<Proxmox.BackupRun>()
+        val unread = mutableListOf<String>()
         val tasks = nodes.filter { it.online }.flatMap { node ->
-            val history = Proxmox.tasks(get("nodes", node.name, "tasks", query = mapOf("typefilter" to "vzdump", "limit" to Proxmox.BACKUP_HISTORY.toString())))
-                .sortedByDescending { it.start ?: 0 }
+            val listed = try {
+                get("nodes", node.name, "tasks", query = mapOf("typefilter" to "vzdump", "limit" to Proxmox.BACKUP_HISTORY.toString()))
+            } catch (e: ProxmoxUntrusted) {
+                throw e
+            } catch (e: ProxmoxException) {
+                unread += "${node.name}: ${e.message}"
+                return@flatMap emptyList()
+            }
+            val history = Proxmox.tasks(listed).sortedByDescending { it.start ?: 0 }
             val logged = history.filter { Proxmox.ended(it) && it.id.toIntOrNull() == null }.take(Proxmox.BACKUP_LOGS).map { it.upid }.toSet()
             history.mapNotNullTo(runs) { t -> Proxmox.run(t, if (t.upid in logged) backupLog(t) else null) }
             history
         }
         val backups = tasks.sortedByDescending { it.start ?: 0 }.take(Proxmox.BACKUP_TASKS)
-        return Proxmox.Overview(version, nodes, guests, backups, runs.sortedByDescending { it.task.start ?: 0 })
+        return Proxmox.Overview(version, nodes, guests, backups, runs.sortedByDescending { it.task.start ?: 0 }, unread.joinToString("\n").ifEmpty { null })
     }
 
     /** Each guest's result in finished backup job [task]'s log, read once; null when it cannot be read. */

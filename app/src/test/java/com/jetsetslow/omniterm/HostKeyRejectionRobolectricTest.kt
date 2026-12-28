@@ -15,6 +15,7 @@ import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
+import com.jetsetslow.omniterm.data.ssh.askingForCaller
 import com.jetsetslow.omniterm.data.ssh.askingHostKeysAsCaller
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
@@ -299,7 +300,8 @@ class HostKeyRejectionRobolectricTest {
 
         override suspend fun testConnection(creds: SshCredentials, interactiveAuth: InteractiveAuth?): String? {
             val ask = testAsks ?: awaitCancellation()
-            return withContext(Dispatchers.IO) { ask(checkNotNull(interactiveAuth)) }
+            // The real one ties its questions to the caller the same way.
+            return withContext(Dispatchers.IO) { ask(checkNotNull(interactiveAuth).askingForCaller()) }
         }
 
         override suspend fun openShell(

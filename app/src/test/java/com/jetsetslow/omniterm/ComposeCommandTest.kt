@@ -625,11 +625,11 @@ class ComposeCommandTest {
 
         """.trimIndent()
 
-        // The exact awk program embedded in DOCKER_VOLUMES (the part between `awk '` and `'`).
+        // The exact awk program embedded in DOCKER_VOLUMES (the part between `awk '` and its closing quote).
         // As the shell hands it over: inside single quotes nothing changes, so no unescaping here.
         // Rewriting `\$` to `$` once hid that awk was really given `\$1`, which no awk parses.
         val program = RemoteCommands.DOCKER_VOLUMES
-            .substringAfter("awk '").substringBefore("' ||")
+            .substringAfter("awk '").substringBefore("'); OT_C=")
 
         val p = ProcessBuilder(awk, program).redirectErrorStream(false).start()
         p.outputStream.bufferedWriter().use { it.write(sample) }

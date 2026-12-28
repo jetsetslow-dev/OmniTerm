@@ -61,6 +61,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -670,6 +671,29 @@ fun MetricBar(
     }
 }
 
+/**
+ * Up to four [MetricBar]s, each with `Modifier.weight(1f)`: side by side while a label and its value
+ * fit next to each other, else two per line (large text on a narrow screen), so no label is cut.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MetricBarRow(modifier: Modifier = Modifier, content: @Composable FlowRowScope.() -> Unit) {
+    val gap = 10.dp
+    BoxWithConstraints(modifier) {
+        val oneLine = (maxWidth - gap * 3) / 4 >= METRIC_BAR_MIN_WIDTH * LocalDensity.current.fontScale
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            maxItemsInEachRow = if (oneLine) 4 else 2,
+            content = content,
+        )
+    }
+}
+
+/** "DISK 100%" at a font scale of 1. */
+private val METRIC_BAR_MIN_WIDTH = 60.dp
+
 @Composable
 fun omniTextFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedBorderColor = OmniTheme.status.info,
@@ -697,6 +721,33 @@ fun OmniCard(
     if (onClick != null) m = m.clickable { onClick() }
     if (contentDescription != null) m = m.semantics { this.contentDescription = contentDescription }
     Column(m.padding(contentPadding), content = content)
+}
+
+/**
+ * A card's text with its buttons beside it, or below it when large text or a narrow screen would
+ * leave less than [textMin] (at normal text size) beside [actionsWidth] of buttons.
+ */
+@Composable
+fun TextWithActions(
+    actionsWidth: Dp,
+    textMin: Dp,
+    modifier: Modifier = Modifier,
+    text: @Composable ColumnScope.() -> Unit,
+    actions: @Composable RowScope.() -> Unit,
+) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        if (maxWidth - actionsWidth >= textMin * LocalDensity.current.fontScale) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), content = text)
+                Row(verticalAlignment = Alignment.CenterVertically, content = actions)
+            }
+        } else {
+            Column {
+                text()
+                Row(Modifier.fillMaxWidth(), Arrangement.End, Alignment.CenterVertically, content = actions)
+            }
+        }
+    }
 }
 
 /**
@@ -1187,7 +1238,7 @@ fun HostPickerField(
 
     val summary = when {
         allHostsOption && 0 in selectedIds -> stringResource(R.string.all_hosts)
-        selectedIds.isEmpty() -> stringResource(R.string.choose_hosts_ellipsis)
+        selectedIds.isEmpty() -> if (singleSelect) stringResource(R.string.choose_host_ellipsis) else stringResource(R.string.choose_hosts_ellipsis)
         else -> {
             val names = servers.filter { it.id in selectedIds }.map { if (isSelectable(it)) it.name else "${it.name} (offline)" }
             if (singleSelect) names.firstOrNull() ?: stringResource(R.string.choose_host_ellipsis)

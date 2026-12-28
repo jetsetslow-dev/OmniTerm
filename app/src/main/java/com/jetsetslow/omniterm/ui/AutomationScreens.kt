@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -47,9 +48,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -1343,48 +1346,40 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
     }
     viewModel.pendingTerraformDelete?.let { config ->
         val destroying = viewModel.destroyingTerraformId == config.id
+        var destroyToo by rememberSaveable(config.id) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { viewModel.cancelTerraformDelete() },
             title = { Text(stringResource(R.string.automation_delete_confirm, config.name)) },
             text = {
                 val message = viewModel.terraformDeleteError
-                if (message != null) {
+                Column(Modifier.verticalScrollWithIndicators(rememberScrollState())) {
                     Text(
-                        message,
-                        fontSize = 13.sp,
-                        color = OmniTheme.status.error,
-                        modifier = Modifier.testTag("automation.terraform.delete.error").verticalScrollWithIndicators(rememberScrollState()),
-                    )
-                } else {
-                    Text(
-                        stringResource(
+                        message ?: stringResource(
                             if (destroying) R.string.automation_tf_destroying else R.string.automation_tf_delete_warning,
                         ),
                         fontSize = 13.sp,
-                        modifier = Modifier.testTag("automation.terraform.delete.warning").verticalScrollWithIndicators(rememberScrollState()),
+                        color = if (message != null) OmniTheme.status.error else Color.Unspecified,
+                        modifier = Modifier.testTag("automation.terraform.delete." + if (message != null) "error" else "warning"),
+                    )
+                    CheckboxRow(
+                        destroyToo || destroying, { destroyToo = it }, stringResource(R.string.automation_tf_destroy_too),
+                        enabled = !viewModel.automationBusy, tag = "automation.terraform.delete.destroy",
                     )
                 }
             },
             confirmButton = {
                 // ViewModel scope, as for playbooks: a refusal (its run is in flight, or a
-                // destroy that could not run) stays in this dialog. Both choices wait while
+                // destroy that could not run) stays in this dialog. It waits while
                 // any run (this destroy included) holds the one-run lock.
                 TextButton(
-                    onClick = { viewModel.confirmTerraformDestroy() },
+                    onClick = { if (destroyToo) viewModel.confirmTerraformDestroy() else viewModel.confirmTerraformDelete() },
                     enabled = !viewModel.automationBusy,
-                    modifier = Modifier.testTag("automation.terraform.delete.destroy"),
-                ) { Text(stringResource(R.string.automation_tf_destroy_first)) }
+                    colors = ButtonDefaults.textButtonColors(contentColor = OmniTheme.status.error),
+                    modifier = Modifier.testTag("automation.terraform.delete.confirm"),
+                ) { Text(stringResource(if (destroyToo) R.string.automation_tf_destroy_and_delete else R.string.automation_tf_delete_config)) }
             },
             dismissButton = {
-                Row {
-                    TextButton(onClick = { viewModel.cancelTerraformDelete() }) { Text(stringResource(if (destroying) R.string.close else R.string.cancel)) }
-                    // The plain delete: only this config goes; its state stays on the host.
-                    TextButton(
-                        onClick = { viewModel.confirmTerraformDelete() },
-                        enabled = !viewModel.automationBusy,
-                        modifier = Modifier.testTag("automation.terraform.delete.confirm"),
-                    ) { Text(stringResource(R.string.automation_tf_keep_state)) }
-                }
+                TextButton(onClick = { viewModel.cancelTerraformDelete() }) { Text(stringResource(if (destroying) R.string.close else R.string.cancel)) }
             },
         )
     }

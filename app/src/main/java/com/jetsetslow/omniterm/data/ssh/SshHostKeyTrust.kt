@@ -180,13 +180,15 @@ internal object SshHostKeyTrust {
     }
 
     /** Import pinned host keys from a backup (encrypting at rest). Existing pins always win —
-     *  a backup must never silently replace a key this device has already verified. */
+     *  a backup must never silently replace a key this device has already verified, nor add one of
+     *  another type to a host it already trusts: the server could then answer with that key. */
     fun importEntries(entries: Map<String, String>) {
         val p = prefs ?: return
+        val pinnedHosts = p.all.keys.mapTo(mutableSetOf()) { it.substringBefore('|') }
         val edit = p.edit()
         var changed = false
         for ((key, encoded) in entries) {
-            if (!key.contains('|') || encoded.isBlank() || p.contains(key)) continue
+            if (!key.contains('|') || encoded.isBlank() || key.substringBefore('|') in pinnedHosts) continue
             edit.putString(key, SecretStore.encrypt(encoded) ?: encoded)
             changed = true
         }
@@ -260,6 +262,10 @@ internal object SshHostKeyTrust {
             val rawStored = prefs.getString(storageKey, null)
             val trusted = readStored(rawStored)
             return when {
+                // A trusted host answering with a key of another type is a changed key, not a new
+                // host. JSch asks for the types trusted here first (prefer_known_host_key_types), so
+                // a server that still has its trusted key keeps using it.
+                trusted == null && matchingEntries(normalizedHost, null).isNotEmpty() -> HostKeyRepository.CHANGED
                 trusted == null -> {
                     val approved = approveFirstKey(
                         approvalRegistration?.handler,

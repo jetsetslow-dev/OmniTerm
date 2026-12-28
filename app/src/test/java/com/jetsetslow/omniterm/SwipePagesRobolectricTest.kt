@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -12,17 +13,23 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 import com.jetsetslow.omniterm.ui.LocalSwipeMotion
 import com.jetsetslow.omniterm.ui.SUBTAB_INDICATOR_TAG
 import com.jetsetslow.omniterm.ui.ScreenSwipeHost
+import com.jetsetslow.omniterm.ui.SubtabLabel
 import com.jetsetslow.omniterm.ui.SubtabPager
 import com.jetsetslow.omniterm.ui.SubtabPages
 import com.jetsetslow.omniterm.ui.SubtabRow
@@ -147,6 +154,31 @@ class SwipePagesRobolectricTest {
         return shares
     }
 
+    /** Two long names at a large font: the row scrolls and each keeps its one line; short names share the width. */
+    @Test
+    fun aRowWhoseNamesDoNotFitScrollsInsteadOfSplittingThem() {
+        var names by mutableStateOf(listOf("Quick scripts", "Fleet commands"))
+        composeRule.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                    Box(Modifier.width(240.dp)) {
+                        SubtabRow(rememberSubtabPages(selected, 2) { selected = it }, scrollableWhenOverflow = true) {
+                            names.forEachIndexed { index, name ->
+                                Tab(selected = selected == index, onClick = { selected = index }) { SubtabLabel(name) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onAllNodes(hasScrollAction()).assertCountEquals(1)
+
+        names = listOf("One", "Two")
+        composeRule.waitForIdle()
+        composeRule.onAllNodes(hasScrollAction()).assertCountEquals(0)
+    }
+
     @Test
     fun theNextPageFollowsTheFingerAndSettlesFastThenSlowWhenLetGo() {
         show()
@@ -155,7 +187,7 @@ class SwipePagesRobolectricTest {
         val held = position
         assertTrue("the page moves with the finger, not after it: at $held", held in 0.15f..0.45f)
         assertTrue("the next page is already in view", composeRule.onAllNodesWithTag("page1").fetchSemanticsNodes().isNotEmpty())
-        assertEquals("the indicator is under the pages", held, pages.indicatorPosition, 0.001f)
+        assertIndicatorUnder(0)
         assertEquals("nothing is chosen while the finger is down", 0, selected)
 
         composeRule.onNodeWithTag("area").performTouchInput { up() }
@@ -186,16 +218,13 @@ class SwipePagesRobolectricTest {
         composeRule.onNodeWithTag("tab1").performClick()
         frames(16)
         val slide = mutableListOf<Float>()
-        var indicatorFollows = true
         repeat(40) {
             frames(16)
-            if (position > 0.0001f && position < 0.9999f && abs(pages.indicatorPosition - position) > 0.001f) indicatorFollows = false
             if (position > 0.0001f && (slide.isEmpty() || slide.last() < 0.9999f)) slide += position
         }
         // One frame in, the standard curve has covered 3% of the way (a release's curve 46%); not a cut.
         assertTrue("the page slides on the standard curve: $slide", slide.first() in 0.005f..0.2f)
         assertTrue("in 300 ms: ${slide.size} frames", slide.size in 17..20)
-        assertTrue("the indicator travels with the page", indicatorFollows)
         assertEquals(1f, position, 0.001f)
         assertIndicatorUnder(1)
     }
@@ -216,7 +245,7 @@ class SwipePagesRobolectricTest {
         assertTrue("no page between was shown on the way", !slidPast)
         assertEquals(3f, position, 0.001f)
         assertEquals(1f, pages.alpha, 0.001f)
-        assertEquals(3f, pages.indicatorPosition, 0.001f)
+        assertIndicatorUnder(3)
     }
 
     @Test

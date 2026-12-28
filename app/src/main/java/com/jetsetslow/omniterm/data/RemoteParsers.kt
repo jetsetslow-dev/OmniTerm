@@ -97,11 +97,28 @@ object RemoteCommands {
         "command -v docker >/dev/null 2>&1 || command -v podman >/dev/null 2>&1 || " +
             "{ echo '$NO_CONTAINER_RUNTIME' >&2; exit 127; }; "
 
+    /**
+     * Asks each runtime by itself, so one that hangs or refuses does not hide the other's rows:
+     * - `rt_ok docker|podman`: whether it answers; if not, why goes into `OT_W`.
+     * - `rt_list <runtime> <arguments…>`: a bounded listing, which also notes why it failed.
+     * - `rt_end`: with rows from one runtime, says what is missing as a `!PARTIAL` line. With none
+     *   and a runtime that hangs, ends with that reason: asking it again would only hang as well.
+     */
+    private const val EACH_RUNTIME =
+        OT_HELPER + PartialReads.LATE + REQUIRE_RUNTIME +
+        "rt_why(){ if ot_late \$2; then OT_E=\"\$1 did not answer within \${3}s\"; OT_T=1; else OT_E=\"\$1: \${OT_E:-failed (exit \$2)}\"; fi; " +
+        "OT_W=\"\$OT_W\${OT_W:+; }\$OT_E\"; }; " +
+        "rt_ok(){ command -v \"\$1\" >/dev/null 2>&1 || return 1; OT_E=\$( { ot 10 \"\$1\" ps >/dev/null; } 2>&1 ); OT_C=\$?; " +
+        "[ \$OT_C = 0 ] && { found=1; return 0; }; " +
+        "OT_E=\$(printf '%s\\n' \"\$OT_E\" | grep . | tail -n 1 | cut -c1-200); rt_why \"\$1\" \$OT_C 10; return 1; }; " +
+        "rt_list(){ ot 15 \"\$@\"; OT_C=\$?; [ \$OT_C = 0 ] || { OT_E=; rt_why \"\$1\" \$OT_C 15; }; }; " +
+        "rt_end(){ if [ \"\$found\" = 1 ]; then [ -z \"\$OT_W\" ] || printf '%s\\n' \"${PartialReads.MARKER} \$OT_W\"; " +
+        "elif [ \$OT_T = 1 ]; then printf '%s\\n' \"\$OT_W\" >&2; exit 1; fi; }; found=0; OT_T=0; OT_W=; "
+
     const val DOCKER_PS =
-        OT_HELPER + REQUIRE_RUNTIME +
-        "found=0; " +
-        "if command -v docker >/dev/null 2>&1 && ot 10 docker ps >/dev/null 2>&1; then found=1; ot 15 docker ps -a --no-trunc --format 'docker\\t$PS_FIELDS_DOCKER'; fi; " +
-        "if command -v podman >/dev/null 2>&1 && ot 10 podman ps >/dev/null 2>&1; then found=1; ot 15 podman ps -a --no-trunc --format 'podman\\t$PS_FIELDS_PODMAN'; fi; " +
+        EACH_RUNTIME +
+        "if rt_ok docker; then rt_list docker ps -a --no-trunc --format 'docker\\t$PS_FIELDS_DOCKER'; fi; " +
+        "if rt_ok podman; then rt_list podman ps -a --no-trunc --format 'podman\\t$PS_FIELDS_PODMAN'; fi; rt_end; " +
         "if [ \"\$found\" = 0 ]; then if $CR --version | grep -qi podman; then $CR ps -a --no-trunc --format 'podman\\t$PS_FIELDS_PODMAN'; else $CR ps -a --no-trunc --format 'docker\\t$PS_FIELDS_DOCKER'; fi; fi"
 
     // One line per usable container runtime on the host ("docker" / "podman"). Gated on `ps`
@@ -125,15 +142,14 @@ object RemoteCommands {
     // `can't evaluate field Id`). `.RestartCount` is identical on both. Branch like DOCKER_PS.
     const val DOCKER_RESTARTS =
         OT_HELPER +
-        "if command -v docker >/dev/null 2>&1 && ot 10 docker ps >/dev/null 2>&1; then ids=\$(docker ps -aq); [ -n \"\$ids\" ] && docker inspect --format 'docker$INSPECT_TAB{{.Id}}$INSPECT_TAB{{.RestartCount}}' \$ids 2>/dev/null || true; fi; " +
-        "if command -v podman >/dev/null 2>&1 && ot 10 podman ps >/dev/null 2>&1; then ids=\$(podman ps -aq); [ -n \"\$ids\" ] && podman inspect --format 'podman\\t{{.ID}}\\t{{.RestartCount}}' \$ids 2>/dev/null || true; fi"
+        "if command -v docker >/dev/null 2>&1 && ot 10 docker ps >/dev/null 2>&1; then ids=\$(ot 15 docker ps -aq); [ -n \"\$ids\" ] && ot 15 docker inspect --format 'docker$INSPECT_TAB{{.Id}}$INSPECT_TAB{{.RestartCount}}' \$ids 2>/dev/null || true; fi; " +
+        "if command -v podman >/dev/null 2>&1 && ot 10 podman ps >/dev/null 2>&1; then ids=\$(ot 15 podman ps -aq); [ -n \"\$ids\" ] && ot 15 podman inspect --format 'podman\\t{{.ID}}\\t{{.RestartCount}}' \$ids 2>/dev/null || true; fi"
 
     const val DOCKER_IMAGES =
-        OT_HELPER + REQUIRE_RUNTIME +
-        "found=0; " +
-        "if command -v docker >/dev/null 2>&1 && ot 10 docker ps >/dev/null 2>&1; then found=1; ot 15 docker images --no-trunc --format 'docker\\t{{.ID}}\\t{{.Repository}}\\t{{.Tag}}\\t{{.Size}}\\t{{.CreatedSince}}'; fi; " +
-        "if command -v podman >/dev/null 2>&1 && ot 10 podman ps >/dev/null 2>&1; then found=1; ot 15 podman images --no-trunc --format 'podman\\t{{.ID}}\\t{{.Repository}}\\t{{.Tag}}\\t{{.Size}}\\t{{.CreatedSince}}'; fi; " +
-        "if [ \"\$found\" = 0 ]; then if $CR --version | grep -qi podman; then $CR images --no-trunc --format 'podman\\t{{.ID}}\\t{{.Repository}}\\t{{.Tag}}\\t{{.Size}}\\t{{.CreatedSince}}'; else $CR images --no-trunc --format 'docker\\t{{.ID}}\\t{{.Repository}}\\t{{.Tag}}\\t{{.Size}}\\t{{.CreatedSince}}'; fi; fi"
+        EACH_RUNTIME +
+        "if rt_ok docker; then rt_list docker images --no-trunc --format 'docker\\t{{.ID}}\\t{{.Repository}}\\t{{.Tag}}\\t{{.Size}}\\t{{.CreatedSince}}'; fi; " +
+        "if rt_ok podman; then rt_list podman images --no-trunc --format 'podman\\t{{.ID}}\\t{{.Repository}}\\t{{.Tag}}\\t{{.Size}}\\t{{.CreatedSince}}'; fi; " +
+        "rt_end; if [ \"\$found\" = 0 ]; then if $CR --version | grep -qi podman; then $CR images --no-trunc --format 'podman\\t{{.ID}}\\t{{.Repository}}\\t{{.Tag}}\\t{{.Size}}\\t{{.CreatedSince}}'; else $CR images --no-trunc --format 'docker\\t{{.ID}}\\t{{.Repository}}\\t{{.Tag}}\\t{{.Size}}\\t{{.CreatedSince}}'; fi; fi"
 
     // Tab-separated: name \t driver \t mountpoint \t size \t links. Three layered fallbacks so we
     // get sizes where the runtime supports them and still list volumes where it doesn't:
@@ -147,27 +163,30 @@ object RemoteCommands {
     //      $3=size maps cleanly. Volume names with spaces are out of scope (extremely rare).
     //      It fails when it read no row, so a runtime whose text differs still reaches step 3.
     //   3. `volume ls` template — always available; no size/links, but the list is still correct.
+    //
+    // Working out the sizes can take a daemon with many volumes minutes, so it is bounded: past
+    // that the volumes are listed without sizes, and the reason says so.
     const val DOCKER_VOLUMES =
-        OT_HELPER + REQUIRE_RUNTIME +
-        "ot_vols() { rt=\"\$1\"; \"\$rt\" system df -v --format '{{range .Volumes}}{{.Name}}\\t{{.Driver}}\\t{{.Mountpoint}}\\t{{.Size}}\\t{{.Links}}\\n{{end}}' 2>/dev/null " +
-        "|| \"\$rt\" system df -v 2>/dev/null | awk '" +
+        EACH_RUNTIME +
+        "ot_vols() { V=\$(ot 45 \"\$1\" system df -v --format '{{range .Volumes}}{{.Name}}\\t{{.Driver}}\\t{{.Mountpoint}}\\t{{.Size}}\\t{{.Links}}\\n{{end}}' 2>/dev/null); OT_C=\$?; " +
+        "if ot_late \$OT_C; then OT_W=\"\$OT_W\${OT_W:+; }\$2 did not work out the volume sizes within 45s\"; " +
+        "elif [ \$OT_C != 0 ]; then V=\$(ot 45 \"\$1\" system df -v 2>/dev/null | awk '" +
             "/^Local Volumes/ { f=1; seen=0; next } " +                       // enter the section
             "f && \$1==\"VOLUME\" && \$2==\"NAME\" { seen=1; next } " +        // arm on column header
             "f && seen && /^[[:space:]]*$/ { f=0; next } " +                  // blank line ends it
             "f && seen && /^[A-Za-z].*:/ { f=0 } " +                          // next \"Header:\" ends it
             "f && seen && NF>=3 { print \$1 \"\\tlocal\\t\\t\" \$3 \"\\t\" \$2; n++ } " +
-            "END { exit n ? 0 : 1 }' " +                                      // none read: try `volume ls`
-        "|| \"\$rt\" volume ls --format '{{.Name}}\\t{{.Driver}}\\t{{.Mountpoint}}\\t\\t'; }; " +
-        "found=0; if command -v docker >/dev/null 2>&1 && ot 10 docker ps >/dev/null 2>&1; then found=1; ot_vols docker | sed 's/^/docker\\t/'; fi; " +
-        "if command -v podman >/dev/null 2>&1 && ot 10 podman ps >/dev/null 2>&1; then found=1; ot_vols podman | sed 's/^/podman\\t/'; fi; " +
-        "if [ \"\$found\" = 0 ]; then if $CR --version | grep -qi podman; then ot_vols $CR | sed 's/^/podman\\t/'; else ot_vols $CR | sed 's/^/docker\\t/'; fi; fi"
+            "END { exit n ? 0 : 1 }'); OT_C=\$?; fi; " +                      // none read: try `volume ls`
+        "if [ \$OT_C != 0 ]; then V=\$(ot 15 \"\$1\" volume ls --format '{{.Name}}\\t{{.Driver}}\\t{{.Mountpoint}}\\t\\t'); OT_C=\$?; fi; " +
+        "[ -z \"\$V\" ] || printf '%s\\n' \"\$V\" | sed \"s/^/\$2\\t/\"; [ \$OT_C = 0 ] || { OT_E=; rt_why \"\$2\" \$OT_C 15; return 1; }; }; " +
+        "if rt_ok docker; then ot_vols docker docker; fi; if rt_ok podman; then ot_vols podman podman; fi; rt_end; " +
+        "if [ \"\$found\" = 0 ]; then if $CR --version | grep -qi podman; then ot_vols $CR podman; else ot_vols $CR docker; fi; fi"
 
     const val DOCKER_NETWORKS =
-        OT_HELPER + REQUIRE_RUNTIME +
-        "found=0; " +
-        "if command -v docker >/dev/null 2>&1 && ot 10 docker ps >/dev/null 2>&1; then found=1; ot 15 docker network ls --format 'docker\\t{{.ID}}\\t{{.Name}}\\t{{.Driver}}' 2>/dev/null; fi; " +
-        "if command -v podman >/dev/null 2>&1 && ot 10 podman ps >/dev/null 2>&1; then found=1; ot 15 podman network ls --format 'podman\\t{{.ID}}\\t{{.Name}}\\t{{.Driver}}' 2>/dev/null; fi; " +
-        "if [ \"\$found\" = 0 ]; then if $CR --version | grep -qi podman; then $CR network ls --format 'podman\\t{{.ID}}\\t{{.Name}}\\t{{.Driver}}'; else $CR network ls --format 'docker\\t{{.ID}}\\t{{.Name}}\\t{{.Driver}}'; fi; fi"
+        EACH_RUNTIME +
+        "if rt_ok docker; then rt_list docker network ls --format 'docker\\t{{.ID}}\\t{{.Name}}\\t{{.Driver}}' 2>/dev/null; fi; " +
+        "if rt_ok podman; then rt_list podman network ls --format 'podman\\t{{.ID}}\\t{{.Name}}\\t{{.Driver}}' 2>/dev/null; fi; " +
+        "rt_end; if [ \"\$found\" = 0 ]; then if $CR --version | grep -qi podman; then $CR network ls --format 'podman\\t{{.ID}}\\t{{.Name}}\\t{{.Driver}}'; else $CR network ls --format 'docker\\t{{.ID}}\\t{{.Name}}\\t{{.Driver}}'; fi; fi"
 
     /** The row [dockerNetworkInspect] prints, read back by [RemoteParsers.parseDockerNetworks]. */
     const val NETWORK_INSPECT_ROW = "netinspect"
@@ -917,6 +936,7 @@ object RemoteCommands {
     // xargs keeps a process with thousands of descriptors under the argument limit.
     // See [RemoteParsers.parseProcessUsage].
     const val PROCESSES =
+        OT_HELPER + PartialReads.LATE +
         "P=\$(LANG=C ps -eo pid,user,%cpu,%mem,vsz,etime,stat,comm 2>/dev/null | sort -k3 -rn | head -n 80); " +
         "[ -n \"\$P\" ] || P=\$(LANG=C ps w 2>/dev/null | head -n 80); printf '%s\\n' \"\$P\"; " +
         "echo '$PROCESS_CORES_MARKER'; { nproc || getconf _NPROCESSORS_ONLN; } 2>/dev/null; " +
@@ -925,7 +945,8 @@ object RemoteCommands {
         "for d in \$D; do echo \$d/io; ls -d \$d/fdinfo/* 2>/dev/null; done | " +
         "xargs grep -H -E '^(read_bytes|write_bytes|drm-client-id|drm-pdev|drm-engine-[a-z0-9-]+|drm-(total-)?cycles-[a-z0-9-]+):' 2>/dev/null; }; " +
         "s; sleep 1; s; " +
-        "if command -v nvidia-smi >/dev/null 2>&1; then echo '$PROCESS_NVIDIA_MARKER'; nvidia-smi pmon -c 1 -s u 2>/dev/null; " +
+        "if command -v nvidia-smi >/dev/null 2>&1; then echo '$PROCESS_NVIDIA_MARKER'; ot 10 nvidia-smi pmon -c 1 -s u 2>/dev/null; " +
+        "if ot_late \$?; then echo '${PartialReads.MARKER} nvidia-smi did not answer within 10s, so GPU use is not shown.'; fi; " +
         "elif [ -e /proc/driver/nvidia/version ] && [ -e /dev/nvidiactl ]; then echo '$PROCESS_NVIDIA_SMI_MISSING_MARKER'; fi; true"
 
     // FreeBSD/macOS BSD ps: same 8 columns via -axo (keywords differ slightly).
@@ -959,12 +980,19 @@ object RemoteCommands {
     // Detect the init system instead of assuming systemd: OpenRC hosts (Alpine, Gentoo) get
     // rc-status output (marked so the parser switches format); other inits return a marker the
     // UI can turn into an explanation instead of a silently blank tab.
+    //
+    // systemd's units and which of them start at boot are two questions: a wrong answer to either
+    // is said beside the rows of the other.
     const val SERVICES =
-        OT_HELPER +
+        OT_HELPER + PartialReads.LATE +
         "if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then " +
-        "{ ot 15 systemctl list-units --type=service --all --no-pager --no-legend --plain; " +
-        "echo '---ENABLED---'; ot 15 systemctl list-unit-files --type=service --no-pager --no-legend --plain 2>/dev/null; }; " +
-        "elif command -v rc-status >/dev/null 2>&1; then echo '---OPENRC---'; rc-status -a 2>/dev/null; " +
+        "ot 15 systemctl list-units --type=service --all --no-pager --no-legend --plain; OT_C=\$?; " +
+        "if ot_late \$OT_C; then echo '${PartialReads.MARKER} systemctl did not answer within 15s'; " +
+        "else [ \$OT_C = 0 ] || echo \"${PartialReads.MARKER} systemctl could not list the services (exit \$OT_C)\"; " +
+        "echo '---ENABLED---'; ot 15 systemctl list-unit-files --type=service --no-pager --no-legend --plain 2>/dev/null || " +
+        "echo '${PartialReads.MARKER} systemctl did not say which services start at boot'; fi; " +
+        "elif command -v rc-status >/dev/null 2>&1; then echo '---OPENRC---'; ot 15 rc-status -a 2>/dev/null; " +
+        "if ot_late \$?; then echo '${PartialReads.MARKER} rc-status did not answer within 15s'; fi; " +
         "else echo '---NOSYSTEMD---'; fi"
 
     /**
@@ -979,7 +1007,7 @@ object RemoteCommands {
      * script is arbitrary shell, and one that hangs must not take the whole list with it.
      */
     const val SERVICES_BSD =
-        OT_HELPER +
+        OT_HELPER + PartialReads.LATE +
         "if command -v rcctl >/dev/null 2>&1; then echo '$SERVICE_TABLE_MARKER'; " +
         "on=\" \$(rcctl ls on 2>/dev/null | tr '\\n' ' ') \"; up=\" \$(rcctl ls started 2>/dev/null | tr '\\n' ' ') \"; " +
         "for svc in \$(rcctl ls all 2>/dev/null); do " +
@@ -989,14 +1017,16 @@ object RemoteCommands {
         "elif command -v service >/dev/null 2>&1; then echo '$SERVICE_TABLE_MARKER'; " +
         "on=\" \$(service -e 2>/dev/null | sed 's|.*/||' | tr '\\n' ' ') \"; " +
         // Upper-case entries (FILESYSTEMS, LOGIN, …) are rcorder checkpoints, not services.
-        "for svc in \$(service -l 2>/dev/null | grep -v '^[A-Z_]*\$'); do " +
+        "OT_L=; for svc in \$(service -l 2>/dev/null | grep -v '^[A-Z_]*\$'); do " +
         // Without root, a pidfile only root may read (cron's, syslogd's) makes a running service
         // answer "Permission denied … is not running"; its process says otherwise.
-        "if o=\$(ot 5 service \"\$svc\" onestatus 2>&1); then s=running; " +
+        "o=\$(ot 5 service \"\$svc\" onestatus 2>&1); OT_C=\$?; if [ \$OT_C = 0 ]; then s=running; " +
+        "elif ot_late \$OT_C; then s=unknown; OT_L=\"\$OT_L\${OT_L:+, }\$svc\"; " +
         "elif [ \"\${o#*Permission denied}\" != \"\$o\" ] && pgrep -x \"\$svc\" >/dev/null 2>&1; then s=running; " +
         "else s=stopped; fi; " +
         "case \"\$on\" in *\" \$svc \"*) e=enabled;; *) e=disabled;; esac; " +
         "printf '%s\\t%s\\t%s\\t\\n' \"\$svc\" \"\$s\" \"\$e\"; done; " +
+        "[ -z \"\$OT_L\" ] || echo \"${PartialReads.MARKER} did not answer within 5s: \$OT_L\"; " +
         "else echo '---NOSYSTEMD---'; fi"
 
     /**
@@ -1008,10 +1038,11 @@ object RemoteCommands {
         "u=\$(id -u); if [ \"\$u\" = 0 ]; then d=system; else d=gui/\$u; launchctl print \"\$d\" >/dev/null 2>&1 || d=user/\$u; fi; "
 
     const val SERVICES_DARWIN =
-        LAUNCHD_DOMAIN +
+        OT_HELPER + PartialReads.LATE + LAUNCHD_DOMAIN +
         "off=\" \$(launchctl print-disabled \"\$d\" 2>/dev/null | awk -F'\"' '/=> (true|disabled)/{print \$2}' | tr '\\n' ' ') \"; " +
         "echo '$SERVICE_TABLE_MARKER'; " +
-        "launchctl list 2>/dev/null | awk 'NR>1' | while IFS=\"\$(printf '\\t')\" read -r pid st label; do " +
+        "OT_O=\$(ot 15 launchctl list 2>/dev/null); if ot_late \$?; then echo '${PartialReads.MARKER} launchctl did not answer within 15s'; fi; " +
+        "[ -z \"\$OT_O\" ] || printf '%s\\n' \"\$OT_O\" | awk 'NR>1' | while IFS=\"\$(printf '\\t')\" read -r pid st label; do " +
         "if [ \"\$pid\" != - ]; then s=running; elif [ \"\$st\" = 0 ]; then s=stopped; else s=failed; fi; " +
         "case \"\$off\" in *\" \$label \"*) e=disabled;; *) e=enabled;; esac; " +
         "printf '%s\\t%s\\t%s\\t\\n' \"\$label\" \"\$s\" \"\$e\"; done"
@@ -1317,7 +1348,8 @@ object RemoteCommands {
     } else {
         when (check) {
             QuickCheck.Uptime -> "uptime"
-            QuickCheck.Disk -> "df -h"
+            // Bounded, with only local storage when a dead network mount blocks `df`.
+            QuickCheck.Disk -> OT_HELPER + PartialReads.STORAGE + "ot_space"
             QuickCheck.Processes -> "ps aux | head -5"
         }
     }
@@ -1467,8 +1499,8 @@ object RemoteCommands {
      * installed. Combined stderr is returned.
      */
     fun archiveCreate(dir: String, archiveName: String, entries: List<String>, format: String): String {
-        val names = entries.joinToString(" ") { shellQuote(it) }
-        val out = shellQuote(archiveName)
+        val names = entries.joinToString(" ") { shellQuote(asPath(it)) }
+        val out = shellQuote(asPath(archiveName, isArchive = true))
         val body = when (format) {
             "zip" -> "zip -r -q $out $names"
             "tar" -> "tar -cf $out $names"
@@ -1477,6 +1509,14 @@ object RemoteCommands {
         }
         return "cd ${shellQuote(dir)} && $body 2>&1"
     }
+
+    /**
+     * [name] as archive tools can only read it: as a file. A file may be called
+     * `--checkpoint-action=exec=…` (tar runs that) or `@list` (7-Zip reads names from it), and tar
+     * takes an [isArchive] name with a colon for a file on another host. `./` in front stops all three.
+     */
+    private fun asPath(name: String, isArchive: Boolean = false): String =
+        if (name.startsWith("-") || name.startsWith("@") || (isArchive && ':' in name && !name.startsWith("/"))) "./$name" else name
 
     /** Run the first available 7-Zip binary with [args], or fail with a clear stderr message. */
     private fun sevenZipInvocation(args: String, quiet: Boolean = true): String {
@@ -1527,8 +1567,10 @@ object RemoteCommands {
             .removeSuffix(".tar.bz2").removeSuffix(".tbz2")
             .removeSuffix(".tar.xz").removeSuffix(".txz")
             .removeSuffix(".7z").removeSuffix(".rar").removeSuffix(".tar")
-        val a = shellQuote(archiveName)
-        val destQuoted = shellQuote(base)
+            // "...zip" would leave "..", the folder above, and "A.ZIP" the archive's own name.
+            .let { if (it in setOf("", ".", "..", archiveName)) "${archiveName}_extracted" else it }
+        val a = shellQuote(asPath(archiveName, isArchive = true))
+        val destQuoted = shellQuote(asPath(base))
         val lower = archiveName.lowercase()
         val extract = when {
             lower.endsWith(".zip") -> "unzip -o -q $a -d $destQuoted"
@@ -1573,7 +1615,7 @@ object RemoteCommands {
      * bytes land — the extraction tools' own path handling varies by build.
      */
     fun archiveListCommand(dir: String, archiveName: String): String {
-        val a = shellQuote(archiveName)
+        val a = shellQuote(asPath(archiveName, isArchive = true))
         val lower = archiveName.lowercase()
         val links = "true"
         // The link scan is a pipeline (`tool | awk`), whose exit status is awk's: a missing
@@ -1581,12 +1623,18 @@ object RemoteCommands {
         // let a symlink entry through unchecked. Each link step therefore first runs its tool
         // for status alone (`tool >/dev/null`, twice-run: a listing is cheap next to an
         // unchecked extraction) and only then the emitting pipeline, `&&`-chained so any
-        // scan failure fails the whole step and the caller refuses the extraction.
+        // scan failure fails the whole step and the caller refuses the extraction. Fallbacks
+        // count only when they can actually show permissions (U2-12): zipinfo's -l and
+        // unzip's -Z -l detail listing, plus unrar's technical listing for .rar when
+        // bsdtar is absent. Plain `unzip -l` is not a fallback: it has no trustworthy
+        // permissions column, and a crafted filename line can pose as a link row.
         val (names, linkLines) = when {
             lower.endsWith(".zip") -> (
                 "(unzip -Z1 -- $a 2>/dev/null || unzip -l -- $a 2>/dev/null)" to
-                    "(command -v zipinfo >/dev/null 2>&1 && zipinfo -l -- $a >/dev/null 2>&1) && " +
-                    "(zipinfo -l -- $a 2>/dev/null | awk '/^l[rwx-]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}')"
+                    "((command -v zipinfo >/dev/null 2>&1 && zipinfo -l -- $a >/dev/null 2>&1) && " +
+                    "(zipinfo -l -- $a 2>/dev/null | awk '/^l[rwx-]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}')) || " +
+                    "((unzip -Z -l -- $a >/dev/null 2>&1) && " +
+                    "(unzip -Z -l -- $a 2>/dev/null | awk '/^l[rwx-]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}'))"
                 )
             // No `--` after tar's -f: the next token is taken as the archive file itself.
             lower.endsWith(".tar.gz") || lower.endsWith(".tgz") || lower.endsWith(".tar.bz2") ||
@@ -1599,8 +1647,10 @@ object RemoteCommands {
             lower.endsWith(".7z") -> sevenZipInvocation("l -slt $a", quiet = false) to links
             lower.endsWith(".rar") -> (
                 "(unrar lb $a 2>/dev/null || bsdtar -tf $a 2>/dev/null)" to
-                    "(command -v bsdtar >/dev/null 2>&1 && bsdtar -tvf $a >/dev/null 2>&1) && " +
-                    "(bsdtar -tvf $a 2>/dev/null | awk '/^[lh]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}')"
+                    "((command -v bsdtar >/dev/null 2>&1 && bsdtar -tvf $a >/dev/null 2>&1) && " +
+                    "(bsdtar -tvf $a 2>/dev/null | awk '/^[lh]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}')) || " +
+                    "((command -v unrar >/dev/null 2>&1 && unrar lt $a >/dev/null 2>&1) && " +
+                    "(unrar lt $a 2>/dev/null | awk '/(^|[ =:])[lh][rwx-]{9}|^ *Target:|^ *Type:.*([Ll]ink|[Jj]unction)/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}'))"
                 )
             else -> "false" to links
         }
@@ -2062,7 +2112,7 @@ object RemoteCommands {
         // `ot` is POSIX sh: no arrays, no `${@:2}`, works under dash/BusyBox. Hosts without
         // `timeout` (rare; it is in coreutils and BusyBox) simply run the command unbounded, which
         // is the old behaviour rather than a regression.
-        append(OT_HELPER)
+        append(OT_HELPER + PartialReads.STORAGE)
         append("echo '@OS'; uname -s 2>/dev/null || echo Linux; ")
         // Distro pretty-name so homelab OSes (Raspberry Pi OS, Ubuntu, Debian, Proxmox, OpenWrt,
         // Alpine, …) show by name instead of a bare "Linux".
@@ -2088,19 +2138,12 @@ object RemoteCommands {
         append("echo '@MEM'; LANG=C free -b 2>/dev/null | grep -i '^Mem' || true; ")
         // /proc/meminfo fallback (kB) for BusyBox/Alpine where `free -b`/columns differ or are absent.
         append("echo '@MEMINFO'; grep -iE '^(MemTotal|MemFree|MemAvailable):' /proc/meminfo 2>/dev/null || true; ")
-        // BusyBox df has no -B; fall back to -Pk with a KB1024 marker so the parser scales ×1024.
         // A section that cannot be collected emits `!UNAVAILABLE <reason>` instead of nothing, so
         // the UI can say *why* a metric is missing rather than implying the host has no disks. The
         // reason is written for a person reading a host card, not for a log.
-        append("echo '@DISK'; d=\$(ot 5 df -PB1 / 2>/dev/null | tail -1); ")
-        append("[ -z \"\$d\" ] && d=\$(ot 5 df -Pk / 2>/dev/null | tail -1 | sed 's/^/KB1024 /'); ")
-        append("if [ -n \"\$d\" ]; then printf '%s\\n' \"\$d\"; ")
-        append("else echo '!UNAVAILABLE df / did not answer within 5s'; fi; ")
+        append("echo '@DISK'; ot_root -PB1; ")
         // All real filesystem mounts (capacity per partition); pseudo-fs are filtered when parsed.
-        append("echo '@DISKS'; d=\$(ot 5 df -PB1 2>/dev/null | tail -n +2); ")
-        append("[ -z \"\$d\" ] && d=\$(ot 5 df -Pk 2>/dev/null | tail -n +2 | sed 's/^/KB1024 /'); ")
-        append("if [ -n \"\$d\" ]; then printf '%s\\n' \"\$d\"; ")
-        append("else echo '!UNAVAILABLE df did not answer within 5s - an unreachable network mount (NFS/SMB) blocks it'; fi; ")
+        append("echo '@DISKS'; ot_disks -PB1; ")
         append("echo '@LOAD'; cat /proc/loadavg 2>/dev/null || true; ")
         append("echo '@UP'; cat /proc/uptime 2>/dev/null || true; ")
         // Per-core CPU jiffies (rates computed from the delta between polls).
@@ -2114,13 +2157,16 @@ object RemoteCommands {
         // Per-device cumulative read/write sectors (rates computed from the delta between polls).
         append("echo '@DISKIO'; cat /proc/diskstats 2>/dev/null || true; ")
         // Best-effort SMART health per whole disk (needs smartctl + root; silently empty otherwise).
-        append("echo '@SMART'; if command -v smartctl >/dev/null 2>&1; then ")
+        append("echo '@SMART'; late=; if command -v smartctl >/dev/null 2>&1; then ")
         append("for d in /sys/block/sd? /sys/block/nvme?n? /sys/block/vd?; do ")
         append("[ -e \"\$d\" ] || continue; n=\$(basename \"\$d\"); ")
-        append("h=\$(ot 5 smartctl -H /dev/\$n 2>/dev/null | grep -iE 'overall-health|test result' | sed 's/.*: *//'); ")
+        append("s=\$(ot 5 smartctl -H /dev/\$n 2>/dev/null); c=\$?; h=\$(printf '%s\\n' \"\$s\" | grep -iE 'overall-health|test result' | sed 's/.*: *//'); ")
+        // smartctl's own exit status is a bit mask that can look like a timeout, so its answer counts first.
+        append("[ -n \"\$h\" ] || ! ot_late \$c || { late=\"\$late \$n\"; continue; }; ")
         // A USB drive is read through its enclosure, and most pass SMART through only as SAT.
         append("[ -n \"\$h\" ] || h=\$(ot 5 smartctl -d sat -H /dev/\$n 2>/dev/null | grep -iE 'overall-health|test result' | sed 's/.*: *//'); ")
         append("[ -n \"\$h\" ] && printf '%s\\t%s\\n' \"\$n\" \"\$h\"; done; ")
+        append("[ -z \"\$late\" ] || echo \"${PartialReads.MARKER} smartctl did not answer within 5s for\$late, so the health of that drive is not shown.\"; ")
         append("else echo '!UNAVAILABLE smartctl is not installed, so drive health cannot be read'; fi; ")
         // Active TCP connection count (ss preferred, /proc fallback). `ss | wc -l` always exits 0
         // (wc's status), so the count itself must be tested or the fallback can never run.
@@ -2131,7 +2177,7 @@ object RemoteCommands {
 
     /** FreeBSD/OpenBSD host metrics via sysctl/df/netstat (no /proc). Per-core/disk-I/O/SMART skipped. */
     val METRICS_BSD = buildString {
-        append(OT_HELPER)
+        append(OT_HELPER + PartialReads.STORAGE)
         append("echo '@OS'; uname -s; ")
         append("echo '@CPU'; LANG=C top -b -d1 2>/dev/null | grep -i 'CPU:' | head -1 || true; ")
         append("echo '@SYSMEM'; echo phys \$(sysctl -n hw.physmem 2>/dev/null); ")
@@ -2139,12 +2185,12 @@ object RemoteCommands {
         append("echo free \$(sysctl -n vm.stats.vm.v_free_count 2>/dev/null); ")
         append("echo inactive \$(sysctl -n vm.stats.vm.v_inactive_count 2>/dev/null); ")
         append("echo cache \$(sysctl -n vm.stats.vm.v_cache_count 2>/dev/null); ")
-        append("echo '@DISK'; ot 5 df -Pk / 2>/dev/null | tail -1 || true; ")
+        append("echo '@DISK'; ot_root -Pk; ")
         // Appliances built on FreeBSD, so their scripts reach only them.
         append("echo '@PLATFORM'; command -v midclt >/dev/null 2>&1 && echo truenas; ")
         append("grep -qi pfsense /etc/platform 2>/dev/null && echo pfsense; ")
         append("command -v opnsense-version >/dev/null 2>&1 && echo opnsense; true; ")
-        append("echo '@DISKS'; ot 5 df -Pk 2>/dev/null | tail -n +2 || true; ")
+        append("echo '@DISKS'; ot_disks -Pk; ")
         append("echo '@LOADAVG'; sysctl -n vm.loadavg 2>/dev/null || true; ")
         append("echo '@BOOT'; sysctl -n kern.boottime 2>/dev/null || true; ")
         append("echo '@NOW'; date +%s 2>/dev/null || true; ")
@@ -2155,14 +2201,14 @@ object RemoteCommands {
 
     /** macOS host metrics: like BSD but memory from `vm_stat` + `hw.memsize`. */
     val METRICS_DARWIN = buildString {
-        append(OT_HELPER)
+        append(OT_HELPER + PartialReads.STORAGE)
         append("echo '@OS'; uname -s; ")
         append("echo '@CPU'; LANG=C top -l1 -n0 2>/dev/null | grep -i 'CPU usage' | head -1 || true; ")
         append("echo '@MEMSIZE'; sysctl -n hw.memsize 2>/dev/null || true; ")
         append("echo '@VMSTAT'; vm_stat 2>/dev/null || true; ")
         // -P: without it macOS adds inode columns, which would end up in the mount point.
-        append("echo '@DISK'; ot 5 df -Pk / 2>/dev/null | tail -1 || true; ")
-        append("echo '@DISKS'; ot 5 df -Pk 2>/dev/null | tail -n +2 || true; ")
+        append("echo '@DISK'; ot_root -Pk; ")
+        append("echo '@DISKS'; ot_disks -Pk; ")
         append("echo '@LOADAVG'; sysctl -n vm.loadavg 2>/dev/null || true; ")
         append("echo '@BOOT'; sysctl -n kern.boottime 2>/dev/null || true; ")
         append("echo '@NOW'; date +%s 2>/dev/null || true; ")
@@ -2945,8 +2991,8 @@ object RemoteParsers {
                  hasNumber(sections["MEMINFO"].orEmpty(), """Mem(?:Available|Free):\s+\d+\s*kB"""))
         }
         val diskSection = when (os) { "Windows" -> "WINDISK"; "Linux" -> "DISK"; else -> "DISKS" }
-        val diskValid = sections[diskSection].orEmpty().trim().removePrefix("KB1024").trim().lineSequence().any {
-            numericPair(it, 1, 2) && (os == "Windows" || it.trim().split(Regex("""\s+""")).lastOrNull() == "/")
+        val diskValid = sections[diskSection].orEmpty().lineSequence().map { it.trim().removePrefix("KB1024").trim() }.any {
+            numericPair(it, 1, 2) && (os == "Windows" || it.split(Regex("""\s+""")).lastOrNull() == "/")
         }
         return cpuReading != null && cpuReading.isFinite() && cpuReading in 0f..100f && memoryValid && diskValid &&
             parsed.memTotalBytes > 0 && parsed.diskTotalBytes > 0 &&
@@ -3030,7 +3076,7 @@ object RemoteParsers {
         return HostMetrics(
             cpu, memUsed, memTotal, diskUsed, diskTotal, l1, l5, l15, uptime, procCount,
             cpuTempC = cpuTempC, tcpConnections = tcpConnections, disks = disks, os = osLabel,
-            platforms = platforms, unavailable = parseUnavailable(sections),
+            platforms = platforms, unavailable = parseUnavailable(sections), partial = parsePartial(sections),
         )
     }
 
@@ -3086,6 +3132,7 @@ object RemoteParsers {
             cpu, memUsed, memTotal, root?.usedBytes ?: 0L, root?.totalBytes ?: 0L,
             load.getOrElse(0) { 0f }, load.getOrElse(1) { 0f }, load.getOrElse(2) { 0f }, uptime, procCount,
             tcpConnections = tcp, disks = disks, netInterfaces = parseBsdNetstat(sections["NETSTAT"].orEmpty()), os = os, platforms = setOf(platform),
+            unavailable = parseUnavailable(sections), partial = parsePartial(sections),
         )
     }
 
@@ -3272,6 +3319,10 @@ object RemoteParsers {
         }.toMap()
 
     internal const val UNAVAILABLE_MARKER = "!UNAVAILABLE"
+
+    /** Section name -> what that section left out and why, next to the rows it does have. */
+    internal fun parsePartial(sections: Map<String, String>): Map<String, String> =
+        sections.mapNotNull { (name, body) -> PartialReads.reason(body)?.let { name to it } }.toMap()
 
     internal fun splitSections(output: String): Map<String, String> {
         val map = HashMap<String, String>()

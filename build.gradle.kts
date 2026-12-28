@@ -11,7 +11,7 @@ buildscript {
     resolutionStrategy.dependencySubstitution {
       val patchedModules = listOf(
         Triple("com.google.guava:guava", "30.1.1-jre", "33.6.0-jre"),
-        Triple("org.apache.commons:commons-lang3", "3.16.0", "3.19.0"),
+        Triple("org.apache.commons:commons-lang3", "3.16.0", "3.22.0"),
         Triple("org.bitbucket.b_c:jose4j", "0.9.5", "0.9.6"),
         Triple("org.bouncycastle:bcprov-jdk18on", "1.79", "1.87"),
         Triple("org.bouncycastle:bcpkix-jdk18on", "1.79", "1.87"),
@@ -43,13 +43,22 @@ val bouncyCastleBaseline = libs.versions.bcprov.get()
 val guavaAndroidBaseline = libs.versions.guavaAndroid.get()
 
 fun baselineAtLeast(actual: String, minimum: String): Boolean {
-  val actualParts = actual.substringBefore('-').split('.').map(String::toInt)
-  val minimumParts = minimum.split('.').map(String::toInt)
+  // "4.1.142.Final" counts as 4.1.142.
+  fun numbers(version: String) = version.substringBefore('-').split('.').map(String::toIntOrNull).takeWhile { it != null }.filterNotNull()
+  val actualParts = numbers(actual)
+  val minimumParts = numbers(minimum)
   for (index in 0 until maxOf(actualParts.size, minimumParts.size)) {
     val difference = actualParts.getOrElse(index) { 0 }.compareTo(minimumParts.getOrElse(index) { 0 })
     if (difference != 0) return difference > 0
   }
   return true
+}
+
+/** Raises a request below [minimum] to it; a dependency that asks for a newer fixed release keeps it. */
+fun DependencyResolveDetails.atLeast(minimum: String, reason: String) {
+  if (baselineAtLeast(requested.version.orEmpty(), minimum)) return
+  useVersion(minimum)
+  because(reason)
 }
 
 // Catalog upgrades must remain effective without permitting a later downgrade below the existing
@@ -72,7 +81,7 @@ allprojects {
       // at the VULNERABLE versions, and Dependabot rewrites full-coordinate literals.
       val patchedModules = listOf(
         Triple("com.google.guava:guava", "30.1.1-jre", "33.6.0-jre"),
-        Triple("org.apache.commons:commons-lang3", "3.16.0", "3.19.0"),
+        Triple("org.apache.commons:commons-lang3", "3.16.0", "3.22.0"),
         Triple("org.bouncycastle:bcprov-jdk18on", "1.79", bouncyCastleBaseline),
         Triple("org.bouncycastle:bcpkix-jdk18on", "1.79", bouncyCastleBaseline),
         Triple("org.bouncycastle:bcutil-jdk18on", "1.79", bouncyCastleBaseline),
@@ -96,8 +105,7 @@ allprojects {
           because("keep ABI validation tooling reproducible and aligned with the Kotlin plugin")
         }
         requested.group == "io.netty" && requested.name.startsWith("netty-") -> {
-          useVersion("4.1.135.Final")
-          because("align the Netty family to the patched security baseline")
+          atLeast("4.1.142.Final", "align the Netty family to the patched security baseline")
         }
         // Keep the security floor aligned with reviewed catalog updates. A hardcoded 1.85.2
         // previously overrode the catalog's 1.86 and silently shipped the older provider.
@@ -113,17 +121,14 @@ allprojects {
           because("replace vulnerable Android-flavoured Guava transitives")
         }
         requested.group == "org.apache.commons" && requested.name == "commons-lang3" -> {
-          useVersion("3.19.0")
-          because("use a release with bounded recursive processing")
+          atLeast("3.22.0", "use a release with bounded recursive processing")
         }
         requested.group == "org.apache.httpcomponents" &&
           requested.name in setOf("httpclient", "httpmime") -> {
-          useVersion("4.5.14")
-          because("align Apache HttpComponents clients to the patched maintenance release")
+          atLeast("4.5.14", "align Apache HttpComponents clients to the patched maintenance release")
         }
         requested.group == "org.apache.httpcomponents" && requested.name == "httpcore" -> {
-          useVersion("4.4.16")
-          because("align Apache HttpComponents core with the patched client family")
+          atLeast("4.4.16", "align Apache HttpComponents core with the patched client family")
         }
       }
     }

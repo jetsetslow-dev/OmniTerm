@@ -76,39 +76,44 @@ object HostChecks {
      * the running flavour (plain Debian and Proxmox never write the flag); the Red Hat family:
      * needs-restarting exits 1 (0 is no, anything else is a failed check); Arch: the running
      * kernel's modules are gone; FreeBSD: installed != running kernel. [limit] is put in front of
-     * needs-restarting, which can be slow.
+     * needs-restarting, which can be slow; [late] is a `case` branch for when that limit ended it.
      */
-    fun rebootCheck(limit: String = ""): String =
+    fun rebootCheck(limit: String = "", late: String = ""): String =
         "rb=; if [ -f /etc/debian_version ]; then rb=no; r=\$(uname -r); f=\$(printf '%s' \"\$r\" | sed 's/^[0-9.]*-[0-9]*//'); " +
             "k=\$(ls /boot/vmlinuz-*\"\$f\" 2>/dev/null | sed 's#.*/vmlinuz-##' | sort -V 2>/dev/null | tail -n 1); " +
             "if [ -f /var/run/reboot-required ] || { [ -n \"\$k\" ] && [ \"\$k\" != \"\$r\" ]; }; then rb=yes; fi; " +
-            "elif command -v needs-restarting >/dev/null 2>&1; then ${limit}needs-restarting -r >/dev/null 2>&1; case \$? in 0) rb=no;; 1) rb=yes;; esac; " +
+            "elif command -v needs-restarting >/dev/null 2>&1; then ${limit}needs-restarting -r >/dev/null 2>&1; case \$? in 0) rb=no;; 1) rb=yes;;$late esac; " +
             "elif [ -f /etc/arch-release ] && [ -d /usr/lib/modules ]; then if [ -d \"/usr/lib/modules/\$(uname -r)\" ]; then rb=no; else rb=yes; fi; " +
             "elif command -v freebsd-version >/dev/null 2>&1; then if [ \"\$(freebsd-version -k)\" = \"\$(freebsd-version -r)\" ]; then rb=no; else rb=yes; fi; fi; "
 
     /**
      * One round trip for every probed check. Each section prints `!OK` only when its tool ran, so
      * a host without systemd, ZFS or NUT says nothing about them instead of reporting "none".
+     * A tool that is there but hangs or fails says why (`!UNAVAILABLE`, or `!PARTIAL` beside rows).
      * POSIX sh with the [RemoteCommands.OT_HELPER] time limits, so one wedged tool cannot hang it.
      */
     val PROBE: String = buildString {
-        append(RemoteCommands.OT_HELPER)
+        append(RemoteCommands.OT_HELPER + PartialReads.TRY)
         // systemd as PID 1, not merely installed (containers often ship systemctl without it).
         append("echo '@FAILED'; if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then ")
-        append("echo '!OK'; ot 10 systemctl --failed --no-legend --plain 2>/dev/null | awk '{print \$1}'; fi; ")
+        append("if ot_try 10 systemctl --failed --no-legend --plain; then echo '!OK'; printf '%s\\n' \"\$OT_O\" | awk '{print \$1}'; fi; fi; ")
         // The container list Docker → Containers uses, so a row reads the same in both places.
-        append("echo '@CONTAINERS'; o=\$( ( ${RemoteCommands.DOCKER_PS} ) 2>/dev/null ) && { echo '!OK'; printf '%s\\n' \"\$o\"; }; ")
-        append("echo '@ZFS'; if command -v zpool >/dev/null 2>&1; then echo '!OK'; ")
-        append("ot 10 zpool list -H -o name,health 2>/dev/null | while read -r p h; do ")
-        append("d=\$(ot 10 zpool status \"\$p\" 2>/dev/null | sed -n 's/.*scrub repaired.* on //p' | head -1); ")
+        append("echo '@CONTAINERS'; if o=\$( ( ${RemoteCommands.DOCKER_PS} ) 2>&1 ); then echo '!OK'; printf '%s\\n' \"\$o\"; ")
+        append("else printf '%s\\n' \"\$o\" | grep 'did not answer' | head -n 1 | sed 's/^/!UNAVAILABLE /'; fi; ")
+        append("echo '@ZFS'; if command -v zpool >/dev/null 2>&1 && ot_try 10 zpool list -H -o name,health; then echo '!OK'; ")
+        append("printf '%s\\n' \"\$OT_O\" | while read -r p h; do [ -n \"\$p\" ] || continue; ")
+        append("s=\$(ot 10 zpool status \"\$p\" 2>/dev/null </dev/null); ")
+        append("if ot_late \$?; then echo \"${PartialReads.MARKER} zpool status did not answer within 10s for \$p\"; fi; ")
+        append("d=\$(printf '%s\\n' \"\$s\" | sed -n 's/.*scrub repaired.* on //p' | head -n 1); ")
         // GNU and BusyBox date take -d; FreeBSD (TrueNAS CORE) parses the same ctime text with -j -f.
         append("e=; [ -n \"\$d\" ] && e=\$(date -d \"\$d\" +%s 2>/dev/null || date -j -f '%a %b %d %H:%M:%S %Y' \"\$d\" +%s 2>/dev/null); ")
         append("printf '%s\\t%s\\t%s\\n' \"\$p\" \"\$h\" \"\$e\"; done; fi; ")
         append("echo '@MDSTAT'; if [ -r /proc/mdstat ]; then echo '!OK'; cat /proc/mdstat; fi; ")
-        append("echo '@UPS'; if command -v upsc >/dev/null 2>&1; then echo '!OK'; ")
-        append("for u in \$(ot 5 upsc -l 2>/dev/null); do s=\$(ot 5 upsc \"\$u\" ups.status 2>/dev/null) && printf '%s\\t%s\\n' \"\$u\" \"\$s\"; done; fi; ")
+        append("echo '@UPS'; if command -v upsc >/dev/null 2>&1 && ot_try 5 upsc -l; then echo '!OK'; ")
+        append("for u in \$OT_O; do if s=\$(ot 5 upsc \"\$u\" ups.status 2>/dev/null); then printf '%s\\t%s\\n' \"\$u\" \"\$s\"; ")
+        append("else echo \"${PartialReads.MARKER} upsc could not read \$u\"; fi; done; fi; ")
         // Only where the host can tell, so other systems stay unknown rather than "no reboot needed".
-        append("echo '@REBOOT'; ${rebootCheck("ot 30 ")}[ -z \"\$rb\" ] || echo '!OK'; [ \"\$rb\" != yes ] || echo yes; true")
+        append("echo '@REBOOT'; ${rebootCheck("ot 30 ", " 124|137|142|143) echo '!UNAVAILABLE needs-restarting did not answer within 30s';;")}[ -z \"\$rb\" ] || echo '!OK'; [ \"\$rb\" != yes ] || echo yes; true")
     }
 
     /** What [PROBE] found; a null field is a check the host could not answer. */
@@ -123,6 +128,11 @@ object HostChecks {
         /** UPS units on battery or low battery. */
         val upsOnBattery: List<String>? = null,
         val rebootRequired: Boolean? = null,
+        /**
+         * Why a check could not see everything, by its metric. What it did see still counts when it
+         * is a problem, but it no longer proves that nothing is wrong ([sample]).
+         */
+        val missing: Map<String, String> = emptyMap(),
     )
 
     fun parse(raw: String): Reading {
@@ -130,8 +140,11 @@ object HostChecks {
         fun known(name: String): List<String>? {
             val lines = sections[name]?.lineSequence()?.map { it.trimEnd() }?.filter { it.isNotBlank() }?.toList() ?: return null
             if (lines.firstOrNull()?.startsWith("!OK") != true) return null
-            return lines.drop(1)
+            return lines.drop(1).filterNot { it.startsWith("!") }
         }
+        fun reason(name: String): String? = sections[name]?.lineSequence()?.map { it.trim() }
+            ?.filter { it.startsWith("!UNAVAILABLE ") || it.startsWith("${PartialReads.MARKER} ") }
+            ?.map { it.substringAfter(' ').trim() }?.distinct()?.joinToString("; ")?.ifEmpty { null }
         val zfs = known("ZFS")?.map { it.split('\t') }
         val pools = zfs?.mapNotNull { cells -> cells.getOrNull(0)?.takeIf { it.isNotBlank() }?.let { it to cells } }
         val poolProblems = pools?.filter { (_, cells) -> !cells.getOrElse(1) { "" }.equals("ONLINE", ignoreCase = true) }
@@ -148,6 +161,17 @@ object HostChecks {
                 name.takeIf { it.isNotEmpty() && ("OB" in status || "LB" in status) }
             },
             rebootRequired = known("REBOOT")?.any { it.trim() == "yes" },
+            missing = listOfNotNull(
+                reason("FAILED")?.let { FAILED_SERVICES to it },
+                // A Docker client without its daemon beside a working Podman hides nothing: only a
+                // runtime that hangs, or that answers and then cannot list, does.
+                reason("CONTAINERS")?.takeIf { "did not answer" in it || "failed (exit" in it }?.let { CONTAINER_PROBLEMS to it },
+                // `zpool` without the kernel module fails too, and has no pools to miss.
+                reason("ZFS")?.takeIf { it.startsWith("zpool did not answer") }?.let { STORAGE_HEALTH to it },
+                reason("ZFS")?.let { SCRUB_AGE to it },
+                reason("UPS")?.let { UPS_ON_BATTERY to it },
+                reason("REBOOT")?.let { REBOOT_REQUIRED to it },
+            ).toMap(),
         )
     }
 
@@ -205,6 +229,15 @@ object HostChecks {
             REBOOT_REQUIRED -> reading.rebootRequired?.let { (if (it) 1f else 0f) to emptyList() }
             else -> null
         }
+
+    /**
+     * The value a rule acts on: [valueOf], except that a check with a part [Reading.missing] counts
+     * only when what it did see alerts by itself. "Nothing wrong in the rest" would end an incident
+     * nobody fixed.
+     */
+    fun sample(metricName: String, reading: Reading, disks: List<DiskUsage>, nowEpochSec: Long, threshold: Float): Pair<Float, List<String>>? =
+        valueOf(metricName, reading, disks, nowEpochSec)
+            ?.takeIf { metricName !in reading.missing || breached(metricName, it.first, threshold) }
 
     /** A reading as the rule list and notifications show it. */
     fun describe(metricName: String, value: Float): String = when (metricName) {

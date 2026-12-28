@@ -146,9 +146,9 @@ fun SftpScreen(viewModel: AppViewModel) {
         // Subtab order puts the Bookmarks jump list first, then the two browsing surfaces
         // (SFTP host, then network Shares), and the Transfers activity log last.
         if (!typing) SubtabRow(pages, scrollableWhenOverflow = true, edgePadding = 0.dp) {
-            Tab(selected = viewModel.activeSftpTab == 0, onClick = { viewModel.activeSftpTab = 0 }) { Text(stringResource(R.string.bookmarks), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(horizontal = LocalSubtabLabelInset.current, vertical = 8.dp)) }
-            Tab(selected = viewModel.activeSftpTab == 1, enabled = srv != null, onClick = { viewModel.activeSftpTab = 1 }) { Text(stringResource(R.string.sftp), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(horizontal = LocalSubtabLabelInset.current, vertical = 8.dp)) }
-            Tab(selected = viewModel.activeSftpTab == 2, onClick = { viewModel.activeSftpTab = 2 }) { Text(stringResource(R.string.shares), fontSize = OmniTextSize.Dense, maxLines = 1, modifier = Modifier.padding(horizontal = LocalSubtabLabelInset.current, vertical = 8.dp)) }
+            Tab(selected = viewModel.activeSftpTab == 0, onClick = { viewModel.activeSftpTab = 0 }) { SubtabLabel(stringResource(R.string.bookmarks)) }
+            Tab(selected = viewModel.activeSftpTab == 1, enabled = srv != null, onClick = { viewModel.activeSftpTab = 1 }) { SubtabLabel(stringResource(R.string.sftp)) }
+            Tab(selected = viewModel.activeSftpTab == 2, onClick = { viewModel.activeSftpTab = 2 }) { SubtabLabel(stringResource(R.string.shares)) }
             Tab(selected = viewModel.activeSftpTab == 3, onClick = { viewModel.activeSftpTab = 3 }) {
                 Row(Modifier.padding(horizontal = LocalSubtabLabelInset.current), verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.transfers), fontSize = OmniTextSize.Dense, maxLines = 1)
@@ -207,7 +207,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
     val deleteScope = rememberSafeCoroutineScope("ShareDelete")
     ConfirmHost(confirm)
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    FilesPage(onHeight = {}) {
         viewModel.networkShareMessage?.let { message ->
             val isError = viewModel.networkShareMessageIsError
             OmniCard(
@@ -1549,6 +1549,7 @@ internal fun ShareEditorDialog(viewModel: AppViewModel) {
                 // (and with it this dialog); failure leaves both in place.
                 viewModel.saveShareDialogDraft { }
             },
+            onManageTunnels = { viewModel.tunnelsPopupOpen = true },
         )
     }
 }
@@ -1577,6 +1578,7 @@ internal fun NetworkShareDialog(
     accessHostnames: Map<Int, List<String>>? = null,
     servers: List<ServerEntity> = emptyList(),
     homeWifi: List<String> = emptyList(),
+    onManageTunnels: (() -> Unit)? = null,
 ) {
     val seedProtocol = draft?.protocol ?: initial?.protocol ?: "SMB"
     var name by remember { mutableStateOf(draft?.name ?: initial?.name.orEmpty()) }
@@ -1648,6 +1650,7 @@ internal fun NetworkShareDialog(
     val accessUnchosen = accessProblem(accessHostnames?.get(tunnelId), address, tunnelHost, TunnelPickerText.SHARE)?.resolve()
 
     val hostMissing = stringResource(R.string.share_host_missing)
+    @Composable
     fun validateDraft(): String? {
         val normalizedProtocol = protocol.uppercase(Locale.ROOT)
         val port = portText.toIntOrNull()
@@ -1661,9 +1664,10 @@ internal fun NetworkShareDialog(
                 "SFTP needs a username or credential profile."
             credentialProfiles.firstOrNull { it.id == authProfileId }
                 ?.let { !shareProfileOffered(it.authType, normalizedProtocol) } == true ->
-                "SSH key profiles can only be used for SFTP shares. Pick a password profile, or enter a username and password."
+                stringResource(R.string.ssh_key_profiles_sftp_shares_only)
             !anonymous && authProfileId == null && username.isBlank() ->
-                "Username is required when anonymous login is off and no profile is selected."
+                if (normalizedProtocol == "SFTP") stringResource(R.string.share_username_required)
+                else "Username is required when anonymous login is off and no profile is selected."
             tunnelProblem != null -> tunnelProblem
             accessUnchosen != null -> accessUnchosen
             else -> null
@@ -1878,6 +1882,7 @@ internal fun NetworkShareDialog(
                         ownAddress = address,
                         onOwnAddress = { address = it },
                         directOn = homeWifi,
+                        onManageTunnels = onManageTunnels,
                     )
                 }
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2, colors = omniTextFieldColors())
@@ -1923,7 +1928,7 @@ internal fun NetworkShareDialog(
                         hostId = hostId,
                     )
                 )
-            }) { Text(if (saving) "Saving…" else stringResource(R.string.save)) }
+            }) { Text(if (saving) stringResource(R.string.saving) else stringResource(R.string.save)) }
         },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text(stringResource(R.string.cancel)) } },
     )
@@ -2933,7 +2938,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 ) { viewModel.sftpExtractArchive(file) }
                             }
                         }
-                        FileActionButton(R.string.rename_node, Icons.Filled.DriveFileRenameOutline, "sftp.file.rename", enabled = !viewModel.sftpOpRunning) {
+                        FileActionButton(R.string.rename, Icons.Filled.DriveFileRenameOutline, "sftp.file.rename", enabled = !viewModel.sftpOpRunning) {
                             selectedFileForOption = null
                             renameInput = file.name
                             renameTargetName = file.name
@@ -2984,7 +2989,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                             }
                         }
                         FileActionButton(
-                            R.string.delete_node,
+                            R.string.delete,
                             Icons.Filled.Delete,
                             "sftp.file.delete",
                             enabled = !viewModel.sftpOpRunning,
@@ -3882,7 +3887,7 @@ private fun BookmarkEditDialog(
         confirmButton = {
             TextButton(
                 enabled = (selServerId != null || selShareId != null) && path.isNotBlank(),
-                onClick = { onSave(selServerId, selShareId, path.trim()) },
+                onClick = { onSave(selServerId, selShareId, path) },
             ) { Text(stringResource(R.string.save)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },

@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -11,10 +12,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -113,13 +118,14 @@ internal fun CreateCredentialProfileDialog(
 /**
  * Generate a new key pair (RSA on this phone, or on a security key), shared by
  * Tools → Auth & keys and the Add host form. [onFinished] fires for every outcome
- * (for caller feedback banners); [onGenerated] only when a key was made.
+ * (for caller feedback banners); [onGenerated] only when a key was made, which
+ * [GeneratedKeyDialog] then shows.
  */
 @Composable
 internal fun GenerateKeyDialog(
     viewModel: AppViewModel,
     onDismiss: () -> Unit,
-    onGenerated: (GeneratedKey) -> Unit = {},
+    onGenerated: (alias: String) -> Unit = {},
     onFinished: (ok: Boolean, message: String) -> Unit = { _, _ -> },
 ) {
     var alias by rememberSaveable { mutableStateOf("") }
@@ -128,7 +134,9 @@ internal fun GenerateKeyDialog(
     var requirePin by rememberSaveable { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        // Generation runs for seconds; a dismissal here would clear the caller's routing
+        // flags under the finishing callback.
+        onDismissRequest = { if (!viewModel.sshKeygenRunning) onDismiss() },
         title = { Text(stringResource(R.string.generate_cryptographic_keypair)) },
         text = {
             Column(
@@ -188,7 +196,8 @@ internal fun GenerateKeyDialog(
                     val done = { ok: Boolean, msg: String, priv: String?, pub: String? ->
                         onFinished(ok, msg)
                         if (ok && priv != null && pub != null) {
-                            onGenerated(GeneratedKey(alias, priv, pub, onSecurityKey != null))
+                            viewModel.showGeneratedKey(GeneratedKey(alias, priv, pub, onSecurityKey != null))
+                            onGenerated(alias)
                         }
                         onDismiss()
                     }
@@ -221,13 +230,11 @@ internal fun GenerateKeyDialog(
     )
 }
 
-/** Shows a just-generated key once, with copy/install actions. Shared by Auth & keys and Add host. */
+/** Shows a just-generated key once, with copy/install actions, over whichever screen made it. */
 @Composable
-internal fun GeneratedKeyDialog(
-    viewModel: AppViewModel,
-    generated: GeneratedKey,
-    onDismiss: () -> Unit,
-) {
+internal fun GeneratedKeyDialog(viewModel: AppViewModel) {
+    val generated = viewModel.generatedKey ?: return
+    val onDismiss = viewModel::forgetGeneratedKey
     val context = LocalContext.current
     val clipboardScope = rememberSafeCoroutineScope("GeneratedKeyDialog")
     val copyToClipboard = rememberClipboardCopy()
@@ -249,8 +256,7 @@ internal fun GeneratedKeyDialog(
                 }
 
                 Text(stringResource(R.string.public_key), fontWeight = FontWeight.Bold)
-                OutlinedTextField(value = generated.publicKey, onValueChange = {}, readOnly = true, modifier = Modifier.fillMaxWidth().height(100.dp), textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 10.sp))
-                Button(onClick = { copyToClipboard(generated.publicKey) }) { Text(stringResource(R.string.copy_public_key)) }
+                CopyableKeyText(generated.publicKey, R.string.copy_public_key, "authKeys.generated.copyPublic", copyToClipboard)
 
                 Text(stringResource(R.string.install_on_your_server), fontWeight = FontWeight.Bold)
                 Text(
@@ -260,29 +266,41 @@ internal fun GeneratedKeyDialog(
                 )
                 val installCmd = "mkdir -p ~/.ssh && chmod 700 ~/.ssh && " +
                     "echo '${generated.publicKey.trim()}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
-                OutlinedTextField(
-                    value = installCmd,
-                    onValueChange = {},
-                    readOnly = true,
-                    modifier = Modifier.fillMaxWidth().height(100.dp),
-                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 10.sp),
-                )
-                Button(onClick = { copyToClipboard(installCmd) }) { Text(stringResource(R.string.copy_install_command)) }
+                CopyableKeyText(installCmd, R.string.copy_install_command, "authKeys.generated.copyInstall", copyToClipboard)
                 Text(stringResource(R.string.from_a_computer_with_ssh_installed),
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Button(
-                    onClick = {
-                        onDismiss()
-                        viewModel.openKeyInstall(keyAlias = generated.alias)
-                    },
-                    modifier = Modifier.testTag("authKeys.generated.install"),
-                ) { Text(stringResource(R.string.key_install_on_hosts)) }
             }
         },
         confirmButton = {
-            Button(onClick = onDismiss) { Text(stringResource(R.string.done)) }
+            Button(onClick = onDismiss, modifier = Modifier.testTag("authKeys.generated.done")) { Text(stringResource(R.string.done)) }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    onDismiss()
+                    viewModel.openKeyInstall(keyAlias = generated.alias)
+                },
+                modifier = Modifier.testTag("authKeys.generated.install"),
+            ) { Text(stringResource(R.string.key_install_on_hosts)) }
+        },
+    )
+}
+
+/** Text to read here and copy with the button inside its field. */
+@Composable
+private fun CopyableKeyText(text: String, @StringRes copyLabel: Int, tag: String, onCopy: (String) -> Unit) {
+    OutlinedTextField(
+        value = text,
+        onValueChange = {},
+        readOnly = true,
+        modifier = Modifier.fillMaxWidth().height(100.dp),
+        textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 10.sp),
+        trailingIcon = {
+            IconButton(onClick = { onCopy(text) }, modifier = Modifier.testTag(tag)) {
+                Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(copyLabel))
+            }
         },
     )
 }

@@ -40,7 +40,7 @@ import org.junit.Test
 
 /**
  * Automation over real SSH to the repository's provisioned disposable host:
- * - Tools → Automation: the switch turns it on; a new token is made for a saved script and the
+ * - Tools → Tasker & intents: the switch turns it on; a new token is made for a saved script and the
  *   host after the confirmation, and shown once.
  * - Tasker's fire broadcast with that token is answered "pending", and its completion intent
  *   brings back the host's output with %exit 0; a plain broadcast's reply brings back the same.

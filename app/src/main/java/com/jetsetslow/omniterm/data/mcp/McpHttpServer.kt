@@ -40,6 +40,8 @@ class McpHttpServer(
 ) {
     private var scope = CrashGuard.scope("MCP server connections", Dispatchers.IO)
     private val slots = Semaphore(MAX_CONNECTIONS)
+    /** Connections whose token has not been checked yet, oldest first. */
+    private val unchecked = ArrayDeque<Socket>()
     @Volatile private var socket: ServerSocket? = null
     @Volatile private var acceptThread: Thread? = null
 
@@ -105,11 +107,7 @@ class McpHttpServer(
             } catch (e: IOException) {
                 if (server.isClosed) return else continue
             }
-            if (!slots.tryAcquire()) {
-                // Busy: say so at once rather than queue behind calls that may wait for approval.
-                runCatching { client.use { write(it, 503, errorBody("Too many requests at once")) } }
-                continue
-            }
+            admit(client)
             scope.launch {
                 try {
                     client.use { serve(it) }
@@ -117,10 +115,26 @@ class McpHttpServer(
                     if (e is CancellationException) throw e
                     onError(e)
                 } finally {
-                    slots.release()
+                    forget(client)
                 }
             }
         }
+    }
+
+    /**
+     * Any app on the phone can connect and then send nothing. Such a connection never takes one of
+     * the [slots], and when too many wait for their check the oldest is closed for the new one.
+     */
+    private fun admit(client: Socket) {
+        val pushedOut = synchronized(unchecked) {
+            unchecked.addLast(client)
+            if (unchecked.size > MAX_UNCHECKED) unchecked.removeFirst() else null
+        }
+        runCatching { pushedOut?.close() }
+    }
+
+    private fun forget(client: Socket) {
+        synchronized(unchecked) { unchecked.remove(client) }
     }
 
     private suspend fun serve(client: Socket) {
@@ -135,11 +149,7 @@ class McpHttpServer(
         } catch (e: SocketException) {
             return
         }
-        val reply = check(head) ?: try {
-            handler(readBody(input, head.headers), head.headers)
-        } catch (e: HttpError) {
-            McpReply(e.status, errorBody(e.message.orEmpty()))
-        }
+        val reply = check(head) ?: answer(client, input, head)
         val extra = when (reply.status) {
             401 -> listOf("WWW-Authenticate: Bearer")
             405 -> listOf("Allow: POST")
@@ -148,6 +158,20 @@ class McpHttpServer(
         if (reply.status in REFUSALS) onRefused(reply.status)
         write(client, reply.status, reply.body, extra)
         drain(client, input)
+    }
+
+    /** The reply to a request that passed [check], or 503 at once when every slot is taken. */
+    private suspend fun answer(client: Socket, input: InputStream, head: Head): McpReply {
+        forget(client)
+        // Busy: say so at once rather than queue behind calls that may wait for approval.
+        if (!slots.tryAcquire()) return McpReply(503, errorBody("Too many requests at once"))
+        return try {
+            handler(readBody(input, head.headers), head.headers)
+        } catch (e: HttpError) {
+            McpReply(e.status, errorBody(e.message.orEmpty()))
+        } finally {
+            slots.release()
+        }
     }
 
     /**
@@ -299,7 +323,10 @@ class McpHttpServer(
         const val PATH = "/mcp"
         const val MAX_BODY_BYTES = 256 * 1024
         const val MAX_HEAD_BYTES = 16 * 1024
+        /** Calls answered at once. */
         const val MAX_CONNECTIONS = 8
+        /** Connections that may wait for their token check at once. */
+        const val MAX_UNCHECKED = 16
         private const val BACKLOG = 16
         private const val READ_TIMEOUT_MS = 15_000
         private const val DRAIN_TIMEOUT_MS = 1_000

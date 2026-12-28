@@ -74,10 +74,10 @@ class TelnetCodec(cols: Int, rows: Int, private val terminalType: String = "XTER
                     negotiate(verb, b, replies)
                     state = State.Data
                 }
-                State.Sub -> if (b == IAC_INT) state = State.SubCommand else sub.write(b)
+                State.Sub -> if (b == IAC_INT) state = State.SubCommand else addToSub(b)
                 State.SubCommand -> when (b) {
                     SE_INT -> { subnegotiation(sub.toByteArray(), replies); state = State.Data }
-                    IAC_INT -> { sub.write(IAC_INT); state = State.Sub }
+                    IAC_INT -> { addToSub(IAC_INT); state = State.Sub }
                     else -> state = State.Data
                 }
             }
@@ -154,6 +154,14 @@ class TelnetCodec(cols: Int, rows: Int, private val terminalType: String = "XTER
         }
     }
 
+    /** Keeps the start of a subnegotiation only: a host that never ends one must not fill the memory. */
+    private fun addToSub(b: Int) {
+        if (sub.size() < MAX_SUB_BYTES) sub.write(b)
+    }
+
+    /** How much of an unfinished subnegotiation is held. */
+    internal val heldSubBytes: Int @Synchronized get() = sub.size()
+
     private fun subnegotiation(body: ByteArray, replies: ByteArrayOutputStream) {
         // TTYPE SEND: answer with the terminal type.
         if (body.size >= 2 && body[0].toInt() == TTYPE && body[1].toInt() == 1 && TTYPE in localEnabled) {
@@ -178,6 +186,8 @@ class TelnetCodec(cols: Int, rows: Int, private val terminalType: String = "XTER
     }
 
     companion object {
+        /** The one subnegotiation answered here (terminal type, SEND) is two bytes long. */
+        internal const val MAX_SUB_BYTES = 256
         private const val IAC_INT = 255
         private const val DONT_INT = 254
         private const val DO_INT = 253

@@ -1,15 +1,20 @@
 package com.jetsetslow.omniterm
 
+import android.content.Context
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.AppDatabase
@@ -22,6 +27,7 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.Screen
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assume.assumeTrue
@@ -151,6 +157,65 @@ class E2eKeyInstallTest {
             } catch (cleanup: Throwable) {
                 failure?.addSuppressed(cleanup) ?: throw cleanup
             }
+        }
+    }
+
+    /** The private key is shown once, so turning the phone must not take it away. */
+    @Test fun aNewKeyStaysOnScreenWhenTheScreenIsRebuilt() = aNewKeyStaysInFront { context ->
+        composeRule.runOnUiThread {
+            ViewModelProvider(composeRule.activity)[AppViewModel::class.java].navigateTo(Screen.AuthKeys)
+        }
+        clickWhenShown(hasContentDescription(context.getString(R.string.add)))
+        clickWhenShown(hasText(context.getString(R.string.generate_ssh_key)))
+    }
+
+    /** Made from the Add server form, which is open again after a rebuild and must not cover the key. */
+    @Test fun aNewKeyStaysInFrontOfTheHostFormItWasMadeFrom() = aNewKeyStaysInFront { context ->
+        composeRule.runOnUiThread {
+            ViewModelProvider(composeRule.activity)[AppViewModel::class.java].navigateTo(Screen.Servers)
+        }
+        clickWhenShown(hasContentDescription(context.getString(R.string.add_server)))
+        clickWhenShown(hasText(context.getString(R.string.credentials)))
+        clickWhenShown(hasText(context.getString(R.string.ssh_private_key)))
+        clickWhenShown(hasText(context.getString(R.string.host_generate_key)))
+    }
+
+    private fun clickWhenShown(matcher: SemanticsMatcher) {
+        composeRule.waitUntil(15_000) { composeRule.showsNode(matcher) }
+        composeRule.onNode(matcher).performClick()
+    }
+
+    /** [openForm] opens the form that makes a key; the key it made is then read through a rebuild. */
+    private fun aNewKeyStaysInFront(openForm: (Context) -> Unit) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        assumeTrue(InstrumentationRegistry.getArguments().getString("omniterm_e2e_key_install") == "yes")
+        val context = instrumentation.targetContext
+        val repository = AppRepository(AppDatabase.getDatabase(context))
+        val alias = "E2E shown once ${System.currentTimeMillis()}"
+        val title = context.getString(R.string.generated_key, alias)
+        // The window in front, as a person sees it: Compose also finds what another dialog covers.
+        val frontWindow = E2eAccessibility(instrumentation)
+        fun inFront() = frontWindow.hasText(title)
+        try {
+            openForm(context)
+            composeRule.onNodeWithText(context.getString(R.string.key_alias_name)).performTextInput(alias)
+            composeRule.onNodeWithText(context.getString(R.string.generate_keys)).performClick()
+            composeRule.waitUntil("the key is made", 180_000) { composeRule.showsNode(hasText(title)) }
+            composeRule.waitUntil("the new key is in front", 15_000) { inFront() }
+
+            composeRule.activityRule.scenario.recreate()
+
+            composeRule.waitUntil(15_000) { composeRule.showsNode(hasText(title)) }
+            composeRule.waitForIdle()
+            composeRule.waitUntil("the key is in front after the rebuild", 15_000) { inFront() }
+            composeRule.onNodeWithTag("authKeys.generated.done").performClick()
+            composeRule.waitUntil(5_000) { !composeRule.showsNode(hasText(title)) }
+            // Closed is closed: another rebuild does not bring it back.
+            composeRule.activityRule.scenario.recreate()
+            composeRule.waitForIdle()
+            assertFalse(composeRule.showsNode(hasText(title)))
+        } finally {
+            runBlocking { repository.getKeyByAlias(alias)?.let { repository.deleteKey(it) } }
         }
     }
 

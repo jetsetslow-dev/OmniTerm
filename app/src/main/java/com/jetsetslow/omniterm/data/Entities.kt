@@ -472,7 +472,8 @@ data class KubeClusterEntity(
  * boundary. [fingerprint] is the SHA-256 of the server certificate the user trusted ("" for none
  * yet): a certificate the phone's own CAs do not trust is accepted only when it has that
  * fingerprint. [tunnelId] and [tunnelHost] work as a host's do: through the tunnel only, never
- * directly, dialled at [tunnelHost] when it is set.
+ * directly, dialled at [tunnelHost] when it is set. [hostId] is the saved host whose address and
+ * tunnel it uses instead of its own ([DeviceHostLinks]); the port, token and fingerprint stay its own.
  */
 @Entity(tableName = "proxmox_servers")
 data class ProxmoxServerEntity(
@@ -486,13 +487,15 @@ data class ProxmoxServerEntity(
     val tunnelId: Int? = null,
     val tunnelHost: String = "",
     val notes: String = "",
+    val hostId: Int? = null,
 )
 
 /**
  * A device polled over SNMP from the phone (Tools → SNMP devices): a switch, router, UPS or printer.
  * [community], [authPassword] and [privPassword] are encrypted at the repository boundary.
  * [tunnelId] works as a host's does: while the tunnel is in use the device is not polled at all,
- * since SNMP is UDP and tunnels carry TCP only, and never directly instead.
+ * since SNMP is UDP and tunnels carry TCP only, and never directly instead. [hostId] is the saved
+ * host whose address and tunnel it uses instead of its own ([DeviceHostLinks]).
  */
 @Entity(tableName = "snmp_devices")
 data class SnmpDeviceEntity(
@@ -509,6 +512,7 @@ data class SnmpDeviceEntity(
     val privPassword: String = "",
     val tunnelId: Int? = null,
     val notes: String = "",
+    val hostId: Int? = null,
 )
 
 @Entity(tableName = "wol_targets")
@@ -525,6 +529,7 @@ data class WolTargetEntity(
     val lastWokenTime: Long = 0L,
     // Optional SecureOn password (AMD SecureOn / password-protected magic packet): six bytes as
     // twelve lowercase hex digits, appended after the 16 MACs when set. Null = plain packet.
+    // Stored encrypted ([AppRepository.insertWolTarget]).
     val secureOnPassword: String? = null
 )
 

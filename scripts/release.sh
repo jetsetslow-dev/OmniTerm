@@ -6,6 +6,10 @@
 #   ./scripts/release.sh --prerelease rc.2   # next patch with a custom suffix
 #   ./scripts/release.sh --tag v1.2.3-rc.2   # explicit packed-SemVer tag
 #
+# A production tag is pushed and waits for a maintainer's approval of the production environment. A
+# prerelease is started as a manual run from main instead: the testing environment, which holds the
+# signing key and needs no approval, accepts main only, never a pushed tag.
+#
 # This command intentionally never pushes main. A main push already triggers the
 # branch prerelease workflow; pushing main and a tag here would race two Play uploads.
 set -euo pipefail
@@ -29,7 +33,7 @@ while (( $# > 0 )); do
       shift
       ;;
     -h|--help)
-      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -135,6 +139,13 @@ if git show-ref --verify --quiet "refs/tags/$TAG" || git ls-remote --exit-code -
 fi
 
 echo "release: $TAG -> versionName=${TAG#v}, versionCode=$TAG_CODE at $LOCAL_SHA"
+if [[ "$TAG" == *-* ]]; then
+  gh workflow run android-release.yml --repo "$GH_REPO" --ref main \
+    -f release_tag="$TAG" -f release_channel=prerelease -f publish_artifacts=true
+  echo "release: started a run from main; android-release.yml creates $TAG after tests and Play upload succeed"
+  echo "         gh run list --workflow=android-release.yml --limit=1"
+  exit 0
+fi
 git tag "$TAG" "$LOCAL_SHA"
 if ! git push origin "refs/tags/$TAG"; then
   git tag -d "$TAG" >/dev/null

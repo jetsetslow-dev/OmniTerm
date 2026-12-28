@@ -246,7 +246,7 @@ fun PinLockGateway(viewModel: AppViewModel) {
                     ?: if (viewModel.pinStorageUnreadable) {
                         stringResource(R.string.pin_storage_unreadable)
                     } else {
-                        "Enter PIN to unlock"
+                        stringResource(R.string.enter_pin_to_unlock)
                     },
                 color = if (viewModel.lockScreenError != null || viewModel.pinStorageUnreadable) {
                     OmniBlackPane.status.error
@@ -298,6 +298,10 @@ fun PinLockGateway(viewModel: AppViewModel) {
                 Button(
                     onClick = { viewModel.submitPinCode() },
                     enabled = viewModel.currentPinInput.isNotEmpty() && !viewModel.pinVerificationBusy,
+                    colors = ButtonDefaults.buttonColors(
+                        disabledContainerColor = OmniBlackPane.disabledButton,
+                        disabledContentColor = OmniBlackPane.muted,
+                    ),
                     modifier = Modifier.fillMaxWidth(0.75f),
                 ) { Text(stringResource(R.string.unlock)) }
 
@@ -362,13 +366,13 @@ fun BiometricUnlockButton(onClick: () -> Unit) {
     OutlinedButton(
         onClick = onClick,
         modifier = Modifier.heightIn(min = 48.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, OmniTheme.status.info),
+        border = androidx.compose.foundation.BorderStroke(1.dp, OmniBlackPane.status.info),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
     ) {
         Icon(
             Icons.Filled.Fingerprint,
             contentDescription = stringResource(R.string.use_fingerprint_to_unlock),
-            tint = OmniTheme.status.info,
+            tint = OmniBlackPane.status.info,
             modifier = Modifier.size(28.dp),
         )
         Spacer(modifier = Modifier.width(10.dp))

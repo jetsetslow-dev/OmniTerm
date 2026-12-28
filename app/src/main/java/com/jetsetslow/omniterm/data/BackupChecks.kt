@@ -166,8 +166,10 @@ object BackupChecks {
      * The reading from a Proxmox VE server's backup tasks ([Proxmox.Overview.runs]): hours since the
      * newest backup that finished, of the rule's guest or of any guest. Only one that finished
      * counts; a failed backup leaves the age growing (a Proxmox Backup Failed rule says it failed).
+     * Unknown while a node's tasks could not be read: the newest backup may be one of them.
      */
     fun fromProxmox(target: Target, overview: Proxmox.Overview, nowEpochSec: Long): Outcome {
+        overview.partial?.let { return Outcome(null, it) }
         val vmid = target.filter.toIntOrNull()
         val task = Proxmox.newestBackup(overview, vmid)
             ?: return Outcome(NO_BACKUPS, if (vmid == null) "no backup task finished" else "no backup of guest $vmid finished")

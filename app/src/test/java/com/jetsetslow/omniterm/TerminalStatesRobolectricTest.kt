@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import android.app.Application
 import android.content.Intent
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
@@ -104,6 +105,44 @@ class TerminalStatesRobolectricTest {
             transport.openedHosts.isEmpty(),
         )
         assertFalse("the dismissed check must not stay busy", busyAfterCancel)
+    }
+
+    /**
+     * U5-1: leaving composition (rotation) disposes the picker without touching Cancel. Its
+     * pending name check must be voided there too, or a late Available answer still connects.
+     */
+    @Test
+    fun disposingTheNewSessionPickerDropsItsPendingNameCheck() = withShell { model, transport, hosts ->
+        val host = hosts.first()
+        val screenShown = mutableStateOf(true)
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
+                    if (screenShown.value) ShellScreen(model)
+                }
+            }
+        }
+        compose.waitForIdle()
+        openNewSessionPicker()
+        compose.onNodeWithTag("term.newSession.nameField").performTextInput("checkme")
+        transport.presenceGate = CompletableDeferred()
+        compose.onNodeWithTag("term.newSession.host.$host").performClick()
+        val checkStarted = withTimeoutOrNull(10_000) { transport.presenceAsked.await() } != null
+        assertTrue("the typed-name check must reach the host; execs=${transport.execCommands}", checkStarted)
+
+        compose.runOnUiThread { screenShown.value = false }
+        compose.waitForIdle()
+        val busyAfterDispose = withContext(main) { model.tmuxNameCheckBusy }
+
+        transport.presenceGate?.complete(Unit)
+        waitWhileOnMain(main, 10_000) { model.tmuxNameCheckBusy || model.isTerminalConnecting }
+        compose.waitForIdle()
+
+        assertTrue(
+            "a disposed picker must not connect; opened ${transport.openedHosts}",
+            transport.openedHosts.isEmpty(),
+        )
+        assertFalse("the disposed check must not stay busy", busyAfterDispose)
     }
 
     /**

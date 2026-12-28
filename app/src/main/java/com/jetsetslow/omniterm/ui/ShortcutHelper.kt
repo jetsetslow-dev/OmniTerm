@@ -9,11 +9,14 @@ import com.jetsetslow.omniterm.MainActivity
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.incoming.LaunchProof
 
 object ShortcutHelper {
 
     private val shortcutFlags =
         Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+
+    private val ownIdPrefixes = listOf("server_", "share_", "split_")
 
     fun serverShortcutId(serverId: Int) = "server_$serverId"
     fun shareShortcutId(shareId: Int) = "share_$shareId"
@@ -21,6 +24,7 @@ object ShortcutHelper {
     private fun serverIntent(context: Context, serverId: Int) =
         Intent(context, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW
+            LaunchProof.addTo(context, this)
             putExtra("shortcut_server_id", serverId)
             flags = shortcutFlags
         }
@@ -51,6 +55,7 @@ object ShortcutHelper {
     fun pushSplitTerminalShortcut(context: Context, server1: ServerEntity, server2: ServerEntity) {
         val intent = Intent(context, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW
+            LaunchProof.addTo(context, this)
             putExtra("shortcut_split_server1_id", server1.id)
             putExtra("shortcut_split_server2_id", server2.id)
             flags = shortcutFlags
@@ -71,6 +76,7 @@ object ShortcutHelper {
     fun pushNetworkShareShortcut(context: Context, share: NetworkShareEntity) {
         val intent = Intent(context, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW
+            LaunchProof.addTo(context, this)
             putExtra("shortcut_share_id", share.id)
             flags = shortcutFlags
         }
@@ -111,6 +117,27 @@ object ShortcutHelper {
         val id = shareShortcutId(shareId)
         ShortcutManagerCompat.removeDynamicShortcuts(context, listOf(id))
         ShortcutManagerCompat.disableShortcuts(context, listOf(id), "Share removed")
+    }
+
+    /** Gives shortcuts made before [LaunchProof] (pinned ones too) their proof, so they open without a question. */
+    fun proveOlderShortcuts(context: Context) {
+        val older = ShortcutManagerCompat.getShortcuts(
+            context,
+            ShortcutManagerCompat.FLAG_MATCH_DYNAMIC or ShortcutManagerCompat.FLAG_MATCH_PINNED,
+        ).filter { shortcut ->
+            shortcut.isEnabled && ownIdPrefixes.any(shortcut.id::startsWith) && !LaunchProof.isOn(context, shortcut.intent)
+        }
+        if (older.isEmpty()) return
+        ShortcutManagerCompat.updateShortcuts(
+            context,
+            older.map { shortcut ->
+                ShortcutInfoCompat.Builder(context, shortcut.id)
+                    .setShortLabel(shortcut.shortLabel)
+                    .setLongLabel(shortcut.longLabel ?: shortcut.shortLabel)
+                    .setIntent(LaunchProof.addTo(context, Intent(shortcut.intent)))
+                    .build()
+            },
+        )
     }
 
     /** Refresh the label/icon of an existing dynamic shortcut after a rename; no-op otherwise. */

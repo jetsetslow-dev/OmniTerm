@@ -4,7 +4,8 @@
 # and putting the pinned go in front of that wrapper afterwards left CodeQL seeing no Go at all
 # ("CodeQL could not process any code written in Go", PR #147). The release job must build one APK
 # per architecture and check what it built (scripts/verify-release-apks.py) before any of it is
-# hashed, attested or uploaded. The vulnerability scans must stay in required jobs and run on every
+# hashed, attested or uploaded, against the app's own certificate when it publishes. Neither job that
+# holds a signing key (release, debug) publishes a Gradle build scan. The vulnerability scans must stay in required jobs and run on every
 # pull request: govulncheck and the advisory check in Dependency review's job, after the pinned Go
 # toolchain, and the advisory check on both release graphs in PR Check's SBOM job, after they are
 # built. On a pull request with no build-affecting change that SBOM job skips, so Dependency review
@@ -30,8 +31,10 @@ WORKFLOW="$ROOT/.github/workflows/codeql.yml"
 RELEASE="$ROOT/.github/workflows/android-release.yml"
 REVIEW="$ROOT/.github/workflows/dependency-review.yml"
 PR_CHECK="$ROOT/.github/workflows/android-pr-check.yml"
+TEST_GATE="$ROOT/.github/workflows/test-gate.yml"
 FIXUP="$ROOT/.github/workflows/dependabot-verification-metadata.yml"
 DOCS="$ROOT/.github/workflows/deploy-docs.yml"
+DEBUG="$ROOT/.github/workflows/android-debug.yml"
 LOCAL_GATE="$ROOT/scripts/local-pr-check.sh"
 
 check() {
@@ -85,9 +88,13 @@ verify = first(lambda l: re.search(r"python3 (-I )?scripts/verify-release-apks\.
 collect = first(lambda l: "scripts/collect-release-apks.sh" in l)
 publish = first(lambda l: "sha256sum" in l or re.search(
     r"uses: (actions/(upload-artifact|attest-[\w-]+)|r0adkll/upload-google-play)@|gh release (create|upload)", l))
+if build is not None and not any("-Domniterm.publishScan=false" in l for l in steps[build][1]):
+    problems.append("the job that holds the signing key does not pass -Domniterm.publishScan=false")
 if verify is None:
     problems.append("no step runs scripts/verify-release-apks.py")
 else:
+    if not re.search(r'if \[ "\$PUBLISH_EXTERNAL" = "true" \]; then\s+ARGS\+=\(--release-key\)\s+fi', "\n".join(steps[verify][1])):
+        problems.append("a published release is not checked against the app's own certificate")
     if publish is not None and publish < verify:
         problems.append(f"'{steps[publish][0]}' runs before the release files are verified")
     if collect is None or collect > verify:
@@ -96,6 +103,17 @@ for p in problems:
     print(f"android-release.yml release: {p}")
 sys.exit(1 if problems else 0)
 PY
+}
+
+# check_debug <android-debug.yml>: no build scan from the job that holds the debug key, and a
+# published APK carries that key's certificate.
+check_debug() {
+  local ok=0
+  grep -q '^ *-Domniterm.publishScan=false$' "$1" && ! grep -q 'publishScan=true' "$1" || {
+    echo "android-debug.yml: the job that holds the debug key does not pass -Domniterm.publishScan=false"; ok=1; }
+  grep -qF 'grep -q "certificate SHA-256 digest: $DEBUG_CERTIFICATE' "$1" || {
+    echo "android-debug.yml: a published debug APK is not checked against the stable debug key"; ok=1; }
+  return "$ok"
 }
 
 # check_release_scan <android-release.yml>: nothing is published before both scans have passed on
@@ -306,8 +324,8 @@ else:
                 problems.append(f"the one-processor repeat step does not pass {needle}")
         if re.search(r"^        if:", text, re.M):
             problems.append("the one-processor repeat step has a condition")
-both = job("build-and-test")
-if both is not None and any("scripts/repeat-changed-tests.sh" in l for l in both):
+both = (job("build-and-test") or []) + (job("tooling") or [])
+if any("scripts/repeat-changed-tests.sh" in l for l in both):
     problems.append("Build & Test repeats the changed tests again; repeats belong to "
                     "repeat-one-cpu only (backlog 2026-12-06 deduplication)")
 for p in problems:
@@ -363,8 +381,8 @@ import re, sys
 FLAG = "-Proborazzi.test.verify=true"
 problems = []
 text = open(sys.argv[1]).read()
-for name in ("Run unit tests and Android lint",
-             "Repeat changed unit tests on one processor"):
+# The unit tests themselves run through scripts/ci-gradle-gate.sh, whose test pins the flag.
+for name in ("Repeat changed unit tests on one processor",):
     m = re.search(r"\n      - name: " + re.escape(name) + r"\n(.*?)(?=\n      - name: |\n  [\w-]+:\n|\Z)", text, re.S)
     body = "\n".join(l for l in (m.group(1).splitlines() if m else []) if not l.lstrip().startswith("#"))
     if m is None:
@@ -376,6 +394,50 @@ args = re.search(r"^GRADLE_ARGS=\((.*?)^\)", gate, re.S | re.M)
 gate_args = "\n".join(l for l in (args.group(1).splitlines() if args else []) if not l.lstrip().startswith("#"))
 if FLAG not in gate_args:
     problems.append(f"local-pr-check.sh: GRADLE_ARGS does not pass {FLAG}")
+for p in problems:
+    print(p)
+sys.exit(1 if problems else 0)
+PY
+}
+
+# check_test_gate <test-gate.yml> <android-pr-check.yml> <codeql.yml>: the parallel gate runs every
+# part of both variants' tests once, the shared tests and both lints; Build & Test requires it and
+# always reports; and main runs it before a prerelease.
+check_test_gate() {
+  python3 -I - "$@" <<'PY'
+import re, sys
+gate, pr, main, release = ("\n".join(l for l in open(p).read().splitlines() if not l.lstrip().startswith("#")) + "\n"
+                  for p in sys.argv[1:5])
+def job(text, name):
+    m = re.search(rf"^  {name}:\n((?:    .*\n|\n)*)", text, re.M)
+    return m.group(1) if m else ""
+problems = []
+tasks = re.findall(r"^            tasks: (.+)$", gate, re.M)
+for variant in ("OpenSource", "PlayStore"):
+    parts = [m.groups() for t in tasks if (m := re.fullmatch(rf":app:test{variant}DebugUnitTest -Pomniterm\.testShard=(\d+)/(\d+)", t))]
+    total = {n for _, n in parts}
+    if len(total) != 1 or sorted(int(p) for p, _ in parts) != list(range(1, int(next(iter(total))) + 1)):
+        problems.append(f"test-gate.yml: the {variant} tests are not every part exactly once: {parts}")
+    if not any(f":app:lint{variant}Debug" in t.split() for t in tasks):
+        problems.append(f"test-gate.yml: no {variant} lint")
+if not any(":shared:testAndroidHostTest" in t.split() for t in tasks):
+    problems.append("test-gate.yml: the shared module's tests are missing")
+if "continue-on-error" in gate or "ci-gradle-gate.sh test $GATE_TASKS" not in gate:
+    problems.append("test-gate.yml: a part's failure is ignored, or its tasks are not run")
+USES = "    uses: ./.github/workflows/test-gate.yml\n"
+required = job(pr, "build-and-test")
+if USES not in job(pr, "tests") or "    needs: [changes, tooling, tests]\n    if: always()\n" not in required \
+        or '[ "$TOOLING" = success ] && [ "$TESTS" = success ]' not in required or "continue-on-error" in required:
+    problems.append("android-pr-check.yml: Build & Test does not always report and require the tooling and the tests")
+RUNS = "    needs: tested\n    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.tested.outputs.reuse != 'true' }}\n"
+if USES not in job(main, "test-gate") or RUNS not in job(main, "test-gate") or RUNS not in job(main, "migrations"):
+    problems.append("codeql.yml: main neither runs the tests and migrations nor proves the pull request did")
+if './scripts/pr-already-tested.sh "$GITHUB_SHA" >> "$GITHUB_OUTPUT"' not in job(main, "tested"):
+    problems.append("codeql.yml: the lookup does not run scripts/pr-already-tested.sh on this commit")
+if not all(any(f":app:lintVital{v}Release" in t.split() for t in tasks) for v in ("OpenSource", "PlayStore")):
+    problems.append("test-gate.yml: no release lint, which the signed build leaves out")
+if "reuse-tunnel" in release or "OMNITUNNEL_REUSE" in release:
+    problems.append("a signed build reuses a tunnel library built elsewhere")
 for p in problems:
     print(p)
 sys.exit(1 if problems else 0)
@@ -556,10 +618,13 @@ check_docs "$DOCS"
 check_repeats "$PR_CHECK"
 check_triggers "$FIXUP" "$ROOT"/.github/workflows/*.yml
 check_release "$RELEASE"
+check_debug "$DEBUG"
 check_release_scan "$RELEASE"
 check_scans "$REVIEW" "$PR_CHECK"
 check_screenshots "$PR_CHECK" "$LOCAL_GATE"
 check_migration_results "$WORKFLOW"
+check_test_gate "$TEST_GATE" "$PR_CHECK" "$WORKFLOW" "$RELEASE"
+check_test_gate "$TEST_GATE" "$PR_CHECK" "$WORKFLOW" "$ROOT/.github/workflows/android-debug.yml"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -569,6 +634,7 @@ expect_failure() {
   local checker=check source="$WORKFLOW"
   case "$1" in
     --release) checker=check_release source="$RELEASE"; shift ;;
+    --debug) checker=check_debug source="$DEBUG"; shift ;;
     --release-scan) checker=check_release_scan source="$RELEASE"; shift ;;
     --review) checker=check_scans source="$REVIEW"; shift ;;
     --pr-check) checker=check_scans source="$PR_CHECK"; shift ;;
@@ -576,9 +642,13 @@ expect_failure() {
     --triggers) checker=check_triggers source="$FIXUP"; shift ;;
     --screens) checker=check_screenshots source="$PR_CHECK"; shift ;;
     --screens-gate) checker=check_screenshots source="$LOCAL_GATE"; shift ;;
-    --offline-fallback) checker=check_offline_fallback source="$PR_CHECK"; shift ;;
+    --offline-fallback) checker=check_offline_fallback source="$TEST_GATE"; shift ;;
     --release-attest) checker=check_rekor_attest source="$RELEASE"; shift ;;
     --docs) checker=check_docs source="$DOCS"; shift ;;
+    --test-gate) checker=check_test_gate source="$TEST_GATE"; shift ;;
+    --gate-pr) checker=check_test_gate source="$PR_CHECK"; shift ;;
+    --gate-release) checker=check_test_gate source="$RELEASE"; shift ;;
+    --gate-main) checker=check_test_gate source="$WORKFLOW"; shift ;;
     --migration-results) checker=check_migration_results source="$WORKFLOW"; shift ;;
   esac
   local name="$1" broken="$work/$1.yml"
@@ -592,6 +662,15 @@ expect_failure() {
   if [[ "$source" == "$PR_CHECK" && "$checker" == check_scans ]]; then args=("$REVIEW" "$broken"); fi
   if [[ "$checker" == check_screenshots ]]; then
     if [[ "$source" == "$PR_CHECK" ]]; then args=("$broken" "$LOCAL_GATE"); else args=("$PR_CHECK" "$broken"); fi
+  fi
+  if [[ "$checker" == check_test_gate ]]; then
+    args=("$TEST_GATE" "$PR_CHECK" "$WORKFLOW" "$RELEASE")
+    case "$source" in
+      "$TEST_GATE") args[0]="$broken" ;;
+      "$PR_CHECK") args[1]="$broken" ;;
+      "$WORKFLOW") args[2]="$broken" ;;
+      *) args[3]="$broken" ;;
+    esac
   fi
   if "$checker" "${args[@]}" >/dev/null; then
     echo "test-workflow-guards: '$name' passed the check" >&2
@@ -625,6 +704,22 @@ import sys
 s = open(sys.argv[1]).read()
 s = s.replace(" -Pomniterm.abiSplits=true", "")
 open(sys.argv[2], "w").write(s)'
+expect_failure --release signing-job-publishes-scan '
+import sys
+s = open(sys.argv[1]).read()
+open(sys.argv[2], "w").write(s.replace("-Domniterm.publishScan=false", "-Domniterm.publishScan=true"))'
+expect_failure --release any-signing-key '
+import sys
+s = open(sys.argv[1]).read()
+open(sys.argv[2], "w").write(s.replace("ARGS+=(--release-key)", ":"))'
+expect_failure --debug debug-publishes-scan '
+import sys
+s = open(sys.argv[1]).read()
+open(sys.argv[2], "w").write(s.replace("-Domniterm.publishScan=false", "-Domniterm.publishScan=true"))'
+expect_failure --debug any-debug-key '
+import sys
+s = open(sys.argv[1]).read()
+open(sys.argv[2], "w").write(s.replace("$DEBUG_CERTIFICATE\\$", ""))'
 expect_failure --release no-verify "
 import re, sys
 s = open(sys.argv[1]).read()
@@ -745,8 +840,8 @@ $REPEAT_EDIT"
 expect_failure --repeats repeats-skippable "OLD = '      - name: Repeat changed unit tests on one processor\n'
 NEW = '      - name: Repeat changed unit tests on one processor\n        if: github.event.pull_request.draft == false\n'
 $REPEAT_EDIT"
-expect_failure --repeats repeats-back-in-build-and-test "OLD = '      - name: Delete debug keystore\n'
-NEW = '      - name: Repeat changed unit tests\n        run: ./scripts/repeat-changed-tests.sh --runs 5\n\n      - name: Delete debug keystore\n'
+expect_failure --repeats repeats-back-in-build-and-test "OLD = '      - name: Require every part to have passed\n'
+NEW = '      - name: Require every part to have passed\n        run: ./scripts/repeat-changed-tests.sh --runs 5\n'
 $REPEAT_EDIT"
 
 # The triggers: pull_request_target back (GitHub refuses to start it), the fixup open to anyone's
@@ -784,14 +879,8 @@ expect_failure --triggers checksums-unchecked "OLD = 'scripts/verify-new-checksu
 NEW = 'scripts/verify-new-checksums.py --offline'
 $TRIGGER_EDIT"
 
-# Screenshot tests that verify nothing: the flag dropped from PR Check's unit tests, from the
-# repeat step, or from the local gate.
-expect_failure --screens unit-tests-record-nothing "
-import sys
-s = open(sys.argv[1]).read()
-line = '          -Proborazzi.test.verify=true\n'
-assert s.count(line) == 1, 'the unit test step changed; update this test'
-open(sys.argv[2], 'w').write(s.replace(line, ''))"
+# Screenshot tests that verify nothing: the flag dropped from the repeat step or from the
+# local gate.
 expect_failure --screens repeats-record-nothing "
 import sys
 s = open(sys.argv[1]).read()
@@ -810,9 +899,49 @@ open(sys.argv[2], 'w').write(s.replace(line, ''))"
 expect_failure --offline-fallback test-task-wrapped-offline "
 import sys
 s = open(sys.argv[1]).read()
-old = '          ./gradlew\n          testOpenSourceDebugUnitTest'
+old = './scripts/ci-gradle-gate.sh test \$GATE_TASKS'
 assert s.count(old) == 1, 'the unit test step changed; update this test'
-open(sys.argv[2], 'w').write(s.replace(old, '          ./scripts/gradle-with-offline-fallback.sh\n          testOpenSourceDebugUnitTest'))"
+open(sys.argv[2], 'w').write(s.replace(old, './scripts/gradle-with-offline-fallback.sh :app:testOpenSourceDebugUnitTest'))"
+
+# The parallel gate: a part missing, a part run twice, the lint gone, the gate not required by
+# Build & Test, a part's failure ignored, or main publishing without it.
+GATE_EDIT='import sys
+s = open(sys.argv[1]).read()
+assert OLD in s, "the gate changed; update this test: " + OLD
+open(sys.argv[2], "w").write(s.replace(OLD, NEW, 1))'
+expect_failure --test-gate shard-missing "OLD = '          - name: PlayStore tests 2/3\n            tasks: :app:testPlayStoreDebugUnitTest -Pomniterm.testShard=2/3\n'
+NEW = ''
+$GATE_EDIT"
+expect_failure --test-gate shard-twice "OLD = 'testShard=3/3'
+NEW = 'testShard=2/3'
+$GATE_EDIT"
+expect_failure --test-gate lint-missing "OLD = ':app:lintPlayStoreDebug'
+NEW = ':app:assemblePlayStoreDebug'
+$GATE_EDIT"
+expect_failure --test-gate failures-ignored "OLD = '    timeout-minutes: 45\n'
+NEW = '    timeout-minutes: 45\n    continue-on-error: true\n'
+$GATE_EDIT"
+expect_failure --gate-pr tests-not-required "OLD = '[ \"\$TOOLING\" = success ] && [ \"\$TESTS\" = success ]'
+NEW = '[ \"\$TOOLING\" = success ]'
+$GATE_EDIT"
+expect_failure --gate-pr build-and-test-can-be-skipped "OLD = '    needs: [changes, tooling, tests]\n    if: always()\n'
+NEW = '    needs: [changes, tooling, tests]\n'
+$GATE_EDIT"
+expect_failure --gate-main lookup-failure-counts-as-tested "OLD = \"needs.tested.outputs.reuse != 'true'\"
+NEW = \"needs.tested.outputs.reuse == 'false'\"
+$GATE_EDIT"
+expect_failure --gate-main lookup-always-true "OLD = './scripts/pr-already-tested.sh \"\$GITHUB_SHA\"'
+NEW = 'echo reuse=true'
+$GATE_EDIT"
+expect_failure --test-gate release-lint-missing "OLD = ':app:lintVitalPlayStoreRelease'
+NEW = ''
+$GATE_EDIT"
+expect_failure --gate-release signed-build-reuses-tunnel "OLD = '          install-sdk-packages: \"true\"\n'
+NEW = '          install-sdk-packages: \"true\"\n          reuse-tunnel: \"true\"\n'
+$GATE_EDIT"
+expect_failure --gate-main main-without-tests "OLD = '    uses: ./.github/workflows/test-gate.yml\n'
+NEW = '    uses: ./.github/workflows/none.yml\n'
+$GATE_EDIT"
 
 # The Rekor retry gated on failure() again (U7-2), and a first attempt with no id
 # for its outcome to be read from.

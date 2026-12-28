@@ -3,11 +3,9 @@ package com.jetsetslow.omniterm
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -76,12 +74,7 @@ class E2eTerminalTypingTest {
             composeRule.runOnUiThread { vm.currentSessionId = first.id }
             composeRule.waitForIdle()
             androidx.test.espresso.Espresso.closeSoftKeyboard()
-            composeRule.waitUntil(10_000) { composeRule.showsNode(hasContentDescription("Session actions")) }
-            composeRule.onNodeWithContentDescription("Session actions").performClick()
-            composeRule.waitUntil(10_000) {
-                composeRule.onAllNodesWithContentDescription("Open terminal options").fetchSemanticsNodes().isNotEmpty()
-            }
-            composeRule.onNodeWithContentDescription("Open terminal options").performClick()
+            composeRule.openTerminalOptions()
             composeRule.onNodeWithTag("terminal.typing.options").performScrollTo().performClick()
             composeRule.onNodeWithText("Type to several terminals").assertIsDisplayed()
             composeRule.onNodeWithTag("terminal.typing.pick.${first.id}").assertIsDisplayed().assertTextContains(HOST)
@@ -118,7 +111,8 @@ class E2eTerminalTypingTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("terminal.typing.banner.${first.id}").assertIsDisplayed()
             composeRule.onNodeWithTag("terminal.typing.banner.${second.id}").assertIsDisplayed().performClick()
-            composeRule.onNodeWithText("Left out: input locked").assertIsDisplayed()
+            // The dialog's nodes exist before its window is laid out, so its text is waited for, not read at once.
+            composeRule.waitUntil(10_000) { composeRule.onNodeWithText("Left out: input locked").isDisplayed() }
             composeRule.onNodeWithText("Cancel").performClick()
             composeRule.runOnUiThread { typeMarker("ONLY-", "UNLOCKED") }
             await("unlocked fixture output") { vm.terminalBufferTextFor(first, true).contains("ONLY-UNLOCKED") }

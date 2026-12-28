@@ -9,14 +9,15 @@ import com.jetsetslow.omniterm.data.FleetRunHistory
 import com.jetsetslow.omniterm.data.HostCredentials
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
 import com.jetsetslow.omniterm.data.OpenAlerts
+import com.jetsetslow.omniterm.data.PartialReads
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.RemoteParsers
 import com.jetsetslow.omniterm.data.ServerEntity
-import com.jetsetslow.omniterm.data.SimContainer
 import com.jetsetslow.omniterm.data.mcp.McpAlert
 import com.jetsetslow.omniterm.data.mcp.McpApprovalRequest
 import com.jetsetslow.omniterm.data.mcp.McpBackend
+import com.jetsetslow.omniterm.data.mcp.McpContainers
 import com.jetsetslow.omniterm.data.mcp.McpSettings
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.sshCommandExit
@@ -95,7 +96,7 @@ class AppMcpBackend(
 
     override suspend fun currentTokenHash(): String? = freshConfig().let { if (it.enabled) it.tokenHash else null }
 
-    override suspend fun containers(server: ServerEntity): Result<List<SimContainer>> {
+    override suspend fun containers(server: ServerEntity): Result<McpContainers> {
         val raw = try {
             transport.exec(HostCredentials.build(repository, server, posixShell = true), RemoteCommands.DOCKER_PS)
         } catch (e: Exception) {
@@ -106,7 +107,7 @@ class AppMcpBackend(
             return Result.failure(IllegalStateException(context.getString(R.string.mcp_host_unreachable, server.name)))
         }
         if (RemoteCommands.NO_CONTAINER_RUNTIME in raw) return Result.failure(IllegalStateException(RemoteCommands.NO_CONTAINER_RUNTIME))
-        return Result.success(RemoteParsers.parseDockerPs(raw).map { it.copy(serverId = server.id) })
+        return Result.success(McpContainers(RemoteParsers.parseDockerPs(raw).map { it.copy(serverId = server.id) }, PartialReads.reason(raw)))
     }
 
     override suspend fun approve(request: McpApprovalRequest): Boolean =

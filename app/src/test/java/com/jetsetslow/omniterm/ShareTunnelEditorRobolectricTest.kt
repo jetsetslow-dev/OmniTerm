@@ -257,6 +257,27 @@ class ShareTunnelEditorRobolectricTest {
     }
 
     @Test
+    fun theShareEditorOffersManageTunnelsBesideThePicker() {
+        var opened = 0
+        compose.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                NetworkShareDialog(
+                    initial = NetworkShareEntity(id = 3, name = "media", protocol = "SMB", address = "nas.invalid", port = 445, sharePath = "media"),
+                    protocols = listOf("SMB", "FTP", "SFTP", "WEBDAV"),
+                    credentialProfiles = emptyList(),
+                    tunnels = TUNNELS,
+                    defaultPort = { 445 },
+                    onDismiss = {},
+                    onSave = {},
+                    onManageTunnels = { opened++ },
+                )
+            }
+        }
+        compose.onNodeWithTag("share.tunnel.manage").performScrollTo().performClick()
+        assertEquals(1, opened)
+    }
+
+    @Test
     fun theShareEditorNotesThatAnNfsShareCanOnlyBeSaved() {
         compose.setContent {
             MyApplicationTheme(darkTheme = false) {

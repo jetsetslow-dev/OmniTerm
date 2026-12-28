@@ -10,6 +10,10 @@ inputs:
     description: Restore shared Gradle caches without publishing another job-specific cache entry.
     required: false
     default: "false"
+  reuse-tunnel:
+    description: Reuse the Go tunnel library another job built from the same sources. Never for a signed build.
+    required: false
+    default: "false"
 
 runs:
   using: composite
@@ -26,6 +30,21 @@ runs:
         # Pull requests are always consumers. Release jobs opt in explicitly so the main CodeQL
         # gate remains the single canonical cache writer for a merged source revision.
         cache-read-only: ${{ inputs.cache-read-only == 'true' || github.event_name == 'pull_request' }}
+
+    # Building the Go tunnel library took almost 4 minutes in every job that compiles the app
+    # (2026-12-28). The key covers everything that goes into it. A pull request reads main's copies
+    # and its own, and can never write one main reads. Signed builds leave this off and build it.
+    - name: Reuse the Go tunnel library
+      if: inputs.reuse-tunnel == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: tunnel/build/reuse
+        key: omnitunnel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tunnel/omnitunnel/**', 'tunnel/go.mod', 'tunnel/go.sum', 'tunnel/build-tags.txt', 'scripts/build-tunnel.sh', 'scripts/check-tunnel-seam.py', 'scripts/go-toolchain.sh', 'scripts/ensure-ndk.sh') }}
+
+    - name: Let the build use that library
+      if: inputs.reuse-tunnel == 'true'
+      shell: bash
+      run: echo "OMNITUNNEL_REUSE=$GITHUB_WORKSPACE/tunnel/build/reuse/omnitunnel.aar" >> "$GITHUB_ENV"
 
     # TmuxControlIntegrationTest executes the generated wire commands against a real control
     # client. Keep this dependency in the shared setup so PR, main, and release test suites all

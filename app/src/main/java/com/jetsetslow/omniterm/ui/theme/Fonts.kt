@@ -12,7 +12,8 @@ import com.jetsetslow.omniterm.R
  *
  * - [ui]: Public Sans (SIL Open Font License 1.1, https://github.com/uswds/public-sans), three static
  *   weights. A Bold request is drawn in SemiBold, the nearest heavier weight, without faking one.
- * - [mono]: JetBrains Mono (SIL Open Font License 1.1), for data and the terminal.
+ * - [mono]: JetBrains Mono (SIL Open Font License 1.1), for data. The terminal draws with Android's
+ *   monospace face.
  */
 object OmniFonts {
     val ui = FontFamily(

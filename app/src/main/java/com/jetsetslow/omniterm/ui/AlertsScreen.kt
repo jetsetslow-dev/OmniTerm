@@ -36,7 +36,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
     ConfirmHost(confirm)
     // 0: Firing alerts, 1: Rules Config, 2: History — VM-held so the global swipe gesture can page it.
     val shownTab = viewModel.activeAlertsTab
-    val pages = rememberSubtabPages(shownTab, 3) { viewModel.activeAlertsTab = it }
+    val pages = rememberSubtabPages(shownTab, 4) { viewModel.activeAlertsTab = it }
     val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
     val alertHistory by viewModel.alertHistory.collectAsStateWithLifecycle()
     val rules by viewModel.alertRules.collectAsStateWithLifecycle()
@@ -122,10 +122,11 @@ fun AlertsToolView(viewModel: AppViewModel) {
             val mutedAlerts = alerts.filter { OpenAlerts.isMuted(it, now) }
             val pausedAlerts = alerts.filter { OpenAlerts.isPaused(it) }
 
-            SubtabRow(pages) {
-                Tab(selected = shownTab == 0, onClick = { viewModel.activeAlertsTab = 0 }) { Text(stringResource(R.string.active, visibleAlerts.size), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
-                Tab(selected = shownTab == 1, onClick = { viewModel.activeAlertsTab = 1 }) { Text(stringResource(R.string.rules), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
-                Tab(selected = shownTab == 2, onClick = { viewModel.activeAlertsTab = 2 }) { Text(stringResource(R.string.history), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
+            SubtabRow(pages, scrollableWhenOverflow = true, edgePadding = 0.dp) {
+                Tab(selected = shownTab == 0, onClick = { viewModel.activeAlertsTab = 0 }) { SubtabLabel(stringResource(R.string.active, visibleAlerts.size)) }
+                Tab(selected = shownTab == 1, onClick = { viewModel.activeAlertsTab = 1 }) { SubtabLabel(stringResource(R.string.rules)) }
+                Tab(selected = shownTab == 2, onClick = { viewModel.activeAlertsTab = 2 }) { SubtabLabel(stringResource(R.string.history)) }
+                Tab(selected = shownTab == 3, onClick = { viewModel.activeAlertsTab = 3 }) { SubtabLabel(stringResource(R.string.health_scoring)) }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -287,93 +288,9 @@ fun AlertsToolView(viewModel: AppViewModel) {
                                 }
                             }
                             if (rules.isEmpty()) item { EmptyState(stringResource(R.string.no_alert_rules)) }
-                            items(rules) { r ->
-                                val srv = serversList.find { it.id == r.serverId }
-                                // A rule for one host carries that host's colour; one for all hosts has none.
-                                OmniCard(modifier = Modifier.fillMaxWidth(), ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(r.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                            val targetName = if (r.serverId == 0) "All Hosts" else srv?.name ?: deviceNames[r.serverId] ?: "host"
-                                            val shownThreshold = alertMetricDisplay(r.metricName, r.thresholdValue, measurementSystem, threshold = true)
-                                            Text(
-                                                when (r.metricName) {
-                                                    EndpointChecks.TLS_EXPIRY -> stringResource(R.string.tls_rule_summary, targetName, shownThreshold)
-                                                    // Every timed check alerts the same way: a failure, or a slow reply.
-                                                    EndpointChecks.URL_CHECK, EndpointChecks.PING, EndpointChecks.TCP_PORT, EndpointChecks.DNS_CHECK ->
-                                                        stringResource(R.string.url_rule_summary, targetName, shownThreshold, r.triggerWindow)
-                                                    HostChecks.SCRUB_AGE -> stringResource(R.string.host_check_rule_summary_scrub, targetName, shownThreshold)
-                                                    HostChecks.BACKUP_AGE -> stringResource(R.string.host_check_rule_summary_backup, targetName, shownThreshold)
-                                                    in HostChecks.ALL -> when {
-                                                        !HostChecks.isYesNo(r.metricName) -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
-                                                        r.triggerWindow == "0m" -> stringResource(R.string.host_check_rule_summary_now, targetName)
-                                                        else -> stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
-                                                    }
-                                                    DeviceChecks.SNMP_UPS_BATTERY_LOW -> stringResource(R.string.device_rule_summary_battery, targetName, shownThreshold, r.triggerWindow)
-                                                    in DeviceChecks.ALL ->
-                                                        if (r.triggerWindow == "0m") stringResource(R.string.host_check_rule_summary_now, targetName)
-                                                        else stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
-                                                    else -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
-                                                },
-                                                fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                            if (r.metricName == HostChecks.SCRIPT_CHECK) {
-                                                val name = ScriptChecks.scriptId(r)?.let { id -> scripts.find { it.id == id }?.name }
-                                                Text(
-                                                    stringResource(R.string.script_check_rule_script, name ?: stringResource(R.string.script_check_no_script)),
-                                                    fontSize = 11.sp,
-                                                    color = if (name == null) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                            r.runbookScriptId?.let { id -> scripts.find { it.id == id } }?.let { book ->
-                                                Text(
-                                                    stringResource(if (r.runbookAuto) R.string.alert_rule_runbook_auto else R.string.alert_rule_runbook, book.name),
-                                                    fontSize = 11.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                            if (!r.enabled) {
-                                                Text(stringResource(R.string.alert_rule_off_note), fontSize = 11.sp, color = OmniTheme.status.warn)
-                                            } else if (EndpointChecks.isEndpointMetric(r.metricName)) {
-                                                RuleCheckLines(r, serversList, viewModel.endpointCheckResults) { EndpointChecks.breached(r, it) }
-                                            } else if (HostChecks.isHostCheck(r.metricName)) {
-                                                RuleCheckLines(r, serversList, viewModel.hostCheckResults) { HostChecks.breached(r.metricName, it, r.thresholdValue) }
-                                            } else if (DeviceChecks.isDeviceCheck(r.metricName)) {
-                                                DeviceRuleCheckLine(r, viewModel.hostCheckResults[r.id to r.serverId])
-                                            }
-                                            if (r.notes.isNotBlank()) {
-                                                Text(r.notes, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
-                                            }
-                                        }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            // A rule can be paused, and one restored switched off turned on.
-                                            val onLabel = stringResource(R.string.alert_rule_on)
-                                            Switch(
-                                                checked = r.enabled,
-                                                onCheckedChange = { viewModel.updateAlertRule(r.copy(enabled = it)) },
-                                                modifier = Modifier.testTag("alertRule.enabled.${r.id}").semantics { contentDescription = onLabel },
-                                            )
-                                            IconButton(onClick = { viewModel.openAlertRuleEditor(r) }) {
-                                                Icon(Icons.Filled.Edit, stringResource(R.string.edit_rule_cd), tint = OmniTheme.status.info)
-                                            }
-                                            IconButton(onClick = {
-                                                confirm.ask(confirm.str(R.string.delete_rule), confirm.str(R.string.delete_the_alert_rule_for, r.metricName, srv?.name ?: deviceNames[r.serverId] ?: "this host"), confirmLabel = confirm.str(R.string.delete)) {
-                                                    viewModel.deleteAlertRule(r)
-                                                }
-                                            }) {
-                                                Icon(Icons.Filled.Delete, stringResource(R.string.delete_rule_cd), tint = OmniTheme.status.error)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            items(rules) { r -> AlertRuleCard(viewModel, r, serversList, deviceNames, scripts, confirm) }
                         }
-                    } else {
+                    } else if (activeTab == 2) {
                         if (alertHistory.isEmpty()) {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Text(stringResource(R.string.no_alert_history_yet), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -434,13 +351,299 @@ fun AlertsToolView(viewModel: AppViewModel) {
                                 }
                             }
                         }
+                    } else {
+                        Column(modifier = Modifier.fillMaxSize().verticalScrollWithIndicators(rememberScrollState())) {
+                            HealthScoringCard(viewModel)
+                        }
                     }
                 }
             }
         }
     }
+}
 
+/** The switch, Edit and Delete of a rule card, side by side. */
+private val RULE_ACTIONS_WIDTH = 148.dp
+
+/** The least room a rule's text needs beside them, at normal text size. */
+private val RULE_TEXT_MIN = 96.dp
+
+/** One alert rule: what it watches and when it fires, its last check, and its switch, Edit and Delete. */
+@Composable
+internal fun AlertRuleCard(
+    viewModel: AppViewModel,
+    r: AlertRuleEntity,
+    servers: List<ServerEntity>,
+    deviceNames: Map<Int, String>,
+    scripts: List<QuickScriptEntity>,
+    confirm: ConfirmController,
+) {
+    val srv = servers.find { it.id == r.serverId }
+    val summary: @Composable ColumnScope.() -> Unit = {
+        Text(r.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        val targetName = if (r.serverId == 0) "All Hosts" else srv?.name ?: deviceNames[r.serverId] ?: "host"
+        val shownThreshold = alertMetricDisplay(r.metricName, r.thresholdValue, viewModel.measurementSystem, threshold = true)
+        Text(
+            when (r.metricName) {
+                EndpointChecks.TLS_EXPIRY -> stringResource(R.string.tls_rule_summary, targetName, shownThreshold)
+                // Every timed check alerts the same way: a failure, or a slow reply.
+                EndpointChecks.URL_CHECK, EndpointChecks.PING, EndpointChecks.TCP_PORT, EndpointChecks.DNS_CHECK ->
+                    stringResource(R.string.url_rule_summary, targetName, shownThreshold, r.triggerWindow)
+                HostChecks.SCRUB_AGE -> stringResource(R.string.host_check_rule_summary_scrub, targetName, shownThreshold)
+                HostChecks.BACKUP_AGE -> stringResource(R.string.host_check_rule_summary_backup, targetName, shownThreshold)
+                in HostChecks.ALL -> when {
+                    !HostChecks.isYesNo(r.metricName) -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
+                    r.triggerWindow == "0m" -> stringResource(R.string.host_check_rule_summary_now, targetName)
+                    else -> stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
+                }
+                DeviceChecks.SNMP_UPS_BATTERY_LOW -> stringResource(R.string.device_rule_summary_battery, targetName, shownThreshold, r.triggerWindow)
+                in DeviceChecks.ALL ->
+                    if (r.triggerWindow == "0m") stringResource(R.string.host_check_rule_summary_now, targetName)
+                    else stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
+                else -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
+            },
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (r.metricName == HostChecks.SCRIPT_CHECK) {
+            val name = ScriptChecks.scriptId(r)?.let { id -> scripts.find { it.id == id }?.name }
+            Text(
+                stringResource(R.string.script_check_rule_script, name ?: stringResource(R.string.script_check_no_script)),
+                fontSize = 11.sp,
+                color = if (name == null) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        r.runbookScriptId?.let { id -> scripts.find { it.id == id } }?.let { book ->
+            Text(
+                stringResource(if (r.runbookAuto) R.string.alert_rule_runbook_auto else R.string.alert_rule_runbook, book.name),
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (!r.enabled) {
+            Text(stringResource(R.string.alert_rule_off_note), fontSize = 11.sp, color = OmniTheme.status.warn)
+        } else if (EndpointChecks.isEndpointMetric(r.metricName)) {
+            RuleCheckLines(r, servers, viewModel.endpointCheckResults) { EndpointChecks.breached(r, it) }
+        } else if (HostChecks.isHostCheck(r.metricName)) {
+            RuleCheckLines(r, servers, viewModel.hostCheckResults) { HostChecks.breached(r.metricName, it, r.thresholdValue) }
+        } else if (DeviceChecks.isDeviceCheck(r.metricName)) {
+            DeviceRuleCheckLine(r, viewModel.hostCheckResults[r.id to r.serverId])
+        }
+        if (r.notes.isNotBlank()) {
+            Text(r.notes, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+        }
+    }
+    val actions: @Composable RowScope.() -> Unit = {
+        // A rule can be paused, and one restored switched off turned on.
+        val onLabel = stringResource(R.string.alert_rule_on)
+        Switch(
+            checked = r.enabled,
+            onCheckedChange = { viewModel.updateAlertRule(r.copy(enabled = it)) },
+            modifier = Modifier.testTag("alertRule.enabled.${r.id}").semantics { contentDescription = onLabel },
+        )
+        IconButton(onClick = { viewModel.openAlertRuleEditor(r) }) {
+            Icon(Icons.Filled.Edit, stringResource(R.string.edit_rule_cd), tint = OmniTheme.status.info)
+        }
+        IconButton(onClick = {
+            confirm.ask(confirm.str(R.string.delete_rule), confirm.str(R.string.delete_the_alert_rule_for, r.metricName, srv?.name ?: deviceNames[r.serverId] ?: "this host"), confirmLabel = confirm.str(R.string.delete)) {
+                viewModel.deleteAlertRule(r)
+            }
+        }) {
+            Icon(Icons.Filled.Delete, stringResource(R.string.delete_rule_cd), tint = OmniTheme.status.error)
+        }
+    }
+    OmniCard(modifier = Modifier.fillMaxWidth()) {
+        TextWithActions(RULE_ACTIONS_WIDTH, RULE_TEXT_MIN, Modifier.padding(12.dp), summary, actions)
+    }
+}
+
+/**
+ * The target field of a phone-side check: its [label], an example as [placeholder], and a [hint]
+ * shown while it is blank, or always when [hintAlways].
+ */
+private class EndpointTargetField(val label: Int, val placeholder: String, val hint: Int?, val hintAlways: Boolean = false)
+
+private fun endpointTargetField(metricName: String): EndpointTargetField = when (metricName) {
+    EndpointChecks.TLS_EXPIRY -> EndpointTargetField(R.string.tls_target_label, "example.com:443", R.string.tls_target_blank_hint)
+    EndpointChecks.PING -> EndpointTargetField(R.string.ping_target_label, "192.168.1.1", R.string.ping_target_blank_hint)
+    EndpointChecks.TCP_PORT -> EndpointTargetField(R.string.tcp_target_label, "5432 or db.lan:5432", R.string.tcp_target_hint, hintAlways = true)
+    EndpointChecks.DNS_CHECK -> EndpointTargetField(R.string.dns_target_label, "nas.lan or nas.lan@192.168.1.1", R.string.dns_target_hint, hintAlways = true)
+    else -> EndpointTargetField(R.string.url_target_label, "https://example.com/health", null)
+}
+
+/** The hint under the metric picker for a host check, or null for other metrics. */
+private fun hostCheckHint(metricName: String): Int? = when (metricName) {
+    HostChecks.HOST_OFFLINE -> R.string.host_check_hint_offline
+    HostChecks.FAILED_SERVICES -> R.string.host_check_hint_failed_services
+    HostChecks.CONTAINER_PROBLEMS -> R.string.host_check_hint_containers
+    HostChecks.STORAGE_HEALTH -> R.string.host_check_hint_storage
+    HostChecks.SCRUB_AGE -> R.string.host_check_hint_scrub
+    HostChecks.UPS_ON_BATTERY -> R.string.host_check_hint_ups
+    HostChecks.REBOOT_REQUIRED -> R.string.host_check_hint_reboot
+    HostChecks.SCRIPT_CHECK -> R.string.host_check_hint_script
+    HostChecks.BACKUP_AGE -> R.string.host_check_hint_backup
+    HostChecks.IMAGE_UPDATES -> R.string.host_check_hint_images
+    else -> null
+}
+
+/** The hint under the metric picker for a device check, or null for other metrics. */
+private fun deviceCheckHint(metricName: String): Int? = when (metricName) {
+    DeviceChecks.SNMP_INTERFACE_DOWN -> R.string.device_check_hint_interface
+    DeviceChecks.SNMP_UPS_ON_BATTERY -> R.string.device_check_hint_on_battery
+    DeviceChecks.SNMP_UPS_BATTERY_LOW -> R.string.device_check_hint_battery_low
+    DeviceChecks.PROXMOX_BACKUP_FAILED -> R.string.device_check_hint_backup
+    DeviceChecks.PROXMOX_GUEST_STOPPED -> R.string.device_check_hint_guests
+    else -> null
+}
+
+/** What a device check last saw, or that it has not been checked yet. A breaching reading shows in amber. */
+@Composable
+private fun DeviceRuleCheckLine(rule: AlertRuleEntity, result: EndpointChecks.Result?) {
+    val picked = DeviceChecks.picked(rule.target)
+    // Guests are kept by VM ID.
+    val watched = picked.joinToString(", ") { if (DeviceChecks.isProxmox(rule.metricName)) "VM $it" else it }.ifEmpty { null }
+    val over = result?.value?.let { DeviceChecks.breached(rule.metricName, it, rule.thresholdValue) } == true
+    Text(
+        listOfNotNull(watched, result?.summary ?: stringResource(R.string.endpoint_not_checked_yet)).joinToString(" · "),
+        fontSize = 11.sp,
+        color = if (over) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.testTag("alertRule.check.${rule.id}"),
+    )
+}
+
+/**
+ * The fields of a Backup Age rule: the tool, then what it reads and the password, each labelled
+ * for that tool. [error] is why the rule cannot be saved yet.
+ */
+@Composable
+private fun BackupTargetFields(
+    target: BackupChecks.Target,
+    onTarget: (BackupChecks.Target) -> Unit,
+    secret: String,
+    onSecret: (String) -> Unit,
+    error: String?,
+) {
+    val tool = target.tool
+    Text(stringResource(R.string.backup_tool))
+    @OptIn(ExperimentalLayoutApi::class)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        BackupChecks.Tool.entries.forEach { t ->
+            FilterChip(selected = tool == t, onClick = { onTarget(target.copy(tool = t)) }, label = { Text(t.label) })
+        }
+    }
+    val (placeholder, filterLabel, filterPlaceholder) = when (tool) {
+        BackupChecks.Tool.RESTIC -> Triple("/srv/restic or sftp:nas:/restic", R.string.backup_filter_restic, "nas")
+        BackupChecks.Tool.BORG -> Triple("/srv/borg or ssh://nas/./borg", R.string.backup_filter_borg, "nas-*")
+        BackupChecks.Tool.PBS -> Triple("backup@pbs@pbs.lan:store", R.string.backup_filter_pbs, "vm/100")
+        BackupChecks.Tool.VZDUMP -> Triple("/var/lib/vz/dump", R.string.backup_filter_vzdump, "100")
+    }
+    OutlinedTextField(
+        value = target.repository,
+        onValueChange = { onTarget(target.copy(repository = it.replace("\n", ""))) },
+        label = { Text(stringResource(if (tool == BackupChecks.Tool.VZDUMP) R.string.backup_dump_folder else R.string.backup_repository)) },
+        placeholder = { Text(placeholder) },
+        singleLine = true,
+        isError = error != null,
+        supportingText = (error ?: if (tool == BackupChecks.Tool.VZDUMP) stringResource(R.string.backup_dump_folder_hint) else null)?.let { { Text(it) } },
+        modifier = Modifier.fillMaxWidth().testTag("alertRule.backup.repository"),
+    )
+    OutlinedTextField(
+        value = target.filter,
+        onValueChange = { onTarget(target.copy(filter = it.replace("\n", ""))) },
+        label = { Text(stringResource(filterLabel)) },
+        placeholder = { Text(filterPlaceholder) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("alertRule.backup.filter"),
+    )
+    if (tool != BackupChecks.Tool.VZDUMP) {
+        OutlinedTextField(
+            value = target.settingsFile,
+            onValueChange = { onTarget(target.copy(settingsFile = it.replace("\n", ""))) },
+            label = { Text(stringResource(R.string.backup_settings_file)) },
+            placeholder = { Text("/etc/restic/env") },
+            singleLine = true,
+            supportingText = { Text(stringResource(R.string.backup_settings_file_hint)) },
+            modifier = Modifier.fillMaxWidth().testTag("alertRule.backup.settings"),
+        )
+    }
+    if (tool == BackupChecks.Tool.PBS) {
+        OutlinedTextField(
+            value = target.fingerprint,
+            onValueChange = { onTarget(target.copy(fingerprint = it.replace("\n", ""))) },
+            label = { Text(stringResource(R.string.backup_fingerprint)) },
+            singleLine = true,
+            supportingText = { Text(stringResource(R.string.backup_fingerprint_hint)) },
+            modifier = Modifier.fillMaxWidth().testTag("alertRule.backup.fingerprint"),
+        )
+    }
+    if (tool != BackupChecks.Tool.VZDUMP) {
+        OmniPasswordField(
+            value = secret,
+            onValueChange = { onSecret(it.replace("\n", "")) },
+            label = stringResource(if (tool == BackupChecks.Tool.PBS) R.string.backup_password_pbs else R.string.backup_password),
+            modifier = Modifier.fillMaxWidth().testTag("alertRule.backup.password"),
+        )
+        Text(stringResource(R.string.backup_password_hint), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/**
+ * What a TLS, URL or host-check rule last saw on each of its hosts, a few hosts at most. A rule
+ * for all hosts names each host; a rule for one host just says what it saw. A reading [breached]
+ * accepts shows in amber.
+ */
+@Composable
+private fun RuleCheckLines(
+    rule: AlertRuleEntity,
+    servers: List<ServerEntity>,
+    results: Map<Pair<Int, Int>, EndpointChecks.Result>,
+    breached: (Float) -> Boolean,
+) {
+    val hosts = servers.filter { rule.serverId == 0 || it.id == rule.serverId }
+    val seen = hosts.mapNotNull { host -> results[rule.id to host.id]?.let { host to it } }
+    Column(Modifier.testTag("alertRule.check.${rule.id}")) {
+        if (seen.isEmpty()) {
+            Text(
+                listOfNotNull(
+                    if (rule.metricName == HostChecks.BACKUP_AGE) backupRuleLabel(rule) else rule.target.ifBlank { null },
+                    stringResource(R.string.endpoint_not_checked_yet),
+                ).joinToString(" · "),
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        seen.take(3).forEach { (host, result) ->
+            val over = result.value?.let(breached) == true
+            Text(
+                (if (rule.serverId == 0) "${host.name}: " else "") +
+                    listOf(result.target, result.summary).filter { it.isNotBlank() }.joinToString(" · "),
+                fontSize = 11.sp,
+                color = if (over) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (seen.size > 3) {
+            Text("+${seen.size - 3}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+
+@Composable
+fun AlertRuleEditorDialog(viewModel: AppViewModel) {
     viewModel.alertRuleDrafts.current?.let { draft ->
+        val confirm = rememberConfirm()
+        ConfirmHost(confirm)
+        val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
+        val serversList by viewModel.servers.collectAsStateWithLifecycle()
+        val snmpDevices by viewModel.snmpDevices.collectAsStateWithLifecycle()
+        val proxmoxServers by viewModel.proxmoxServers.collectAsStateWithLifecycle()
+        val profiles by viewModel.profiles.collectAsStateWithLifecycle()
+        val deviceNames = rememberDeviceNames(viewModel)
+        val measurementSystem = viewModel.measurementSystem
         val existing = draft.initial
         // Creating supports multiple hosts (one rule per host, or id 0 = "All hosts"); editing an
         // existing rule keeps its single-host identity, so the picker becomes single-select.
@@ -704,7 +907,8 @@ fun AlertsToolView(viewModel: AppViewModel) {
                         AlertWindowPicker(selected = windowSelect, onSelect = { windowSelect = it })
                     }
                     Text(stringResource(R.string.alert_severity))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
                             selected = severitySelect == "CRITICAL",
                             onClick = { severitySelect = "CRITICAL" },
@@ -826,180 +1030,6 @@ fun AlertsToolView(viewModel: AppViewModel) {
                 onDismiss = { pickingRunbook = false },
                 noneLabel = stringResource(R.string.alert_runbook_none),
             )
-        }
-    }
-}
-
-/**
- * The target field of a phone-side check: its [label], an example as [placeholder], and a [hint]
- * shown while it is blank, or always when [hintAlways].
- */
-private class EndpointTargetField(val label: Int, val placeholder: String, val hint: Int?, val hintAlways: Boolean = false)
-
-private fun endpointTargetField(metricName: String): EndpointTargetField = when (metricName) {
-    EndpointChecks.TLS_EXPIRY -> EndpointTargetField(R.string.tls_target_label, "example.com:443", R.string.tls_target_blank_hint)
-    EndpointChecks.PING -> EndpointTargetField(R.string.ping_target_label, "192.168.1.1", R.string.ping_target_blank_hint)
-    EndpointChecks.TCP_PORT -> EndpointTargetField(R.string.tcp_target_label, "5432 or db.lan:5432", R.string.tcp_target_hint, hintAlways = true)
-    EndpointChecks.DNS_CHECK -> EndpointTargetField(R.string.dns_target_label, "nas.lan or nas.lan@192.168.1.1", R.string.dns_target_hint, hintAlways = true)
-    else -> EndpointTargetField(R.string.url_target_label, "https://example.com/health", null)
-}
-
-/** The hint under the metric picker for a host check, or null for other metrics. */
-private fun hostCheckHint(metricName: String): Int? = when (metricName) {
-    HostChecks.HOST_OFFLINE -> R.string.host_check_hint_offline
-    HostChecks.FAILED_SERVICES -> R.string.host_check_hint_failed_services
-    HostChecks.CONTAINER_PROBLEMS -> R.string.host_check_hint_containers
-    HostChecks.STORAGE_HEALTH -> R.string.host_check_hint_storage
-    HostChecks.SCRUB_AGE -> R.string.host_check_hint_scrub
-    HostChecks.UPS_ON_BATTERY -> R.string.host_check_hint_ups
-    HostChecks.REBOOT_REQUIRED -> R.string.host_check_hint_reboot
-    HostChecks.SCRIPT_CHECK -> R.string.host_check_hint_script
-    HostChecks.BACKUP_AGE -> R.string.host_check_hint_backup
-    HostChecks.IMAGE_UPDATES -> R.string.host_check_hint_images
-    else -> null
-}
-
-/** The hint under the metric picker for a device check, or null for other metrics. */
-private fun deviceCheckHint(metricName: String): Int? = when (metricName) {
-    DeviceChecks.SNMP_INTERFACE_DOWN -> R.string.device_check_hint_interface
-    DeviceChecks.SNMP_UPS_ON_BATTERY -> R.string.device_check_hint_on_battery
-    DeviceChecks.SNMP_UPS_BATTERY_LOW -> R.string.device_check_hint_battery_low
-    DeviceChecks.PROXMOX_BACKUP_FAILED -> R.string.device_check_hint_backup
-    DeviceChecks.PROXMOX_GUEST_STOPPED -> R.string.device_check_hint_guests
-    else -> null
-}
-
-/** What a device check last saw, or that it has not been checked yet. A breaching reading shows in amber. */
-@Composable
-private fun DeviceRuleCheckLine(rule: AlertRuleEntity, result: EndpointChecks.Result?) {
-    val picked = DeviceChecks.picked(rule.target)
-    // Guests are kept by VM ID.
-    val watched = picked.joinToString(", ") { if (DeviceChecks.isProxmox(rule.metricName)) "VM $it" else it }.ifEmpty { null }
-    val over = result?.value?.let { DeviceChecks.breached(rule.metricName, it, rule.thresholdValue) } == true
-    Text(
-        listOfNotNull(watched, result?.summary ?: stringResource(R.string.endpoint_not_checked_yet)).joinToString(" · "),
-        fontSize = 11.sp,
-        color = if (over) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.testTag("alertRule.check.${rule.id}"),
-    )
-}
-
-/**
- * The fields of a Backup Age rule: the tool, then what it reads and the password, each labelled
- * for that tool. [error] is why the rule cannot be saved yet.
- */
-@Composable
-private fun BackupTargetFields(
-    target: BackupChecks.Target,
-    onTarget: (BackupChecks.Target) -> Unit,
-    secret: String,
-    onSecret: (String) -> Unit,
-    error: String?,
-) {
-    val tool = target.tool
-    Text(stringResource(R.string.backup_tool))
-    @OptIn(ExperimentalLayoutApi::class)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        BackupChecks.Tool.entries.forEach { t ->
-            FilterChip(selected = tool == t, onClick = { onTarget(target.copy(tool = t)) }, label = { Text(t.label) })
-        }
-    }
-    val (placeholder, filterLabel, filterPlaceholder) = when (tool) {
-        BackupChecks.Tool.RESTIC -> Triple("/srv/restic or sftp:nas:/restic", R.string.backup_filter_restic, "nas")
-        BackupChecks.Tool.BORG -> Triple("/srv/borg or ssh://nas/./borg", R.string.backup_filter_borg, "nas-*")
-        BackupChecks.Tool.PBS -> Triple("backup@pbs@pbs.lan:store", R.string.backup_filter_pbs, "vm/100")
-        BackupChecks.Tool.VZDUMP -> Triple("/var/lib/vz/dump", R.string.backup_filter_vzdump, "100")
-    }
-    OutlinedTextField(
-        value = target.repository,
-        onValueChange = { onTarget(target.copy(repository = it.replace("\n", ""))) },
-        label = { Text(stringResource(if (tool == BackupChecks.Tool.VZDUMP) R.string.backup_dump_folder else R.string.backup_repository)) },
-        placeholder = { Text(placeholder) },
-        singleLine = true,
-        isError = error != null,
-        supportingText = (error ?: if (tool == BackupChecks.Tool.VZDUMP) stringResource(R.string.backup_dump_folder_hint) else null)?.let { { Text(it) } },
-        modifier = Modifier.fillMaxWidth().testTag("alertRule.backup.repository"),
-    )
-    OutlinedTextField(
-        value = target.filter,
-        onValueChange = { onTarget(target.copy(filter = it.replace("\n", ""))) },
-        label = { Text(stringResource(filterLabel)) },
-        placeholder = { Text(filterPlaceholder) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().testTag("alertRule.backup.filter"),
-    )
-    if (tool != BackupChecks.Tool.VZDUMP) {
-        OutlinedTextField(
-            value = target.settingsFile,
-            onValueChange = { onTarget(target.copy(settingsFile = it.replace("\n", ""))) },
-            label = { Text(stringResource(R.string.backup_settings_file)) },
-            placeholder = { Text("/etc/restic/env") },
-            singleLine = true,
-            supportingText = { Text(stringResource(R.string.backup_settings_file_hint)) },
-            modifier = Modifier.fillMaxWidth().testTag("alertRule.backup.settings"),
-        )
-    }
-    if (tool == BackupChecks.Tool.PBS) {
-        OutlinedTextField(
-            value = target.fingerprint,
-            onValueChange = { onTarget(target.copy(fingerprint = it.replace("\n", ""))) },
-            label = { Text(stringResource(R.string.backup_fingerprint)) },
-            singleLine = true,
-            supportingText = { Text(stringResource(R.string.backup_fingerprint_hint)) },
-            modifier = Modifier.fillMaxWidth().testTag("alertRule.backup.fingerprint"),
-        )
-    }
-    if (tool != BackupChecks.Tool.VZDUMP) {
-        OmniPasswordField(
-            value = secret,
-            onValueChange = { onSecret(it.replace("\n", "")) },
-            label = stringResource(if (tool == BackupChecks.Tool.PBS) R.string.backup_password_pbs else R.string.backup_password),
-            modifier = Modifier.fillMaxWidth().testTag("alertRule.backup.password"),
-        )
-        Text(stringResource(R.string.backup_password_hint), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-/**
- * What a TLS, URL or host-check rule last saw on each of its hosts, a few hosts at most. A rule
- * for all hosts names each host; a rule for one host just says what it saw. A reading [breached]
- * accepts shows in amber.
- */
-@Composable
-private fun RuleCheckLines(
-    rule: AlertRuleEntity,
-    servers: List<ServerEntity>,
-    results: Map<Pair<Int, Int>, EndpointChecks.Result>,
-    breached: (Float) -> Boolean,
-) {
-    val hosts = servers.filter { rule.serverId == 0 || it.id == rule.serverId }
-    val seen = hosts.mapNotNull { host -> results[rule.id to host.id]?.let { host to it } }
-    Column(Modifier.testTag("alertRule.check.${rule.id}")) {
-        if (seen.isEmpty()) {
-            Text(
-                listOfNotNull(
-                    if (rule.metricName == HostChecks.BACKUP_AGE) backupRuleLabel(rule) else rule.target.ifBlank { null },
-                    stringResource(R.string.endpoint_not_checked_yet),
-                ).joinToString(" · "),
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        seen.take(3).forEach { (host, result) ->
-            val over = result.value?.let(breached) == true
-            Text(
-                (if (rule.serverId == 0) "${host.name}: " else "") +
-                    listOf(result.target, result.summary).filter { it.isNotBlank() }.joinToString(" · "),
-                fontSize = 11.sp,
-                color = if (over) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (seen.size > 3) {
-            Text("+${seen.size - 3}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

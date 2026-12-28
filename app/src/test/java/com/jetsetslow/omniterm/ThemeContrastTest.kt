@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import com.jetsetslow.omniterm.ui.CODE_GUTTER_ALPHA
 import com.jetsetslow.omniterm.ui.highlightPalette
+import com.jetsetslow.omniterm.ui.theme.OmniBlackPane
 import com.jetsetslow.omniterm.ui.theme.OmniPalette
 import com.jetsetslow.omniterm.ui.theme.OmniThemeKind
 import com.jetsetslow.omniterm.ui.theme.contrastRatio
@@ -227,5 +228,13 @@ class ThemeContrastTest {
             assertTrue("AMOLED $row is near black", contrastRatio(row, Color.Black) < 1.25f)
             assertNotEquals("AMOLED rows step up", Color.Black, row)
         }
+    }
+
+    /** The lock screen is black in every theme: a light theme's disabled button was black on black there. */
+    @Test
+    fun aDisabledButtonOnABlackPaneCanBeSeenAndRead() {
+        val button = OmniBlackPane.disabledButton
+        assertTrue("its label", contrastRatio(OmniBlackPane.muted, button) >= 4.5f)
+        assertTrue("its shape", contrastRatio(button, OmniBlackPane.background) >= 1.5f)
     }
 }
