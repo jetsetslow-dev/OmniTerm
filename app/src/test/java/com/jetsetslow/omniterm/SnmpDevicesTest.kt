@@ -112,8 +112,9 @@ class SnmpDevicesTest {
                 assertEquals("only one GET", listOf(PDU.GET), open.seen.toList())
                 val found = SnmpDiscovery.probe(session, "127.0.0.1", open.port)!!
                 assertTrue(found.v2c && found.v3)
-                assertEquals("text", found.engineId!!.format)
-                assertEquals("omniterm-test-agent", found.engineId.detail)
+                val engineId = found.engineId!!
+                assertEquals("text", engineId.format)
+                assertEquals("omniterm-test-agent", engineId.detail)
                 assertTrue(open.engineId.contentEquals(session.engineId("127.0.0.1", open.port)))
 
                 // The usual agent's community is its own: "public" gets nothing, v3 still names it.
