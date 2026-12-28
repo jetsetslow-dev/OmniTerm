@@ -12,11 +12,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jetsetslow.omniterm.R
 
 /**
  * A checkbox and its words as one control: a tap on either toggles it, and a screen reader reads one
@@ -64,4 +66,32 @@ internal fun CheckboxRow(
         }
         trailing()
     }
+}
+
+/**
+ * The per-host tmux control-mode choice, shared by the host editor and a session's terminal
+ * options: [value] is the host's own stored choice, null meaning it follows Settings' [default].
+ */
+@Composable
+internal fun HostTmuxControlModeRow(
+    value: Boolean?,
+    default: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    tag: String? = null,
+) {
+    CheckboxRow(
+        checked = value ?: default,
+        onCheckedChange = onCheckedChange,
+        label = stringResource(R.string.start_new_sessions_in_control_mode),
+        detail = if (value == null) stringResource(R.string.follows_default_settings) else null,
+        modifier = modifier,
+        tag = tag,
+        trailing = {
+            InfoHint(
+                title = stringResource(R.string.control_mode_info_title),
+                text = stringResource(R.string.control_mode_explanation),
+            )
+        },
+    )
 }

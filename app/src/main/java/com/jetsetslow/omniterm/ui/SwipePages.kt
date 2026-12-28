@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
@@ -23,6 +24,7 @@ import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.TabIndicatorScope
 import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -405,6 +407,17 @@ fun SubtabPager(pages: SubtabPages, modifier: Modifier = Modifier, page: @Compos
 
 /** Space beside a tab's label: none while the tabs share the row's width, some once each is only as wide as its label. */
 internal val LocalSubtabLabelInset = compositionLocalOf { 0.dp }
+
+/** A subtab's name on one line, with the room beside it the row asks for. */
+@Composable
+internal fun SubtabLabel(text: String) {
+    Text(
+        text,
+        fontSize = OmniTextSize.Dense,
+        maxLines = 1,
+        modifier = Modifier.padding(horizontal = LocalSubtabLabelInset.current, vertical = 8.dp),
+    )
+}
 
 /**
  * The tab row over [pages]: Material's primary tab row ([scrollable] for many tabs), with its

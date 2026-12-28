@@ -2,6 +2,8 @@ package com.jetsetslow.omniterm.data.ssh
 
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.security.MessageDigest
@@ -116,7 +118,7 @@ internal class SshSessionPool(
                 if (interactiveAuth == null && (needsUserUntil[k] ?: 0L) > System.currentTimeMillis()) {
                     throw JSchException(needsUserBecause[k] ?: NEEDS_INTERACTIVE_AUTH)
                 }
-                val s = buildJschSession(creds, interactiveAuth)
+                val s = buildJschSession(creds, interactiveAuth?.askingForCaller())
                 try {
                     s.connectAsCaller(connectTimeoutMs)
                     val signIn = s.userInfo as? KeyboardInteractiveUserInfo
@@ -126,6 +128,7 @@ internal class SshSessionPool(
                     fresh
                 } catch (e: Throwable) {
                     runCatching { s.disconnect() }
+                    currentCoroutineContext().ensureActive()
                     val message = signInFailureMessage(s, e)
                     if ((s.userInfo as? KeyboardInteractiveUserInfo)?.neededUser == true) {
                         needsUserUntil[k] = System.currentTimeMillis() + NEEDS_USER_RETRY_MS

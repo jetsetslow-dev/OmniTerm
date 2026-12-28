@@ -938,11 +938,75 @@ internal fun accessProblem(
     else -> UiText.Res(text.accessChoose)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun TunnelChipRow(
+    directLabel: String,
+    selected: Int?,
+    tunnels: List<TunnelEntity>,
+    onDirect: () -> Unit,
+    onSelect: (TunnelEntity) -> Unit,
+    tagPrefix: String,
+    tunnelsEnabled: Boolean = true,
+    selectedExcluded: TunnelEntity? = null,
+) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.padding(vertical = 4.dp),
+    ) {
+        FilterChip(
+            selected = selected == null,
+            onClick = onDirect,
+            label = { Text(directLabel, fontSize = 11.sp) },
+            modifier = Modifier.testTag("$tagPrefix.tunnel.none"),
+        )
+        tunnels.forEach { tunnel ->
+            FilterChip(
+                selected = selected == tunnel.id,
+                onClick = { onSelect(tunnel) },
+                label = { Text(tunnel.name, fontSize = 11.sp) },
+                enabled = tunnelsEnabled,
+                modifier = Modifier.testTag("$tagPrefix.tunnel.${tunnel.id}"),
+            )
+        }
+        if (selectedExcluded != null) {
+            FilterChip(
+                selected = true,
+                onClick = {},
+                enabled = false,
+                label = { Text(selectedExcluded.name, fontSize = 11.sp) },
+                modifier = Modifier.testTag("$tagPrefix.tunnel.${selectedExcluded.id}"),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun TunnelHostField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    tag: String,
+    help: String? = null,
+    trim: Boolean = false,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { onValueChange(if (trim) it.trim() else it) },
+        label = { Text(label) },
+        supportingText = help?.let { text -> { Text(text, fontSize = 11.sp) } },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag(tag),
+    )
+}
+
 /**
  * The VPN tunnel choice in the host and network share editors: none (connect directly) or one
  * tunnel, which every connection then goes through, and the address through it when that differs.
  * [text] words it for a host or a share, [tagPrefix] names its test tags ("host.tunnel.none",
  * "share.tunnel.none"), and [problem] is why the tunnel picked cannot carry this one, if it cannot.
+ * [onManageTunnels], when given, adds a Manage tunnels action beside it.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -969,42 +1033,43 @@ internal fun VpnTunnelPicker(
     firstHop: FirstHop = FirstHop(TunnelAddress(ownAddress, tunnelHost), viaHop = false),
     // The home Wi-Fi networks, where the tunnel is not used.
     directOn: List<String> = emptyList(),
+    onManageTunnels: (() -> Unit)? = null,
 ) {
     fun isAccess(id: Int?) = TunnelRules.sshOnly(tunnels.firstOrNull { it.id == id }?.kind)
     val access = isAccess(selected)
-    Text(stringResource(R.string.vpn_host_header), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+    // The button goes below the heading when large text leaves no room beside it.
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(stringResource(R.string.vpn_host_header), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        if (onManageTunnels != null) {
+            TextButton(onClick = onManageTunnels, modifier = Modifier.testTag("$tagPrefix.tunnel.manage")) {
+                Text(stringResource(R.string.vpn_manage_tunnels), fontSize = 12.sp)
+            }
+        }
+    }
     if (noneSetUp && selected == null) {
         Text(stringResource(text.noneSetUp), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.padding(vertical = 4.dp),
-    ) {
-        FilterChip(
-            selected = selected == null,
-            onClick = { onSelect(null) },
-            label = { Text(stringResource(R.string.vpn_host_direct), fontSize = 11.sp) },
-            modifier = Modifier.testTag("$tagPrefix.tunnel.none"),
-        )
-        tunnels.forEach { tunnel ->
-            FilterChip(
-                selected = selected == tunnel.id,
-                onClick = {
-                    // An address inside another kind of tunnel means nothing to Cloudflare Access, nor the other way round.
-                    if (tunnel.id != selected && (access || isAccess(tunnel.id))) {
-                        val only = accessHostnames?.get(tunnel.id)?.singleOrNull()?.takeIf { !firstHop.viaHop }
-                        onTunnelHostChange(only.orEmpty())
-                        if (only != null && ownAddress.isBlank()) onOwnAddress(only)
-                    }
-                    onSelect(tunnel.id)
-                },
-                label = { Text(tunnel.name, fontSize = 11.sp) },
-                modifier = Modifier.testTag("$tagPrefix.tunnel.${tunnel.id}"),
-            )
-        }
-    }
+    TunnelChipRow(
+        directLabel = stringResource(R.string.vpn_host_direct),
+        selected = selected,
+        tunnels = tunnels,
+        onDirect = { onSelect(null) },
+        onSelect = { tunnel ->
+            // An address inside another kind of tunnel means nothing to Cloudflare Access, nor the other way round.
+            if (tunnel.id != selected && (access || isAccess(tunnel.id))) {
+                val only = accessHostnames?.get(tunnel.id)?.singleOrNull()?.takeIf { !firstHop.viaHop }
+                onTunnelHostChange(only.orEmpty())
+                if (only != null && ownAddress.isBlank()) onOwnAddress(only)
+            }
+            onSelect(tunnel.id)
+        },
+        tagPrefix = tagPrefix,
+    )
     if (selected != null) {
         if (tunnels.none { it.id == selected }) {
             Text(stringResource(R.string.vpn_host_tunnel_gone), fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
@@ -1031,13 +1096,12 @@ internal fun VpnTunnelPicker(
                 }
             }
         } else if (showTunnelHost) {
-            OutlinedTextField(
+            TunnelHostField(
                 value = tunnelHost,
                 onValueChange = onTunnelHostChange,
-                label = { Text(stringResource(R.string.vpn_host_address)) },
-                supportingText = { Text(stringResource(text.addressHelp), fontSize = 11.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.tunnelHost"),
+                label = stringResource(R.string.vpn_host_address),
+                tag = "$tagPrefix.tunnelHost",
+                help = stringResource(text.addressHelp),
             )
         }
     } else {

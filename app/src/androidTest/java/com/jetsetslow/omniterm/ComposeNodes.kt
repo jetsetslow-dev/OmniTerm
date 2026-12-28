@@ -6,6 +6,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -36,6 +37,21 @@ internal fun AndroidComposeTestRule<*, *>.showsNode(matcher: SemanticsMatcher): 
     } catch (e: IllegalStateException) {
         if (e.message?.startsWith("No compose hierarchies found") == true) false else throw e
     }
+
+/** Opens the terminal's options: a button in its header, or in the header's ⋮ where the button did not fit. */
+internal fun AndroidComposeTestRule<*, *>.openTerminalOptions() {
+    val options = hasContentDescription("Open terminal options")
+    val more = hasContentDescription("Session actions")
+    waitUntil(10_000) { showsNode(options) || showsNode(more) }
+    waitForIdle()
+    if (!showsNode(options)) {
+        onNode(more).performClick()
+        waitUntil(10_000) { showsNode(options) }
+        waitForIdle()
+    }
+    onNode(options).performClick()
+    waitForIdle()
+}
 
 /**
  * Waits until the window that shows [matcher] has the focus, before `Espresso.pressBack()`. When a

@@ -1,10 +1,20 @@
 package com.jetsetslow.omniterm
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.ClipboardManager
 import android.content.Intent
+import android.os.SystemClock
+import android.text.Selection
+import android.text.Spannable
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inspector.WindowInspector
+import android.widget.TextView
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -39,7 +49,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Owner bugs, 2026-12: a typed line plus Enter from the keyboard is not a paste (no dialog), the
- * copy dialog's Copy unwrapped joins a hard-wrapped path, and a hard-wrapped URL and an OSC 8
+ * copy dialog's Copy unwrapped joins a hard-wrapped path, also for selected lines only, and a hard-wrapped URL and an OSC 8
  * link open when tapped. Real pastes with line breaks keep asking (E2eTerminalPasteConfirmTest).
  */
 class E2eTerminalCopyLinksTest {
@@ -96,6 +106,18 @@ class E2eTerminalCopyLinksTest {
             composeRule.runOnUiThread { copied = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty() }
             assertEquals("see /srv/data/very-long-directory-name/file.txt\nend", copied)
 
+            // Long-pressing the text offers the same for just the selected lines, beside Android's Copy.
+            composeRule.runOnUiThread {
+                clipboard.clearPrimaryClip()
+                shell.copyDialogText = "before\nsee /srv/data/very-long-\n  directory-name/file.txt\nafter"
+                shell.copyDialogKind = CopyDialogKind.Visible
+            }
+            copyUnwrappedFromSelectionMenu(from = "see ", to = "file.txt")
+            await("selected lines copied") { clipboard.hasPrimaryClip() }
+            composeRule.runOnUiThread { copied = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty() }
+            assertEquals("see /srv/data/very-long-directory-name/file.txt", copied)
+            composeRule.onNodeWithText("Close").performClick()
+
             // 3. A URL the app hard-wrapped at the last column, and an OSC 8 link, open on tap.
             val cols = shell.terminalScreen.cols
             val url = ("https://example.com/" + "a/".repeat(cols)).take(cols + 12)
@@ -118,6 +140,43 @@ class E2eTerminalCopyLinksTest {
                 TerminalSessionManager.clearAll()
             }
             repository.updateServer(fixture)
+        }
+    }
+
+    /** Long-presses the copy window's text, selects [from]..[to] and taps Copy unwrapped in Android's selection menu. */
+    private suspend fun copyUnwrappedFromSelectionMenu(from: String, to: String) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val automation = instrumentation.uiAutomation
+        automation.serviceInfo = automation.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+        fun textView() = WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull { it.findViewWithTag<TextView>("terminal_copy_text") }
+        await("copy window's text") { textView()?.let { it.isShown && it.layout != null && from in it.text } == true }
+        composeRule.waitForIdle()
+        val at = IntArray(2)
+        composeRule.runOnUiThread {
+            val view = checkNotNull(textView())
+            view.getLocationOnScreen(at)
+            at[0] += view.paddingLeft + 20
+            at[1] += view.paddingTop + view.layout.getLineBottom(0) / 2
+        }
+        val down = SystemClock.uptimeMillis()
+        fun touch(action: Int) = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, at[0].toFloat(), at[1].toFloat(), 0)
+            .apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+            .let { automation.injectInputEvent(it, true) }
+        touch(MotionEvent.ACTION_DOWN)
+        delay(ViewConfiguration.getLongPressTimeout() + 300L)
+        touch(MotionEvent.ACTION_UP)
+        // The window's own button has the same label; only the selection menu is without "Copy all".
+        fun menuItem() = automation.windows.mapNotNull { it.root }
+            .filter { it.findAccessibilityNodeInfosByText("Copy all").isEmpty() }
+            .firstNotNullOfOrNull { it.findAccessibilityNodeInfosByText("Copy unwrapped").firstOrNull() }
+        // Not [await]: its check runs on the UI thread, which has to answer these accessibility reads.
+        withTimeout(20_000) { while (menuItem() == null) delay(100) }
+        composeRule.runOnUiThread {
+            val text = checkNotNull(textView()).text as Spannable
+            Selection.setSelection(text, text.indexOf(from), text.indexOf(to) + to.length)
+        }
+        withTimeout(20_000) {
+            while (generateSequence(menuItem()) { it.parent }.firstOrNull { it.isClickable }?.performAction(AccessibilityNodeInfo.ACTION_CLICK) != true) delay(100)
         }
     }
 

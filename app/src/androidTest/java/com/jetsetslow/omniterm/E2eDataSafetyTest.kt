@@ -252,14 +252,17 @@ class E2eDataSafetyTest {
             save("ds-terraform-delete")
             // The config does not parse, so the destroy fails and has to say so.
             composeRule.onNode(hasTestTag("automation.terraform.delete.destroy")).performClick()
+            save("ds-terraform-delete-ticked")
+            composeRule.onNode(hasTestTag("automation.terraform.delete.confirm")).performClick()
             await("the destroy's failure", 90_000, {
                 "busy ${vm.automationBusy}, error ${vm.terraformDeleteError}, asked ${vm.pendingTerraformDelete != null}, " +
                     "config kept ${runBlocking { repository.getTerraformConfig(config) != null }}, output ${vm.automationOutput.takeLast(400)}"
             }) { shows(hasTestTag("automation.terraform.delete.error")) }
             save("ds-terraform-destroy-failed")
             assertTrue("the config is kept", repository.getTerraformConfig(config) != null)
+            composeRule.onNode(hasTestTag("automation.terraform.delete.destroy")).performClick()
             composeRule.onNode(hasTestTag("automation.terraform.delete.confirm")).performClick()
-            await("Keep state deletes the config") { runBlocking { repository.getTerraformConfig(config) == null } }
+            await("the unticked delete removes the config") { runBlocking { repository.getTerraformConfig(config) == null } }
         } finally {
             repository.getTerraformConfig(config)?.let { repository.deleteTerraformConfig(it) }
             vm.executeSshCommand(lab, "rm -rf \"\$HOME/.omniterm-tf/config-$config\"")

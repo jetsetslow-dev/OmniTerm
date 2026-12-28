@@ -215,9 +215,10 @@
     </plurals>
     <string name="automation_apply_warning">"Apply the saved plan on %1$s: only the changes the last Plan showed are applied. If this config changed since that plan, Apply asks you to run Plan again first. Continue?"</string>
     <string name="automation_delete_confirm">"Delete %1$s?"</string>
-    <string name="automation_tf_delete_warning">"Deleting this config does not destroy the infrastructure it created: the real resources keep running, and the Terraform state stays on the control host. Destroy first to tear the resources down, or keep the state on the host and delete only this config."</string>
-    <string name="automation_tf_destroy_first">"Destroy first"</string>
-    <string name="automation_tf_keep_state">"Keep state on host"</string>
+    <string name="automation_tf_delete_warning">"Deleting this config does not destroy the infrastructure it created: the real resources keep running, and the Terraform state stays on the control host."</string>
+    <string name="automation_tf_destroy_too">"Also destroy the resources it created, first"</string>
+    <string name="automation_tf_delete_config">"Delete config"</string>
+    <string name="automation_tf_destroy_and_delete">"Destroy and delete"</string>
     <string name="automation_name">"Name"</string>
     <string name="automation_main_tf">"main.tf"</string>
     <string name="automation_variables">"Variables"</string>
@@ -295,7 +296,7 @@
     <string name="host_is_offline_or_unreachable_score">"Host is offline or unreachable — score is forced to 0."</string>
     <string name="all_metrics_within_healthy_thresholds_no">"All metrics within healthy thresholds. No deductions (start 100)."</string>
     <string name="starting_from_100_the_following_deductions">"Starting from 100, the following deductions apply:"</string>
-    <string name="thresholds_and_weights_are_editable_in">"Thresholds and weights are editable in Tools → Health scoring."</string>
+    <string name="thresholds_and_weights_are_editable_in">"Thresholds and weights are editable under Tools → Alerts &amp; rules, on the Health scoring tab."</string>
     <string name="authenticate_for_sudo">"Authenticate for sudo"</string>
     <string name="pin">"PIN"</string>
     <string name="confirm">"Confirm"</string>
@@ -410,7 +411,7 @@
     <string name="either_way_the_password_is_stored">"Either way the password is stored encrypted on this device so OmniTerm can reconnect; the Credential Store just makes it reusable across hosts."</string>
     <string name="no_ssh_keys_saved_yet_go">"No SSH keys saved yet. Generate or import one here."</string>
     <string name="select_keypair_alias">"Select Keypair Alias:"</string>
-    <string name="no_credentials_profiles_found_go_to">"No credentials profiles found. Go to Tools → Auth &amp; keys to create one or enter a raw password."</string>
+    <string name="no_credentials_profiles_found_go_to">"No credentials profiles found. Go to Tools → Keys, logins &amp; profiles to create one or enter a raw password."</string>
     <string name="select_credentials_profile">"Select Credentials Profile:"</string>
     <string name="server_notes">"Server Notes"</string>
     <string name="keep_alive_interval">"Keep alive interval:"</string>
@@ -478,14 +479,20 @@
     <string name="copy_all">"Copy all"</string>
     <string name="copy_unwrapped">"Copy unwrapped"</string>
     <string name="no_active_alert_incidents">"No active alert incidents."</string>
-    <string name="rules_and_incident_history_are_available">"Rules and incident history are available in Tools → Alerts &amp; rules."</string>
     <string name="active_alerts">"Active alerts"</string>
+    <string name="alerts_on_host">"Alerts on %1$s"</string>
+    <string name="alerts_show_all_hosts">"Show all hosts (%1$d firing)"</string>
+    <string name="port_forwards_on_host">"Port forwards on %1$s"</string>
+    <string name="scripts_on_host">"Scripts on %1$s"</string>
+    <string name="no_port_forwards_for_host">"No port forwards on this host yet. Tap Add to create one."</string>
+    <string name="incidents">"Incidents"</string>
     <string name="acknowledge_all">"ACKNOWLEDGE ALL"</string>
     <string name="muted_incidents">"Muted incidents"</string>
     <string name="refresh">"REFRESH"</string>
     <string name="acknowledge">"ACKNOWLEDGE"</string>
     <string name="in_app_monitoring">"In-app monitoring"</string>
     <string name="rules">"Rules"</string>
+    <string name="add_rule">"Add rule"</string>
     <string name="history">"History"</string>
     <string name="ack_all">"Ack All"</string>
     <string name="mute_1h">"MUTE 1H"</string>
@@ -501,6 +508,7 @@
     <string name="no_alert_history_yet">"No alert history yet."</string>
     <string name="no_wol_targets">"No Wake-on-LAN targets yet. Add a target above to wake it later."</string>
     <string name="no_alert_rules">"No alert rules yet. Add one to be told when a host crosses a threshold."</string>
+    <string name="no_alert_rules_for_host">"No alert rules for this host yet."</string>
     <string name="no_credential_profiles">"No credential profiles yet."</string>
     <string name="no_ssh_keys_stored">"No SSH keys stored yet."</string>
     <string name="no_services_returned">"The host returned no services."</string>
@@ -645,7 +653,7 @@
     <string name="restore_backup">"Restore backup"</string>
     <string name="choose_what_to_restore_from_this">"Choose what to restore from this backup."</string>
     <string name="sensitive_selecting_forces_an_encrypted_backup">"* Sensitive — selecting forces an encrypted backup."</string>
-    <string name="alert_rules_and_history_include_servers">"Alert rules and history include Servers. Active alerts also include Alert rules. SSH tunnels and Monitoring history include Servers. Automation &amp; AI assistants (with Fleet's schedules) include Servers and Scripts, and restore switched off."</string>
+    <string name="alert_rules_and_history_include_servers">"Alert rules and history include Servers. Active alerts also include Alert rules. Port forwards and Monitoring history include Servers. Automation &amp; AI assistants (with Fleet's schedules) include Servers and Scripts, and restore switched off."</string>
     <string name="backup_servers_include">"With their VPN tunnels, Telnet connections, Kubernetes clusters, SNMP devices, Proxmox servers, tmux sessions, Compose stacks, Ansible playbooks, Terraform configurations and Fleet target sets."</string>
     <string name="backup_settings_include">"With the bookmarks in Files."</string>
     <string name="backup_nothing_selected">"Nothing is selected. Pick at least one section."</string>
@@ -742,10 +750,10 @@
     <string name="downloaded">"downloaded"</string>
     <string name="time_to_first_byte">"time to first byte"</string>
     <string name="start_speed_test">"Start Speed Test"</string>
-    <string name="ssh_tunnels">"SSH Tunnels"</string>
-    <string name="local_l_remote_r_and_dynamic">"Local (-L), remote (-R) and dynamic SOCKS (-D) forwards over a saved SSH host. Tunnels stay up until you stop them or leave the app."</string>
+    <string name="port_forwards">"Port forwards"</string>
+    <string name="local_l_remote_r_and_dynamic">"Local (-L), remote (-R) and dynamic SOCKS (-D) forwards over a saved SSH host. They stay up until you stop them or OmniTerm closes."</string>
     <string name="add_an_ssh_host_first">"Add an SSH host first."</string>
-    <string name="no_tunnels_yet_tap_add_to">"No tunnels yet. Tap Add to create one."</string>
+    <string name="no_tunnels_yet_tap_add_to">"No port forwards yet. Tap Add to create one."</string>
     <string name="edit">"Edit"</string>
     <string name="delete">"Delete"</string>
     <string name="name">"Name"</string>
@@ -753,7 +761,7 @@
     <string name="ssh_host">"SSH host"</string>
     <string name="dest_host">"Dest host"</string>
     <string name="start_when_omniterm_opens">"Start when OmniTerm opens"</string>
-    <string name="the_tunnel_remains_scoped_to_the">"The tunnel remains scoped to the app and stops when OmniTerm closes."</string>
+    <string name="the_tunnel_remains_scoped_to_the">"It runs inside the app and stops when OmniTerm closes."</string>
     <string name="bookmarks">"Bookmarks"</string>
     <string name="sftp">"SFTP"</string>
     <string name="shares">"Shares"</string>
@@ -816,9 +824,7 @@
     <string name="empty_directory">"Empty Directory"</string>
     <string name="extract_here">"Extract here"</string>
     <string name="bookmark_directory">"Bookmark Directory"</string>
-    <string name="rename_node">"Rename node"</string>
     <string name="compress_to_tar_gz">"Compress to .tar.gz"</string>
-    <string name="delete_node">"Delete node"</string>
     <string name="enable_sudo_mode">"Enable sudo mode?"</string>
     <string name="all_file_operations_will_run_as">"All file operations will run as root. Only enable this if you intend to edit protected system files."</string>
     <string name="don_t_show_again">"Don't show again"</string>
@@ -1000,7 +1006,7 @@
     <string name="ssh_username_2">"SSH username"</string>
     <string name="taken_from_the_credential_profile">"Taken from the credential profile"</string>
     <string name="authentication">"Authentication"</string>
-    <string name="no_saved_ssh_keys_add_one">"No saved SSH keys. Add one under Tools → Auth &amp; keys."</string>
+    <string name="no_saved_ssh_keys_add_one">"No saved SSH keys. Add one under Tools → Keys, logins &amp; profiles."</string>
     <string name="no_credential_profiles_saved">"No credential profiles saved."</string>
     <string name="user_2">"User: %1$s"</string>
     <string name="proxy_jump_host_value">"Proxy / jump host: %1$s"</string>
@@ -1068,7 +1074,7 @@
     <string name="firing_muted">"%1$s firing · %2$s muted"</string>
     <string name="current_threshold">"%1$s · current %2$s · threshold %3$s"</string>
     <string name="muted_until">"Muted until %1$s"</string>
-    <string name="notifications_are_blocked_for_omniterm_rules">"Notifications are blocked for OmniTerm. Rules still fire and incidents are still recorded, but you will only see them in here. Allow notifications in system settings to be told while the app is closed."</string>
+    <string name="notifications_are_blocked_for_omniterm_rules">"Notifications are blocked for OmniTerm. Rules still fire and incidents are still recorded, but you will only see them in here. Allow notifications in system settings to get one for each incident."</string>
     <string name="rules_are_checked_on_each_metrics">"Rules are checked on each metrics refresh while OmniTerm is open. Alerts will not fire in the background or when the app is closed — keep the app running to monitor."</string>
     <string name="active">"Active (%1$s)"</string>
     <string name="threshold_current">"Threshold: %1$s · Current: %2$s"</string>
@@ -1270,6 +1276,7 @@
     <string name="snmp_tunnel">"Reach it through"</string>
     <string name="snmp_direct">"Direct"</string>
     <string name="snmp_tunnel_note">"SNMP uses UDP, which tunnels do not carry yet: while this tunnel is in use the device is not polled, and never directly instead. On a Wi-Fi the tunnel goes direct on, it is polled."</string>
+    <string name="snmp_tunnel_blocked">"SNMP uses UDP, which tunnels do not carry yet, so the device is polled directly."</string>
     <string name="snmp_ups_line">"%1$s: %2$s"</string>
     <string name="snmp_ups_mains">"on mains"</string>
     <string name="snmp_ups_battery">"on battery"</string>
@@ -1432,6 +1439,7 @@
     <string name="servers_home">"Servers home"</string>
     <string name="awake">"Awake"</string>
     <string name="alerts">"Alerts"</string>
+    <string name="alerts_for_this_host">"Alerts for this host"</string>
     <string name="term_menu_single">"Single terminal"</string>
     <string name="term_menu_options">"Terminal options"</string>
     <string name="term_menu_keep_on">"Keep screen on: on"</string>
@@ -1680,7 +1688,7 @@
     <string name="show_full_buffer">"Show full buffer"</string>
     <string name="copied_to_clipboard">"Copied to clipboard"</string>
     <string name="close_alerts_popup">"Close alerts popup"</string>
-    <string name="alerts_center">"Alerts Center"</string>
+    <string name="alerts_center">"Alerts &amp; rules"</string>
     <string name="global_alerts_are_on">"Global alerts are on."</string>
     <string name="global_alerts_are_off">"Global alerts are off."</string>
     <string name="acknowledged">"ACKNOWLEDGED"</string>
@@ -1700,7 +1708,7 @@
     <string name="configure_wol_pointer">"Configure WOL Pointer"</string>
     <string name="edit_wol_pointer">"Edit WOL Pointer"</string>
     <string name="add_configuration">"Add configuration"</string>
-    <string name="auth_keys_profiles">"Auth Keys &amp; Profiles"</string>
+    <string name="auth_keys_profiles">"Keys, logins &amp; profiles"</string>
     <string name="could_not_read_file">"Could not read file: %1$s"</string>
     <string name="import_from_ssh_config">"Import from ssh_config"</string>
     <string name="import_from_ssh_config_file">"Import from an ssh_config file…"</string>
@@ -1721,8 +1729,8 @@
     <string name="authenticate_to_enable_biometric_unlock">"Authenticate to enable biometric unlock"</string>
     <string name="authenticate_to_save_settings">"Authenticate to save settings"</string>
     <string name="confirm_it_s_you">"Confirm it's you"</string>
-    <string name="new_tunnel">"New tunnel"</string>
-    <string name="edit_tunnel">"Edit tunnel"</string>
+    <string name="new_tunnel">"New port forward"</string>
+    <string name="edit_tunnel">"Edit port forward"</string>
     <string name="remote_bind_host">"Remote bind host"</string>
     <string name="bind_host">"Bind host"</string>
     <string name="host_generate_key">"Generate key"</string>
@@ -1988,9 +1996,10 @@
     <string name="discard_your_custom_health_scoring_thresholds">"Discard your custom health-scoring thresholds and penalties and restore the built-in defaults? This cannot be undone."</string>
     <string name="reset">"Reset"</string>
     <string name="delete_6">"Delete \"%1$s\"?"</string>
-    <string name="remove_this_saved_tunnel_if_it">"Remove this saved tunnel? If it's running it will be stopped."</string>
+    <string name="remove_this_saved_tunnel_if_it">"Remove this saved port forward? If it's running it will be stopped."</string>
     <string name="attach_in_control_mode">"Attach in control mode"</string>
     <string name="start_new_sessions_in_control_mode">"Start new sessions in control mode"</string>
+    <string name="follows_default_settings">"Follows default (Settings)"</string>
     <string name="new_session_in_control_mode">"New session in control mode"</string>
     <string name="new_session_in_normal_mode">"New session in normal mode"</string>
     <string name="term_sessions_all_hosts">"All hosts"</string>
@@ -2010,8 +2019,8 @@
     <string name="also_deleted_from_omniterm">"Also deleted from OmniTerm:"</string>
     <string name="one_files_bookmark">"1 Files bookmark"</string>
     <string name="n_files_bookmarks">"%1$d Files bookmarks"</string>
-    <string name="one_saved_tunnel">"1 saved tunnel"</string>
-    <string name="n_saved_tunnels">"%1$d saved tunnels"</string>
+    <string name="one_saved_tunnel">"1 port forward"</string>
+    <string name="n_saved_tunnels">"%1$d port forwards"</string>
     <string name="one_alert_rule">"1 alert rule"</string>
     <string name="n_alert_rules">"%1$d alert rules"</string>
     <string name="one_saved_tmux_session">"1 saved tmux session"</string>
@@ -2511,7 +2520,7 @@
     <string name="automation_how_title">"Using a token"</string>
     <string name="automation_how_tasker">"Tasker: add an action, choose Plugin, then OmniTerm, and paste the token. Tasker waits for the result and sets %1$s, %2$s and %3$s."</string>
     <string name="automation_how_intent">"Other apps: send a broadcast with action %1$s to package %2$s, with the token in the extra %3$s. To get the result back, add %4$s and %5$s; OmniTerm sends it to that app only."</string>
-    <string name="automation_is_off">"Automation is off in OmniTerm. Turn it on in Tools → Automation."</string>
+    <string name="automation_is_off">"Automation is off in OmniTerm. Turn it on in Tools → Tasker &amp; intents."</string>
     <string name="automation_unknown_token">"OmniTerm does not know this token. It may have been revoked."</string>
     <string name="automation_no_hosts">"None of this token's hosts are saved in OmniTerm any more."</string>
     <string name="automation_stopped">"Android stopped the run before it finished."</string>
@@ -2526,10 +2535,10 @@
     <string name="automation_var_failed">"Failed hosts"</string>
     <string name="automation_var_failed_help">"The hosts that failed, separated by commas."</string>
     <string name="automation_plugin_title">"Run an OmniTerm script"</string>
-    <string name="automation_plugin_explain">"Paste a token you made in OmniTerm under Tools → Automation. The app below keeps it in its action, and anyone with the token can run that script on its hosts."</string>
+    <string name="automation_plugin_explain">"Paste a token you made in OmniTerm under Tools → Tasker &amp; intents. The app below keeps it in its action, and anyone with the token can run that script on its hosts."</string>
     <string name="automation_token">"Token"</string>
     <string name="automation_plugin_runs">"Runs %1$s on %2$s."</string>
-    <string name="automation_plugin_off">"Automation is off in OmniTerm, so this action fails until you turn it on in Tools → Automation."</string>
+    <string name="automation_plugin_off">"Automation is off in OmniTerm, so this action fails until you turn it on in Tools → Tasker &amp; intents."</string>
     <string name="automation_plugin_no_caller">"Open this from Tasker or another automation app to save it."</string>
     <string name="automation_plugin_caller">"The token will be saved in %1$s (%2$s)."</string>
     <!-- ssh:// links and shares from other apps (incoming/Incoming.kt) -->
@@ -2557,7 +2566,7 @@
     <string name="key_install_title">"Install a key on hosts"</string>
     <string name="key_install_explainer">"OmniTerm signs in to each host as it does now, adds the key's public half to ~/.ssh/authorized_keys if it is not there yet, then signs in with only the key to check it works. Nothing else on the host changes."</string>
     <string name="key_install_key">"Key"</string>
-    <string name="key_install_no_keys">"No keys yet. Make or import one under Tools → Auth &amp; keys."</string>
+    <string name="key_install_no_keys">"No keys yet. Make or import one under Tools → Keys, logins &amp; profiles."</string>
     <string name="key_install_hosts">"Hosts"</string>
     <string name="key_install_use_for_sign_in">"Sign in with this key from now on, on each host where it works"</string>
     <string name="key_install_run">"Install"</string>
@@ -2606,6 +2615,11 @@
     <string name="mcp_revoke_text">"Every assistant using it is refused from now on. Make a new token to connect again."</string>
     <string name="mcp_hosts_header">"Hosts assistants may see"</string>
     <string name="mcp_hosts_help">"None until you pick them"</string>
+    <string name="mcp_host_access_turn_on">"Let AI assistants see this host"</string>
+    <string name="mcp_host_access_turn_off">"Stop AI assistants seeing this host"</string>
+    <string name="mcp_host_access_on">"AI access: on. Assistants can see this host and ask to run things on it."</string>
+    <string name="mcp_host_access_off">"AI access: off. Assistants cannot see this host."</string>
+    <string name="mcp_host_access_server_off">"AI access: off for every host (Tools, AI assistants)"</string>
     <string name="mcp_no_hosts_saved">"No hosts saved yet."</string>
     <string name="mcp_any_command">"Allow any command"</string>
     <string name="mcp_any_command_help">"Off: assistants can only run your saved scripts. On: they can also ask for any command. Either way, you approve each run on this phone and see the full command first."</string>
@@ -2735,6 +2749,7 @@
     <string name="vpn_import_failed">"That file could not be read as a WireGuard configuration."</string>
     <string name="vpn_privacy">"The configuration, with its private key, is stored encrypted on this phone and goes into encrypted backups with your hosts. OmniTerm talks only to the peer it names. Commands such as PostUp are never run."</string>
     <string name="vpn_host_header">"VPN tunnel"</string>
+    <string name="vpn_manage_tunnels">"Manage tunnels"</string>
     <string name="vpn_host_none_set_up">"Connects directly. Add a WireGuard, Tailscale, Nebula or Cloudflare Access tunnel under Tools → VPN tunnels to reach this host through one."</string>
     <string name="vpn_host_direct">"None (direct)"</string>
     <string name="vpn_host_direct_help">"Connects directly. To reach the host through a tunnel instead, pick one; switch back to None to connect directly again."</string>
@@ -2806,6 +2821,7 @@
     <string name="pin_setup_confirm_label">"Confirm PIN"</string>
     <string name="pin_mismatch_error">"The PINs do not match."</string>
     <string name="current_pin">"Current PIN"</string>
+    <string name="enter_pin_to_unlock">"Enter PIN to unlock"</string>
     <string name="pin_storage_unreadable">"Stored PIN could not be read on this phone. App Lock stays on."</string>
     <string name="reset_pin_with_screen_lock">"Reset PIN with screen lock"</string>
     <string name="authenticate_to_reset_pin">"Authenticate to reset your PIN"</string>
@@ -2851,9 +2867,9 @@
     <string name="fleet_stop_label">"STOP"</string>
     <string name="tools_alerts_rules">"Alerts &amp; rules"</string>
     <string name="tools_network_tools">"Network tools"</string>
-    <string name="tools_auth_keys">"Auth &amp; keys"</string>
+    <string name="tools_auth_keys">"Keys, logins &amp; profiles"</string>
     <string name="tools_app_backup">"App backup"</string>
-    <string name="tools_automation">"Automation"</string>
+    <string name="tools_automation">"Tasker &amp; intents"</string>
     <string name="tools_ai_assistants">"AI assistants"</string>
     <string name="tools_settings">"Settings"</string>
     <string name="tools_about_omniterm">"About OmniTerm"</string>
@@ -3041,7 +3057,6 @@
     <string name="network_tab_dns_lookup">"DNS Lookup"</string>
     <string name="network_tab_whois">"WHOIS"</string>
     <string name="network_tab_speed_test">"Speed Test"</string>
-    <string name="network_tab_tunnels">"Tunnels"</string>
     <string name="select_host">"Select host"</string>
     <string name="tunnel_help_remote">"The remote host listens on its bind port and forwards connections back to dest host:port reachable from this device."</string>
     <string name="tunnel_help_dynamic">"Opens a SOCKS5 proxy on the bind host:port; point apps at it to route through the SSH host."</string>
@@ -3232,16 +3247,16 @@
         <item quantity="other">"%1$d terminals were closed so input cannot reach the old machine"</item>
     </plurals>
     <plurals name="ssh_tunnels_were_stopped_new_address">
-        <item quantity="one">"%1$d SSH tunnel was stopped; start it again to use the new address."</item>
-        <item quantity="other">"%1$d SSH tunnels were stopped; start them again to use the new address."</item>
+        <item quantity="one">"%1$d port forward was stopped; start it again to use the new address."</item>
+        <item quantity="other">"%1$d port forwards were stopped; start them again to use the new address."</item>
     </plurals>
     <plurals name="terminals_reconnect_new_route">
         <item quantity="one">"%1$d terminal reconnects through the new route"</item>
         <item quantity="other">"%1$d terminals reconnect through the new route"</item>
     </plurals>
     <plurals name="ssh_tunnels_stopped_start_again">
-        <item quantity="one">"%1$d SSH tunnel stopped. Start it again to use it."</item>
-        <item quantity="other">"%1$d SSH tunnels stopped. Start them again to use it."</item>
+        <item quantity="one">"%1$d port forward stopped. Start it again to use it."</item>
+        <item quantity="other">"%1$d port forwards stopped. Start them again to use it."</item>
     </plurals>
     <plurals name="group_assigned_to_hosts">
         <item quantity="one">"Group \"%1$s\" assigned to %2$d host."</item>
@@ -3404,8 +3419,8 @@
         <item quantity="other">"%1$d shares"</item>
     </plurals>
     <plurals name="count_tunnels">
-        <item quantity="one">"%1$d tunnel"</item>
-        <item quantity="other">"%1$d tunnels"</item>
+        <item quantity="one">"%1$d port forward"</item>
+        <item quantity="other">"%1$d port forwards"</item>
     </plurals>
     <plurals name="count_settings">
         <item quantity="one">"%1$d setting"</item>
@@ -3414,11 +3429,76 @@
     <string name="share_uses_host">"Uses host %1$s"</string>
     <string name="share_uses_host_detail">"The address, login and route come from the host, so a change to the host applies here too. Unlink to type your own: the address, port, user name and credential profile are kept, a password or key saved on the host is not."</string>
     <string name="share_host_missing">"The host this share uses no longer exists. Choose another host or unlink it."</string>
+    <string name="share_username_required">"Enter a username, or select a credential profile."</string>
     <string name="share_needs_login">"needs a login"</string>
     <string name="linked_shares_need_login">"Network shares that use the address and login of what you delete: %1$s. They keep the address, but need a login of their own before they connect again."</string>
     <string name="restored_share_needs_login">"Share \"%1$s\" used a host that is not here. Edit the share to give it a login."</string>
+    <string name="linked_devices_keep_address">"SNMP devices and Proxmox servers that use the address of what you delete: %1$s. They keep its last address and VPN tunnel as their own, with their own credentials."</string>
+    <string name="restored_device_host_missing">"\"%1$s\" used a host that is not here. It keeps the address and VPN tunnel from the backup as its own."</string>
+    <string name="device_uses_host_detail">"The address and VPN tunnel come from the host, so a change to the host applies here too. The port and credentials stay this entry’s own; the host’s SSH login is not used. Unlink to type your own: the current address and tunnel are kept."</string>
+    <string name="device_host_missing">"The host this entry uses no longer exists. Choose another host or unlink it."</string>
+    <string name="device_host_behind_hop">"%1$s is reached through a jump host or proxy, which carries only SSH here. %2$s cannot go that way, and is never sent directly instead. Choose another host, or unlink and enter an address this phone can reach."</string>
+    <string name="device_host_access_tunnel">"\"%1$s\" is a Cloudflare Access tunnel: it carries SSH only, so %2$s cannot go through it, and is never sent directly instead. Choose another host, or unlink."</string>
+    <string name="device_host_moved">"This entry or its host was changed in the meantime. Check it and try again."</string>
+    <string name="snmp_host_tunnel_note">"This host is reached through \"%1$s\". SNMP uses UDP, which tunnels do not carry yet: while the tunnel is in use the device is not polled, and never directly instead. On a Wi-Fi the tunnel goes direct on, it is polled."</string>
+    <string name="proxmox_host_tunnel_note">"This host is reached only through \"%1$s\", so this server is too, never directly. On a Wi-Fi the tunnel goes direct on, the host’s own address is used."</string>
+    <string name="host_menu_snmp">"SNMP"</string>
+    <string name="host_device_none_snmp">"No SNMP device uses %1$s yet."</string>
+    <string name="host_device_none_proxmox">"No Proxmox server uses %1$s yet."</string>
+    <string name="host_device_title_snmp">"SNMP: %1$s"</string>
+    <string name="host_device_title_proxmox">"Proxmox: %1$s"</string>
     <plurals name="count_crash_logs">
         <item quantity="one">"%1$d crash log"</item>
         <item quantity="other">"%1$d crash logs"</item>
     </plurals>
+    <string name="compose_validation_no_services_section">"No services: section. This looks like the Compose v1 format, which current Docker/Podman Compose cannot run — convert it in Raw YAML."</string>
+    <string name="compose_validation_multiple_documents">"This file has more than one YAML document. The visual editor cannot edit across documents — use Raw YAML."</string>
+    <string name="compose_validation_flow_style">"%1$s uses flow-style YAML, which the visual editor cannot show. Edit it in Raw YAML."</string>
+    <string name="compose_validation_no_active_services">"No active services. Compose needs at least one — add a service or uncomment one."</string>
+    <string name="compose_validation_service_number">"Service %1$d"</string>
+    <string name="compose_validation_service_name_required">"%1$s needs a service name."</string>
+    <string name="compose_validation_service_name_invalid">"%1$s has an invalid service name. Use letters, numbers, dots, dashes, or underscores."</string>
+    <string name="compose_validation_image_required">"%1$s needs an image in the visual editor. Use Raw YAML for build-only services."</string>
+    <string name="compose_validation_port_mapping_invalid">"%1$s has an invalid port mapping: %2$s"</string>
+    <string name="compose_validation_empty_list_rows">"%1$s has empty list rows. Remove or fill them before deploy."</string>
+    <string name="compose_validation_list_duplicate">"%1$s lists %2$s twice under %3$s."</string>
+    <string name="compose_validation_environment_duplicate">"%1$s sets %2$s twice under environment."</string>
+    <string name="compose_validation_network_mode_and_networks">"%1$s sets both network_mode and networks. Compose allows only one of them."</string>
+    <string name="compose_validation_unmodeled_array">"%1$s declares %2$s in map or long syntax. Edit it in Raw YAML — rows added here are not saved."</string>
+    <string name="compose_validation_duplicate_service">"Duplicate active service name: %1$s"</string>
+    <string name="compose_validation_service_reference">"%1$s %2$s %3$s, %4$s."</string>
+    <string name="compose_validation_dependency">"%1$s depends on %2$s, %3$s."</string>
+    <string name="compose_validation_links_to">"links to"</string>
+    <string name="compose_validation_takes_volumes_from">"takes volumes from"</string>
+    <string name="compose_validation_uses_network_of">"uses the network of"</string>
+    <string name="compose_validation_shares_ipc_of">"shares the IPC namespace of"</string>
+    <string name="compose_validation_shares_process_of">"shares the process namespace of"</string>
+    <string name="compose_validation_extends">"extends"</string>
+    <string name="compose_validation_depends_on">"depends on"</string>
+    <string name="compose_validation_commented_out">"which is commented out"</string>
+    <string name="compose_validation_not_defined">"which this file does not define"</string>
+    <string name="compose_validation_a_service">"A service"</string>
+    <string name="compose_validation_merge_commented">"%1$s merges &amp;%2$s from %3$s, %4$s."</string>
+    <string name="compose_validation_profile_dependency">"%1$s depends on %2$s, which starts only with the profile %3$s."</string>
+    <string name="compose_validation_profile_or">"%1$s or %2$s"</string>
+    <string name="compose_validation_volume_undeclared">"%1$s uses the volume %2$s, which the volumes: section does not declare."</string>
+    <string name="compose_validation_network_undeclared">"%1$s joins the network %2$s, which the networks: section does not declare."</string>
+    <plurals name="compose_validation_container_replicas">
+        <item quantity="one">"%2$s sets container_name, so it cannot run %1$d replica. Container names must be unique."</item>
+        <item quantity="other">"%2$s sets container_name, so it cannot run %1$d replicas. Container names must be unique."</item>
+    </plurals>
+    <string name="compose_validation_duplicate_container">"More than one service uses the container name %1$s."</string>
+    <string name="compose_validation_dependency_cycle">"Dependency cycle: %1$s. Compose cannot start any of these services."</string>
+    <string name="compose_validation_top_volume_blank">"Top-level volumes cannot have blank names."</string>
+    <string name="compose_validation_top_network_blank">"Top-level networks cannot have blank names."</string>
+    <string name="compose_validation_top_volume_invalid">"Top-level volume has an invalid name: %1$s"</string>
+    <string name="compose_validation_top_network_invalid">"Top-level network has an invalid name: %1$s"</string>
+    <string name="compose_validation_duplicate_network">"Duplicate top-level network name: %1$s"</string>
+    <string name="compose_validation_duplicate_volume">"Duplicate top-level volume name: %1$s"</string>
+    <string name="compose_validation_network_name">"Network"</string>
+    <string name="compose_validation_external_driver">"%1$s cannot set both external: true and driver."</string>
+    <string name="compose_validation_pod_name_invalid">"Pod name has invalid characters. Use letters, numbers, dots, dashes, or underscores."</string>
+    <string name="compose_validation_stack_name_invalid">"Stack name %1$s is invalid. Use lowercase letters, numbers, dashes, or underscores, starting with a letter or number."</string>
+    <string name="compose_validation_project_name_required">"A new stack needs a project name. Use lowercase letters, numbers, dashes, or underscores, starting with a letter or number."</string>
+    <string name="compose_validation_project_name_invalid">"Project name %1$s is invalid. Use lowercase letters, numbers, dashes, or underscores, starting with a letter or number."</string>
 </resources>

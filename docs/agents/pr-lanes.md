@@ -1,6 +1,6 @@
 # Pull request lanes and the device sweep (detail)
 
-Rules live in `AGENTS.md`, "Pull request lanes" and "Test at the source".
+Rules live in `AGENTS.md`, "Pull request lanes".
 
 ## Security PR recipe
 A reachable vulnerability with a fix ships alone, the same day, ahead of everything else. Make the smallest change that takes
@@ -34,4 +34,4 @@ else goes in it.
 - The crash smoke, `scripts/crash-smoke.sh` (fixed monkey seeds, surface stress, predictive back, rotation, font scale and
   process death; fails on any FATAL exception or ANR), is a script suite in the map that every area with screens lists. The
   sweep runs it last, on its own clean install, with `ANDROID_SERIAL` set and no arguments, and never runs it again after a
-  failure. Until the script is on the branch, the sweep and the gate say so and skip it.
+  failure.
