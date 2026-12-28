@@ -102,4 +102,12 @@ class IncomingRobolectricTest {
     private fun read(intent: Intent) = Incoming.read(app, intent)
     private fun view(uri: String) = Intent(Intent.ACTION_VIEW, Uri.parse(uri))
     private fun text(s: String) = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, s)
+
+    @Test
+    fun omniTermsOwnProviderIsRefusedWithAUserIdInFrontToo() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val own = Uri.parse("content://0@${app.packageName}.fileprovider/cache/crash.txt")
+        val read = Incoming.read(app, Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, own))
+        assertFalse("$read", read is Incoming.Files)
+    }
 }

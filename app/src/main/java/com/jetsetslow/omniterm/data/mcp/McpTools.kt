@@ -274,7 +274,10 @@ class McpTools(private val backend: McpBackend) {
         savedScriptId: Int? = null,
     ): McpToolResult {
         val approved = backend.approve(
-            McpApprovalRequest(caller.clientName, action, hosts.map { it.name }, shown, backend.dangerHits(shown)),
+            McpApprovalRequest(
+                VisibleText.of(caller.clientName), VisibleText.of(action), hosts.map { VisibleText.of(it.name) },
+                VisibleText.of(shown), backend.dangerHits(shown),
+            ),
         )
         if (!approved) throw McpToolError("The OmniTerm user did not approve this run, so nothing ran")
         // The user may have changed the settings while deciding (the wait is up to two minutes):

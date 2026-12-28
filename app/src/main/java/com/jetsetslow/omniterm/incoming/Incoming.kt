@@ -101,7 +101,8 @@ sealed interface Incoming {
          */
         private fun readable(context: Context, uri: Uri): Boolean {
             if (uri.scheme != ContentResolver.SCHEME_CONTENT) return false
-            val authority = uri.authority?.takeIf { it.isNotEmpty() } ?: return false
+            // Android drops a user id in front ("0@authority") before it picks the provider.
+            val authority = uri.authority?.substringAfterLast('@')?.takeIf { it.isNotEmpty() } ?: return false
             val own = ownAuthorities(context) ?: return false
             return authority !in own
         }
