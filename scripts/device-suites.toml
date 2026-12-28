@@ -948,10 +948,10 @@ paths = [
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/term/TerminalEmulator.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/Terminal*.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/Shell*.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/ui/MultiSshLayout.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/MultiSshLayout.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/AttachTmuxDialog.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/ui/SavedTmuxSessions.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/ui/TuiScrollRouter.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/SavedTmuxSessions.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/TuiScrollRouter.kt",
 ]
 areas = ["terminal"]
 

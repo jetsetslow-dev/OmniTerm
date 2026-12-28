@@ -8,7 +8,7 @@ package com.jetsetslow.omniterm.ui
  * request.  Keeping this free of Android and Compose types makes the policy directly portable to
  * a shared Kotlin/iOS presentation layer.
  */
-internal class OperationGeneration<Key> {
+class OperationGeneration<Key> {
     private val generations = mutableMapOf<Key, Long>()
 
     @Synchronized

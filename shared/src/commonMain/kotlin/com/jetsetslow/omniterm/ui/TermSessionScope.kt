@@ -18,5 +18,5 @@ enum class TermSessionScope(val settingValue: String) {
 }
 
 /** The ones of [this] (sessions of any host, by [serverId]) Term's list shows for host [hostId] under [scope]. */
-internal fun <T> List<T>.inTermScope(scope: TermSessionScope, hostId: Int, serverId: (T) -> Int): List<T> =
+fun <T> List<T>.inTermScope(scope: TermSessionScope, hostId: Int, serverId: (T) -> Int): List<T> =
     if (scope == TermSessionScope.All) this else filter { serverId(it) == hostId }

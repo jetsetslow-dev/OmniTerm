@@ -17,14 +17,14 @@ data class HostTmuxListing(
  * A tmux session that lives on a saved host's server, open here or only saved for recovery.
  * Identified by host and name together: two hosts can each have a session called "main".
  */
-internal data class HostTmuxSession(val serverId: Int, val tmuxName: String)
+data class HostTmuxSession(val serverId: Int, val tmuxName: String)
 
 /**
  * Every tmux session on the servers of [serverIds]: the persistent sessions open here plus the
  * saved ones that are not. Deleting a host offers to end exactly these, because once the host is
  * gone nothing in the app points at them any more.
  */
-internal fun hostTmuxSessions(
+fun hostTmuxSessions(
     serverIds: Set<Int>,
     openPersistent: List<HostTmuxSession>,
     saved: List<PersistentSessionEntity>,
@@ -34,7 +34,7 @@ internal fun hostTmuxSessions(
         .distinct()
 
 /** How an attempt to end a tmux session on its server turned out. */
-internal sealed interface TmuxEndResult {
+sealed interface TmuxEndResult {
     data object Ended : TmuxEndResult
 
     /** The server could not be reached (or refused the login); [reason] is the transport's reply. */
@@ -79,7 +79,7 @@ sealed interface TmuxNameAvailability {
     data class Unreachable(val reason: String?) : TmuxNameAvailability
 }
 
-internal suspend fun endRemoteTmux(
+suspend fun endRemoteTmux(
     kill: suspend () -> String,
     stillExists: suspend () -> Boolean?,
 ): TmuxEndResult {
@@ -94,5 +94,5 @@ internal suspend fun endRemoteTmux(
  * 22), so removing one host's keys would also drop those of a second host on the same machine,
  * even on another port, and its next connection would ask to trust the machine again.
  */
-internal fun keepTrustedHostKeys(deletedHost: String, remaining: List<ServerEntity>): Boolean =
+fun keepTrustedHostKeys(deletedHost: String, remaining: List<ServerEntity>): Boolean =
     remaining.any { it.host == deletedHost }

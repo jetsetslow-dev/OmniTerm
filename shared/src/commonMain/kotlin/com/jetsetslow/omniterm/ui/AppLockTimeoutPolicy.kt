@@ -1,15 +1,15 @@
 package com.jetsetslow.omniterm.ui
 
-internal const val DEFAULT_APP_LOCK_BACKGROUND_TIMEOUT_MS = 30_000L
-internal const val MAX_APP_LOCK_BACKGROUND_TIMEOUT_MS = 24 * 60 * 60 * 1000L
+const val DEFAULT_APP_LOCK_BACKGROUND_TIMEOUT_MS = 30_000L
+const val MAX_APP_LOCK_BACKGROUND_TIMEOUT_MS = 24 * 60 * 60 * 1000L
 
 private val APP_LOCK_TIMEOUT_PRESET_VALUES_MS = setOf(0L, 30_000L, 60_000L, 300_000L)
 
-internal fun normalizeAppLockBackgroundTimeout(value: Long?): Long =
+fun normalizeAppLockBackgroundTimeout(value: Long?): Long =
     value?.coerceIn(0L, MAX_APP_LOCK_BACKGROUND_TIMEOUT_MS)
         ?: DEFAULT_APP_LOCK_BACKGROUND_TIMEOUT_MS
 
-internal data class AppLockTimeoutDraft(
+data class AppLockTimeoutDraft(
     val timeoutMs: Long,
     val customValue: String,
     val customUnit: String,
@@ -85,7 +85,7 @@ private fun parseAppLockCustomDuration(value: String, unit: String): Long? {
 }
 
 /** What a main screen stopping or being destroyed means for App Lock's window. */
-internal enum class AppLockLeave {
+enum class AppLockLeave {
     /** A rotation or another configuration change: neither leaving nor closing the app. */
     NONE,
 
@@ -96,7 +96,7 @@ internal enum class AppLockLeave {
     USER_EXIT,
 }
 
-internal fun appLockLeaveOf(isFinishing: Boolean, isChangingConfigurations: Boolean): AppLockLeave = when {
+fun appLockLeaveOf(isFinishing: Boolean, isChangingConfigurations: Boolean): AppLockLeave = when {
     isChangingConfigurations -> AppLockLeave.NONE
     isFinishing -> AppLockLeave.USER_EXIT
     else -> AppLockLeave.LEFT

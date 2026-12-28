@@ -4,7 +4,7 @@ package com.jetsetslow.omniterm.ui
  * The `omniterm://notification/…` links a notification opens the app with, built and read in one
  * place so the two cannot drift apart.
  */
-internal object NotificationLinks {
+object NotificationLinks {
     /** An alert's "Run" action: [ruleId]'s runbook on [serverId]. */
     fun runbook(ruleId: Int, serverId: Int) = "omniterm://notification/runbook/$ruleId/$serverId"
 
