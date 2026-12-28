@@ -24284,7 +24284,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     private suspend fun writeEndpointBookmark(serverId: Int?, shareId: Int?, path: String, replacing: EndpointBookmark?) {
-        val normalized = path.trim().ifBlank { "/" }
+        val normalized = path.ifBlank { "/" }
         bookmarksMutex.withLock {
             replacing?.let { old ->
                 val oldKey = when {

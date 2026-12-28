@@ -8,6 +8,7 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.NetworkShareEntity
+import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.SftpFile
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.decodeBookmarkPaths
@@ -669,6 +670,33 @@ class ShareIntegrityRobolectricTest {
         assertEquals(emptyList<String>(), decodeBookmarkPaths(""))
         assertEquals(emptyList<String>(), decodeBookmarkPaths(null))
         assertEquals(emptyList<String>(), decodeBookmarkPaths(encodeBookmarkPaths(emptyList())))
+    }
+
+    @Test
+    fun endpointBookmarkKeepsTrailingSpaceInFolderPath() = withModel { model, main, repository ->
+        val serverId = repository.insertServer(
+            ServerEntity(name = "bk-host", host = "127.0.0.1", port = 1, username = "fixture"),
+        ).toInt()
+        waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == serverId } }
+        withContext(main) { model.saveEndpointBookmark(serverId, null, "/home/data backlog ") }
+        waitWhileOnMain(main, 10_000) { model.allBookmarks.none { it.path == "/home/data backlog " } }
+        withContext(main) {
+            assertEquals(listOf("/home/data backlog "), model.allBookmarks.map { it.path })
+        }
+        assertEquals(
+            listOf("/home/data backlog "),
+            decodeBookmarkPaths(repository.getSetting("sftp_bookmarks_$serverId")),
+        )
+        withContext(main) {
+            model.removeEndpointBookmark(
+                AppViewModel.EndpointBookmark(serverId, null, "bk-host", "/home/data backlog "),
+            )
+        }
+        waitWhileOnMain(main, 10_000) { model.allBookmarks.any { it.path == "/home/data backlog " } }
+        assertEquals(
+            emptyList<String>(),
+            decodeBookmarkPaths(repository.getSetting("sftp_bookmarks_$serverId")),
+        )
     }
 
     @Test

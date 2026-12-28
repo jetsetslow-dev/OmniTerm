@@ -3887,7 +3887,7 @@ private fun BookmarkEditDialog(
         confirmButton = {
             TextButton(
                 enabled = (selServerId != null || selShareId != null) && path.isNotBlank(),
-                onClick = { onSave(selServerId, selShareId, path.trim()) },
+                onClick = { onSave(selServerId, selShareId, path) },
             ) { Text(stringResource(R.string.save)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
