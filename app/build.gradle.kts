@@ -1,3 +1,5 @@
+import java.util.zip.CRC32
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
@@ -242,7 +244,7 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     val parts = match?.groupValues?.get(2)?.toLong() ?: 0
     require(part in 1..parts) { "-Pomniterm.testShard=$shard is not a part like 2/3" }
     exclude { file ->
-      !file.isDirectory && file.name.endsWith(".class") && java.util.zip.CRC32().run {
+      !file.isDirectory && file.name.endsWith(".class") && CRC32().run {
         update(file.path.removeSuffix(".class").substringBefore('$').toByteArray())
         value % parts != part - 1
       }
