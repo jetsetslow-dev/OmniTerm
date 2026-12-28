@@ -252,6 +252,7 @@ class FtpFsClient(
             val input = client.retrieveFileStream(path)
                 ?: throw IOException("FTP download failed: ${client.replyString?.trim()}")
             activeDataStream = input
+            if (!client.isConnected) throw IOException("cancelled")
             try {
                 val copied = input.use { copyWithProgress(it, output, total, onProgress) }
                 client.check(client.completePendingCommand(), "download")
@@ -266,6 +267,7 @@ class FtpFsClient(
             val out = client.storeFileStream(path)
                 ?: throw IOException("FTP upload failed: ${client.replyString?.trim()}")
             activeDataStream = out
+            if (!client.isConnected) throw IOException("cancelled")
             try {
                 out.use { copyWithProgress(input, it, totalBytes, onProgress) }
                 client.check(client.completePendingCommand(), "upload")
@@ -286,12 +288,13 @@ class FtpFsClient(
     }
 
     override fun cancelActiveTransfers() {
-        // Closing the tracked data stream wakes a copy loop blocked on it (the control
-        // socket alone does not, and commons-net does not track the wrapped stream);
-        // disconnecting the pooled control socket then lets withTransferFtp tear the
-        // pooled client down so the next call redials.
-        runCatching { activeDataStream?.close() }
-        pooledTransferFtp?.let { client -> runCatching { client.disconnect() } }
+        // Disconnect the control connection first, then close the data stream: a cancel
+        // that lands before the transfer sets activeDataStream still breaks the control
+        // channel, and the transfer checks isConnected right after publishing the stream.
+        val transfer = activeDataStream
+        val ftp = pooledTransferFtp
+        runCatching { ftp?.disconnect() }
+        runCatching { transfer?.close() }
     }
 }
 

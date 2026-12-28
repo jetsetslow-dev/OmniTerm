@@ -183,6 +183,34 @@ class ShareTunnelSocketsTest {
     }
 
     @Test
+    fun ftpCancelBeforeReply150UnblocksTheDownload() {
+        // U2-13: cancel before the 150 reply arrives means activeDataStream was never set;
+        // the control disconnect must still unblock retrieveFileStream().
+        FakeFtp().use { ftp ->
+            ftp.pasvAddress = "127,0,0,1"
+            ftp.stallBeforeReply150 = true
+            val client = FtpFsClient("127.0.0.1", ftp.port, "lab", "pw", anonymous = false)
+            var outcome: Result<Long>? = null
+            try {
+                outcome = runBlocking {
+                    val scope = kotlinx.coroutines.CoroutineScope(Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
+                    val job = scope.async {
+                        runCatching { client.downloadTo("/big.bin", ByteArrayOutputStream()) }
+                    }
+                    assertThat(ftp.retrCommandReceived.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue()
+                    client.cancelActiveTransfers()
+                    withTimeoutOrNull(5_000) { job.await() }
+                }
+            } finally {
+                ftp.reply150MaySend.countDown()
+                client.close()
+            }
+            assertWithMessage("cancel before the 150 reply unblocked the download").that(outcome).isNotNull()
+            assertThat(outcome!!.isFailure).isTrue()
+        }
+    }
+
+    @Test
     fun activeFtpThroughATunnelIsRefusedWithTheReason() {
         FakeFtp().use { ftp ->
             engine.ports[21] = ftp.port
@@ -325,6 +353,9 @@ class ShareTunnelSocketsTest {
         @Volatile var stallDownload = false
         val downloadStarted = CountDownLatch(1)
         @Volatile var stalledDataSocket: Socket? = null
+        @Volatile var stallBeforeReply150 = false
+        val retrCommandReceived = CountDownLatch(1)
+        val reply150MaySend = CountDownLatch(1)
 
         init {
             thread(isDaemon = true) {
@@ -379,6 +410,10 @@ class ShareTunnelSocketsTest {
                         if (listener == null) {
                             reply("425 use PASV first")
                         } else {
+                            retrCommandReceived.countDown()
+                            if (stallBeforeReply150) {
+                                reply150MaySend.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                            }
                             reply("150 here it comes")
                             val dataSocket = listener.accept()
                             dataConnections++
