@@ -82,7 +82,7 @@ class E2ePartialReadsTest {
 
             // Containers: Docker's, with a note that names Podman.
             open { vm.navigateTo(Screen.Infra); vm.activeInfraTab = 0; vm.loadDocker() }
-            await("containers read", 90_000) { !vm.dockerLoading && vm.dockerNotes[0] != null }
+            await("containers read", 90_000, { containersState(vm) }) { !vm.dockerLoading && vm.dockerNotes[0] != null }
             assertTrue("${vm.dockerNotes}", vm.dockerNotes.getValue(0).contains("podman", ignoreCase = true))
             assertTrue("Docker's containers are listed", vm.dockerContainers.any { it.runtime == "docker" && it.name == THROWAWAY })
             composeRule.waitForIdle()
@@ -100,7 +100,7 @@ class E2ePartialReadsTest {
         vm.refreshServer(host.id).join()
         await("storage whole again", 60_000) { vm.hostMetricsById[host.id]?.let { "DISKS" !in it.partial && it.disks.isNotEmpty() } == true }
         open { vm.loadDocker() }
-        await("containers whole again", 60_000) { !vm.dockerLoading && vm.dockerNotes[0] == null }
+        await("containers whole again", 60_000, { containersState(vm) }) { !vm.dockerLoading && vm.dockerNotes[0] == null }
         composeRule.onNodeWithTag("infra.partial.0").assertDoesNotExist()
     }
 
@@ -120,10 +120,13 @@ class E2ePartialReadsTest {
         composeRule.waitForIdle()
     }
 
-    private suspend fun await(what: String, timeoutMs: Long, ready: () -> Boolean) {
+    private fun containersState(vm: AppViewModel) =
+        "loading ${vm.dockerLoading}, error ${vm.dockerError}, notes ${vm.dockerNotes}, lists ${vm.dockerListErrors}, host ${vm.selectedServerId}"
+
+    private suspend fun await(what: String, timeoutMs: Long, state: () -> String = { "" }, ready: () -> Boolean) {
         val until = System.currentTimeMillis() + timeoutMs
         while (!ready()) {
-            assertTrue("$what: not within ${timeoutMs}ms", System.currentTimeMillis() < until)
+            assertTrue("$what: not within ${timeoutMs}ms; ${state()}", System.currentTimeMillis() < until)
             delay(100)
         }
     }
