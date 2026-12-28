@@ -147,10 +147,10 @@ object SnmpDevices {
     }
 
     // The standard objects read (RFC 3418 system, RFC 2863 IF-MIB, RFC 2790 HOST-RESOURCES-MIB).
-    internal const val SYS_DESCR = "1.3.6.1.2.1.1.1.0"
+    const val SYS_DESCR = "1.3.6.1.2.1.1.1.0"
     private const val SYS_UPTIME = "1.3.6.1.2.1.1.3.0"
     private const val SYS_CONTACT = "1.3.6.1.2.1.1.4.0"
-    internal const val SYS_NAME = "1.3.6.1.2.1.1.5.0"
+    const val SYS_NAME = "1.3.6.1.2.1.1.5.0"
     private const val SYS_LOCATION = "1.3.6.1.2.1.1.6.0"
     private const val IF_DESCR = "1.3.6.1.2.1.2.2.1.2"
     private const val IF_SPEED = "1.3.6.1.2.1.2.2.1.5"
@@ -263,7 +263,7 @@ object SnmpDevices {
         fun text(oid: String) = system[oid]?.let(::readable).orEmpty()
         fun col(oid: String) = columns[oid].orEmpty()
         fun status(v: SnmpValue?): Boolean? = (v as? SnmpValue.Integer)?.value?.let { it == 1 }
-        val indexes = (col(IF_DESCR).keys + col(IF_NAME).keys).toSortedSet()
+        val indexes = (col(IF_DESCR).keys + col(IF_NAME).keys).distinct().sorted()
         val interfaces = indexes.map { i ->
             val hcIn = long(col(IF_HC_IN)[i])
             val hcOut = long(col(IF_HC_OUT)[i])
@@ -318,7 +318,7 @@ object SnmpDevices {
     private fun ups(scalars: Map<String, SnmpValue>, columns: Map<String, Map<Int, SnmpValue>>): Ups? {
         fun int(oid: String) = long(scalars[oid])?.toInt()
         fun text(oid: String) = scalars[oid]?.takeIf(::present)?.let(::readable).orEmpty()
-        fun lines(oid: String) = columns[oid].orEmpty().toSortedMap().values.mapNotNull { long(it)?.toInt() }
+        fun lines(oid: String) = columns[oid].orEmpty().entries.sortedBy { it.key }.mapNotNull { long(it.value)?.toInt() }
         if (answersUpsMib(scalars)) {
             val secondsOnBattery = long(scalars[UPS_SECONDS_ON_BATTERY])
             val source = when (int(UPS_OUTPUT_SOURCE)) {
@@ -378,7 +378,7 @@ object SnmpDevices {
         is SnmpValue.Text -> {
             val bytes = v.bytes
             val printable = bytes.all { b -> b.toInt().let { it == 9 || it == 10 || it == 13 || it in 32..126 } || b < 0 }
-            if (printable) bytes.decodeToString().trim().trimEnd('\u0000') else bytes.joinToString(":") { "%02x".format(it) }
+            if (printable) bytes.decodeToString().trim().trimEnd('\u0000') else bytes.joinToString(":") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
         }
         is SnmpValue.Integer -> v.value.toString()
         is SnmpValue.Counter -> v.value.toString()

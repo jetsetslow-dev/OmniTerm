@@ -902,7 +902,7 @@ areas = ["discovery"]
 [[rule]]
 # SNMP devices and Proxmox servers that use a saved host, and the popup its menu opens.
 paths = [
-  "app/src/main/java/com/jetsetslow/omniterm/data/DeviceHostLinks.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/DeviceHostLinks.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/HostDevicePopup.kt",
 ]
 areas = ["snmp", "proxmox"]
@@ -915,7 +915,7 @@ areas = ["snmp", "proxmox", "shares"]
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/Snmp4jEngine.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/SnmpDevices.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/SnmpDevices.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/SnmpScreen.kt",
   "scripts/test-hosts/fixtures/snmp*/**",
 ]
@@ -947,7 +947,7 @@ areas = ["terminal"]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/HostCredentials.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/HostCredentials.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/JumpHostLinks.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/JumpHostLinks.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/JumpHostPicker.kt",
 ]
 areas = ["jump-host"]
