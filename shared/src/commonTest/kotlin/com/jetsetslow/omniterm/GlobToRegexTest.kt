@@ -1,10 +1,10 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.globToRegex
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
-import org.junit.Test
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 /** The one glob → Regex conversion shared by the SFTP name filter and share wildcard search. */
 class GlobToRegexTest {

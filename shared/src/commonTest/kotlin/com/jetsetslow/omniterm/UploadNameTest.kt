@@ -1,9 +1,9 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.UploadName
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
-import org.junit.Test
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 /** A device file's name on the host stays one name in the chosen folder, whatever the app reported. */
 class UploadNameTest {
@@ -20,7 +20,7 @@ class UploadNameTest {
     }
 
     @Test fun namesThatAreNotAFileAreRefused() {
-        listOf(null, "", "   ", ".", "..", "a/..", "dir/", "x\\..", "\u0000").forEach { assertNull(it.toString(), UploadName.from(it)) }
+        listOf(null, "", "   ", ".", "..", "a/..", "dir/", "x\\..", "\u0000").forEach { assertNull(UploadName.from(it), it.toString()) }
         assertEquals("ab", UploadName.from("a\u0000\nb"))
     }
 }
