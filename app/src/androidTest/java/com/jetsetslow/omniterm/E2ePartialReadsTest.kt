@@ -30,6 +30,7 @@ import org.junit.Test
  * Docker runtime fixture (2205) only: a `df` that hangs unless it is given a path stands for the
  * one blocked by a dead network mount, and a `podman` that never answers sits beside the working
  * Docker. Both stand-ins are removed at the end, and stop hanging by themselves after 15 minutes.
+ * The fixture has no containers of its own, so the test creates one there and removes it again.
  */
 class E2ePartialReadsTest {
     @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
@@ -47,12 +48,19 @@ class E2ePartialReadsTest {
             standIn(vm, host, "df", "case \" \$* \" in *\" /\"*) exec /bin/df \"\$@\";; esac; $FRESH && exec sleep 600; exec /bin/df \"\$@\"")
             standIn(vm, host, "podman", "$FRESH && exec sleep 600; exit 127")
 
-            // Monitor: the root disk with its figures, and the reason for the rest.
+            val made = vm.executeSshCommand(
+                host,
+                "tar -cf - -C /etc hostname | docker import - $THROWAWAY:e2e >/dev/null && docker create --name $THROWAWAY $THROWAWAY:e2e true",
+            )
+            assertTrue("a container to list: $made", made.trim().matches(Regex("[0-9a-f]{64}")))
+
+            // Monitor: the local disk with its figures, and the reason for the rest. The fixture's
+            // own / is a container's overlay, which the disk list leaves out on every host.
             vm.refreshServer(host.id).join()
             await("partial storage", 60_000) { vm.hostMetricsById[host.id]?.partial?.get("DISKS") != null }
             val metrics = vm.hostMetricsById.getValue(host.id)
             assertTrue("$metrics", metrics.partial.getValue("DISKS").startsWith("df did not answer within 5s"))
-            assertTrue("the root disk is read: ${metrics.disks}", metrics.disks.any { it.mount == "/" && it.totalBytes > 0 })
+            assertTrue("local storage is read: ${metrics.disks}", metrics.disks.any { it.filesystem.startsWith("/dev/") && it.totalBytes > 0 && it.usedBytes > 0 })
             open { vm.navigateTo(Screen.Monitor); vm.activeMonitorTab = 0 }
             composeRule.waitUntil(20_000) { vm.currentScreen == Screen.Monitor && vm.hostMetrics.partial["DISKS"] != null }
             composeRule.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasTestTag("monitor.disks.partial"))
@@ -75,12 +83,15 @@ class E2ePartialReadsTest {
             open { vm.navigateTo(Screen.Infra); vm.activeInfraTab = 0; vm.loadDocker() }
             await("containers read", 90_000) { !vm.dockerLoading && vm.dockerNotes[0] != null }
             assertTrue("${vm.dockerNotes}", vm.dockerNotes.getValue(0).contains("podman", ignoreCase = true))
-            assertTrue("Docker's containers are listed", vm.dockerContainers.any { it.runtime == "docker" })
+            assertTrue("Docker's containers are listed", vm.dockerContainers.any { it.runtime == "docker" && it.name == THROWAWAY })
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("infra.partial.0").assertIsDisplayed()
             composeRule.saveScreen("partial-containers")
         } finally {
-            vm.executeSshCommand(host, "sudo -n rm -f /usr/local/bin/df /usr/local/bin/podman")
+            vm.executeSshCommand(
+                host,
+                "sudo -n rm -f /usr/local/bin/df /usr/local/bin/podman; docker rm -f $THROWAWAY; docker rmi $THROWAWAY:e2e",
+            )
         }
 
         // The part answers again: the notes go.
@@ -117,6 +128,7 @@ class E2ePartialReadsTest {
 
     private companion object {
         const val HOST = "E2E Foreground Demo"
+        const val THROWAWAY = "omniterm-partial-reads"
         const val SPECS_NOTE = "specs.problem.Storage"
         const val FRESH = "[ \$((\$(date +%s) - made)) -lt 900 ]"
     }
