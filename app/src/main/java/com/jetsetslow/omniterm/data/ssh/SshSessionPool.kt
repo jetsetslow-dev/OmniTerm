@@ -98,7 +98,7 @@ internal class SshSessionPool(
     suspend fun acquire(creds: SshCredentials, interactiveAuth: InteractiveAuth? = null): Lease {
         sweepIdle()
         val k = key(creds)
-        var expectedGeneration = lifecycleGeneration.get()
+        val expectedGeneration = lifecycleGeneration.get()
         // Per-key lock so two concurrent callers for the same host don't both open a session.
         // The reference is counted under the locks monitor (increment here, decrement when the
         // caller leaves the mutex), so the map entry can be dropped once nobody holds or waits
@@ -109,12 +109,6 @@ internal class SshSessionPool(
         }
         try {
             return lockEntry.mutex.withLock {
-            // Selection and the post-lease revalidation run in a loop so a validation failure
-            // (the idle sweep or closeAll retired the just-selected entry between selection and
-            // the lease increment) retries selection/build once under this mutex instead of
-            // failing an unrelated browse with "pool was reset".
-            var retriesLeft = 1
-            while (true) {
             var reused = true
             val entry = sessions[k]?.takeIf {
                 it.generation == expectedGeneration && !it.retired.get() && it.session.isConnected
@@ -153,14 +147,9 @@ internal class SshSessionPool(
                 sessions.remove(k, entry)
                 retire(entry)
                 release(entry)
-                if (retriesLeft-- <= 0) error("SSH session pool was reset while acquiring a session")
-                expectedGeneration = lifecycleGeneration.get()
-                continue
+                error("SSH session pool was reset while acquiring a session")
             }
-            return@withLock Lease(entry.session, reused) { release(entry) }
-            }
-            @Suppress("UNREACHABLE_CODE")
-            throw IllegalStateException("unreachable")
+            Lease(entry.session, reused) { release(entry) }
             }
         } finally {
             synchronized(locks) {
