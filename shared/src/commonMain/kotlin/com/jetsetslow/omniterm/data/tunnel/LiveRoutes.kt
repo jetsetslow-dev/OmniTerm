@@ -86,7 +86,7 @@ object LiveRoutes {
     }
 
     /** For tests: no connection anywhere. */
-    internal fun clear() {
+    fun clear() {
         _through.value = emptyMap()
     }
 
