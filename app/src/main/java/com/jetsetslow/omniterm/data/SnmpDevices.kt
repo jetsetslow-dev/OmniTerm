@@ -442,7 +442,7 @@ object SnmpDevices {
      * (and, on a UPS-MIB agent, its per-phase tables), in one session. A device that does not
      * answer the UPS request is simply not a UPS: the rest of the poll stands.
      */
-    fun poll(access: Access, engine: SnmpEngine, now: () -> Long = System::currentTimeMillis): Outcome {
+    fun poll(access: Access, engine: SnmpEngine, now: () -> Long = { kotlin.time.Clock.System.now().toEpochMilliseconds() }): Outcome {
         problem(access)?.let { return Outcome.Failed(it) }
         return try {
             engine.open(access).use { session ->
