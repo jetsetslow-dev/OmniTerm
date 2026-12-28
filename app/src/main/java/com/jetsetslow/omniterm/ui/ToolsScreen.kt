@@ -5367,7 +5367,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                                         runCatching { com.jetsetslow.omniterm.data.CrashLog.shareReport(context, entry.report) }
                                             .onFailure {
                                                 feedbackIsError = true
-                                                feedback = context.getString(R.string.crash_share_failed)
+                                                feedback = resources.getString(R.string.crash_share_failed)
                                             }
                                     },
                                     modifier = Modifier.weight(1f),
@@ -5381,7 +5381,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                                     onClick = {
                                         copyToClipboard(entry.report)
                                         feedbackIsError = false
-                                        feedback = context.getString(R.string.crash_report_copied)
+                                        feedback = resources.getString(R.string.crash_report_copied)
                                     },
                                     modifier = Modifier.weight(1f),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
@@ -5405,7 +5405,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                             entries = emptyList()
                             expandedIndex = -1
                             feedbackIsError = false
-                            feedback = context.getString(R.string.crash_history_cleared)
+                            feedback = resources.getString(R.string.crash_history_cleared)
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
