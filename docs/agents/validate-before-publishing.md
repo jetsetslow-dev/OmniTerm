@@ -50,6 +50,8 @@ step 5 out (say so in the PR).
 - A test part, lint part, the Room migrations, the repeats and the iOS build are not run again when they passed on an earlier
   commit of the pull request (or on main) and nothing they cover has changed since. When only test classes changed, their part
   runs just those. `scripts/already-passed.py` decides; the job **Detect code changes** prints the reason for every check.
+- Only a reported success counts. A check that failed, was cancelled, or never started because something before it failed runs on
+  the next push, even when it passed on an older version.
 - Every file counts for every check unless the script lists it as unrelated, and any doubt runs the check. Workflows and the
   scripts CI runs always count, so a change to them runs everything. A branch behind main reuses nothing of its own.
 - A unit test that reads a file outside the app's sources goes into its `READERS`; `scripts/test-already-passed.py` fails otherwise.

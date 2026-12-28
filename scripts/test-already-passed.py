@@ -236,6 +236,19 @@ try:
     commit(docs)
     check(plan()[:2] == (rest | {lookup.REPEATS} | idle, few), f"a failed class is not run again: {plan()}")
 
+    # A failure stopped the checks after it: they never ran on these files, so they run now, although
+    # they passed on the commit before. The same when a newer push cancelled them.
+    held_up = {SHARDS[2], LINTS[0], lookup.MIGRATIONS, lookup.REPEATS}
+    for stopped in ("skipped", "cancelled", "absent"):
+        git("checkout", "-q", "-B", "branch", "main")
+        answer(commit({"app/src/main/java/App.kt": "val app = 2\n"}), GREEN)
+        answer(commit({"app/src/main/java/App.kt": f"val app = 3 // {stopped}\n"}),
+               [(n, "failure" if n == SHARDS[1] else stopped if n in held_up or n in lookup.REPEAT_PARTS else c, a)
+                for n, c, a in GREEN if not (stopped == "absent" and (n in held_up or n in lookup.REPEAT_PARTS))])
+        commit(docs)
+        got = plan()
+        check(got == (ALL - held_up - {SHARDS[1]}, {}, main), f"checks {stopped} after a failure do not all run: {got}")
+
     # main moved on: the branch's own results were for other files.
     git("checkout", "-q", "-B", "branch", "main")
     answer(commit({"app/src/main/java/App.kt": "val app = 2\n"}), GREEN)
