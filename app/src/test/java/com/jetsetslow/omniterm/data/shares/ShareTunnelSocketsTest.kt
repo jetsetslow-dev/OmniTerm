@@ -183,6 +183,35 @@ class ShareTunnelSocketsTest {
     }
 
     @Test
+    fun ftpCancelIsNeverLostWhileTheDownloadIsStarting() {
+        // The cancel lands at a slightly different moment each round, around the one at which the
+        // client gets its data stream: a lost one would leave the download waiting on a silent server.
+        repeat(300) { round ->
+            FakeFtp().use { ftp ->
+                ftp.pasvAddress = "127,0,0,1"
+                ftp.stallDownload = true
+                val client = FtpFsClient("127.0.0.1", ftp.port, "lab", "pw", anonymous = false)
+                val ended = CountDownLatch(1)
+                thread(isDaemon = true) {
+                    runCatching { runBlocking { client.downloadTo("/big.bin", ByteArrayOutputStream()) } }
+                    ended.countDown()
+                }
+                try {
+                    assertThat(ftp.retrCommandReceived.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue()
+                    val until = System.nanoTime() + (round % 100) * 5_000L
+                    while (System.nanoTime() < until) Thread.onSpinWait()
+                    client.cancelActiveTransfers()
+                    assertWithMessage("round $round: the cancel ended the download")
+                        .that(ended.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue()
+                } finally {
+                    runCatching { ftp.stalledDataSocket?.close() }
+                    client.close()
+                }
+            }
+        }
+    }
+
+    @Test
     fun ftpCancelBeforeReply150UnblocksTheDownload() {
         // U2-13: cancel before the 150 reply arrives means activeDataStream was never set;
         // the control disconnect must still unblock retrieveFileStream().

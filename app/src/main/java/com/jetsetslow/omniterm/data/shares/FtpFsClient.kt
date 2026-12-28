@@ -5,6 +5,7 @@ import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -48,6 +49,22 @@ class FtpFsClient(
      * reading/writing it during an outage — cancel/close must close this stream itself.
      */
     @Volatile private var activeDataStream: Closeable? = null
+
+    /**
+     * Counts cancels and closes. A stop raises it before it looks for [activeDataStream], and a
+     * transfer publishes its stream before it reads it ([publish]), so whichever comes second
+     * always sees the other: no transfer starts copying on a stream nobody will close.
+     */
+    private val stops = AtomicInteger()
+
+    /** Makes [stream] the one a stop closes; fails if a stop came since the transfer began at [stopsAtStart]. */
+    private fun publish(stream: Closeable, stopsAtStart: Int) {
+        activeDataStream = stream
+        if (stops.get() != stopsAtStart) {
+            runCatching { stream.close() }
+            throw IOException("cancelled")
+        }
+    }
 
     private fun connectLocked(): FTPClient {
         ftp?.let { existing ->
@@ -248,15 +265,13 @@ class FtpFsClient(
 
     override suspend fun downloadTo(path: String, output: OutputStream, onProgress: ((Long, Long) -> Unit)?): Long =
         withTransferFtp { client ->
+            val stopsAtStart = stops.get()
             val total = runCatching { client.mlistFile(path)?.size ?: 0L }.getOrDefault(0L)
             val input = client.retrieveFileStream(path)
                 ?: throw IOException("FTP download failed: ${client.replyString?.trim()}")
-            activeDataStream = input
             try {
-                val copied = input.use {
-                    if (!client.isConnected) throw IOException("cancelled")
-                    copyWithProgress(it, output, total, onProgress)
-                }
+                publish(input, stopsAtStart)
+                val copied = input.use { copyWithProgress(it, output, total, onProgress) }
                 client.check(client.completePendingCommand(), "download")
                 copied
             } finally {
@@ -266,14 +281,12 @@ class FtpFsClient(
 
     override suspend fun uploadStream(path: String, input: InputStream, totalBytes: Long, onProgress: ((Long, Long) -> Unit)?) {
         withTransferFtp { client ->
+            val stopsAtStart = stops.get()
             val out = client.storeFileStream(path)
                 ?: throw IOException("FTP upload failed: ${client.replyString?.trim()}")
-            activeDataStream = out
             try {
-                out.use {
-                    if (!client.isConnected) throw IOException("cancelled")
-                    copyWithProgress(input, it, totalBytes, onProgress)
-                }
+                publish(out, stopsAtStart)
+                out.use { copyWithProgress(input, it, totalBytes, onProgress) }
                 client.check(client.completePendingCommand(), "upload")
             } finally {
                 if (activeDataStream === out) activeDataStream = null
@@ -282,6 +295,7 @@ class FtpFsClient(
     }
 
     override fun close() {
+        stops.incrementAndGet()
         runCatching { activeDataStream?.close() }
         teardownLocked()
         pooledTransferFtp?.let { client ->
@@ -292,13 +306,11 @@ class FtpFsClient(
     }
 
     override fun cancelActiveTransfers() {
-        // Disconnect the control connection first, then close the data stream: a cancel
-        // that lands before the transfer sets activeDataStream still breaks the control
-        // channel, and the transfer checks isConnected right after publishing the stream.
-        val transfer = activeDataStream
-        val ftp = pooledTransferFtp
-        runCatching { ftp?.disconnect() }
-        runCatching { transfer?.close() }
+        // Dropping the control connection wakes a transfer still waiting for the server's reply;
+        // closing the data stream wakes one that is copying (see [stops] for the time between).
+        stops.incrementAndGet()
+        runCatching { pooledTransferFtp?.disconnect() }
+        runCatching { activeDataStream?.close() }
     }
 }
 
