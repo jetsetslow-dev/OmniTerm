@@ -1065,7 +1065,7 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/HostChecks.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/SudoPasswordOf.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/PartialReads.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/SystemSpecs.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/SystemSpecs.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/PartialNote.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/SystemSpecsView.kt",
 ]
