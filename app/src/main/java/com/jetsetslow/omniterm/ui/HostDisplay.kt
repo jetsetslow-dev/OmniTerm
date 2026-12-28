@@ -6,7 +6,9 @@ import androidx.compose.runtime.setValue
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.HostCredentials
 import com.jetsetslow.omniterm.data.NetworkShareEntity
+import com.jetsetslow.omniterm.data.ProxmoxServerEntity
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.SnmpDeviceEntity
 
 /**
  * App-wide "Hide sensitive info" switch: when on, saved endpoints are identified by their
@@ -38,6 +40,33 @@ object HostDisplay {
     /** Address-position text for a network share. */
     fun address(share: NetworkShareEntity): String =
         if (hideSensitiveInfo) share.name.ifBlank { "share" } else share.address.ifBlank { share.name }
+
+    /** Address-position text for an SNMP device or Proxmox server, its own or its linked host's. */
+    fun address(device: SnmpDeviceEntity): String = deviceAddress(device.name, device.host)
+    fun address(server: ProxmoxServerEntity): String = deviceAddress(server.name, server.host)
+
+    private fun deviceAddress(name: String, address: String): String = if (!hideSensitiveInfo) address else name.takeIf { it != address } ?: sensitive(address)
+
+    /** What went wrong ([text]) with an SNMP device or Proxmox server, without its address when sensitive info is hidden. */
+    fun problem(device: SnmpDeviceEntity, text: String): String = withoutAddresses(text, address(device), device.host)
+    fun problem(server: ProxmoxServerEntity, text: String): String = withoutAddresses(text, address(server), server.host, server.tunnelHost)
+
+    /** [text] with [shown] once for each of [addresses], with the IP a connection error adds after a name, and for any other IP. */
+    private fun withoutAddresses(text: String, shown: String, vararg addresses: String): String {
+        if (!hideSensitiveInfo) return text
+        val known = addresses.filter { it.isNotBlank() }.joinToString("") { "|/?${Regex.escape(it)}(?:/$IP)?" }
+        return text.replace(Regex("/?$IP$known")) { shown }
+    }
+
+    /** That a host's address changed; without the addresses when sensitive info is hidden. */
+    fun addressChanged(from: String, to: String): String =
+        if (hideSensitiveInfo) "Host address changed." else "Host address changed from $from to $to."
+
+    private const val IPV4 = "[0-9]{1,3}(?:[.][0-9]{1,3}){3}\\b"
+    private const val HEX = "[0-9a-fA-F]{1,4}"
+
+    /** An IPv4 or IPv6 address, the latter whole or shortened with "::", bare or in brackets. A port between colons is neither. */
+    private const val IP = "(?:\\b$IPV4|\\[?(?:(?:$HEX:){7}$HEX|(?:$HEX(?::$HEX)*)?::(?:(?:$HEX:)*(?:$IPV4|$HEX))?)\\]?)"
 
     /** Generic mask for sensitive values with no name to substitute (MACs, tunnel endpoints). */
     fun sensitive(value: String): String = if (hideSensitiveInfo) "•••" else value

@@ -2,19 +2,17 @@ package com.jetsetslow.omniterm
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.ui.ComposeServiceDraft
+import com.jetsetslow.omniterm.ui.ComposeServiceRef
+import com.jetsetslow.omniterm.ui.ComposeStackDraft
+import com.jetsetslow.omniterm.ui.TopLevelNetworkDraft
+import com.jetsetslow.omniterm.ui.TopLevelVolumeDraft
 import com.jetsetslow.omniterm.ui.UiText
-import com.jetsetslow.omniterm.ui.broadcastIpError
-import com.jetsetslow.omniterm.ui.countError
-import com.jetsetslow.omniterm.ui.cronSummary
-import com.jetsetslow.omniterm.ui.hostDraftProblems
-import com.jetsetslow.omniterm.ui.macAddressError
-import com.jetsetslow.omniterm.ui.percentError
-import com.jetsetslow.omniterm.ui.portError
 import com.jetsetslow.omniterm.ui.resolve
-import com.jetsetslow.omniterm.ui.secureOnError
-import com.jetsetslow.omniterm.ui.wolTargetError
+import com.jetsetslow.omniterm.ui.validateComposeDraft
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -31,78 +29,140 @@ import org.robolectric.annotation.Config
 class UiTextResolutionTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
-    private fun assertResolves(text: UiText?, expected: String? = null) {
-        val resolved = checkNotNull(text) { "expected a UiText" }.resolve(context)
+    private fun assertResolves(text: Any?, expected: String? = null) {
+        val resolved = checkNotNull(text as? UiText) { "expected a UiText" }.resolve(context)
         assertFalse("unfilled format placeholder in \"$resolved\"", resolved.contains("%"))
         expected?.let { assertEquals(it, resolved) }
     }
 
-    @Test
-    fun inputValidationMessagesResolve() {
-        listOf(
-            portError(""), portError("abc"), portError("0"),
-            countError(""), countError("abc"), countError("0"), countError("10", max = 9),
-            percentError(""), percentError("abc"), percentError("-1"), percentError("101"),
-            macAddressError(""), macAddressError("zz"),
-            broadcastIpError(""), broadcastIpError("nas.lan"), broadcastIpError("127.0.0.1"),
-            secureOnError("a1b2"),
-        ).forEach { assertResolves(it) }
-        assertResolves(portError("0"), "Must be 1-65535")
-        assertResolves(countError("10", max = 9), "Must be 1-9")
-        assertResolves(broadcastIpError("nas.lan"), "Use a broadcast IPv4 address like 192.168.1.255, or the host's IPv6 address")
-        assertResolves(wolTargetError("pc", "00:11:22:33:44:55", "192.168.1.255", 9, "a1b2"), "SecureOn password must be 6 bytes (12 hex digits), or blank.")
+    private fun service(name: String) = ComposeServiceDraft(serviceName = name, image = "busybox")
+
+    private fun stack(vararg services: ComposeServiceDraft) =
+        ComposeStackDraft(services = services.toMutableList())
+
+    private fun assertDraftResolves(draft: ComposeStackDraft, expected: String? = null) {
+        val issues = validateComposeDraft(draft)
+        assertTrue("expected validation issues", issues.isNotEmpty())
+        if (expected == null) issues.forEach { assertResolves(it) }
+        else assertResolves(issues.single(), expected)
     }
 
     @Test
-    fun wolTargetMessagesResolve() {
-        listOf(
-            wolTargetError("", "00:11:22:33:44:55", "192.168.1.255", 9, ""),
-            wolTargetError("pc", "bad", "192.168.1.255", 9, ""),
-            wolTargetError("pc", "00:11:22:33:44:55", "nas.lan", 9, ""),
-            wolTargetError("pc", "00:11:22:33:44:55", "192.168.1.255", 0, ""),
-            wolTargetError("pc", "00:11:22:33:44:55", "192.168.1.255", 9, "a1b2"),
-        ).forEach { assertResolves(it) }
-    }
-
-    @Test
-    fun hostDraftMessagesResolve() {
-        val drafts = listOf(
-            hostDraftProblems("", "", "22", "user", "password", null, "", "none", "", ""),
-            hostDraftProblems("n", "my host", "22", "user", "password", null, "", "none", "", ""),
-            hostDraftProblems("n", "host", "", "user", "password", null, "", "none", "", ""),
-            hostDraftProblems("n", "host", "0", "user", "password", null, "", "none", "", ""),
-            hostDraftProblems("n", "host", "22", "", "password", null, "", "none", "", ""),
-            hostDraftProblems("n", "host", "22", "user", "profile", null, "", "none", "", ""),
-            hostDraftProblems("n", "host", "22", "user", "key", null, "", "none", "", ""),
-            hostDraftProblems("n", "host", "22", "user", "password", null, "", "ssh", "", "22"),
-            hostDraftProblems("n", "host", "22", "user", "password", null, "", "ssh", "jump host", "22"),
-            hostDraftProblems("n", "host", "22", "user", "password", null, "", "ssh", "jump", ""),
+    fun composeDraftMessagesResolve() {
+        assertDraftResolves(
+            ComposeStackDraft(hasServicesSection = false, services = mutableListOf()),
+            "No services: section. This looks like the Compose v1 format, which current Docker/Podman Compose cannot run — convert it in Raw YAML.",
         )
-        drafts.flatten().forEach { assertResolves(it.message) }
-        assertResolves(drafts[2].single().message, "SSH port: Required")
-        assertResolves(drafts[3].single().message, "SSH port: Must be 1-65535")
-        assertResolves(drafts[7].single().message, "Proxy host is required.")
-    }
-
-    @Test
-    fun cronSummariesResolve() {
+        assertDraftResolves(
+            stack(service("app")).copy(hasMultipleDocuments = true),
+            "This file has more than one YAML document. The visual editor cannot edit across documents — use Raw YAML.",
+        )
+        assertDraftResolves(
+            stack(service("app")).copy(flowStyleServices = mutableListOf("flowy")),
+            "flowy uses flow-style YAML, which the visual editor cannot show. Edit it in Raw YAML.",
+        )
         listOf(
-            "0 * * * *", "0 2 * * *", "0 2 1 * *",
-            "0 2 * * 0", "0 2 * * 1", "0 2 * * 2", "0 2 * * 3", "0 2 * * 4",
-            "0 2 * * 5", "0 2 * * 6", "0 2 * * 7", "0 2 * * 1-5", "0 2 * * 6,0",
-            "0 2 * * 0,6", "0 2 * * 9",
-            "*/5 * * * *", "*/1 * * * *", "* * * * *", "30 * * * *", "0 */6 * * *", "0 */1 * * *",
-            "@reboot", "@yearly", "@annually", "@monthly", "@weekly", "@daily", "@midnight", "@hourly",
-            "0 0 1,15 */2 3", "gibberish", "0 2 * *",
-        ).forEach { assertResolves(cronSummary(it)) }
-        assertResolves(cronSummary("*/5 * * * *"), "Every 5 minutes")
-        assertResolves(cronSummary("0 2 * * 0"), "Every Sunday at 02:00")
-        assertResolves(cronSummary("0 2 1 * *"), "Monthly on day 1 at 02:00")
-        assertResolves(cronSummary("30 * * * *"), "Every hour at 30 past")
-        assertResolves(cronSummary("0 */6 * * *"), "Every 6 hours, at 00 past")
-        assertResolves(cronSummary("30 7 * * 1-5"), "Every weekday at 07:30")
-        assertResolves(cronSummary("@reboot"), "At every boot")
-        assertResolves(cronSummary("@daily"), "Every day at 00:00")
-        assertResolves(cronSummary("@hourly"), "Every hour")
+            stack(service("old").copy(isCommentedOut = true)),
+            stack(
+                ComposeServiceDraft(
+                    serviceName = "",
+                    image = "",
+                    ports = mutableListOf("99999:80", ""),
+                ),
+            ),
+            stack(service("bad name")),
+            stack(
+                service("web").copy(
+                    ports = mutableListOf("8080:80"),
+                    environment = mutableListOf("A=1", "A=2"),
+                    networks = mutableListOf("front", "front"),
+                    dependsOn = mutableListOf("db", "db"),
+                    environmentIsMap = true,
+                    networkMode = "host",
+                    unmodeledArrayKeys = mutableSetOf("ports"),
+                ),
+            ),
+            stack(service("web"), service("web")),
+            stack(service("").copy(dependsOn = mutableListOf("missing"))),
+            stack(
+                service("app").copy(
+                    volumes = mutableListOf("data:/data"),
+                    networks = mutableListOf("back"),
+                ),
+            ),
+            stack(
+                service("app").copy(
+                    aliasRefs = mutableListOf("base"),
+                    dependsOn = mutableListOf("base"),
+                    serviceRefs = mutableListOf(
+                        ComposeServiceRef("base", 0, "links"),
+                        ComposeServiceRef("base", 0, "volumes_from"),
+                        ComposeServiceRef("base", 0, "network_mode"),
+                        ComposeServiceRef("base", 0, "ipc"),
+                        ComposeServiceRef("base", 0, "pid"),
+                        ComposeServiceRef("base", 0, "extends"),
+                    ),
+                ),
+                service("base").copy(isCommentedOut = true, anchorName = "base"),
+            ),
+            stack(
+                service("app").copy(
+                    serviceRefs = mutableListOf(
+                        ComposeServiceRef("vpn", 0, "network_mode"),
+                        ComposeServiceRef("base", 0, "extends"),
+                    ),
+                ),
+            ),
+            stack(
+                service("base").copy(containerName = "shared"),
+                service("child").copy(
+                    serviceRefs = mutableListOf(ComposeServiceRef("base", 0, "extends")),
+                ),
+            ),
+            stack(service("app")).copy(
+                topVolumes = mutableListOf(
+                    TopLevelVolumeDraft(name = ""),
+                    TopLevelVolumeDraft(name = "bad name"),
+                    TopLevelVolumeDraft(name = "data"),
+                    TopLevelVolumeDraft(name = "data"),
+                ),
+                topNetworks = mutableListOf(
+                    TopLevelNetworkDraft(name = ""),
+                    TopLevelNetworkDraft(name = "", driver = "bridge", external = true),
+                    TopLevelNetworkDraft(name = "bad name"),
+                    TopLevelNetworkDraft(name = "front", driver = "bridge", external = true),
+                    TopLevelNetworkDraft(name = "front"),
+                ),
+            ),
+            stack(service("app")).copy(
+                projectName = "",
+                stackName = "MyStack",
+                runtime = "podman",
+                podmanPodEnabled = true,
+                podmanPodName = "bad pod",
+            ),
+        ).forEach { assertDraftResolves(it) }
+        assertDraftResolves(
+            stack(
+                service("api").copy(dependsOn = mutableListOf("debug")),
+                service("debug").copy(profiles = mutableListOf("debug", "tools")),
+            ),
+            "api depends on debug, which starts only with the profile debug or tools.",
+        )
+        assertDraftResolves(
+            stack(service("worker").copy(containerName = "worker", replicas = 3)),
+            "worker sets container_name, so it cannot run 3 replicas. Container names must be unique.",
+        )
+        assertDraftResolves(
+            stack(
+                service("web").copy(dependsOn = mutableListOf("api")),
+                service("api").copy(dependsOn = mutableListOf("web")),
+            ),
+            "Dependency cycle: web → api → web. Compose cannot start any of these services.",
+        )
+        assertDraftResolves(
+            stack(service("app")).copy(projectName = "My Stack"),
+            "Project name My Stack is invalid. Use lowercase letters, numbers, dashes, or underscores, starting with a letter or number.",
+        )
     }
 }

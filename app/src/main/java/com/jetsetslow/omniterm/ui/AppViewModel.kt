@@ -135,7 +135,6 @@ import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
-import com.jetsetslow.omniterm.data.ssh.askingFor
 import com.jetsetslow.omniterm.data.ssh.withTimeOutsideQuestions
 import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.JSch
@@ -2376,6 +2375,9 @@ class AppViewModel @JvmOverloads constructor(
     /** The incident an alert notification opened the popup for, brought into view; null: the list only. */
     var alertsPopupSelectedId by mutableStateOf<Int?>(null)
         private set
+    /** The host the alerts popup was opened for, or null when it opened with no host in mind. */
+    var alertsPopupServerId by mutableStateOf<Int?>(null)
+        private set
     var showKeepScreenOnBatteryWarning by mutableStateOf(false)
     var pendingDisconnectSessionId by mutableStateOf<String?>(null)
     var pendingDisconnectAllSessions by mutableStateOf(false)
@@ -2772,7 +2774,7 @@ class AppViewModel @JvmOverloads constructor(
     val snmpDeviceDrafts = KeyedEditorDraftSlot<SnmpDeviceDraft> { it.key }
 
     fun openSnmpDeviceEditor(start: SnmpDeviceEntity): SnmpDeviceDraft =
-        snmpDeviceDrafts.open("snmp:${start.id}") { SnmpDeviceDraft(start) }
+        SnmpDeviceDraft(start).let { draft -> snmpDeviceDrafts.open(draft.key) { draft } }
 
     fun closeSnmpDeviceEditor(draft: SnmpDeviceDraft) {
         draft.testState.cancelAndForget()
@@ -2783,7 +2785,7 @@ class AppViewModel @JvmOverloads constructor(
     val proxmoxServerDrafts = KeyedEditorDraftSlot<ProxmoxServerDraft> { it.key }
 
     fun openProxmoxServerEditor(start: ProxmoxServerEntity): ProxmoxServerDraft =
-        proxmoxServerDrafts.open("proxmox:${start.id}") { ProxmoxServerDraft(start) }
+        ProxmoxServerDraft(start).let { draft -> proxmoxServerDrafts.open(draft.key) { draft } }
 
     fun closeProxmoxServerEditor(draft: ProxmoxServerDraft) {
         draft.testState.cancelAndForget()
@@ -2793,8 +2795,8 @@ class AppViewModel @JvmOverloads constructor(
     /** The alert rule editor's draft, its backup secret included, memory only (see [vpnEditorDrafts]). */
     val alertRuleDrafts = KeyedEditorDraftSlot<AlertRuleDraft> { it.key }
 
-    fun openAlertRuleEditor(initial: AlertRuleEntity?): AlertRuleDraft =
-        alertRuleDrafts.open("alert-rule:${initial?.id ?: 0}") { AlertRuleDraft(initial, measurementSystem) }
+    fun openAlertRuleEditor(initial: AlertRuleEntity?, preselectServerId: Int? = null): AlertRuleDraft =
+        alertRuleDrafts.open("alert-rule:${initial?.id ?: 0}") { AlertRuleDraft(initial, measurementSystem, preselectServerId) }
 
     fun closeAlertRuleEditor(draft: AlertRuleDraft) = alertRuleDrafts.close(draft)
 
@@ -5281,6 +5283,11 @@ class AppViewModel @JvmOverloads constructor(
     fun tmuxControlModeFor(server: ServerEntity): Boolean =
         server.tmuxControlMode ?: tmuxControlMode
 
+    /** Stores one host's control-mode choice from a session's options; null follows Settings. */
+    fun saveHostTmuxControlMode(serverId: Int, controlMode: Boolean?) {
+        safeScope.launch { repository.updateTmuxControlMode(serverId, controlMode) }
+    }
+
     // How tapped links open: true = in-app Chrome Custom Tab (page slides over the terminal, back
     // returns straight to it); false = hand off to the external browser app. Custom Tabs fall back
     // to an external open automatically when no capable browser is installed.
@@ -5583,6 +5590,13 @@ class AppViewModel @JvmOverloads constructor(
     // UI can disable its trigger and show a spinner instead of looking frozen. RSA keygen and
     // backup export/restore all run for seconds; without these the user gets no feedback at all.
     var sshKeygenRunning by mutableStateOf(false); private set
+
+    /** The key just made, until the user closes the dialog that shows it. Held in memory only. */
+    var generatedKey by mutableStateOf<GeneratedKey?>(null); private set
+
+    fun showGeneratedKey(key: GeneratedKey) { generatedKey = key }
+
+    fun forgetGeneratedKey() { generatedKey = null }
     var backupExportRunning by mutableStateOf(false); private set
     var backupRestoreRunning by mutableStateOf(false); private set
     var wolSendRunning by mutableStateOf(false); private set
@@ -8509,14 +8523,17 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // MULTI-SCREEN NAVIGATION ENGINE (custom, failsafe backstack)
-    fun openAlertsPopup() {
+    fun openAlertsPopup(serverId: Int? = null) {
         alertsPopupSelectedId = null
+        // An ad-hoc session (negative id) is not a saved host, so no rule can be set for it.
+        alertsPopupServerId = serverId?.takeIf { it > 0 }
         showAlertsPopup = true
     }
 
     fun closeAlertsPopup() {
         showAlertsPopup = false
         alertsPopupSelectedId = null
+        alertsPopupServerId = null
     }
 
     /**
@@ -8530,7 +8547,7 @@ class AppViewModel @JvmOverloads constructor(
             } else {
                 repository.getActiveAlerts().find { it.ruleId == ruleId && it.serverId == serverId }
             }
-            openAlertsPopup()
+            openAlertsPopup(serverId.takeIf { alert != null })
             alertsPopupSelectedId = alert?.id
         }
     }
@@ -8575,6 +8592,11 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun navigateTo(screen: Screen) {
+        // Health scoring is a tab of Alerts & rules now: its old route opens that tab.
+        if (screen == Screen.HealthScoring) {
+            activeAlertsTab = 3
+            return navigateTo(Screen.Alerts)
+        }
         // Unsaved Settings changes must be saved or explicitly discarded before leaving.
         if (currentScreen == Screen.Settings && settingsDirty && screen != Screen.Settings) {
             askToDiscardSettings { navigateTo(screen) }
@@ -8712,7 +8734,7 @@ class AppViewModel @JvmOverloads constructor(
         Screen.Fleet -> FleetTab.entries.size
         Screen.SFTP -> 4
         Screen.Network -> 9
-        Screen.Alerts -> 3
+        Screen.Alerts -> 4
         Screen.QuickScripts -> 2
         else -> 0
     }
@@ -9585,6 +9607,12 @@ class AppViewModel @JvmOverloads constructor(
      */
     var tunnelsPopupOpen by mutableStateOf(false)
 
+    /** The host whose port forwards are open in a popup over the current screen; null when none is. */
+    var portForwardsPopupServerId by mutableStateOf<Int?>(null)
+
+    /** The host whose SNMP devices or Proxmox servers are open over the current screen ([HostDevicePopup]); null when none are. */
+    var hostDevices by mutableStateOf<HostDevices?>(null)
+
     fun closeRunbook() {
         runbookHostId = null
         pendingRunbookConfirm = false
@@ -9755,7 +9783,7 @@ class AppViewModel @JvmOverloads constructor(
                     addAll(host.notes)
                     when {
                         keyAlias != null -> Unit
-                        host.identityFile != null -> add("Its key ${host.identityFile} is not saved in OmniTerm: import it under Tools → Auth & keys, then pick it here.")
+                        host.identityFile != null -> add("Its key ${host.identityFile} is not saved in OmniTerm: import it under Tools → Keys, logins & profiles, then pick it here.")
                         else -> add("Add its password or pick its key here before connecting.")
                     }
                 }.joinToString(" ")
@@ -9910,6 +9938,7 @@ class AppViewModel @JvmOverloads constructor(
                 previous.username != server.username || previous.authType != server.authType)
             val reroutedEarly = previous != null && (previous.tunnelId != server.tunnelId || previous.tunnelHost != server.tunnelHost)
             sharesFollowHosts(throughThis.associate { (host, old) -> host.id to old } + (server.id to previousCreds))
+            previous?.let { devicesFollowHost(it, server) }
             if (moved && previous != null) {
                 // Round-2 N1 (P0): an address move repoints this row at a different machine.
                 // A live shell must not survive it: keeping it (even with old credentials)
@@ -9961,7 +9990,7 @@ class AppViewModel @JvmOverloads constructor(
                     val addressChanged = previous.host != server.host || previous.port != server.port
                     val usernameChanged = previous.username != server.username
                     if (addressChanged) {
-                        append("Host address changed from ${previous.host}:${previous.port} to ${server.host}:${server.port}.")
+                        append(HostDisplay.addressChanged("${previous.host}:${previous.port}", "${server.host}:${server.port}"))
                     } else if (usernameChanged) {
                         append("Host username changed from ${previous.username} to ${server.username}.")
                     } else {
@@ -10163,8 +10192,10 @@ class AppViewModel @JvmOverloads constructor(
         // Under the alert lock, so a check finishing now cannot open an incident for this host
         // between the dependents going and its own re-read: one side or the other goes first.
         val linkedShares = ShareHostLinks.linkedTo(repository.getAllNetworkShares(), setOf(server.id))
+        val linkedDevices = devicesLinkedTo(server.id)
         alertStateMutex.withLock { repository.deleteServerAndDependents(server.id) }
         leaveLinkedShares(linkedShares)
+        linkedDevices.forEach { forgetDeviceReading(it) }
         LiveRoutes.forget(LiveRoutes.host(server.id))
         // Its failed connect goes with it: a host added later may be given the same id.
         withContext(Dispatchers.Main) { setConnectError(server.id, null) }
@@ -11359,13 +11390,20 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Saves [device] (new when its id is 0); [onResult] gets null, or why it was not saved. */
     fun saveSnmpDevice(device: SnmpDeviceEntity, onResult: (String?) -> Unit) {
-        val problem = if (device.name.isBlank()) "Enter a name" else SnmpDevices.problem(device.access())
+        // A linked one is checked with its host's address, read with the save below.
+        val problem = if (device.name.isBlank()) "Enter a name" else if (device.hostId == null) SnmpDevices.problem(device.access()) else null
         if (problem != null) { onResult(problem); return }
         safeScope.launch {
             val failed = runCatching {
-                withContext(Dispatchers.IO) { repository.insertSnmpDevice(device.copy(name = device.name.trim(), host = device.host.trim())) }
+                withContext(Dispatchers.IO) {
+                    repository.inTransaction {
+                        val now = snmpDeviceNow(device)
+                        SnmpDevices.problem(now.access())?.let { throw IllegalArgumentException(it) }
+                        repository.insertSnmpDevice(now.copy(name = now.name.trim(), host = now.host.trim()))
+                    }
+                }
             }.exceptionOrNull()
-            if (failed == null) snmpReadings.remove(device.id)
+            if (failed == null) forgetDeviceReading(AlertSubjects.snmp(device.id))
             onResult(failed?.let { it.message ?: "The device could not be saved." })
         }
     }
@@ -11374,17 +11412,23 @@ class AppViewModel @JvmOverloads constructor(
     fun deleteSnmpDevice(device: SnmpDeviceEntity) {
         safeScope.launch {
             forgetAlertSubject(AlertSubjects.snmp(device.id)) { repository.deleteSnmpDevice(device.id) }
-            snmpReadings.remove(device.id)
+            forgetDeviceReading(AlertSubjects.snmp(device.id))
         }
     }
 
-    /** Polls [device] now, unless it is being polled already. */
+    /** Polls [device] now, unless it is being polled already; as it is saved now when it changed meanwhile. */
     fun pollSnmpDevice(device: SnmpDeviceEntity) {
         if (device.id in snmpPolling) return
         snmpPolling.add(device.id)
         safeScope.launch {
             try {
-                readSnmpDevice(device)
+                var next: SnmpDeviceEntity? = device
+                while (next != null) {
+                    val change = deviceChange(AlertSubjects.snmp(device.id))
+                    readSnmpDevice(next)
+                    next = if (change == deviceChange(AlertSubjects.snmp(device.id))) null
+                    else withContext(Dispatchers.IO) { repository.getAllSnmpDevices().find { it.id == device.id } }
+                }
             } finally {
                 snmpPolling.remove(device.id)
             }
@@ -11402,27 +11446,84 @@ class AppViewModel @JvmOverloads constructor(
         snmpPollLocks.computeIfAbsent(device.id) { Mutex() }.withLock {
             val kept = withContext(Dispatchers.Main) { snmpReadings[device.id] }
             if (kept != null && System.currentTimeMillis() - kept.at < maxAgeMs) return@withLock kept
+            val change = deviceChange(AlertSubjects.snmp(device.id))
             val outcome = snmpOutcome(device)
             val previous = (kept?.outcome as? SnmpDevices.Outcome.Answered)?.snapshot
             val answered = outcome as? SnmpDevices.Outcome.Answered
             val rates = answered?.let { SnmpDevices.rates(previous, it.snapshot) }.orEmpty()
             val problems = answered?.let { SnmpDevices.newProblems(previous, it.snapshot) }.orEmpty()
-            SnmpReading(outcome, rates, problems).also { withContext(Dispatchers.Main) { snmpReadings[device.id] = it } }
+            withContext(Dispatchers.Main) {
+                // Read at an address it no longer has: that says nothing about the device as it is now.
+                if (change != deviceChange(AlertSubjects.snmp(device.id))) SnmpReading(SnmpDevices.Outcome.Failed(getApplication<Application>().getString(R.string.device_host_moved)))
+                else SnmpReading(outcome, rates, problems).also { snmpReadings[device.id] = it }
+            }
         }
 
     /**
      * One poll of [device] from this phone. A device with a tunnel in use is not polled at all:
-     * SNMP is UDP, tunnels carry only TCP, and it is never polled directly instead.
+     * SNMP is UDP, tunnels carry only TCP, and it is never polled directly instead. A linked one is
+     * polled where its host is now, or not at all when that host cannot carry it.
      */
     internal suspend fun snmpOutcome(device: SnmpDeviceEntity): SnmpDevices.Outcome = withContext(Dispatchers.IO) {
+        val now = try {
+            snmpDeviceNow(device)
+        } catch (e: DeviceHostLinks.Unusable) {
+            return@withContext SnmpDevices.Outcome.Failed(e.message)
+        }
         when {
             Build.VERSION.SDK_INT < Build.VERSION_CODES.O -> SnmpDevices.Outcome.Failed(SnmpDevices.NEEDS_ANDROID_8)
-            HostRoute.tunnelNow(repository, device.tunnelId) != null -> SnmpDevices.Outcome.Failed(SnmpDevices.NOT_THROUGH_TUNNEL)
+            HostRoute.tunnelNow(repository, now.tunnelId) != null -> SnmpDevices.Outcome.Failed(SnmpDevices.NOT_THROUGH_TUNNEL)
             // A poll still running after the limit (a device that stops answering partway) is
             // interrupted, and its socket closed.
-            else -> withTimeoutOrNull(SnmpDevices.POLL_LIMIT_MS) { runInterruptible { SnmpDevices.poll(device.access(), Snmp4jEngine) } }
+            else -> withTimeoutOrNull(SnmpDevices.POLL_LIMIT_MS) { runInterruptible { SnmpDevices.poll(now.access(), Snmp4jEngine) } }
                 ?: SnmpDevices.Outcome.Failed(SnmpDevices.TOO_SLOW)
         }
+    }
+
+    // ── SNMP devices and Proxmox servers linked to a saved host ([DeviceHostLinks]) ──
+
+    /** The saved hosts, once [hostId] among them can carry [what]; throws why it cannot. */
+    private suspend fun hostsCarrying(hostId: Int, what: String): List<ServerEntity> {
+        val servers = repository.getAllServers()
+        deviceHostProblem(getApplication<Application>().resources, hostId, servers, what)?.let { throw DeviceHostLinks.Unusable(it) }
+        return servers
+    }
+
+    /** [device] with its linked host's address and tunnel as they are now; throws why when that host cannot carry it. */
+    private suspend fun snmpDeviceNow(device: SnmpDeviceEntity): SnmpDeviceEntity =
+        device.hostId?.let { DeviceHostLinks.shown(device, hostsCarrying(it, "SNMP")) } ?: device
+
+    /** [snmpDeviceNow], for a Proxmox server. */
+    private suspend fun proxmoxServerNow(server: ProxmoxServerEntity): ProxmoxServerEntity =
+        server.hostId?.let { DeviceHostLinks.shown(server, hostsCarrying(it, "Proxmox VE")) } ?: server
+
+    /** How often each device (its [AlertSubjects] id) changed: a read that spans a change is of the device as it was. Main thread. */
+    private val deviceChanges = mutableMapOf<Int, Int>()
+
+    private suspend fun deviceChange(subject: Int): Int = withContext(Dispatchers.Main) { deviceChanges[subject] ?: 0 }
+
+    /** Device [subject] was edited, moved with its host or was deleted: what was read of it goes, and a read still running is not kept. */
+    private suspend fun forgetDeviceReading(subject: Int) = withContext(Dispatchers.Main) {
+        deviceChanges[subject] = (deviceChanges[subject] ?: 0) + 1
+        val id = AlertSubjects.deviceId(subject)
+        if (AlertSubjects.kind(subject) == AlertSubjects.Kind.SNMP) {
+            snmpReadings.remove(id)
+        } else {
+            proxmoxViews.remove(id)
+            proxmoxReadAt.remove(id)
+            LiveRoutes.forget(LiveRoutes.proxmox(id))
+        }
+    }
+
+    /** The SNMP devices and Proxmox servers linked to host [serverId], as [AlertSubjects] ids. */
+    private suspend fun devicesLinkedTo(serverId: Int): List<Int> =
+        repository.getAllSnmpDevices().filter { it.hostId == serverId }.map { AlertSubjects.snmp(it.id) } +
+            repository.getAllProxmoxServers().filter { it.hostId == serverId }.map { AlertSubjects.proxmox(it.id) }
+
+    /** Host [after] was [before]: where its address or route changed, what was read of the devices linked to it goes. */
+    private suspend fun devicesFollowHost(before: ServerEntity, after: ServerEntity) {
+        fun route(host: ServerEntity) = listOf(host.host, host.tunnelId, host.tunnelHost, JumpHostLinks.firstHop(host, listOf(host)).viaHop)
+        if (route(before) != route(after)) devicesLinkedTo(after.id).forEach { forgetDeviceReading(it) }
     }
 
     // ── Proxmox VE (Tools → Proxmox VE) ──
@@ -11451,24 +11552,37 @@ class AppViewModel @JvmOverloads constructor(
     /** Saves [server] (new when its id is 0); [onResult] gets its id, or why it was not saved. */
     fun saveProxmoxServer(server: ProxmoxServerEntity, onResult: (Result<Int>) -> Unit) {
         val clean = server.copy(name = server.name.trim(), host = server.host.trim(), tokenId = server.tokenId.trim(), tokenSecret = server.tokenSecret.trim(), tunnelHost = server.tunnelHost.trim())
-        Proxmox.problem(clean)?.let { onResult(Result.failure(IllegalArgumentException(it))); return }
-        val tunnel = clean.tunnelId?.let { id -> tunnels.value.firstOrNull { it.id == id } }
-        TunnelRules.cannotCarry(tunnel?.kind, TunnelUse.OTHER, tunnel?.name.orEmpty(), "Proxmox VE")?.let {
-            onResult(Result.failure(IllegalArgumentException(it)))
-            return
-        }
+        fun problem(entry: ProxmoxServerEntity): String? = Proxmox.problem(entry)
+            ?: proxmoxTunnelProblem(entry, entry.tunnelId?.let { id -> tunnels.value.firstOrNull { it.id == id } })
+        // A linked one is checked with its host's address and tunnel, read with the save below.
+        if (clean.hostId == null) problem(clean)?.let { onResult(Result.failure(IllegalArgumentException(it))); return }
         safeScope.launch {
-            val saved = runCatching { withContext(Dispatchers.IO) { repository.insertProxmoxServer(clean).toInt() } }
-            saved.onSuccess { proxmoxViews.remove(it) }
+            val saved = runCatching {
+                withContext(Dispatchers.IO) {
+                    repository.inTransaction {
+                        val now = proxmoxServerNow(clean)
+                        problem(now)?.let { throw IllegalArgumentException(it) }
+                        repository.insertProxmoxServer(now).toInt()
+                    }
+                }
+            }
+            saved.onSuccess { forgetDeviceReading(AlertSubjects.proxmox(it)) }
             onResult(saved)
         }
+    }
+
+    /** Why [server] cannot go through [tunnel], its own or its linked host's; null when it can. */
+    private fun proxmoxTunnelProblem(server: ProxmoxServerEntity, tunnel: TunnelEntity?): String? {
+        val problem = TunnelRules.cannotCarry(tunnel?.kind, TunnelUse.OTHER, tunnel?.name.orEmpty(), "Proxmox VE")
+        return if (problem == null || server.hostId == null) problem
+        else getApplication<Application>().getString(R.string.device_host_access_tunnel, tunnel?.name.orEmpty(), "Proxmox VE")
     }
 
     /** Deletes [server], with its alert rules, incidents and their history. */
     fun deleteProxmoxServer(server: ProxmoxServerEntity) {
         safeScope.launch {
             forgetAlertSubject(AlertSubjects.proxmox(server.id)) { repository.deleteProxmoxServer(server.id) }
-            proxmoxViews.remove(server.id)
+            forgetDeviceReading(AlertSubjects.proxmox(server.id))
         }
     }
 
@@ -11482,10 +11596,13 @@ class AppViewModel @JvmOverloads constructor(
     private suspend fun proxmoxOverview(server: ProxmoxServerEntity, maxAgeMs: Long): Proxmox.Overview {
         val kept = withContext(Dispatchers.Main) { proxmoxViews[server.id]?.takeIf { it.error == null && it.untrusted == null }?.overview }
         if (kept != null && System.currentTimeMillis() - (proxmoxReadAt[server.id] ?: 0L) < maxAgeMs) return kept
+        val change = deviceChange(AlertSubjects.proxmox(server.id))
         val overview = readProxmoxOverview(server)
         val now = System.currentTimeMillis()
-        proxmoxReadAt[server.id] = now
         withContext(Dispatchers.Main) {
+            // Read at an address it no longer has: that says nothing about the server as it is now.
+            if (change != deviceChange(AlertSubjects.proxmox(server.id))) throw DeviceHostLinks.Unusable(getApplication<Application>().getString(R.string.device_host_moved))
+            proxmoxReadAt[server.id] = now
             if (proxmoxViews[server.id]?.loading != true) proxmoxViews[server.id] = ProxmoxView(overview = overview, readAt = now)
         }
         return overview
@@ -11494,15 +11611,38 @@ class AppViewModel @JvmOverloads constructor(
     /** The user compared and trusted [fingerprint] for [server]: kept with it, then read again. */
     fun trustProxmoxCertificate(server: ProxmoxServerEntity, fingerprint: String) {
         safeScope.launch {
-            val trusted = server.copy(fingerprint = fingerprint)
-            withContext(Dispatchers.IO) { repository.insertProxmoxServer(trusted) }
-            refreshProxmox(trusted)
+            val current = withContext(Dispatchers.IO) {
+                repository.inTransaction {
+                    // The server as it is saved now, and only where the certificate was read: one that
+                    // moved since presents its own, to compare first.
+                    val saved = repository.getAllProxmoxServers().find { it.id == server.id }
+                    if (saved != null && sameProxmoxAddress(saved, server)) saved.copy(fingerprint = fingerprint).also { repository.insertProxmoxServer(it) } else saved
+                }
+            } ?: return@launch
+            forgetDeviceReading(AlertSubjects.proxmox(server.id))
+            refreshProxmox(current)
         }
     }
 
-    /** The client for [server] now: through its tunnel when one applies, never directly instead. */
+    private fun sameProxmoxAddress(a: ProxmoxServerEntity, b: ProxmoxServerEntity): Boolean =
+        a.host == b.host && a.port == b.port && a.tunnelId == b.tunnelId && a.tunnelHost == b.tunnelHost
+
+    /**
+     * The way to [server] now: its tunnel when one applies (null: direct), never directly instead.
+     * Throws when it is linked to a host that cannot carry it, or that moved since [server] was
+     * shown: what the user asked was for the machine they saw.
+     */
+    private suspend fun proxmoxRoute(server: ProxmoxServerEntity): Int? {
+        val app = getApplication<Application>()
+        if (!sameProxmoxAddress(proxmoxServerNow(server), server)) throw DeviceHostLinks.Unusable(app.getString(R.string.device_host_moved))
+        val tunnelNow = HostRoute.tunnelNow(repository, server.tunnelId) ?: return null
+        proxmoxTunnelProblem(server, repository.getTunnel(tunnelNow))?.let { throw DeviceHostLinks.Unusable(it) }
+        return tunnelNow
+    }
+
+    /** The client for [server] now, along [proxmoxRoute]. */
     internal suspend fun proxmoxApi(server: ProxmoxServerEntity): ProxmoxApi =
-        proxmoxApi(server, HostRoute.tunnelNow(repository, server.tunnelId))
+        proxmoxApi(server, proxmoxRoute(server))
 
     /**
      * The client for [server] along [tunnelNow], the route already decided for it (null: direct).
@@ -11518,26 +11658,28 @@ class AppViewModel @JvmOverloads constructor(
      * or direct on a home Wi-Fi), and a failure that nothing answered drops it, for the tunnel badge.
      */
     private suspend fun readProxmoxOverview(server: ProxmoxServerEntity): Proxmox.Overview {
-        val tunnelNow = HostRoute.tunnelNow(repository, server.tunnelId)
         val subject = LiveRoutes.proxmox(server.id)
+        val change = deviceChange(AlertSubjects.proxmox(server.id))
         return try {
-            proxmoxApi(server, tunnelNow).overview().also { LiveRoutes.record(subject, LiveRoutes.COMMANDS, tunnelNow) }
+            val tunnelNow = proxmoxRoute(server)
+            proxmoxApi(server, tunnelNow).overview().also {
+                if (change == deviceChange(AlertSubjects.proxmox(server.id))) LiveRoutes.record(subject, LiveRoutes.COMMANDS, tunnelNow)
+            }
         } catch (e: Exception) {
             if (e !is kotlinx.coroutines.CancellationException) LiveRoutes.drop(subject, LiveRoutes.COMMANDS)
             throw e
         }
     }
 
-    /** Reads [server]'s nodes, guests and backup tasks again. */
+    /** Reads [server]'s nodes, guests and backup tasks again; as it is saved now when it changed meanwhile. */
     fun refreshProxmox(server: ProxmoxServerEntity) {
         if (proxmoxViews[server.id]?.loading == true) return
         proxmoxViews[server.id] = (proxmoxViews[server.id] ?: ProxmoxView()).copy(loading = true)
         safeScope.launch {
-            proxmoxViews[server.id] = try {
+            val change = deviceChange(AlertSubjects.proxmox(server.id))
+            val view = try {
                 val overview = readProxmoxOverview(server)
-                val now = System.currentTimeMillis()
-                proxmoxReadAt[server.id] = now
-                ProxmoxView(overview = overview, readAt = now)
+                ProxmoxView(overview = overview, readAt = System.currentTimeMillis())
             } catch (e: ProxmoxUntrusted) {
                 ProxmoxView(untrusted = e)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -11545,6 +11687,12 @@ class AppViewModel @JvmOverloads constructor(
             } catch (e: Exception) {
                 val last = proxmoxViews[server.id]
                 ProxmoxView(overview = last?.overview, error = e.message ?: e.javaClass.simpleName, readAt = last?.readAt)
+            }
+            if (change == deviceChange(AlertSubjects.proxmox(server.id))) {
+                proxmoxViews[server.id] = view
+                if (view.error == null) view.readAt?.let { proxmoxReadAt[server.id] = it }
+            } else {
+                withContext(Dispatchers.IO) { repository.getAllProxmoxServers().find { it.id == server.id } }?.let(::refreshProxmox)
             }
         }
     }
@@ -12249,8 +12397,7 @@ class AppViewModel @JvmOverloads constructor(
                     // whole run. Its questions to the user have their own limit.
                     val result = withTimeOutsideQuestions(BULK_TEST_LIMIT_MS) { user ->
                         val error = runCatching {
-                            val auth = interactiveAuthFor(srv.name).askingFor(user, coroutineContext.job)
-                            sshTransport.testConnection(buildCredentials(srv), auth)
+                            sshTransport.testConnection(buildCredentials(srv), interactiveAuthFor(srv.name))
                         }.getOrElse { failure ->
                             if (failure is CancellationException) throw failure
                             failure.message ?: "Could not test this host."
@@ -15181,8 +15328,8 @@ class AppViewModel @JvmOverloads constructor(
                 if (!askUser && establishedHost != null &&
                     (creds.host != establishedHost || creds.port != shellSession.connectedEndpointPort)
                 ) {
-                    stoppedBecause = "Host address changed from $establishedHost:${shellSession.connectedEndpointPort} " +
-                        "to ${creds.host}:${creds.port}. This session was not reconnected to the new address."
+                    stoppedBecause = HostDisplay.addressChanged("$establishedHost:${shellSession.connectedEndpointPort}", "${creds.host}:${creds.port}") +
+                        " This session was not reconnected to the new address."
                     endpointStopped = true
                     break
                 }
@@ -17297,7 +17444,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * The config whose "Destroy first" is running. Closing the delete dialog does not stop that,
+     * The config whose destroy is running. Closing the delete dialog does not stop that,
      * and the dialog says so; a destroy that fails after it was closed opens it again with the reason.
      */
     var destroyingTerraformId by mutableStateOf<Int?>(null); private set
@@ -17307,10 +17454,10 @@ class AppViewModel @JvmOverloads constructor(
         terraformDeleteError = null
     }
 
-    /** "Keep state on host": delete only the local config; its state dir stays untouched. */
+    /** Deletes only the local config; its state dir on the host stays untouched. */
     fun confirmTerraformDelete() = confirmTerraformDeleteChoice(destroyFirst = false)
 
-    /** "Destroy first": `terraform destroy` on the control host, then delete the config. */
+    /** `terraform destroy` on the control host, then deletes the config. */
     fun confirmTerraformDestroy() = confirmTerraformDeleteChoice(destroyFirst = true)
 
     private fun confirmTerraformDeleteChoice(destroyFirst: Boolean) {
@@ -17439,7 +17586,7 @@ class AppViewModel @JvmOverloads constructor(
             val control = servers.value.find { it.id == config.controlHostId }
             check(control != null) {
                 "Its control host no longer exists, so '${config.name}' cannot be destroyed " +
-                    "from here. The config was kept — use Keep state on host to delete it without destroying."
+                    "from here. The config was kept — you can still delete only the config, without destroying."
             }
             // A run verb like Plan and Apply (U4-2): streamed into the run dialog with no exec
             // cut-off (a real destroy runs for minutes), and under the one-run lock, so a
@@ -17459,7 +17606,7 @@ class AppViewModel @JvmOverloads constructor(
             check(code == 0) {
                 "Destroying '${config.name}' on ${control.name} failed " +
                     "(${output.trim().take(160).ifBlank { "exit $code" }}). The config was kept — " +
-                    "try again, or use Keep state on host to delete it without destroying."
+                    "try again, or delete only the config, without destroying."
             }
         }
         repository.deleteTerraformConfig(config)
@@ -20651,7 +20798,7 @@ class AppViewModel @JvmOverloads constructor(
             return null
         }
         if (!normalized.anonymous && normalized.authProfileId == null && normalized.username.isBlank()) {
-            onInvalid("Username is required for ${normalized.protocol} shares that are not anonymous.")
+            onInvalid(if (normalizedProtocol == "SFTP") getApplication<Application>().getString(R.string.share_username_required) else "Username is required for ${normalized.protocol} shares that are not anonymous.")
             return null
         }
         // Minting, dedup and the share insert happen in one transaction: re-saving the same
@@ -28131,10 +28278,16 @@ class AppViewModel @JvmOverloads constructor(
         mcpScopeNotice = getApplication<Application>().getString(R.string.mcp_widen_cancelled)
     }
 
-    fun saveMcpHosts(ids: Collection<Int>) {
-        val newIds = ids.distinct()
+    /** Lets assistants see one host, after the check, or stops them seeing it at once. */
+    fun setMcpHostAccess(serverId: Int, on: Boolean) =
+        changeMcpHosts { shared -> if (on) shared + serverId else shared - serverId }
+
+    fun saveMcpHosts(ids: Collection<Int>) = changeMcpHosts { ids }
+
+    private fun changeMcpHosts(change: (List<Int>) -> Collection<Int>) {
         safeScope.launch {
             val stored = storedMcpScope()
+            val newIds = change(stored.hosts).distinct()
             if (automationGrantScopeWidens(stored.hosts, newIds)) {
                 stageMcpScope(
                     PendingMcpScope(
@@ -28825,17 +28978,21 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    fun acknowledgeAllAlerts() {
+    /** Every open incident, or only [serverId]'s when the list shows one host. */
+    fun acknowledgeAllAlerts(serverId: Int? = null) {
         safeScope.launch {
             alertStateMutex.withLock {
                 val now = System.currentTimeMillis()
-                repository.getActiveAlerts()
-                    .filter { OpenAlerts.isFiring(it, now) }
-                    .forEach {
-                        recordAlertHistory(it, "acknowledged")
-                        clearAlertNotification(it.ruleId, it.serverId)
-                    }
-                repository.acknowledgeAll()
+                val open = repository.getActiveAlerts().filter { serverId == null || it.serverId == serverId }
+                open.filter { OpenAlerts.isFiring(it, now) }.forEach {
+                    recordAlertHistory(it, "acknowledged")
+                    clearAlertNotification(it.ruleId, it.serverId)
+                }
+                if (serverId == null) {
+                    repository.acknowledgeAll()
+                } else {
+                    open.filterNot(OpenAlerts::isPaused).forEach { repository.setAcknowledged(it.id, true) }
+                }
             }
         }
     }
@@ -29218,7 +29375,7 @@ class AppViewModel @JvmOverloads constructor(
                 put("id", d.id); put("name", d.name); put("host", d.host); put("port", d.port); put("version", d.version)
                 put("community", d.community); put("user", d.user); put("authProtocol", d.authProtocol)
                 put("authPassword", d.authPassword); put("privProtocol", d.privProtocol); put("privPassword", d.privPassword)
-                put("tunnelId", d.tunnelId ?: 0); put("notes", d.notes)
+                put("tunnelId", d.tunnelId ?: 0); put("notes", d.notes); put("hostId", d.hostId ?: 0)
             })
         }
         // Proxmox servers too, with their API tokens and the certificate fingerprint the user trusted.
@@ -29228,6 +29385,7 @@ class AppViewModel @JvmOverloads constructor(
                 put("id", p.id); put("name", p.name); put("host", p.host); put("port", p.port); put("tokenId", p.tokenId)
                 put("tokenSecret", p.tokenSecret); put("fingerprint", p.fingerprint)
                 put("tunnelId", p.tunnelId ?: 0); put("tunnelHost", p.tunnelHost); put("notes", p.notes)
+                put("hostId", p.hostId ?: 0)
             })
         }
         // VPN tunnels travel with the hosts that go through them, and with the network shares that do
@@ -29648,17 +29806,23 @@ class AppViewModel @JvmOverloads constructor(
         return divergent
     }
 
-    private suspend fun restoreDevices(root: org.json.JSONObject, tunnelIdMap: Map<Int, Int>): RestoredDevices {
+    private suspend fun restoreDevices(root: org.json.JSONObject, tunnelIdMap: Map<Int, Int>, serverIdMap: Map<Int, Int>): RestoredDevices {
         val subjects = mutableMapOf<Int, Int>()
         val divergentLines = mutableListOf<String>()
-        val snmp = restoreSnmpDevices(root, tunnelIdMap, subjects, divergentLines)
-        val proxmox = restoreProxmoxServers(root, tunnelIdMap, subjects, divergentLines)
+        val snmp = restoreSnmpDevices(root, tunnelIdMap, serverIdMap, subjects, divergentLines)
+        val proxmox = restoreProxmoxServers(root, tunnelIdMap, serverIdMap, subjects, divergentLines)
         return RestoredDevices(snmp, proxmox, subjects, divergentLines)
     }
+
+    /** What the report says of restored entry [name] when the host backup [entry] links it to is not here ([hostId] null); null otherwise. */
+    private fun restoredHostNote(name: String, hostId: Int?, entry: org.json.JSONObject): String? =
+        if (hostId != null || entry.optInt("hostId", 0) == 0) null
+        else getApplication<Application>().getString(R.string.restored_device_host_missing, name)
 
     private suspend fun restoreSnmpDevices(
         root: org.json.JSONObject,
         tunnelIdMap: Map<Int, Int>,
+        serverIdMap: Map<Int, Int>,
         subjects: MutableMap<Int, Int>,
         divergentLines: MutableList<String>,
     ): Int {
@@ -29681,6 +29845,8 @@ class AppViewModel @JvmOverloads constructor(
                 privPassword = o.optString("privPassword"),
                 tunnelId = o.optInt("tunnelId", 0).takeIf { it != 0 }?.let { tunnelIdMap[it] ?: MISSING_TUNNEL_ID },
                 notes = o.optString("notes"),
+                // A host that is not here: the address and tunnel the backup gives become its own.
+                hostId = serverIdMap[o.optInt("hostId", 0)],
             )
             if (device.name.isEmpty() || SnmpDevices.problem(device.access()) != null) continue
             val oldId = o.optInt("id", 0)
@@ -29690,9 +29856,10 @@ class AppViewModel @JvmOverloads constructor(
                 repository.insertSnmpDevice(device).toInt().also {
                     existingSnmp[key] = device.copy(id = it)
                     importedSnmp++
+                    restoredHostNote(device.name, device.hostId, o)?.let(divergentLines::add)
                 }
             } else {
-                if (existing.copy(id = 0) != device) {
+                if (DeviceHostLinks.stored(existing.copy(id = 0)) != DeviceHostLinks.stored(device)) {
                     divergentLines.add(
                         "Skipped SNMP device \"${device.name}\": a device with this name and address but " +
                             "different settings is already saved here, and is unchanged; its alert rules " +
@@ -29713,6 +29880,7 @@ class AppViewModel @JvmOverloads constructor(
     private suspend fun restoreProxmoxServers(
         root: org.json.JSONObject,
         tunnelIdMap: Map<Int, Int>,
+        serverIdMap: Map<Int, Int>,
         subjects: MutableMap<Int, Int>,
         divergentLines: MutableList<String>,
     ): Int {
@@ -29732,6 +29900,8 @@ class AppViewModel @JvmOverloads constructor(
                 tunnelId = o.optInt("tunnelId", 0).takeIf { it != 0 }?.let { tunnelIdMap[it] ?: MISSING_TUNNEL_ID },
                 tunnelHost = o.optString("tunnelHost").trim(),
                 notes = o.optString("notes"),
+                // A host that is not here: the address and tunnel the backup gives become its own.
+                hostId = serverIdMap[o.optInt("hostId", 0)],
             )
             if (Proxmox.problem(server) != null) continue
             val oldId = o.optInt("id", 0)
@@ -29741,9 +29911,10 @@ class AppViewModel @JvmOverloads constructor(
                 repository.insertProxmoxServer(server).toInt().also {
                     existingProxmox[key] = server.copy(id = it)
                     importedProxmox++
+                    restoredHostNote(server.name, server.hostId, o)?.let(divergentLines::add)
                 }
             } else {
-                if (existing.copy(id = 0) != server) {
+                if (DeviceHostLinks.stored(existing.copy(id = 0)) != DeviceHostLinks.stored(server)) {
                     divergentLines.add(
                         "Skipped Proxmox server \"${server.name}\": a server with this name and address but " +
                             "different settings is already saved here, and is unchanged; its alert rules " +
@@ -30331,7 +30502,7 @@ class AppViewModel @JvmOverloads constructor(
 
         // SNMP devices and Proxmox servers, with the hosts, before the alert rules about
         // them (in functions of their own: this one is at the JVM's size limit for a method).
-        state.restoredDevices = if (closedSelection.servers) restoreDevices(root, state.tunnelIdMap) else RestoredDevices()
+        state.restoredDevices = if (closedSelection.servers) restoreDevices(root, state.tunnelIdMap, state.serverIdMap) else RestoredDevices()
 
         restoreBackupRules(root, closedSelection, state)
         restoreBackupActiveAlerts(root, closedSelection, state)

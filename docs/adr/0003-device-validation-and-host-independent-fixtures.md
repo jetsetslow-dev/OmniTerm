@@ -40,7 +40,7 @@ A fourth dependency was subtler and is the reason this ADR has a rule of its own
 
 **Screen coverage is a local API 34+ gate.** `scripts/local-pr-check.sh` now runs the whole instrumentation package instead of the data layer alone. Lab-dependent suites still self-skip via `assumeTrue`, so a bare emulator works.
 
-**The hosted PR job deliberately stays data-layer-only.** It is pinned to API 29, which predates the ICU-backed `java.util.regex` (API 34). Running UI suites there would add runtime and still pass on this exact defect class. Hosted runners also cannot boot API ≥ 36 (see the emulator note in `AGENTS.md`) and may lack KVM for 35. The two configurations are intentionally different; the divergence is commented in both files so nobody "aligns" them by narrowing the local run.
+**The hosted PR job deliberately stays data-layer-only.** It is pinned to API 29, the old end of the supported range, so UI suites there would add runtime without covering the devices most people use. Hosted runners also cannot boot API ≥ 36 (see `docs/EMULATOR_API36_37.md`) and may lack KVM for 35. The two configurations are intentionally different; the divergence is commented in both files so nobody "aligns" them by narrowing the local run.
 
 **Every fact a test asserts comes from a fixture this repository controls.** The repository's own disposable fleet is the *default*; a personal lab is the override, never the reverse.
 

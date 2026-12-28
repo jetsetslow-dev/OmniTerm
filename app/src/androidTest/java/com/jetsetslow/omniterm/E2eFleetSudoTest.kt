@@ -123,6 +123,10 @@ class E2eFleetSudoTest {
             assertEquals(BroadcastStatus.Success, plain.status)
             assertTrue("the login is not root: ${plain.output}", plain.output.trim() != "0")
             assertFalse(has("sudo.confirm.continue"))
+            // A run is saved just after it ends, so the next one is known by not being here yet.
+            val saved = withTimeout(10_000) {
+                repository.fleetRunsFlow.first { runs -> runs.any { it.run.command == "id -u" && !it.run.sudo && it.succeeded == 1 } }
+            }.map { it.run.id }
 
             // With a sudo password saved, it goes to sudo on the command's input, and the command runs as root.
             saveSudoPassword(pass)
@@ -130,8 +134,8 @@ class E2eFleetSudoTest {
             assertEquals(root.output + root.note.orEmpty(), BroadcastStatus.Success, root.status)
             assertEquals("root is user 0: ${root.output}", "0", root.output.trim().lines().last().trim())
             val kept = withTimeout(10_000) {
-                repository.fleetRunsFlow.first { runs -> runs.any { it.run.command == "id -u" && it.succeeded == 1 } }
-            }.first { it.run.command == "id -u" && it.succeeded == 1 }
+                repository.fleetRunsFlow.first { runs -> runs.any { it.run.id !in saved && it.run.command == "id -u" && it.succeeded == 1 } }
+            }.first { it.run.id !in saved && it.run.command == "id -u" }
             assertTrue("the history says it ran with sudo", kept.run.sudo)
 
             // A file goes into /etc, where the login may not write, and belongs to root there.

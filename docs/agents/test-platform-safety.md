@@ -1,10 +1,10 @@
 # Keep tests platform-safe (detail)
 
-Rules live in `AGENTS.md`, "Keep tests platform-safe".
+Rules live in `AGENTS.md`, "Open every screen you touched on a real device".
 
 - Put platform-neutral logic in ordinary JVM tests. Do not place pure coroutine, parser, ordering or state-machine guarantees
   inside Robolectric or instrumentation tests.
-- Robolectric 4.16's Android 15 native runtime is unavailable on Linux ARM64. The Gradle test configuration must exclude
+- Robolectric's Android 15 native runtime is unavailable on Linux ARM64. The Gradle test configuration must exclude
   native-runtime classes during discovery on that host; a JUnit assumption inside the class is too late because Robolectric fails
   before `@Before` runs.
 - Android-framework behavior may remain in Robolectric/instrumentation tests, but required PR CI must exercise it on a supported

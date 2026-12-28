@@ -128,6 +128,21 @@ class McpScopeReauthRobolectricTest {
         assertNull(f.model.mcpScopeNotice)
     }
 
+    /** PL-5: a host's own menu asks the same check to let assistants see it, and never touches the other hosts. */
+    @Test
+    fun oneHostsAccessIsCheckedWhenTurnedOnAndGoesAtOnceWhenTurnedOff() = withFixture { f ->
+        f.repository.insertSetting(McpSettings.HOSTS, Automation.joinServerIds(listOf(f.a)))
+        onMain { f.model.setMcpHostAccess(f.b, true) }
+        awaitPending(f)
+        assertEquals(Automation.joinServerIds(listOf(f.a)), f.repository.getSetting(McpSettings.HOSTS))
+        onMain { f.model.confirmPendingMcpScope() }
+        awaitStored(f, McpSettings.HOSTS, Automation.joinServerIds(listOf(f.a, f.b)))
+
+        onMain { f.model.setMcpHostAccess(f.a, false) }
+        awaitStored(f, McpSettings.HOSTS, Automation.joinServerIds(listOf(f.b)))
+        assertNull("no check for a narrowing", f.model.pendingMcpScope)
+    }
+
     @Test
     fun turningAnyCommandOnStagesAndCancellingLeavesItOff() = withFixture { f ->
         onMain { f.model.saveMcpAnyCommand(true) }

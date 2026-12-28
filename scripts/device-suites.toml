@@ -630,8 +630,8 @@ seconds = 60
 
 [suite.play-store-screenshot-fixture]
 run = "E2ePlayStoreScreenshotFixture"
-args = ["omniterm_e2e_screenshots=yes"]
-fixtures = []
+args = ["omniterm_e2e_screenshots=yes", "omniterm_e2e_demo_password=@OMNITERM_TEST_PASSWORD"]
+fixtures = ["omniterm-test-demo"]
 lab_host = true
 seconds = 60
 
@@ -897,6 +897,19 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/LanHostnameResolver.kt",
 ]
 areas = ["discovery"]
+
+[[rule]]
+# SNMP devices and Proxmox servers that use a saved host, and the popup its menu opens.
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/data/DeviceHostLinks.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/HostDevicePopup.kt",
+]
+areas = ["snmp", "proxmox"]
+
+[[rule]]
+# The "Use a saved host" fields those forms and the share editor have.
+paths = ["app/src/main/java/com/jetsetslow/omniterm/ui/HostLinkFields.kt"]
+areas = ["snmp", "proxmox", "shares"]
 
 [[rule]]
 paths = [

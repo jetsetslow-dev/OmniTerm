@@ -142,7 +142,9 @@ class E2eAppSurfaceStressTest {
                 }
             }
             composeRule.runOnUiThread { vm.navigateTo(screen) }
-            composeRule.waitUntil(15_000) { vm.currentScreen == screen }
+            // Health scoring is a tab of Alerts & rules now, so its old route lands there.
+            val landed = if (screen == Screen.HealthScoring) Screen.Alerts else screen
+            composeRule.waitUntil(15_000) { vm.currentScreen == landed }
             composeRule.waitForIdle()
             composeRule.runOnUiThread { assertFalse(composeRule.activity.isFinishing) }
         }
@@ -166,7 +168,7 @@ class E2eAppSurfaceStressTest {
         composeRule.runOnUiThread { vm.infraSection = INFRA_SECTION_CONTAINERS }
         renderSubtabs(vm, Screen.Infra, INFRA_TAB_COUNT) { vm.activeInfraTab = it }
         renderSubtabs(vm, Screen.Network, 9) { vm.activeNetworkTab = it }
-        renderSubtabs(vm, Screen.Alerts, 3) { vm.activeAlertsTab = it }
+        renderSubtabs(vm, Screen.Alerts, 4) { vm.activeAlertsTab = it }
         renderSubtabs(vm, Screen.QuickScripts, 2) { vm.activeScriptsTab = it }
 
         // App themes plus all terminal palettes. State and UI must settle for every variant.
@@ -272,13 +274,15 @@ class E2eAppSurfaceStressTest {
                 vm.navigateTo(Screen.Servers)
                 vm.navigateTo(screen)
             }
-            composeRule.waitUntil(15_000) { vm.currentScreen == screen }
+            // Health scoring is a tab of Alerts & rules now, so its old route lands there.
+            val landed = if (screen == Screen.HealthScoring) Screen.Alerts else screen
+            composeRule.waitUntil(15_000) { vm.currentScreen == landed }
             composeRule.waitForIdle()
             swipe.cancelled(width)
             composeRule.waitForIdle()
             assertRunning("a cancelled back gesture on $screen")
             // Back from the first screen would leave the app: only a screen one step in goes back.
-            if (vm.screenHistory.size > 1 && vm.currentScreen == screen) {
+            if (vm.screenHistory.size > 1 && vm.currentScreen == landed) {
                 swipe.committed(width)
                 composeRule.waitForIdle()
                 assertRunning("a back gesture on $screen")

@@ -120,7 +120,7 @@ Before the final commit of any UI, parsing or screen-read state change: read `do
 - Pure coroutine/parser/ordering/state-machine guarantees go in plain JVM tests, not Robolectric or instrumentation.
 - Exclude Robolectric native-runtime classes at discovery on Linux ARM64; required x86_64 CI must run them.
 - Room migration matrix: required CI on API 29; also API 35 locally on a KVM x86_64 host. Do not raise CI's API level. API
-  36/37 stay deferred until a stable emulator newer than 37.1.11 boots them reliably.
+  36/37 stay deferred until a stable emulator newer than 37.3.10 boots them reliably.
 - Android regexes use ICU: escape every literal brace/bracket; device-verify UI-reachable regexes.
 - Never wrap production work on real IO/Default dispatchers in `runTest`. Fix synchronization, not timeouts or reruns.
 
