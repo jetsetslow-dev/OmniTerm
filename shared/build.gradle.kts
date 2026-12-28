@@ -34,6 +34,13 @@ kotlin {
   }
 
   sourceSets {
+    // Portable code shared by Android and iOS. No java.* / android.* here.
+    commonMain.dependencies {
+      implementation(libs.kotlinx.coroutines.core)
+      implementation(project.dependencies.platform(libs.kotlinx.serialization.bom))
+      implementation(libs.kotlinx.serialization.json)
+      implementation(libs.androidx.room.common)
+    }
     // Compose Multiplatform is the iOS app's UI for now. Android keeps its Jetpack Compose BOM
     // until screens move to commonMain, so the shipped app's dependencies do not change.
     iosMain.dependencies {
