@@ -300,7 +300,7 @@ Open **Tools → Settings**:
 - **Hide sensitive info**: shows host names instead of addresses across the app, for screenshots and screen shares. Home-screen widgets never show addresses, so it does not change them.
 - **Hide details on widgets** (off by default): home-screen widgets show Host 1, Host 2 instead of host names, and no health or readings.
 - Metrics refresh interval and retention window.
-- Terminal font size, theme, and scrollback limit.
+- Terminal font size, theme (App theme, Omni Dark, Solarized, Solarized Light, Gruvbox, Nord, Dracula, Catppuccin, Matrix, Light), and scrollback limit.
 - Taps play the phone's touch sound when that is switched on in the phone's own sound settings, as in other Android apps.
 - Background session keepalive.
 - Background checks (off by default): checks your hosts about every 15 minutes while OmniTerm is closed, so the widget and metrics history stay current. Android may delay them (Doze, battery saver), and they use more battery; turning them on asks you to confirm a battery warning first.

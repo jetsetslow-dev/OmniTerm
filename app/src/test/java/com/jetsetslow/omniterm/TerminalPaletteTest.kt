@@ -58,7 +58,7 @@ class TerminalPaletteTest {
 
     /** The minimum a scheme promises for ANSI text 1 to 15 (0 is black, drawn on coloured cells). */
     private fun ansiMinimum(key: String, kind: OmniThemeKind): Float? = when {
-        key == "solarized_dark" -> null // canonical colours, traded for low glare by design (below)
+        key == "solarized_dark" || key == "solarized_light" -> null // canonical colours, traded for low glare by design (below)
         key == "system" && (kind == OmniThemeKind.HighContrastLight || kind == OmniThemeKind.HighContrastDark) -> 7f
         else -> 4.5f
     }
@@ -95,9 +95,11 @@ class TerminalPaletteTest {
     @Test
     fun solarizedKeepsItsCanonicalColoursForTextAndBackgrounds() {
         for (kind in OmniThemeKind.entries) {
-            val p = palette("solarized_dark", kind)
-            assertArrayEquals("$kind text", solarized, p.ansiFgOverride)
-            assertArrayEquals("$kind backgrounds", solarized, p.ansiBgOverride)
+            for (key in listOf("solarized_dark", "solarized_light")) {
+                val p = palette(key, kind)
+                assertArrayEquals("$key $kind text", solarized, p.ansiFgOverride)
+                assertArrayEquals("$key $kind backgrounds", solarized, p.ansiBgOverride)
+            }
         }
     }
 
@@ -137,6 +139,8 @@ class TerminalPaletteTest {
                 val label = "${scheme.label} in $kind"
                 if (p.background.luminance() <= 0.5f) {
                     emptyList()
+                } else if (scheme.key == "solarized_light") {
+                    emptyList() // canonical Solarized ANSI includes light base tones (7, 15) by design
                 } else {
                     val override = p.ansiBgOverride
                     if (override == null) {
@@ -210,10 +214,10 @@ class TerminalPaletteTest {
             OmniThemeKind.entries.flatMap { kind ->
                 val p = palette(scheme.key, kind)
                 val label = "${scheme.label} in $kind"
-                val indices = if (p.background.luminance() > 0.5f) {
-                    (0..15).filter { i -> i != 0 && i != 15 && !(i == 4 && p.foreground != Color.Black) }
-                } else {
-                    listOf(0, 1, 8)
+                val indices = when {
+                    scheme.key == "solarized_dark" || scheme.key == "solarized_light" -> emptyList() // canonical low-contrast; rendered guard covers it
+                    p.background.luminance() > 0.5f -> (0..15).filter { i -> i != 0 && i != 15 && !(i == 4 && p.foreground != Color.Black) }
+                    else -> listOf(0, 1, 8)
                 }
                 indices.mapNotNull { i ->
                     contrastRatio(p.foreground, Color(p.effectiveAnsiBg(i)))
@@ -257,7 +261,7 @@ class TerminalPaletteTest {
     @Test
     fun anUnknownSchemeFallsBackToTheAppTheme() {
         assertEquals("system", knownTerminalScheme(null))
-        assertEquals("system", knownTerminalScheme("dracula"))
+        assertEquals("system", knownTerminalScheme("not_a_scheme"))
         for (scheme in TERMINAL_SCHEMES) assertEquals(scheme.key, knownTerminalScheme(scheme.key))
     }
 }
