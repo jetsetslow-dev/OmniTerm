@@ -947,6 +947,7 @@ areas = ["terminal"]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/HostCredentials.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/HostCredentials.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/JumpHostLinksExisting.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/JumpHostLinks.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/JumpHostPicker.kt",
 ]
