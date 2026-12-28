@@ -116,6 +116,8 @@ jobs:
       - name: Generate the Xcode project
         run: xcodegen generate --spec iosApp/project.yml
 
+      # Signed for the simulator only ("-", no account): an unsigned app gets no Keychain there, and
+      # KeychainCipherTests use the real one.
       - name: Build and test the iOS app on a simulator
         run: |
           set -euo pipefail
@@ -134,7 +136,8 @@ jobs:
             -configuration Debug \
             -sdk iphonesimulator \
             -destination "id=$udid" \
-            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY=- \
+            CODE_SIGNING_REQUIRED=NO \
             test
 
       # Compile-only device build of the app, still unsigned: the generic iOS destination
