@@ -152,6 +152,7 @@ internal fun copyWithProgress(
     output: OutputStream,
     totalBytes: Long,
     onProgress: ((Long, Long) -> Unit)?,
+    isCancelled: () -> Boolean = { false },
 ): Long {
     onProgress?.invoke(0L, totalBytes)
     val buffer = ByteArray(64 * 1024)
@@ -159,10 +160,13 @@ internal fun copyWithProgress(
     var lastReportedBytes = 0L
     var lastReportedAt = System.currentTimeMillis()
     while (true) {
+        if (isCancelled()) break
         val read = input.read(buffer)
         if (read < 0) break
+        if (isCancelled()) break
         output.write(buffer, 0, read)
         copied += read
+        if (isCancelled()) break
         if (onProgress != null) {
             val now = System.currentTimeMillis()
             if (copied - lastReportedBytes >= 64 * 1024 || now - lastReportedAt >= 150) {

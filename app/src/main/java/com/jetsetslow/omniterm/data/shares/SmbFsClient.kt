@@ -9,6 +9,7 @@ import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.connection.Connection
 import com.hierynomus.smbj.session.Session
+import com.hierynomus.protocol.transport.TransportException
 import com.hierynomus.smbj.share.DiskEntry
 import com.hierynomus.smbj.share.DiskShare
 import com.jetsetslow.omniterm.data.SftpFile
@@ -16,6 +17,8 @@ import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.util.EnumSet
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -65,7 +68,13 @@ class SmbFsClient(
     @Volatile private var session: Session? = null
     @Volatile private var share: DiskShare? = null
 
-    /** Streams/files of transfers in flight, so a cancel can close just those (see below). */
+    /** Per-transfer cancellation flags; a cancel marks these, never another thread's stream. */
+    private class TransferCancellation {
+        @Volatile var cancelled = false
+    }
+    private val activeTransferCancellations = ConcurrentHashMap.newKeySet<TransferCancellation>()
+
+    /** Streams/files of transfers in flight, so close() can unblock just those (see below). */
     private val activeTransferStreams = ConcurrentHashMap.newKeySet<Closeable>()
     private val activeTransferFiles = ConcurrentHashMap.newKeySet<DiskEntry>()
 
@@ -253,68 +262,81 @@ class SmbFsClient(
         }
     }
 
+    /** Registers a cancellable transfer so [cancelActiveTransfers] marks it, without touching its streams. */
+    private suspend fun <T> cancellableTransfer(block: suspend (isCancelled: () -> Boolean) -> T): T {
+        val cancellation = TransferCancellation()
+        activeTransferCancellations += cancellation
+        try {
+            return block { cancellation.cancelled }
+        } finally {
+            activeTransferCancellations -= cancellation
+        }
+    }
+
     override suspend fun downloadTo(path: String, output: OutputStream, onProgress: ((Long, Long) -> Unit)?): Long =
-        withShare(retryOnDeadTransport = false) { s ->
-            val p = smbPath(path)
-            val total = runCatching { s.getFileInformation(p).standardInformation.endOfFile }.getOrDefault(0L)
-            val file = s.openFile(
-                p, EnumSet.of(AccessMask.GENERIC_READ), null,
-                SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null,
-            )
-            activeTransferFiles += file
-            try {
-                file.inputStream.use { input ->
-                    activeTransferStreams += input
-                    try {
-                        copyWithProgress(input, output, total, onProgress)
-                    } finally {
-                        activeTransferStreams -= input
+        cancellableTransfer { isCancelled ->
+            withShare(retryOnDeadTransport = false) { s ->
+                val p = smbPath(path)
+                val total = runCatching { s.getFileInformation(p).standardInformation.endOfFile }.getOrDefault(0L)
+                val file = s.openFile(
+                    p, EnumSet.of(AccessMask.GENERIC_READ), null,
+                    SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null,
+                )
+                activeTransferFiles += file
+                try {
+                    file.inputStream.use { input ->
+                        activeTransferStreams += input
+                        try {
+                            copyWithProgress(input, output, total, onProgress, isCancelled)
+                        } finally {
+                            activeTransferStreams -= input
+                        }
                     }
+                } finally {
+                    activeTransferFiles -= file
+                    closeTransferFile(file, p)
                 }
-            } finally {
-                activeTransferFiles -= file
-                closeTransferFile(file, p)
             }
         }
 
     override suspend fun uploadStream(path: String, input: InputStream, totalBytes: Long, onProgress: ((Long, Long) -> Unit)?) {
-        withShare(retryOnDeadTransport = false) { s ->
-            val p = smbPath(path)
-            val file = s.openFile(
-                p, EnumSet.of(AccessMask.GENERIC_WRITE), null,
-                SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OVERWRITE_IF, null,
-            )
-            activeTransferFiles += file
-            try {
-                file.outputStream.use { out ->
-                    activeTransferStreams += out
-                    try {
-                        copyWithProgress(input, out, totalBytes, onProgress)
-                    } finally {
-                        activeTransferStreams -= out
+        cancellableTransfer { isCancelled ->
+            withShare(retryOnDeadTransport = false) { s ->
+                val p = smbPath(path)
+                val file = s.openFile(
+                    p, EnumSet.of(AccessMask.GENERIC_WRITE), null,
+                    SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OVERWRITE_IF, null,
+                )
+                activeTransferFiles += file
+                try {
+                    file.outputStream.use { out ->
+                        activeTransferStreams += out
+                        try {
+                            copyWithProgress(input, out, totalBytes, onProgress, isCancelled)
+                        } finally {
+                            activeTransferStreams -= out
+                        }
                     }
+                } finally {
+                    activeTransferFiles -= file
+                    closeTransferFile(file, p)
                 }
-            } finally {
-                activeTransferFiles -= file
-                closeTransferFile(file, p)
             }
         }
     }
 
     /**
-     * Unblock a transfer without tearing the client down under its IO thread (the old default:
-     * [close] raced the [Mutex]-holding copy, and its blocking SMB closes could stall for the
-     * request timeout). Closing the active stream makes the blocked read/write fail or end at
-     * once; the owning upload/download then closes its file gracefully in `.use`. The warm
-     * connection/tree-connect stay usable for the next operation, which rebuilds only if the
-     * transport itself died. Runs on whatever thread the caller dispatches it to (the ViewModel
-     * launches it on IO); the sets are concurrent and the streams' own close is idempotent, so
-     * racing the copy thread is safe here.
+     * Mark in-flight transfers cancelled without touching their streams from this thread. smbj's
+     * FileOutputStream.close flushes a buffered chunk while the copy thread may be mid-write, and
+     * closing an input stream from another thread does not wake a read blocked in smbj's request
+     * wait. Each transfer carries its own flag, checked by [copyWithProgress] before and after
+     * reads/writes, so the loop stops short and its owning `.use` closes the stream/file gracefully
+     * on the copy thread; the warm connection survives. A read already blocked inside smbj runs to
+     * that timeout (or reads as EOF), which the caller's cancel flag catches. Runs on whatever
+     * thread the caller dispatches it to.
      */
     override fun cancelActiveTransfers() {
-        // Streams only (files are closed gracefully by the owning upload/download — see the
-        // doc above; a no-wait file close issued into a dead network is lost forever).
-        activeTransferStreams.toList().forEach { stream -> runCatching { stream.close() } }
+        activeTransferCancellations.forEach { it.cancelled = true }
     }
 
     override fun close() {
@@ -328,11 +350,15 @@ class SmbFsClient(
 /**
  * Whether [error] means the transport itself died (so the warm session must be rebuilt), as
  * opposed to an SMB status answer (access denied, not found) that leaves it healthy. Status
- * errors arrive as [com.hierynomus.smbj.common.SMBRuntimeException]s with no IO cause;
- * transport failures surface as [IOException]s — bare, or wrapped as the cause of the smbj
- * runtime exception a dead socket produces (so the chain is unwrapped: after a network loss
- * the share can still report "connected" while every request fails on the dead transport, and
- * treating that as a status answer kept spinning on the zombie session instead of redialling).
+ * errors arrive as [com.hierynomus.smbj.common.SMBRuntimeException]s with no IO cause. A dead
+ * socket surfaces as smbj's [TransportException] or a socket exception/timeout — bare, or
+ * wrapped as the cause of the smbj runtime exception (so the chain is unwrapped: after a
+ * network loss the share can still report "connected" while every request fails on the dead
+ * transport). A bare [IOException] alone proves nothing about the transport: the caller's own
+ * sink/source throws those (a capped-output refusal, a closed pipe, smbj's "Stream is closed"
+ * after a cancel), and condemning the session for them tore down healthy connections.
  */
 internal fun isSmbTransportDead(error: Throwable, shareConnected: Boolean): Boolean =
-    !shareConnected || generateSequence(error) { it.cause }.any { it is IOException }
+    !shareConnected || generateSequence(error) { it.cause }.any {
+        it is TransportException || it is SocketException || it is SocketTimeoutException
+    }
