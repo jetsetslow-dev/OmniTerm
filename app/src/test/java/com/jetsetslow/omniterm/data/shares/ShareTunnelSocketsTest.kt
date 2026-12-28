@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm.data.shares
 
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
+import com.hierynomus.smbj.SmbConfig
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
@@ -254,6 +255,15 @@ class ShareTunnelSocketsTest {
                 runCatching { client.disconnect() }
             }
             assertWithMessage("no data connection was asked for").that(ftp.dataConnections).isEqualTo(0)
+        }
+    }
+
+    /** A cached folder hid the app's own changes on Samba 4.22+ (a new folder never appeared). */
+    @Test
+    fun smbNeverAnswersAListingFromItsFolderCache() {
+        for (route in listOf(ShareRoute.DIRECT, ShareRoute(TUNNEL, "10.77.0.9"))) {
+            val config = ShareTunnelSockets.smb(SmbConfig.builder(), "192.0.2.10", route).build()
+            assertWithMessage("folder cache over $route").that(config.isDirectoryLeasingEnabled).isFalse()
         }
     }
 
