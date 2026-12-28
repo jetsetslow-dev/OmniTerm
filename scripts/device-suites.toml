@@ -988,12 +988,12 @@ areas = ["screenshots"]
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/Fleet*.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/HostTags.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/HostTags.kt",
   "app/src/main/java/com/jetsetslow/omniterm/mcp/**",
   "app/src/main/java/com/jetsetslow/omniterm/data/mcp/**",
   "app/src/main/java/com/jetsetslow/omniterm/ui/McpScreen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/KeyInstall.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/ScriptChecks.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/ScriptChecks.kt",
 ]
 areas = ["fleet"]
 
@@ -1020,7 +1020,7 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/Automation.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/FleetScheduleTiming.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/ScriptParams.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/ScriptParams.kt",
   "app/src/androidTest/java/com/jetsetslow/omniterm/AutomationBroadcastTest.kt",
   "app/src/androidTest/java/com/jetsetslow/omniterm/AutomationProbe.kt",
   "app/src/androidTest/java/com/jetsetslow/omniterm/TaskerEditActivityTest.kt",
@@ -1030,12 +1030,12 @@ areas = ["fleet"]
 [[rule]]
 # What may run unattended is one refusal shared by checks and schedules (fleet) and by the runbooks
 # an alert runs on its own (alerts).
-paths = ["app/src/main/java/com/jetsetslow/omniterm/data/UnattendedScripts.kt"]
+paths = ["shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/UnattendedScripts.kt"]
 areas = ["fleet", "alerts"]
 
 [[rule]]
 paths = [
-  "app/src/main/java/com/jetsetslow/omniterm/data/OpenAlerts.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/OpenAlerts.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/AlertForwarding.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/Alert*.kt",
 ]
@@ -1098,7 +1098,7 @@ areas = []
 # parsers. There is no tunnel code in this file, and its tmux and monitor parsers are secondary
 # sections, so it gets its primary areas -- as InfraScreen.kt and data/ssh/** do -- not every
 # consumer's; a tmux or metrics change still routes through those areas' own files.
-paths = ["app/src/main/java/com/jetsetslow/omniterm/data/RemoteParsers.kt"]
+paths = ["shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/RemoteParsers.kt"]
 areas = ["containers", "shares"]
 
 [[rule]]
