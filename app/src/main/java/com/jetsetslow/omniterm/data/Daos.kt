@@ -445,6 +445,13 @@ interface WolTargetDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertWolTarget(target: WolTargetEntity): Long
 
+    /** As stored: encrypted, or plain text in a row an older version saved. */
+    @Query("SELECT secureOnPassword FROM wol_targets WHERE id = :id")
+    suspend fun getSecureOnPassword(id: Int): String?
+
+    @Query("UPDATE wol_targets SET secureOnPassword = :stored WHERE id = :id")
+    suspend fun updateSecureOnPassword(id: Int, stored: String?)
+
     @Query("UPDATE wol_targets SET lastWokenTime = :time WHERE id = :id")
     suspend fun updateLastWoken(id: Int, time: Long)
 

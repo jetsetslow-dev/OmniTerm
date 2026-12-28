@@ -5685,6 +5685,7 @@ class AppViewModel @JvmOverloads constructor(
     init {
         resumeMcpServer()
         loadPingCounts()
+        encryptSavedWolPasswords()
         TunnelManager.attach(repository)
         TunnelManager.follow(application)
         // The shares of a tunnel whose hosts just moved route move with them (RouteChanges).
@@ -11298,6 +11299,19 @@ class AppViewModel @JvmOverloads constructor(
         val tar = wolTargetRow(name, mac, broadcast, ip, port, notes, secureOnPassword)
         safeScope.launch { repository.insertWolTarget(tar) }
         return null
+    }
+
+    /** Until it succeeds the passwords keep working as they are, and the next start tries again. */
+    private fun encryptSavedWolPasswords() {
+        safeScope.launch {
+            try {
+                repository.encryptSavedWolPasswords()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("AppViewModel", "Saved Wake-on-LAN passwords not encrypted yet: ${e.javaClass.simpleName}")
+            }
+        }
     }
 
     /** The target row an editor's fields describe, trimmed and with its SecureOn password normalised. */
