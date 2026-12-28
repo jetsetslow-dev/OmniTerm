@@ -24,9 +24,10 @@ ENV OMNITERM_TEST_RUNTIME=docker
 
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS podman-host
 
+# nftables: Podman sets up its networks with nft, and the package does not bring it along.
 RUN mkdir -p /lib/modules \
     && apk add --no-cache openssh-server shadow sudo tmux curl \
-      fuse-overlayfs iptables podman podman-compose shadow-subids \
+      fuse-overlayfs nftables podman podman-compose shadow-subids \
     && mkdir -p /fixtures /run/sshd \
     && sed -i 's/^#cgroups = "enabled"/cgroups = "disabled"/' \
       /etc/containers/containers.conf
