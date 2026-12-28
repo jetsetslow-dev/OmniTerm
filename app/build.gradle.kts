@@ -69,7 +69,8 @@ android {
   val admobTestDeviceIds = System.getenv("ADMOB_TEST_DEVICE_IDS")
       ?: (project.findProperty("ADMOB_TEST_DEVICE_IDS") as String?) ?: ""
   val requestedTasks = gradle.startParameter.taskNames.map { it.substringAfterLast(':').lowercase() }
-  val isPlayStoreRelease = requestedTasks.any {
+  // Lint makes no app file, so on its own it needs neither the signing values nor the real ad IDs.
+  val isPlayStoreRelease = requestedTasks.filterNot { it.startsWith("lint") }.any {
       it.contains("playstorerelease") || it == "assemblerelease" || it == "bundlerelease"
   }
   if (isPlayStoreRelease && (admobAppId == admobTestAppId || admobBannerId == admobTestBannerId)) {
