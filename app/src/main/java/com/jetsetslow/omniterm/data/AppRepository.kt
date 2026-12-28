@@ -823,9 +823,27 @@ class AppRepository(private val db: AppDatabase) {
         db.snmpDeviceDao().deleteSnmpDevice(id)
     }
 
-    val wolTargetsFlow: Flow<List<WolTargetEntity>> = db.wolTargetDao().getAllWolTargetsFlow()
-    suspend fun getAllWolTargets(): List<WolTargetEntity> = db.wolTargetDao().getAllWolTargets()
-    suspend fun insertWolTarget(target: WolTargetEntity): Long = db.wolTargetDao().insertWolTarget(target)
+    val wolTargetsFlow: Flow<List<WolTargetEntity>> =
+        db.wolTargetDao().getAllWolTargetsFlow().map { list -> list.map(::decryptWolTarget) }.flowOn(Dispatchers.Default)
+    suspend fun getAllWolTargets(): List<WolTargetEntity> = db.wolTargetDao().getAllWolTargets().map(::decryptWolTarget)
+    suspend fun insertWolTarget(target: WolTargetEntity): Long = db.withTransaction {
+        val existing = if (target.id > 0) db.wolTargetDao().getSecureOnPassword(target.id) else null
+        db.wolTargetDao().insertWolTarget(target.copy(secureOnPassword = encryptPreserving(target.secureOnPassword, existing)))
+    }
+
+    /** Encrypts the SecureOn passwords that older versions saved as plain text. */
+    suspend fun encryptSavedWolPasswords() = db.withTransaction {
+        db.wolTargetDao().getAllWolTargets().filter { isPlainSecureOn(it.secureOnPassword) }.forEach {
+            db.wolTargetDao().updateSecureOnPassword(it.id, SecretStore.encrypt(it.secureOnPassword))
+        }
+    }
+
+    private fun isPlainSecureOn(stored: String?) = !stored.isNullOrEmpty() && !SecretStore.isEncrypted(stored)
+
+    // A password not converted yet ([encryptSavedWolPasswords]) is used as it is.
+    private fun decryptWolTarget(target: WolTargetEntity): WolTargetEntity =
+        if (isPlainSecureOn(target.secureOnPassword)) target
+        else target.copy(secureOnPassword = SecretStore.decrypt(target.secureOnPassword))
     suspend fun updateLastWoken(id: Int, time: Long) = db.wolTargetDao().updateLastWoken(id, time)
     suspend fun deleteWolTarget(target: WolTargetEntity) = db.wolTargetDao().deleteWolTarget(target)
 
