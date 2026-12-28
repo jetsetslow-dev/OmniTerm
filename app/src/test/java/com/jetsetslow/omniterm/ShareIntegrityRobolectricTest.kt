@@ -601,6 +601,127 @@ class ShareIntegrityRobolectricTest {
     }
 
     @Test
+    fun openWithRefusesATruncatedDownload() = withModel { model, main, repository ->
+        // U2-11: a fake WebDAV server lists clip.bin as 10 bytes but the GET ends after 3
+        // (what a browser close mid-download looks like from the client's side). Open-with
+        // must not hand that partial cache file to a viewer as if it were complete.
+        fun davResponse(href: String, collection: Boolean, size: Int): String =
+            "<D:response><D:href>$href</D:href><D:propstat><D:prop>" +
+                (if (collection) "<D:resourcetype><D:collection/></D:resourcetype>" else "<D:resourcetype/>") +
+                "<D:getcontentlength>$size</D:getcontentlength></D:prop>" +
+                "<D:propstat><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:propstat></D:response>"
+
+        val xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<D:multistatus xmlns:D=\"DAV:\">" +
+            davResponse("/", collection = true, size = 0) +
+            davResponse("/clip.bin", collection = false, size = 10) +
+            "</D:multistatus>"
+        val xmlBytes = xml.toByteArray(Charsets.UTF_8)
+        val getBody = java.util.concurrent.atomic.AtomicReference("abc".toByteArray())
+        val getGate = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch?>(null)
+        val getStarted = java.util.concurrent.atomic.AtomicReference(java.util.concurrent.CountDownLatch(0))
+        val serverSocket = java.net.ServerSocket(0)
+        val serverThread = Thread {
+            try {
+                while (!serverSocket.isClosed) {
+                    val socket = runCatching { serverSocket.accept() }.getOrNull() ?: break
+                    socket.use { conn ->
+                        val reader = conn.getInputStream().bufferedReader()
+                        var requestLine = ""
+                        var contentLength = 0
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (requestLine.isEmpty()) requestLine = line
+                            if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                            }
+                        }
+                        val body = CharArray(contentLength)
+                        var read = 0
+                        while (read < contentLength) {
+                            val chunk = reader.read(body, read, contentLength - read)
+                            if (chunk < 0) break
+                            read += chunk
+                        }
+                        val out = conn.getOutputStream()
+                        if (requestLine.startsWith("GET")) {
+                            val body = getBody.get()
+                            getGate.get()?.let { gate ->
+                                getStarted.get().countDown()
+                                gate.await(15, java.util.concurrent.TimeUnit.SECONDS)
+                            }
+                            out.write(
+                                "HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray() + body,
+                            )
+                        } else {
+                            out.write(
+                                ("HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml; charset=utf-8\r\n" +
+                                    "Content-Length: ${xmlBytes.size}\r\nConnection: close\r\n\r\n").toByteArray() + xmlBytes,
+                            )
+                        }
+                        out.flush()
+                    }
+                }
+            } catch (e: Exception) {
+                // socket closed at test end
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+        try {
+            val shareId = repository.insertNetworkShare(
+                NetworkShareEntity(
+                    name = "fakewebdav", protocol = "WEBDAV", address = "127.0.0.1",
+                    port = serverSocket.localPort, username = "", password = "", anonymous = true,
+                ),
+            ).toInt()
+            val share = repository.getAllNetworkShares().single { it.id == shareId }
+            withContext(main) { model.openShareBrowser(share) }
+            waitWhileOnMain(main, 15_000) { model.shareEntries.none { it.name == "clip.bin" } }
+            val entry = model.shareEntries.single { it.name == "clip.bin" }
+            assertEquals(10L, entry.size)
+            withContext(main) { model.openShareFileWithDevice(entry, application) }
+            waitWhileOnMain(main, 15_000) { model.openWithBusy }
+            assertTrue(
+                "truncated download is a failure, not an open: ${model.shareStatus}",
+                model.shareStatus.orEmpty().contains("Open failed"),
+            )
+            val previewDir = java.io.File(application.cacheDir, "remote-previews")
+            val handedOver = previewDir.listFiles().orEmpty()
+            assertTrue("no partial cache file handed over: ${handedOver.toList()}", handedOver.isEmpty())
+
+            // U2-11: closing and reopening the same share while a full-size GET is in flight
+            // changes the browsing generation; the completed file must still not be opened.
+            getBody.set("0123456789".toByteArray())
+            val gate = java.util.concurrent.CountDownLatch(1)
+            val started = java.util.concurrent.CountDownLatch(1)
+            getGate.set(gate)
+            getStarted.set(started)
+            try {
+                withContext(main) { model.openShareFileWithDevice(entry, application) }
+                assertTrue("GET started", started.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                withContext(main) {
+                    model.closeShareBrowser()
+                    model.openShareBrowser(share)
+                }
+            } finally {
+                gate.countDown()
+            }
+            waitWhileOnMain(main, 15_000) { model.openWithBusy }
+            assertTrue(
+                "close/reopen during download must not open: ${model.shareStatus}",
+                model.shareStatus.orEmpty().contains("share or host changed"),
+            )
+            val afterReopen = previewDir.listFiles().orEmpty()
+            assertTrue("no cache file handed over after reopen: ${afterReopen.toList()}", afterReopen.isEmpty())
+        } finally {
+            runCatching { serverSocket.close() }
+        }
+    }
+
+
+    @Test
     fun cancelAfterLandingReportsCancelledAfterLandingNotPlainSuccess() = withModel { model, main, _ ->
         withContext(main) {
             model.sftpTransfers.add(

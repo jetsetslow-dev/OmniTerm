@@ -22506,8 +22506,13 @@ class AppViewModel @JvmOverloads constructor(
     private val openWithMaxBytes = 256L * 1024 * 1024
 
     fun openSftpFileWithDevice(file: SftpFile, context: android.content.Context) {
+        val serverId = selectedServer?.id
         val path = joinPath(sftpPath, file.name)
-        openRemoteFileWithDevice(file.name, file.size, context, onStatus = { sftpStatus = it }) { out, onProgress ->
+        openRemoteFileWithDevice(
+            file.name, file.size, context,
+            onStatus = { sftpStatus = it },
+            stillCurrent = { selectedServer?.id == serverId },
+        ) { out, onProgress ->
             (sftpClientOrNull() ?: throw IllegalStateException("No SFTP connection"))
                 .downloadTo(path, out, onProgress)
         }
@@ -22515,8 +22520,14 @@ class AppViewModel @JvmOverloads constructor(
 
     fun openShareFileWithDevice(file: SftpFile, context: android.content.Context) {
         val share = browsingShare ?: return
+        val shareId = share.id
+        val generation = shareBrowserGeneration
         val path = shareEntryPath(file)
-        openRemoteFileWithDevice(file.name, file.size, context, onStatus = { shareStatus = it }) { out, onProgress ->
+        openRemoteFileWithDevice(
+            file.name, file.size, context,
+            onStatus = { shareStatus = it },
+            stillCurrent = { browsingShare?.id == shareId && shareBrowserGeneration == generation },
+        ) { out, onProgress ->
             browserClient(share).downloadTo(path, out, onProgress)
         }
     }
@@ -22526,6 +22537,7 @@ class AppViewModel @JvmOverloads constructor(
         sizeBytes: Long,
         context: android.content.Context,
         onStatus: (String) -> Unit,
+        stillCurrent: () -> Boolean = { true },
         download: suspend (java.io.OutputStream, (Long, Long) -> Unit) -> Unit,
     ) {
         if (openWithBusy) return
@@ -22549,6 +22561,7 @@ class AppViewModel @JvmOverloads constructor(
                         // Capped on the bytes actually arriving (the listing size is only a
                         // hint): past the ceiling the download aborts and the partial cache
                         // file is deleted below, never handed to another app as if complete.
+                        var copiedBytes = 0L
                         file.outputStream().use { raw ->
                             val out = CappedOutputStream(
                                 raw,
@@ -22561,6 +22574,16 @@ class AppViewModel @JvmOverloads constructor(
                                     onStatus("Preparing $safeName… ${(done * 100 / denominator).toInt()}%")
                                 }
                             }
+                            copiedBytes = out.size
+                        }
+                        // A download can end without throwing yet short — a closed browsing
+                        // client reads as EOF — and that partial file must not reach a viewer.
+                        if (sizeBytes > 0 && copiedBytes != sizeBytes) {
+                            throw java.io.IOException(
+                                appContext.getString(
+                                    R.string.share_open_with_download_ended_early, copiedBytes, sizeBytes,
+                                ),
+                            )
                         }
                     } catch (e: Exception) {
                         file.delete()
@@ -22568,6 +22591,13 @@ class AppViewModel @JvmOverloads constructor(
                     }
                     pruneOpenWithCache(dir)
                     file
+                }
+                // The browser/host moved on while downloading (its close ends the read as
+                // EOF): the file is no longer the one the user asked to open here.
+                if (!stillCurrent()) {
+                    runCatching { target.delete() }
+                    onStatus(appContext.getString(R.string.share_open_with_changed_while_downloading))
+                    return@launch
                 }
                 val uri = androidx.core.content.FileProvider.getUriForFile(
                     appContext, "${appContext.packageName}.fileprovider", target,
