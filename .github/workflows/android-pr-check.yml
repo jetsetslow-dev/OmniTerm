@@ -117,40 +117,45 @@ jobs:
         uses: ./.github/actions/setup-android-gradle
 
       - name: Validate release and CI tooling
+        # A failure does not hold back the checks after it: one run shows everything that is wrong.
         run: |
-          ./scripts/test-release-version.sh
-          ./scripts/test-change-detectors.sh
-          ./scripts/test-ci-gradle-gate.sh
-          python3 -I -B ./scripts/test-already-passed.py
-          ./scripts/test-pr-already-tested.sh
-          ./scripts/test-secret-scan.sh
-          ./scripts/test-check-duplicates.sh
-          ./scripts/test-repeat-changed-tests.sh
-          python3 -B ./scripts/test-check-dependency-updates.py
-          python3 -I -B ./scripts/test-check-licenses.py
-          python3 -I -B ./scripts/test-vulnerability-checks.py
-          python3 -I -B ./scripts/test-check-dependency-advisories.py
-          python3 -I -B ./scripts/test-check-go-vulnerabilities.py
-          python3 -I -B ./scripts/test-check-pinned-images.py
-          python3 -I -B ./scripts/check-pinned-images.py
-          ./scripts/test-workflow-guards.sh
-          ./scripts/test-local-pr-check.sh
-          ./scripts/test-retry-network.sh
-          ./scripts/test-wait-for-rekor.sh
-          ./scripts/test-ensure-ndk.sh
-          ./scripts/test-gradle-offline-fallback.sh
-          ./scripts/test-generate-release-sboms.sh
-          ./scripts/test-tunnel.sh
-          python3 -I -B ./scripts/test-check-tunnel-seam.py
-          python3 -I -B ./scripts/test-verify-release-apks.py
-          python3 -I -B ./scripts/test-check-doc-links.py
-          python3 -I -B ./scripts/check-doc-links.py
-          python3 -I -B ./scripts/test-change-scope.py
-          python3 -I -B ./scripts/change-scope.py check
-          ./scripts/test-device-sweep.sh
+          failed=()
+          check() { echo "== $*"; "$@" || failed+=("$*"); }
+          check ./scripts/test-release-version.sh
+          check ./scripts/test-change-detectors.sh
+          check ./scripts/test-ci-gradle-gate.sh
+          check python3 -I -B ./scripts/test-already-passed.py
+          check ./scripts/test-pr-already-tested.sh
+          check ./scripts/test-secret-scan.sh
+          check ./scripts/test-check-duplicates.sh
+          check ./scripts/test-repeat-changed-tests.sh
+          check python3 -B ./scripts/test-check-dependency-updates.py
+          check python3 -I -B ./scripts/test-check-licenses.py
+          check python3 -I -B ./scripts/test-vulnerability-checks.py
+          check python3 -I -B ./scripts/test-check-dependency-advisories.py
+          check python3 -I -B ./scripts/test-check-go-vulnerabilities.py
+          check python3 -I -B ./scripts/test-check-pinned-images.py
+          check python3 -I -B ./scripts/check-pinned-images.py
+          check ./scripts/test-workflow-guards.sh
+          check ./scripts/test-local-pr-check.sh
+          check ./scripts/test-retry-network.sh
+          check ./scripts/test-wait-for-rekor.sh
+          check ./scripts/test-ensure-ndk.sh
+          check ./scripts/test-gradle-offline-fallback.sh
+          check ./scripts/test-generate-release-sboms.sh
+          check ./scripts/test-tunnel.sh
+          check python3 -I -B ./scripts/test-check-tunnel-seam.py
+          check python3 -I -B ./scripts/test-verify-release-apks.py
+          check python3 -I -B ./scripts/test-check-doc-links.py
+          check python3 -I -B ./scripts/check-doc-links.py
+          check python3 -I -B ./scripts/test-change-scope.py
+          check python3 -I -B ./scripts/change-scope.py check
+          check ./scripts/test-device-sweep.sh
+          if [ "${#failed[@]}" -gt 0 ]; then printf 'FAILED: %s\n' "${failed[@]}"; exit 1; fi
 
       # Same check as scripts/local-pr-check.sh: a new copy-pasted block fails the build.
       - name: Check for new duplicated code
+        if: ${{ !cancelled() }}
         run: >-
           python3 scripts/check-duplicates.py --baseline scripts/duplicate-code-baseline.json
           app/src/main/java app/src/playStore/java app/src/openSource/java benchmark/src

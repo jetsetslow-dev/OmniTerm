@@ -453,6 +453,12 @@ if "    needs: [changes, tooling, tests]\n    if: always()\n" not in required \
         or '[ "$TESTS" = success ] || exit 1\n' not in required \
         or '[ "$TOOLING" = success ] || { [ "$CODE" = false ] && [ "$TOOLING" = skipped ]; }\n' not in required or "continue-on-error" in required:
     problems.append("android-pr-check.yml: Build & Test does not always report and require the tooling and the tests")
+tooling = re.search(r"- name: Validate release and CI tooling\n        run: \|\n((?:          .*\n)+)", job(pr, "tooling"))
+listed = [l.strip() for l in tooling.group(1).splitlines()] if tooling else []
+if len(listed) < 10 or listed[:2] != ["failed=()", 'check() { echo "== $*"; "$@" || failed+=("$*"); }'] \
+        or not all(l.startswith("check ") for l in listed[2:-1]) \
+        or listed[-1] != """if [ "${#failed[@]}" -gt 0 ]; then printf 'FAILED: %s\\n' "${failed[@]}"; exit 1; fi""":
+    problems.append("android-pr-check.yml: a failed tooling check is ignored, or holds back the checks after it")
 RUNS = "    needs: tested\n    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.tested.outputs.reuse != 'true' }}\n"
 if USES not in job(main, "test-gate") or RUNS not in job(main, "test-gate") or RUNS not in job(main, "migrations"):
     problems.append("codeql.yml: main neither runs the tests and migrations nor proves the pull request did")
@@ -953,6 +959,12 @@ NEW = '    timeout-minutes: 45\n    continue-on-error: true\n'
 $GATE_EDIT"
 expect_failure --gate-pr tests-not-required "OLD = '          [ \"\$TESTS\" = success ] || exit 1\n'
 NEW = ''
+$GATE_EDIT"
+expect_failure --gate-pr tooling-failure-ignored "OLD = 'exit 1; fi'
+NEW = 'fi'
+$GATE_EDIT"
+expect_failure --gate-pr tooling-stops-at-first-failure "OLD = '          check ./scripts/test-secret-scan.sh'
+NEW = '          ./scripts/test-secret-scan.sh'
 $GATE_EDIT"
 expect_failure --gate-pr tests-skipped-whole "OLD = '    uses: ./.github/workflows/test-gate.yml\n'
 NEW = '    if: needs.changes.outputs.code == \'true\'\n    uses: ./.github/workflows/test-gate.yml\n'
