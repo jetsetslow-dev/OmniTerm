@@ -3,8 +3,11 @@ package com.jetsetslow.omniterm
 import com.jetsetslow.omniterm.data.FleetScheduleEntity
 import com.jetsetslow.omniterm.data.FleetScheduleTiming
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -58,6 +61,19 @@ class FleetScheduleTimingTest {
         assertNull(FleetScheduleTiming.parseTime("07:60"))
         assertEquals("03:05", FleetScheduleTiming.formatTime(185))
         assertEquals("00:00", FleetScheduleTiming.formatTime(0))
+    }
+
+    @Test
+    fun theDailyDefaultIsDefinedOnceInAutomationDefaults() {
+        val root = generateSequence(File("").absoluteFile) { it.parentFile }
+            .firstOrNull { File(it, "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/AutomationDefaults.kt").isFile }
+            ?: error("the repository root was not found")
+        val data = "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data"
+        val defaults = File(root, "$data/AutomationDefaults.kt").readText()
+        val constant = Regex("""const val (\w+) = "daily"""").find(defaults)?.groupValues?.get(1)
+        assertNotNull("AutomationDefaults declares the daily repeat", constant)
+        assertTrue("the fleet schedule default uses it", File(root, "$data/Entities.kt").readText().contains("val repeat: String = AutomationDefaults.$constant"))
+        assertTrue("the daily repeat uses it", File(root, "app/src/main/java/com/jetsetslow/omniterm/data/FleetScheduleTiming.kt").readText().contains("const val DAILY = AutomationDefaults.$constant"))
     }
 
     private fun next(schedule: FleetScheduleEntity, after: Long) = FleetScheduleTiming.nextRun(schedule, after, TimeZone.getTimeZone(london))

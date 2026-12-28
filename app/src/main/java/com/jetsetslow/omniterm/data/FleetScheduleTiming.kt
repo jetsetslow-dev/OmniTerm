@@ -14,7 +14,7 @@ import java.util.TimeZone
  */
 object FleetScheduleTiming {
     const val EVERY = "every"
-    const val DAILY = "daily"
+    const val DAILY = AutomationDefaults.DAILY
     const val WEEKLY = "weekly"
     val REPEATS = listOf(EVERY, DAILY, WEEKLY)
 

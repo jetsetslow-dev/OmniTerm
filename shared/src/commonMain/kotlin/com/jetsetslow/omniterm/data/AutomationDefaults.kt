@@ -5,6 +5,7 @@ object AutomationDefaults {
     const val RUN_TIMEOUT_MS = 9 * 60_000L
     /** Uses kept per token, newest first. */
     const val KEEP_USES = 300
+    const val DAILY = "daily"
 }
 
 /**

@@ -188,7 +188,7 @@ data class FleetScheduleEntity(
     val tags: String = "[]",
     val allTags: Boolean = false,
     // FleetScheduleTiming.EVERY, DAILY or WEEKLY.
-    val repeat: String = "daily",
+    val repeat: String = AutomationDefaults.DAILY,
     val everyMinutes: Int = 60,
     // Minutes after local midnight, for DAILY and WEEKLY.
     val minuteOfDay: Int = 3 * 60,
