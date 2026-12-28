@@ -7,22 +7,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
@@ -86,9 +84,11 @@ class ShellKeysFitRobolectricTest {
 
     @get:Rule val compose = createComposeRule()
 
-    /** The sideways row of terminal actions, Disconnect among them. */
-    private val actionRow = SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange) and
-        hasAnyDescendant(hasTestTag("term.disconnect.quick"))
+    /** The terminal's header actions, Disconnect and the ⋮ among them. */
+    private val quickAction = SemanticsMatcher("a quick action") {
+        val tag = it.config.getOrNull(SemanticsProperties.TestTag).orEmpty()
+        tag == "term.disconnect.quick" || (tag.startsWith("term.quick.") && tag != "term.quick.divider")
+    }
 
     @Before
     fun skipOnAarch64() {
@@ -126,8 +126,6 @@ class ShellKeysFitRobolectricTest {
             val appScale = mutableFloatStateOf(1f)
             val systemScale = mutableFloatStateOf(1f)
             val barWidth = mutableStateOf(360.dp)
-            var arrowColor = Color.Unspecified
-            var arrowsSeen = 0
             compose.setContent {
                 val density = LocalDensity.current
                 CompositionLocalProvider(
@@ -135,7 +133,6 @@ class ShellKeysFitRobolectricTest {
                     LocalDensity provides Density(density.density, fontScale = systemScale.floatValue),
                 ) {
                     MyApplicationTheme(fontScale = appScale.floatValue) {
-                        arrowColor = MaterialTheme.colorScheme.secondaryContainer
                         Box(Modifier.width(barWidth.value).height(720.dp)) {
                             ShellScreen(model)
                         }
@@ -180,10 +177,14 @@ class ShellKeysFitRobolectricTest {
                         }
                         compose.waitForIdle()
                         checkLabels(DEFAULT_LABELS, "width=$width app=$app system=$system")
-                        // Owner, 2026-12-24: the arrow of the action row lay on the red Disconnect button.
-                        val (arrow, covered) = compose.buttonsUnderScrollArrows(actionRow, arrowColor)
-                        if (arrow != null) arrowsSeen++
-                        if (covered.isNotEmpty()) failures.append("width=$width app=$app system=$system: the arrow at $arrow lies on $covered\n")
+                        // Owner, 2026-12-24: nothing may cover the red Disconnect button.
+                        val quick = compose.onAllNodes(quickAction, useUnmergedTree = true).fetchSemanticsNodes()
+                            .map { it.config[SemanticsProperties.TestTag] to it.boundsInRoot }.sortedBy { it.second.left }
+                        val where = "width=$width app=$app system=$system"
+                        if (quick.none { it.first == "term.disconnect.quick" }) failures.append("$where: no Disconnect\n")
+                        quick.zipWithNext { a, b -> if (b.second.left < a.second.right) failures.append("$where: $b lies on $a\n") }
+                        val right = with(compose.density) { width.toPx() }
+                        if (quick.last().second.right > right) failures.append("$where: ${quick.last()} is cut at $right\n")
                     }
                 }
             }
@@ -206,7 +207,6 @@ class ShellKeysFitRobolectricTest {
                 (quick.bottom - quick.top).value,
                 0.5f,
             )
-            assertTrue("the action row never scrolled, so its arrow was not checked", arrowsSeen > 0)
             assertTrue("cut key labels or covered buttons:\n$failures", failures.isEmpty())
         } finally {
             try {

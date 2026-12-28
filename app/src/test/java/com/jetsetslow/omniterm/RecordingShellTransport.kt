@@ -21,9 +21,11 @@ internal class RecordingShellTransport(
 ) : SshTransport {
     val shells = Channel<Pair<SshCredentials, RecordedShell>>(Channel.UNLIMITED)
     val contacted = CopyOnWriteArrayList<SshCredentials>()
+    val commands = CopyOnWriteArrayList<Pair<SshCredentials, String>>()
 
     override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
         contacted.add(creds)
+        commands.add(creds to command)
         return reply(creds, command)
     }
 

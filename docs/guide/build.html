@@ -26,8 +26,8 @@
 <h2>Build the open-source variant</h2>
 <pre><code>./gradlew assembleOpenSourceDebug testOpenSourceDebugUnitTest --no-daemon</code></pre>
 <h2>Before sending a change</h2>
-<pre><code>./scripts/local-pr-check.sh --full</code></pre>
-<p>This runs the release and CI contract tests, both flavour unit suites and lint gates, the release SBOM dependency graphs, an advisory check of dependencies and pinned GitHub Actions, and the CodeQL analysis CI uses. With a device or emulator attached it also runs the Room migration matrix.</p>
+<pre><code>./scripts/local-pr-check.sh</code></pre>
+<p>This checks only what your change touches. With <code>--full</code> it runs everything: the release and CI contract tests, both flavour unit suites and lint gates, the release SBOM dependency graphs, an advisory check of dependencies and pinned GitHub Actions, and the CodeQL analysis CI uses. With a device or emulator attached it also runs the Room migration matrix.</p>
 <h2>Architecture in brief</h2>
 <ul>
 <li><strong>Connections</strong>: JSch (the maintained <code>com.github.mwiede</code> fork) for SSH, SFTP and port forwards; smbj, Apache Commons Net and OkHttp for shares behind a common file-system abstraction.</li>

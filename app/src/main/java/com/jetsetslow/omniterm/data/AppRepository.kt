@@ -197,6 +197,9 @@ class AppRepository(private val db: AppDatabase) {
         detachJumpDependents(setOf(serverId))
         // Shares that use this host keep its address without a login, so they say so instead of connecting.
         ShareHostLinks.linkedTo(getAllNetworkShares(), setOf(serverId)).forEach { updateNetworkShare(ShareHostLinks.detached(it)) }
+        // Devices and Proxmox servers that use it keep its last address and tunnel as their own.
+        getAllSnmpDevices().filter { it.hostId == serverId }.forEach { insertSnmpDevice(it.copy(hostId = null)) }
+        getAllProxmoxServers().filter { it.hostId == serverId }.forEach { insertProxmoxServer(it.copy(hostId = null)) }
         hostOwned.forEach { it.delete(serverId) }
         db.serverDao().deleteById(serverId)
     }
@@ -227,6 +230,8 @@ class AppRepository(private val db: AppDatabase) {
         HostDependentCounts(
             jumpDependentNames = JumpHostLinks.dependentsOf(getAllServers(), serverIds).map { it.name },
             linkedShareNames = ShareHostLinks.linkedTo(getAllNetworkShares(), serverIds).map { it.name },
+            linkedDeviceNames = db.snmpDeviceDao().getAllSnmpDevices().filter { it.hostId in serverIds }.map { it.name } +
+                db.proxmoxServerDao().getAll().filter { it.hostId in serverIds }.map { it.name },
         ),
     ) { counts, owned -> owned.count(counts, serverIds) }
 
@@ -794,10 +799,25 @@ class AppRepository(private val db: AppDatabase) {
         )
     suspend fun deleteKubeCluster(id: Int) = db.kubeClusterDao().deleteKubeCluster(id)
 
+    // Every device and Proxmox server is read with its linked host's address and tunnel as they are now ([DeviceHostLinks.shown]).
     val snmpDevicesFlow: Flow<List<SnmpDeviceEntity>> =
-        db.snmpDeviceDao().getAllSnmpDevicesFlow().map { list -> list.map(::decryptSnmpDevice) }.flowOn(Dispatchers.Default)
-    suspend fun getAllSnmpDevices(): List<SnmpDeviceEntity> = db.snmpDeviceDao().getAllSnmpDevices().map(::decryptSnmpDevice)
-    suspend fun insertSnmpDevice(device: SnmpDeviceEntity): Long = db.snmpDeviceDao().insertSnmpDevice(encryptSnmpDevice(device))
+        withHosts(db.snmpDeviceDao().getAllSnmpDevicesFlow().map { list -> list.map(::decryptSnmpDevice) }, DeviceHostLinks::shown)
+    suspend fun getAllSnmpDevices(): List<SnmpDeviceEntity> =
+        withHosts(db.snmpDeviceDao().getAllSnmpDevices().map(::decryptSnmpDevice), { it.hostId }, DeviceHostLinks::shown)
+    suspend fun insertSnmpDevice(device: SnmpDeviceEntity): Long =
+        db.snmpDeviceDao().insertSnmpDevice(encryptSnmpDevice(DeviceHostLinks.stored(device)))
+
+    /** [rows] followed together with the hosts, each row as [shown] makes it of them. */
+    private fun <T> withHosts(rows: Flow<List<T>>, shown: (T, List<ServerEntity>) -> T): Flow<List<T>> =
+        combine(rows, db.serverDao().getAllServersFlow()) { list, servers -> list.map { shown(it, servers) } }
+            .distinctUntilChanged().flowOn(Dispatchers.Default)
+
+    /** [rows] as [shown] makes them of the hosts, which are read only when a row is linked to one ([hostId]). */
+    private suspend fun <T> withHosts(rows: List<T>, hostId: (T) -> Int?, shown: (T, List<ServerEntity>) -> T): List<T> {
+        if (rows.none { hostId(it) != null }) return rows
+        val servers = db.serverDao().getAllServers()
+        return rows.map { shown(it, servers) }
+    }
     suspend fun deleteSnmpDevice(id: Int) = db.withTransaction {
         deleteAlertRowsOf(AlertSubjects.snmp(id))
         db.snmpDeviceDao().deleteSnmpDevice(id)
@@ -953,10 +973,11 @@ class AppRepository(private val db: AppDatabase) {
         )
 
     val proxmoxServersFlow: Flow<List<ProxmoxServerEntity>> =
-        db.proxmoxServerDao().getAllFlow().map { list -> list.map(::decryptProxmoxServer) }.flowOn(Dispatchers.Default)
-    suspend fun getAllProxmoxServers(): List<ProxmoxServerEntity> = db.proxmoxServerDao().getAll().map(::decryptProxmoxServer)
+        withHosts(db.proxmoxServerDao().getAllFlow().map { list -> list.map(::decryptProxmoxServer) }, DeviceHostLinks::shown)
+    suspend fun getAllProxmoxServers(): List<ProxmoxServerEntity> =
+        withHosts(db.proxmoxServerDao().getAll().map(::decryptProxmoxServer), { it.hostId }, DeviceHostLinks::shown)
     suspend fun insertProxmoxServer(server: ProxmoxServerEntity): Long = db.proxmoxServerDao().insert(
-        server.copy(tokenSecret = requireNotNull(SecretStore.encrypt(server.tokenSecret)) { "The token could not be encrypted on this phone." }),
+        DeviceHostLinks.stored(server).copy(tokenSecret = requireNotNull(SecretStore.encrypt(server.tokenSecret)) { "The token could not be encrypted on this phone." }),
     )
     suspend fun deleteProxmoxServer(id: Int) = db.withTransaction {
         deleteAlertRowsOf(AlertSubjects.proxmox(id))
@@ -1031,6 +1052,8 @@ data class HostDependentCounts(
     val jumpDependentNames: List<String> = emptyList(),
     /** Network shares that use one of the hosts' address and login: they stay, without a login. */
     val linkedShareNames: List<String> = emptyList(),
+    /** SNMP devices and Proxmox servers that use one of the hosts' address and tunnel: they stay, with both as their own. */
+    val linkedDeviceNames: List<String> = emptyList(),
 )
 
 /**

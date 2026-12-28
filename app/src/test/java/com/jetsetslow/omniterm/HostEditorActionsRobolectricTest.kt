@@ -168,6 +168,21 @@ class HostEditorActionsRobolectricTest {
     }
 
     @Test
+    fun theTunnelPickerOpensTheTunnelPopupWithoutLeavingTheEditor() = withEditor { model, _ ->
+        field("Display Name (Unique)").performTextInput("Tunnel fixture")
+        composeTestRule.onNodeWithText("Advanced").performClick()
+        composeTestRule.onNodeWithTag("host.tunnel.manage").performScrollTo().performClick()
+        check(model.tunnelsPopupOpen) { "Manage tunnels did not open the VPN tunnels popup" }
+        // The popup is modal over the editor; close it before going back to a tab.
+        composeTestRule.runOnUiThread { model.tunnelsPopupOpen = false }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Add Linux Remote Host").performScrollTo()
+        composeTestRule.onNodeWithTag("serverForm.tab.connection").performClick()
+        composeTestRule.waitForIdle()
+        org.junit.Assert.assertEquals("Tunnel fixture", editableText("Display Name (Unique)"))
+    }
+
+    @Test
     fun backWithUnsavedChangesAsksBeforeItDiscardsThem() = withEditor { _, _ ->
         // Nothing typed: Back closes it straight away.
         backOnEditor()
@@ -634,6 +649,37 @@ class HostEditorActionsRobolectricTest {
             )
         }
     }
+
+    /**
+     * A host with no stored control-mode choice says it follows Settings' default, and an
+     * explicit choice replaces that line.
+     */
+    @Test
+    fun theControlModeSwitchSaysWhenItFollowsTheSettingsDefault() {
+        val host = runBlocking {
+            val repo = repository()
+            val id = repo.insertServer(
+                ServerEntity(
+                    name = "Control default fixture", host = "controldefault.invalid", username = "fixture-user",
+                    persistentSession = true, tmuxControlMode = null,
+                ),
+            ).toInt()
+            repo.getServerById(id)!!
+        }
+        withEditor(serverToEdit = host) { _, _ ->
+            composeTestRule.onNodeWithText("Advanced").performClick()
+            composeTestRule.onNodeWithTag("server.tmuxControlMode").performScrollTo().assertIsOff()
+            composeTestRule.onNodeWithText("Follows default (Settings)").assertExists()
+
+            composeTestRule.onNodeWithTag("server.tmuxControlMode").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("server.tmuxControlMode").assertIsOn()
+            check(composeTestRule.onAllNodesWithText("Follows default (Settings)").fetchSemanticsNodes().isEmpty()) {
+                "the switch still says it follows the default after an explicit choice"
+            }
+        }
+    }
+
 
     /**
      * Rotation keeps the typed form (non-secret fields) but never the typed password.

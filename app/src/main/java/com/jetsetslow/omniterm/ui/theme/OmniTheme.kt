@@ -108,5 +108,7 @@ object OmniBlackPane {
     val text: Color = Color.White
     /** Timestamps, placeholders and other secondary text: 8:1 on black. */
     val muted: Color = Color(0xFF9CA3AF)
+    /** Behind the [muted] text of a button that cannot be used yet; the theme's own is black on black in a light theme. */
+    val disabledButton: Color = Color(0xFF2B2F36)
     val status: OmniStatusColors = DarkStatusColors
 }

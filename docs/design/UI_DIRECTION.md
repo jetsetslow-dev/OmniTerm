@@ -416,6 +416,7 @@ existing action sheet); Files rows (files, shares, transfers, bookmarks) are hai
 the ShareBrowser pattern with protocol/host colour on swatches; Term has one session bar —
 the host row plus a visible picker and a session-actions menu carrying every former header
 chip's action and content description verbatim (Disconnect included, destructive and last).
+Later in December the actions that fit became buttons above the terminal again; the menu keeps the rest.
 
 States and polish (phase 4): shared `EmptyState`/`LoadingState` replace blank lists (Wake-on-
 LAN targets, alert rules, credential profiles, SSH keys, Monitor services, Fleet outputs);

@@ -66,6 +66,8 @@ import kotlin.math.abs
  * - Alert rules on a server read it from the phone: Backup Failed names the guest whose newest
  *   backup failed, Guest Stopped a picked guest that is not running, nothing is started, and
  *   removing the server takes its rules and incidents.
+ * - From the lab host's menu, a server that uses that host is added without an address, asks to
+ *   trust the certificate and is read, all in the popup.
  */
 class E2eProxmoxTest {
     @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
@@ -420,6 +422,48 @@ class E2eProxmoxTest {
         } finally {
             clean()
             vm.saveAlertsEnabled(originalAlertsEnabled)
+        }
+    }
+
+    @Test fun aServerThatUsesTheLabHostIsAddedReadAndOpenedFromTheHostsMenu() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("omniterm_e2e_proxmox") == "yes")
+        val token = E2eArgs.require("pve_token")
+        val fingerprint = E2eArgs.require("pve_fingerprint")
+        val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
+        composeRule.runOnUiThread { vm.isAppLocked = false }
+        val db = AppDatabase.getDatabase(composeRule.activity)
+        await("the lab host", 10_000) { vm.servers.value.any { it.name == LAB_HOST } }
+        val host = vm.servers.value.single { it.name == LAB_HOST }
+        suspend fun linked() = db.proxmoxServerDao().getAll().filter { it.hostId == host.id }
+        try {
+            linked().forEach { db.proxmoxServerDao().delete(it.id) }
+            composeRule.runOnUiThread { vm.navigateTo(Screen.Servers) }
+            await("the host's menu button", 10_000) { composeRule.onAllNodesWithTagCount("server.actions.${host.id}") > 0 }
+            composeRule.onNodeWithTag("server.actions.${host.id}").performClick()
+            composeRule.onNodeWithTag("hosts.proxmox").performScrollTo().performClick()
+            await("nothing linked yet", 10_000) { composeRule.onAllNodesWithTagCount("host.proxmox.add") > 0 }
+            composeRule.onNodeWithTag("host.proxmox.add").performClick()
+            await("the form, with the host picked", 10_000) { composeRule.onAllNodesWithTagCount("proxmox.host.linked") > 0 }
+            composeRule.onNodeWithTag("proxmox.field.host").assertDoesNotExist()
+            composeRule.onNodeWithTag("proxmox.field.name").performTextReplacement("$PREFIX linked")
+            composeRule.onNodeWithTag("proxmox.field.tokenId").performScrollTo().performTextReplacement(FULL_ID)
+            composeRule.onNodeWithTag("proxmox.field.tokenSecret", useUnmergedTree = true).performTextReplacement(token)
+            composeRule.onNodeWithTag("proxmox.save").performClick()
+            await("saved", 10_000) { vm.proxmoxServers.value.any { it.name == "$PREFIX linked" } }
+            val raw = linked().single()
+            assertEquals("no address of its own", "", raw.host)
+            assertEquals(host.host, vm.proxmoxServers.value.single { it.id == raw.id }.host)
+
+            // Its card, in the popup, still asks before the certificate is trusted.
+            await("asked to trust the certificate", 20_000, { vm.proxmoxViews[raw.id] }) { vm.proxmoxViews[raw.id]?.untrusted != null }
+            assertTrue(CertificateTrust.same(requireNotNull(vm.proxmoxViews[raw.id]?.untrusted).fingerprint, fingerprint))
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("proxmox.trust.${raw.id}").performScrollTo().performClick()
+            await("read once trusted", 20_000, { vm.proxmoxViews[raw.id] }) { vm.proxmoxViews[raw.id]?.overview != null }
+            composeRule.onNodeWithTag("host.proxmoxPopup.close").performClick()
+            await("closed", 5_000) { composeRule.onAllNodesWithTagCount("host.proxmoxPopup.close") == 0 }
+        } finally {
+            linked().forEach { db.proxmoxServerDao().delete(it.id) }
         }
     }
 

@@ -134,7 +134,7 @@ class HostDeleteCascadeRobolectricTest {
         val confirm = ConfirmController().apply { resources = ApplicationProvider.getApplicationContext<Application>().resources }
         assertEquals(
             "Lead.\n\nAlso deleted from OmniTerm:\n" +
-                "• 2 Files bookmarks\n• 1 saved tunnel\n• 1 alert rule\n• 1 saved tmux session\n" +
+                "• 2 Files bookmarks\n• 1 port forward\n• 1 alert rule\n• 1 saved tmux session\n" +
                 "• 1 recorded Compose stack\n• Monitoring and alert history, and launcher shortcuts",
             hostDeleteMessage(confirm, "Lead.", counts),
         )

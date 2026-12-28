@@ -3,11 +3,10 @@ package com.jetsetslow.omniterm.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -24,8 +23,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jetsetslow.omniterm.data.CredentialProfileEntity
-import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -156,10 +153,10 @@ class DeviceFormTestState {
  * (`<tagPrefix>.test.result`): [onTest] probes the draft as typed and returns null when it
  * answered, or why it failed, and never saves the draft. Save never depends on it. [entered] is
  * what is tested: once it changes, the result no longer describes the form and is dropped, also
- * when a test of the earlier values answers late.
+ * when a test of the earlier values answers late. Why it failed is shown as [shown] writes it.
  */
 @Composable
-internal fun DeviceFormTest(tagPrefix: String, entered: Any, state: DeviceFormTestState, onTest: suspend () -> String?) {
+internal fun DeviceFormTest(tagPrefix: String, entered: Any, state: DeviceFormTestState, shown: (String) -> String, onTest: suspend () -> String?) {
     val running by state.runningState
     val result by state.resultState
     SideEffect { state.enteredChanged(entered) }
@@ -173,7 +170,7 @@ internal fun DeviceFormTest(tagPrefix: String, entered: Any, state: DeviceFormTe
     }
     result?.takeIf { state.showsFor(entered) }?.let { (passed, text) ->
         Text(
-            text,
+            if (passed) text else shown(text),
             fontSize = 12.sp,
             color = if (passed) OmniTheme.status.ok else OmniTheme.status.error,
             modifier = Modifier.testTag("$tagPrefix.test.result"),
@@ -183,11 +180,8 @@ internal fun DeviceFormTest(tagPrefix: String, entered: Any, state: DeviceFormTe
 
 /**
  * Name, address and port, tagged `<tagPrefix>.field.name`, `.host` and `.port`. The address is
- * trimmed as it is typed and the port keeps up to five digits.
- *
- * When [savedServers] is non-empty, a saved-host picker (`<tagPrefix>.field.savedHost`) fills the
- * name and address only — never the port (device ports such as SNMP 161 / Proxmox 8006 differ
- * from a saved host's SSH port) and never any username or secret.
+ * trimmed as it is typed and the port keeps up to five digits. Without [showAddress] (it comes
+ * from a linked host, [DeviceHostLinkFields]) there is no address field.
  */
 @Composable
 internal fun NameAddressPortFields(
@@ -200,29 +194,10 @@ internal fun NameAddressPortFields(
     addressLabel: String,
     portLabel: String,
     tagPrefix: String,
-    profiles: List<CredentialProfileEntity>,
-    savedServers: List<ServerEntity> = emptyList(),
+    showAddress: Boolean = true,
 ) {
-    var pickedSavedHostId by remember { mutableStateOf<Int?>(null) }
-    if (savedServers.isNotEmpty()) {
-        HostPickerField(
-            label = stringResource(R.string.use_a_saved_host),
-            servers = savedServers,
-            profiles = profiles,
-            selectedIds = pickedSavedHostId?.let { setOf(it) } ?: emptySet(),
-            singleSelect = true,
-            onToggle = { id ->
-                savedServers.find { it.id == id }?.let { srv ->
-                    pickedSavedHostId = id
-                    onName(srv.name)
-                    onHost(srv.host)
-                }
-            },
-            modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.savedHost"),
-        )
-    }
-    OutlinedTextField(name, { pickedSavedHostId = null; onName(it) }, label = { Text(stringResource(R.string.snmp_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.name"))
-    OutlinedTextField(host, { pickedSavedHostId = null; onHost(it.trim()) }, label = { Text(addressLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.host"))
+    OutlinedTextField(name, onName, label = { Text(stringResource(R.string.snmp_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.name"))
+    if (showAddress) OutlinedTextField(host, { onHost(it.trim()) }, label = { Text(addressLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.host"))
     OutlinedTextField(
         port, { onPort(it.filter(Char::isDigit).take(5)) }, label = { Text(portLabel) }, singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.port"),
@@ -233,8 +208,9 @@ internal fun NameAddressPortFields(
  * "Reach it through": Direct or one of the saved VPN tunnels. Shown only when there are tunnels, or
  * when it is set to one that no longer exists, so that can be changed;
  * [note] explains what a tunnel means for this kind of thing, under the chips while one is picked.
- * With [tunnelsEnabled] false the tunnel chips are shown greyed out: a saved tunnel stays shown
- * and is kept until Direct is picked. Direct is always available.
+ * [blocked] says why no tunnel can be picked for this kind of thing yet: the tunnel chips are greyed
+ * out with it under them. A saved tunnel stays shown, with [note], and is kept until Direct is
+ * picked. Direct is always available.
  */
 @Composable
 internal fun TunnelChoice(
@@ -244,7 +220,7 @@ internal fun TunnelChoice(
     note: String,
     tagPrefix: String,
     use: TunnelUse? = null,
-    tunnelsEnabled: Boolean = true,
+    blocked: String? = null,
 ) {
     val tunnels by viewModel.tunnels.collectAsStateWithLifecycle()
     if (tunnels.isEmpty() && tunnelId == null) return
@@ -256,20 +232,22 @@ internal fun TunnelChoice(
     val selectedExcluded = tunnels.firstOrNull { it.id == tunnelId && !carries(it.kind) }
     if (visible.isEmpty() && tunnelId == null) return
     Text(stringResource(R.string.snmp_tunnel), fontSize = 12.sp)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        FilterChip(tunnelId == null, { onChange(null) }, label = { Text(stringResource(R.string.snmp_direct)) }, modifier = Modifier.testTag("$tagPrefix.tunnel.none"))
-        visible.forEach { t ->
-            FilterChip(tunnelId == t.id, { onChange(t.id) }, label = { Text(t.name) }, enabled = tunnelsEnabled, modifier = Modifier.testTag("$tagPrefix.tunnel.${t.id}"))
-        }
-        if (selectedExcluded != null) {
-            FilterChip(
-                selected = true,
-                onClick = {},
-                enabled = false,
-                label = { Text(selectedExcluded.name) },
-                modifier = Modifier.testTag("$tagPrefix.tunnel.${selectedExcluded.id}"),
-            )
-        }
+    TunnelChipRow(
+        directLabel = stringResource(R.string.snmp_direct),
+        selected = tunnelId,
+        tunnels = visible,
+        onDirect = { onChange(null) },
+        onSelect = { onChange(it.id) },
+        tagPrefix = tagPrefix,
+        tunnelsEnabled = blocked == null,
+        selectedExcluded = selectedExcluded,
+    )
+    if (tunnelId != null && tunnels.none { it.id == tunnelId }) {
+        Text(stringResource(R.string.vpn_host_tunnel_gone), fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
     }
-    if (tunnelId != null) Text(note, fontSize = 11.sp, color = OmniTheme.status.warn)
+    if (tunnelId != null) {
+        Text(note, fontSize = 11.sp, color = OmniTheme.status.warn)
+    } else if (blocked != null) {
+        Text(blocked, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }

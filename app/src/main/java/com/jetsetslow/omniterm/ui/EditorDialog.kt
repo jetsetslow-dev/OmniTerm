@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -36,6 +37,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 
@@ -153,10 +155,13 @@ fun EditorDialog(
                 else -> onClose()
             }
         },
-        modifier = modifier,
+        // The dialog makes room for the keyboard itself: left to the window, a tall editor kept its
+        // height and the keyboard covered the actions.
+        modifier = modifier.safeDrawingPadding(),
         title = if (title == null) null else { { Text(title) } },
         text = content,
         confirmButton = actions,
+        properties = DialogProperties(decorFitsSystemWindows = false),
     )
     ConfirmHost(confirm)
 }

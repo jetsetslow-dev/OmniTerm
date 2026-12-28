@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.ui.toolsItems
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,7 +29,7 @@ class ToolsPathTextRobolectricTest {
             val text = context.getString(field.getInt(null))
             text.substringAfter("Tools ", "").takeIf { it.isNotEmpty() }?.let { field.name to it }
         }
-        assertEquals("strings that name a Tools path", 15, paths.size)
+        assertEquals("strings that name a Tools path", 14, paths.size)
         // A deeper level would name a section inside a tile, which this check cannot see.
         paths.forEach { (name, path) ->
             assertTrue(
@@ -36,6 +37,15 @@ class ToolsPathTextRobolectricTest {
                 labels.any { path.startsWith("→ $it") && !path.startsWith("→ $it →") },
             )
         }
+    }
+
+    @Test
+    fun `Tools tiles name what they open`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val labels = toolsItems.map { context.getString(it.second) }
+        assertTrue("the Automation tile names Tasker and intents", labels.contains("Tasker & intents"))
+        assertTrue("the keys tile names logins and profiles", labels.contains("Keys, logins & profiles"))
+        assertFalse("Health scoring is a tab of Alerts & rules, not a tile", labels.contains("Health scoring"))
     }
 
     @Test
