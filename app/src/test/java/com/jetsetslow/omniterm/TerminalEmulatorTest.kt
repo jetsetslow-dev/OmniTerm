@@ -126,6 +126,17 @@ class TerminalEmulatorTest {
      * it identically.
      */
     @Test
+    fun osc52MalformedUtf8UsesReplacement() {
+        val e = TerminalEmulator(cols = 20, rows = 2)
+        val seen = mutableListOf<String>()
+        e.clipboardSetResponder = { seen += it }
+        // 0x80 and 0xFF are not valid UTF-8.
+        val payload = java.util.Base64.getEncoder().encodeToString(byteArrayOf('A'.code.toByte(), 0x80.toByte(), 0xFF.toByte(), 'B'.code.toByte()))
+        e.feedStr("\u001b]52;c;$payload\u0007")
+        assertEquals(listOf("A\uFFFD\uFFFDB"), seen)
+    }
+
+    @Test
     fun osc52SetInvokesResponderOnBelAndSt() {
         val e = TerminalEmulator(80, 24)
         val bel = "\u0007"

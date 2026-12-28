@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm.data.term
 
 import com.jetsetslow.omniterm.data.shares.decodeBase64Strict
+import kotlin.concurrent.Volatile
 
 /**
  * A compact VT100 / xterm-subset terminal emulator.
@@ -68,7 +69,8 @@ class TerminalEmulator(
     // turning that padding into a real space. Keyed by row-array identity so it follows scrollUp.
     // (see scrollUp). Used by [resize] to reflow: only soft-wrapped runs are re-joined and re-wrapped,
     // so genuine line breaks are preserved. IdentityHashMap because Array has no value-based equals.
-    private val softWrapped = java.util.IdentityHashMap<Array<Cell>, Int>()
+    // Keys on object identity so rows follow scrollUp without value equality.
+    private val softWrapped = IdentityHashMap<Array<Cell>, Int>()
 
     // alternate screen save slot
     private var savedScreen: Array<Array<Cell>>? = null
@@ -226,7 +228,7 @@ class TerminalEmulator(
      */
     fun takeReplies(): ByteArray? {
         if (replies.isEmpty()) return null
-        return replies.toString().toByteArray().also { replies.setLength(0) }
+        return replies.toString().encodeToByteArray().also { replies.setLength(0) }
     }
 
     /** Flush an incomplete trailing UTF-8 sequence when a transport reaches EOF. */
@@ -237,9 +239,9 @@ class TerminalEmulator(
     private fun processDecodedText(text: String) {
         var index = 0
         while (index < text.length) {
-            val codePoint = text.codePointAt(index)
+            val codePoint = codePointAt(text, index)
             processCodePoint(codePoint)
-            index += Character.charCount(codePoint)
+            index += charCount(codePoint)
         }
     }
 
@@ -851,7 +853,7 @@ class TerminalEmulator(
         if (decoded.size > MAX_OSC52_DECODED_BYTES) return
         // UTF-8 with replacement on malformed sequences: acceptable for clipboard text, and
         // the size caps above already bound the allocation.
-        val text = String(decoded, Charsets.UTF_8)
+        val text = decoded.decodeToString()
         try {
             responder(text)
         } catch (e: Exception) {
@@ -1204,7 +1206,7 @@ class TerminalEmulator(
         val value = if (codePoint in ASCII_FIRST..ASCII_LAST) {
             ASCII_GLYPHS[codePoint - ASCII_FIRST]
         } else {
-            String(Character.toChars(codePoint))
+            codePointToString(codePoint)
         }
         screen[curRow][curCol].set(
             value, penFg, penBg, penBold, penInverse, penItalic, penUnderline, penDim, width, penStrike, penHidden,
@@ -1241,7 +1243,7 @@ class TerminalEmulator(
         if (screen[curRow][column].width == 0 && column > 0) column--
         val cell = screen[curRow][column]
         if (cell.width <= 0) return
-        cell.text += String(Character.toChars(codePoint))
+        cell.text += codePointToString(codePoint)
         repairClusterWidth(column)
     }
 
@@ -1255,13 +1257,13 @@ class TerminalEmulator(
         if (screen[curRow][column].width == 0 && column > 0) column--
         val cell = screen[curRow][column]
         if (cell.width <= 0 || cell.text.isEmpty()) return false
-        val last = cell.text.codePointBefore(cell.text.length)
-        val first = cell.text.codePointAt(0)
+        val last = codePointBefore(cell.text, cell.text.length)
+        val first = codePointAt(cell.text, 0)
         val joinsZwjSequence = last == 0x200D
         val joinsRegionalFlag = first in 0x1F1E6..0x1F1FF &&
-            codePoint in 0x1F1E6..0x1F1FF && cell.text.codePointCount(0, cell.text.length) == 1
+            codePoint in 0x1F1E6..0x1F1FF && codePointCount(cell.text) == 1
         if (!joinsZwjSequence && !joinsRegionalFlag) return false
-        cell.text += String(Character.toChars(codePoint))
+        cell.text += codePointToString(codePoint)
         repairClusterWidth(column)
         return true
     }
@@ -1334,17 +1336,7 @@ class TerminalEmulator(
 
     private fun codePointWidth(codePoint: Int): Int {
         if (codePoint in ASCII_FIRST..ASCII_LAST) return 1
-        val type = Character.getType(codePoint)
-        if (type == Character.NON_SPACING_MARK.toInt() ||
-            type == Character.COMBINING_SPACING_MARK.toInt() ||
-            type == Character.ENCLOSING_MARK.toInt() ||
-            codePoint == 0x00AD || codePoint == 0x061C ||
-            codePoint in 0x1160..0x11FF || codePoint in 0x200B..0x200F ||
-            codePoint in 0x202A..0x202E || codePoint in 0x2060..0x206F ||
-            codePoint == 0xFEFF || codePoint == 0x200D ||
-            codePoint in 0x1F3FB..0x1F3FF || codePoint in 0xE0020..0xE007F ||
-            codePoint in 0xFE00..0xFE0F || codePoint in 0xE0100..0xE01EF
-        ) return 0
+        if (isCombiningMark(codePoint)) return 0
         // The width the programs drawing here assume (Claude Code's string-width, Codex's
         // unicode-width, tmux): Unicode's wide and emoji-presentation characters. A difference of
         // one cell moves every later redraw on the row. A lone regional indicator is one cell; a
@@ -1354,7 +1346,7 @@ class TerminalEmulator(
 
     private fun clusterDisplayWidth(text: String): Int {
         if (text.isEmpty()) return 0
-        val points = text.codePoints().toArray()
+        val points = codePoints(text)
         if (points.any { it == 0xFE0E }) return 1 // explicit text presentation
         if (points.any { it == 0xFE0F || it == 0x20E3 } ||
             points.count { it in 0x1F1E6..0x1F1FF } >= 2
@@ -1803,7 +1795,7 @@ data class TermSpan(
      * code point, and widths that do not line up with the glyphs count one cell each.
      */
     fun cellLayout(): Pair<List<String>, List<Int>> {
-        val cells = glyphs.ifEmpty { text.codePoints().toArray().map { String(Character.toChars(it)) } }
+        val cells = glyphs.ifEmpty { codePoints(text).map { codePointToString(it) } }
         return cells to if (glyphWidths.size == cells.size) glyphWidths else List(cells.size) { 1 }
     }
 }
@@ -1859,7 +1851,7 @@ object MouseWheelSequences {
         val out = ArrayList<Byte>(count * 8)
         if (sgrEncoding) {
             val seq = "\u001B[<$button;${col.coerceAtLeast(1)};${row.coerceAtLeast(1)}M"
-                .toByteArray(Charsets.US_ASCII)
+                .encodeToByteArray()
             repeat(count) { seq.forEach { out.add(it) } }
         } else {
             val cx = col.coerceIn(1, 223) + 32
@@ -1882,7 +1874,7 @@ object MouseWheelSequences {
         if (count == 0) return ByteArray(0)
         val letter = if (wheelUp) 'A' else 'B'
         val seq = (if (applicationCursorKeys) "\u001BO$letter" else "\u001B[$letter")
-            .toByteArray(Charsets.US_ASCII)
+            .encodeToByteArray()
         val out = ArrayList<Byte>(count * seq.size)
         repeat(count) { seq.forEach { out.add(it) } }
         return out.toByteArray()
@@ -1910,7 +1902,7 @@ object MouseButtonSequences {
                 pressed -> button
                 else -> button // release: same code, final 'm' below
             }
-            "\u001B[<$code;$x;${y}${if (!pressed && !motion) "m" else "M"}".toByteArray(Charsets.US_ASCII)
+            "\u001B[<$code;$x;${y}${if (!pressed && !motion) "m" else "M"}".encodeToByteArray()
         } else {
             val cb = when {
                 motion -> button + 32

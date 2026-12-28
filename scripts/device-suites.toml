@@ -937,6 +937,7 @@ paths = [
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/ssh/SshTransport.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/ssh/WaitingForUser.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/term/**",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/term/TerminalEmulator.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/Terminal*.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/Shell*.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/MultiSshLayout.kt",
