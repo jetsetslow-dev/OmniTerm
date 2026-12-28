@@ -1,6 +1,5 @@
 package com.jetsetslow.omniterm.ui
 
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
@@ -454,20 +453,7 @@ internal fun AlertRuleCard(
         }
     }
     OmniCard(modifier = Modifier.fillMaxWidth()) {
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(12.dp)) {
-            // Beside the text, or below it when large text would leave it too narrow for a word.
-            if (maxWidth - RULE_ACTIONS_WIDTH >= RULE_TEXT_MIN * LocalDensity.current.fontScale) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), content = summary)
-                    Row(verticalAlignment = Alignment.CenterVertically, content = actions)
-                }
-            } else {
-                Column {
-                    summary()
-                    Row(Modifier.fillMaxWidth(), Arrangement.End, Alignment.CenterVertically, content = actions)
-                }
-            }
-        }
+        TextWithActions(RULE_ACTIONS_WIDTH, RULE_TEXT_MIN, Modifier.padding(12.dp), summary, actions)
     }
 }
 
