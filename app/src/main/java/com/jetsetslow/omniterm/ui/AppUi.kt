@@ -2539,7 +2539,14 @@ fun ServersMainView(viewModel: AppViewModel) {
             // Outside the empty-list branch: a filter that shows no hosts for a moment (the Online
             // chip while the last online host is re-checked) must not throw the position away.
             val hostListState = rememberTopAnchoredLazyListState(
-                order = Triple(HostOrder(viewModel.hostSort, viewModel.hostSortDirection), viewModel.serverSearchText, viewModel.selectedGroupChips),
+                order = listOf(
+                    HostOrder(viewModel.hostSort, viewModel.hostSortDirection),
+                    viewModel.serverSearchText,
+                    viewModel.selectedGroupChips,
+                    viewModel.serversStatusChip,
+                    viewModel.selectedTagChips,
+                    viewModel.serversTagsMatchAll,
+                ),
                 keys = filteredList.map { it.id },
             )
             if (filteredList.isEmpty()) {
