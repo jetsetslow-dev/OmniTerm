@@ -3525,6 +3525,8 @@ class AppViewModel @JvmOverloads constructor(
     // ── Cross-endpoint clipboard: copy/paste between shares and SFTP hosts, both directions ──
     var crossClipboard by mutableStateOf<List<RemoteFileRef>>(emptyList()); private set
     var crossClipboardIsMove by mutableStateOf(false); private set
+    /** Changes whenever the cross-endpoint clipboard is staged or cleared, so a finishing paste clears only the staging it pasted. */
+    private var crossClipboardGeneration = 0L
     var crossPasteRunning by mutableStateOf(false); private set
     /**
      * Opt-in: recurse into folders when pasting across endpoints. Off by default because a deep tree
@@ -22728,12 +22730,14 @@ class AppViewModel @JvmOverloads constructor(
             (crossClipboard + refs).distinctBy { "${it.serverId}|${it.shareId}|${it.dir}|${it.name}" }
         }
         crossClipboardIsMove = move
+        crossClipboardGeneration++
         invalidateCrossPasteWarning()
     }
 
     fun clearCrossClipboard() {
         crossClipboard = emptyList()
         crossClipboardIsMove = false
+        crossClipboardGeneration++
         invalidateCrossPasteWarning()
     }
 
@@ -22768,6 +22772,8 @@ class AppViewModel @JvmOverloads constructor(
         val refs = crossClipboard
         if (refs.isEmpty()) return
         val isMove = crossClipboardIsMove
+        val crossGenerationAtStart = crossClipboardGeneration
+        val localGenerationAtStart = sftpClipboardGeneration
         val destLabel = destServer?.name ?: destShare?.let(::shareEndpointLabel).orEmpty()
         safeScope.launch {
             crossPasteRunning = true
@@ -22984,8 +22990,13 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 // A fully successful paste consumes the clipboard — for moves (the sources are
                 // gone) and for copies (pasting the same thing twice is almost never intended;
-                // re-copying is one tap). Partial failures keep it staged for a retry.
-                if (firstErr == null) {
+                // re-copying is one tap). Partial failures keep it staged for a retry. Staging
+                // done while this paste ran (either generation moved) is not this paste's to
+                // clear and stays for the next paste.
+                if (firstErr == null &&
+                    crossClipboardGeneration == crossGenerationAtStart &&
+                    sftpClipboardGeneration == localGenerationAtStart
+                ) {
                     clearCrossClipboard()
                     sftpClearClipboard()
                 }
@@ -24750,6 +24761,7 @@ class AppViewModel @JvmOverloads constructor(
                 }
             }
             crossClipboardIsMove = move
+            crossClipboardGeneration++
             invalidateCrossPasteWarning()
         }
         val verb = if (move) "Cut" else "Copied"
@@ -25000,8 +25012,9 @@ class AppViewModel @JvmOverloads constructor(
                         "${if (context.isMove) "Moved" else "Copied"} " + getApplication<Application>().resources.getQuantityString(R.plurals.count_items, processedCount, processedCount) + " here" +
                             if (context.sudo) " (sudo)" else ""
                     }
-                    // A successful paste consumes the clipboard (copy included — re-copying is one tap).
-                    sftpClearClipboard()
+                    // A successful paste consumes the clipboard (copy included — re-copying is one
+                    // tap), unless a new staging replaced it while the paste ran.
+                    if (context.clipboardGeneration == sftpClipboardGeneration) sftpClearClipboard()
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { sftpError = "Paste failed: ${e.message}" }
