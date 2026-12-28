@@ -6,9 +6,15 @@ import android.content.Intent
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
+import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.CrashLog
+import com.jetsetslow.omniterm.ui.hashPinForStorage
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -38,6 +44,8 @@ import java.io.ByteArrayOutputStream
 @Config(sdk = [35])
 class CrashReportActionsRobolectricTest {
     @get:Rule val mainActivity = MainActivityRule()
+    // The app PIN is stored encrypted (SecretStore), which needs a keystore.
+    @get:Rule val keyStore = TestAndroidKeyStore()
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()
     private val prefs get() = context.getSharedPreferences("startup_crash_report", Context.MODE_PRIVATE)
@@ -126,6 +134,35 @@ class CrashReportActionsRobolectricTest {
         assertTrue(recorded, "Caused by: java.lang.RuntimeException: the cause" in recorded)
     }
 
+    @Test
+    fun withAppLockOnTheReportStaysBehindTheLock() {
+        val repository = AppRepository(AppDatabase.getDatabase(context))
+        runBlocking {
+            repository.insertSetting("app_pin", hashPinForStorage("4826"))
+            repository.insertSetting("app_lock_enabled", "true")
+        }
+        try {
+            val activity = mainActivity.start()
+            val texts = activity.texts()
+            assertFalse("no part of the report shows: $texts", texts.any { "IllegalStateException" in it || "SM-S918B" in it })
+            assertEquals(
+                "the only action is to try again",
+                listOf("Clear and try again"),
+                activity.views().filterIsInstance<Button>().map { it.text.toString() },
+            )
+            assertTrue("it says where the report is", texts.any { "Crash history" in it })
+            assertTrue(
+                "screenshots and Recents show nothing",
+                activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0,
+            )
+        } finally {
+            runBlocking {
+                repository.deleteSetting("app_pin")
+                repository.deleteSetting("app_lock_enabled")
+            }
+        }
+    }
+
     private fun awaitSaved() {
         val until = System.currentTimeMillis() + 10_000
         while (ShadowToast.getTextOfLatestToast() == null && System.currentTimeMillis() < until) {
@@ -134,12 +171,16 @@ class CrashReportActionsRobolectricTest {
         }
     }
 
-    private fun Activity.button(label: String): Button {
-        fun find(view: View): Button? = when {
-            view is Button && view.text.toString() == label -> view
-            view is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { find(view.getChildAt(it)) }
-            else -> null
-        }
-        return requireNotNull(find(window.decorView)) { "no button '$label' on the crash screen" }
+    private fun Activity.views(): List<View> {
+        fun below(view: View): List<View> =
+            listOf(view) + if (view is ViewGroup) (0 until view.childCount).flatMap { below(view.getChildAt(it)) } else emptyList()
+        return below(window.decorView)
     }
+
+    private fun Activity.texts(): List<String> = views().filterIsInstance<TextView>().map { it.text.toString() }
+
+    private fun Activity.button(label: String): Button =
+        requireNotNull(views().filterIsInstance<Button>().firstOrNull { it.text.toString() == label }) {
+            "no button '$label' on the crash screen"
+        }
 }

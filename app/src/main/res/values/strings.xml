@@ -4,6 +4,7 @@
     <string name="host_color_identity_hint">Colors identify hosts. Status icons show connection health.</string>
     <string name="crash_start_title">OmniTerm could not start</string>
     <string name="crash_clear_retry">Clear and try again</string>
+    <string name="crash_behind_app_lock">"A crash report was saved on this phone. App Lock is on, so it is shown only after unlocking: About OmniTerm → Crash history."</string>
     <string name="crash_report_github">Report on GitHub</string>
     <string name="crash_share_full">Share full report</string>
     <string name="crash_save_file">Save report as file</string>
@@ -19,6 +20,8 @@
     <string name="pin_shortcut_unsupported">This launcher does not support pinning shortcuts.</string>
     <string name="shortcut_host_missing">This host no longer exists.</string>
     <string name="shortcut_share_missing">This network share no longer exists.</string>
+    <string name="unproven_launch_title">"Connect to %1$s?"</string>
+    <string name="unproven_launch_text">"Another app asked OmniTerm to connect, or this shortcut is from an older version. Nothing connects until you tap Connect."</string>
     <string name="widget_description">Monitor your hosts: online status, health and live metrics on the home screen.</string>
     <string name="widget_no_servers">No servers added.</string>
     <string name="widget_add_server">Add a host to get started</string>
@@ -1020,6 +1023,15 @@
     <string name="terminal_input">"Terminal input"</string>
     <string name="use_this_when_an_incognito_keyboard">"Use this when an incognito keyboard does not expose clipboard history."</string>
     <string name="terminal_paste">"Terminal paste"</string>
+    <string name="pin_too_many_attempts">"Too many attempts — wait %1$s"</string>
+    <plurals name="pin_wait_seconds">
+        <item quantity="one">"%1$d second"</item>
+        <item quantity="other">"%1$d seconds"</item>
+    </plurals>
+    <plurals name="pin_wait_minutes">
+        <item quantity="one">"%1$d minute"</item>
+        <item quantity="other">"%1$d minutes"</item>
+    </plurals>
     <plurals name="history_hours">
         <item quantity="one">"%1$d hour"</item>
         <item quantity="other">"%1$d hours"</item>
@@ -1109,6 +1121,8 @@
     <string name="alert_forwarding_off">"Off: alerts stay on this phone."</string>
     <string name="alert_forwarding_to">"%1$s: %2$s"</string>
     <string name="alert_forwarding_set_up">"Set up"</string>
+    <string name="restore_alert_token_removed">"The backup sends alerts to %1$s, so the token saved here for the address used before was removed. If that server needs a token, enter it under Alert forwarding."</string>
+    <string name="restore_alert_other_address">"another address"</string>
     <string name="alert_forwarding_change">"Change"</string>
     <string name="alert_forwarding_last_ok">"Last alert forwarded at %1$s"</string>
     <string name="alert_forwarding_last_failed">"Last alert not forwarded (%1$s): %2$s"</string>

@@ -33,6 +33,18 @@ else
 fi
 TARGETS="${OMNITUNNEL_TARGETS:-android/arm64,android/arm,android/amd64}"
 
+# CI's test jobs share one library per set of sources (setup-android-gradle, reuse-tunnel). It goes
+# through the same check as a new one. Signed builds never set this.
+REUSE="${OMNITUNNEL_REUSE:-}"
+if [[ -n "$REUSE" && -z "$FIXTURE" && -z "${OMNITUNNEL_TARGETS:-}" && -s "$REUSE" ]]; then
+  python3 -I -B "$ROOT/scripts/check-tunnel-seam.py" "$REUSE"
+  mkdir -p "$(dirname "$OUT")"
+  cp "$REUSE" "$OUT.tmp.aar"
+  mv "$OUT.tmp.aar" "$OUT"
+  echo "build-tunnel: reused the library built from the same sources"
+  exit 0
+fi
+
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 if [[ -z "$SDK" && -f "$ROOT/local.properties" ]]; then
   SDK="$(sed -n 's/^sdk\.dir=//p' "$ROOT/local.properties" | tail -1)"
@@ -89,4 +101,8 @@ else
 fi
 mv "$tmp" "$OUT"
 rm -f "${tmp%.aar}-sources.jar"
+if [[ -n "$REUSE" && -z "$FIXTURE" && -z "${OMNITUNNEL_TARGETS:-}" ]]; then
+  mkdir -p "$(dirname "$REUSE")"
+  cp "$OUT" "$REUSE"
+fi
 echo "build-tunnel: wrote $OUT ($TARGETS${FIXTURE:+, Cloudflare Access fixture})"
