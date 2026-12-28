@@ -9,7 +9,7 @@ import com.jetsetslow.omniterm.data.LanNetwork
  * so it must remain valid on Android's ICU regex engine — character classes and quantifiers only,
  * no literal braces or brackets.
  */
-internal object WakeOnLan {
+object WakeOnLan {
     /** Six hex octets in colon form; [isValidMac] normalizes hyphens to colons first, so it
      *  accepts exactly what `macAddressError` accepts (mixed separators included). */
     val MAC_REGEX: Regex = Regex("""^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$""")
@@ -20,7 +20,7 @@ internal object WakeOnLan {
     fun macBytes(mac: String): ByteArray? {
         if (!isValidMac(mac)) return null
         val hex = mac.trim().split(":", "-")
-        return ByteArray(6) { Integer.parseInt(hex[it], 16).toByte() }
+        return ByteArray(6) { hex[it].toInt(16).toByte() }
     }
 
     /**
@@ -48,7 +48,7 @@ internal object WakeOnLan {
                 out[index * 2] = HEX_DIGITS[value ushr 4]
                 out[index * 2 + 1] = HEX_DIGITS[value and 0x0F]
             }
-            String(out)
+            out.concatToString()
         }
 
     /** The magic packet for [mac] — 6×0xFF, the MAC 16 times, then the SecureOn password when
@@ -59,9 +59,9 @@ internal object WakeOnLan {
         val bytes = ByteArray(6 + 16 * mac.size + (password?.size ?: 0))
         for (i in 0..5) bytes[i] = 0xff.toByte()
         for (i in 6 until 6 + 16 * mac.size step mac.size) {
-            System.arraycopy(mac, 0, bytes, i, mac.size)
+            mac.copyInto(bytes, i)
         }
-        if (password != null) System.arraycopy(password, 0, bytes, 6 + 16 * mac.size, password.size)
+        if (password != null) password.copyInto(bytes, 6 + 16 * mac.size)
         return bytes
     }
 

@@ -12259,13 +12259,7 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 val ok = try {
                     kotlinx.coroutines.withContext(Dispatchers.IO) {
-                        val address = java.net.InetAddress.getByName(target.broadcastIp)
-                        val packet = java.net.DatagramPacket(bytes, bytes.size, address, target.port)
-                        // `use` so a throwing send() cannot leak the socket.
-                        java.net.DatagramSocket().use { socket ->
-                            socket.broadcast = true
-                            socket.send(packet)
-                        }
+                        sendWakeOnLanPacket(target.broadcastIp, target.port, bytes)
                     }
                     repository.updateLastWoken(target.id, System.currentTimeMillis())
                     true
