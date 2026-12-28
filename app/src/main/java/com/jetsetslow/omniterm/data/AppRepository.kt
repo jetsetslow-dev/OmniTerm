@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 
 /** What a grant restore added, and the labels of the tokens this phone already had (kept as they were). */
@@ -832,16 +833,28 @@ class AppRepository(private val db: AppDatabase) {
     }
 
     /** Encrypts the SecureOn passwords that older versions saved as plain text. */
-    suspend fun encryptSavedWolPasswords() = db.withTransaction {
-        db.wolTargetDao().getAllWolTargets().filter { isStoredPlain(it.secureOnPassword) }.forEach {
-            db.wolTargetDao().updateSecureOnPassword(it.id, SecretStore.encrypt(it.secureOnPassword))
-        }
+    suspend fun encryptSavedWolPasswords() = replacingPlainText {
+        val plain = db.wolTargetDao().getAllWolTargets().filter { isStoredPlain(it.secureOnPassword) }
+        plain.forEach { db.wolTargetDao().updateSecureOnPassword(it.id, SecretStore.encrypt(it.secureOnPassword)) }
+        plain.isNotEmpty()
     }
 
     /** Encrypts the alert forwarding address (a webhook's address is itself a key) older versions saved as plain text. */
-    suspend fun encryptSavedAlertAddress() = db.withTransaction {
-        db.appSettingDao().getSetting(AlertForwarding.SETTING_URL)?.takeIf { isStoredPlain(it.value) }
-            ?.let { db.appSettingDao().insertSetting(encryptSetting(it)) }
+    suspend fun encryptSavedAlertAddress() = replacingPlainText {
+        val plain = db.appSettingDao().getSetting(AlertForwarding.SETTING_URL)?.takeIf { isStoredPlain(it.value) }
+        plain?.let { db.appSettingDao().insertSetting(encryptSetting(it)) }
+        plain != null
+    }
+
+    /**
+     * Runs [update], which says whether it replaced anything. The database file keeps the old text
+     * until SQLite's log is written back into it, which on a quiet app can take days: do it now.
+     */
+    private suspend fun replacingPlainText(update: suspend () -> Boolean) {
+        if (!db.withTransaction { update() }) return
+        withContext(Dispatchers.IO) {
+            db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+        }
     }
 
     private fun isStoredPlain(stored: String?) = !stored.isNullOrEmpty() && !SecretStore.isEncrypted(stored)

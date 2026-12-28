@@ -1,6 +1,8 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import androidx.room.Room
+import androidx.room.RoomDatabase
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
@@ -69,6 +71,26 @@ class WolPasswordStorageRobolectricTest {
 
         repo.encryptSavedWolPasswords()
         assertEquals("a second start leaves it alone", converted, db.stored())
+    }
+
+    @Test
+    fun aConvertedPasswordIsGoneFromTheDatabaseFiles() = runBlocking {
+        // Its own database: the app's is opened once per process, so its files can belong to an earlier test.
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val db = Room.databaseBuilder(context, AppDatabase::class.java, "files_test")
+            .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING).build()
+        val folder = context.getDatabasePath("files_test").parentFile!!
+        fun holding() = folder.listFiles().orEmpty().filter { it.readBytes().toString(Charsets.ISO_8859_1).contains(password) }.map { it.name }
+        try {
+            db.wolTargetDao().insertWolTarget(target("nas", password))
+            withContext(Dispatchers.IO) { db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
+            assertEquals("in the file itself, as an older version leaves it", listOf("files_test"), holding())
+
+            AppRepository(db).encryptSavedWolPasswords()
+            assertEquals(emptyList<String>(), holding())
+        } finally {
+            db.close()
+        }
     }
 
     @Test
