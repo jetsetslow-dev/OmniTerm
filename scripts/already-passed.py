@@ -49,7 +49,8 @@ UNRELATED = [
     "scripts/check-go-vulnerabilities.py", "scripts/check-licenses.py", "scripts/check-pinned-images.py",
     "scripts/vulnerability_checks.py", "scripts/verify-*.py", "scripts/generate-release-sboms.sh",
     "scripts/collect-release-apks.sh", "scripts/release*.sh", "scripts/wait-for-rekor.sh",
-    "scripts/pr-already-tested.sh", "scripts/refresh-verification-metadata.sh",
+    "scripts/app-changed.py", "scripts/restart-unstarted-jobs.py", "scripts/pr-already-tested.sh",
+    "scripts/refresh-verification-metadata.sh",
     "scripts/secret-scan.sh", "scripts/gen_logo.py", "scripts/generate-unicode-width.py",
 ]
 DEVICE_TESTS = "app/src/androidTest/**"

@@ -57,6 +57,15 @@ step 5 out (say so in the PR).
 - A unit test that reads a file outside the app's sources goes into its `READERS`; `scripts/test-already-passed.py` fails otherwise.
 - Always run: secret scan, CodeQL, dependency review, the release SBOM check, and the tooling job on any build-affecting change.
   Everything runs in full weekly on main (`codeql.yml`, schedule).
+- After the merge, main publishes no prerelease when the app is the same as in the newest release (`scripts/app-changed.py`). A new
+  file counts as part of the app until its `NOT_IN_APP` lists it.
+
+## Mac jobs that got no machine
+- GitHub is short of Apple-silicon Macs: a job that gets none in 15 minutes is cancelled before its first step, with the note "was not
+  acquired by Runner". Nothing ran, so it says nothing about the change: neither a pass nor a failure.
+- `restart-unstarted-jobs.yml` starts such jobs again, about twice an hour (`scripts/restart-unstarted-jobs.py`; `--dry-run` shows what
+  it would do). It leaves a run alone when any job in it ran and failed, or when a newer commit replaced it.
+- A new workflow with a Mac job goes into both files; `scripts/test-restart-unstarted-jobs.py` fails otherwise.
 
 ## Repeats on one processor
 - PR Check repeats every unit-test class the change adds or edits five more times, on one processor only

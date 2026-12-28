@@ -188,6 +188,8 @@ step_scripts() {
   ./scripts/test-release-version.sh
   ./scripts/test-ci-gradle-gate.sh
   python3 -I -B ./scripts/test-already-passed.py
+  python3 -I -B ./scripts/test-app-changed.py
+  python3 -I -B ./scripts/test-restart-unstarted-jobs.py
   ./scripts/test-pr-already-tested.sh
   ./scripts/test-retry-network.sh
   ./scripts/test-wait-for-rekor.sh

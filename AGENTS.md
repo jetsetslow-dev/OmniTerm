@@ -151,7 +151,8 @@ Before changing dependencies, plugins, catalogs, repositories or SBOMs: read `do
 - On failure read the exact failed job and logs before editing. Separate source/test failures from runner, memory,
   dependency-verification, signing, artifact, SBOM, release-only and security-analysis failures.
 - Fix the cause, validate the final tree locally, push a new head, monitor the replacement. Never rerun an unchanged failed
-  workflow; state what changes next and what result ends the loop.
+  workflow; state what changes next and what result ends the loop. Only a job that never got a machine is restarted
+  (`restart-unstarted-jobs.yml`): nothing ran.
 - The PR is incomplete until its exact final head passes Build & Test, Room migrations, release SBOM generation, CodeQL,
   dependency review, Scorecard/repository security checks and every platform/release job selected for it.
 - No device/emulator: preflight reports the migration matrix deferred; hosted CI must pass it before merge. Never merge on

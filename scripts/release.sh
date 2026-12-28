@@ -120,7 +120,8 @@ if [[ "$TAG" != *-* ]]; then
   done <<< "$SHA_PRERELEASES"
   [[ -n "$MATCHING_PRERELEASE" ]] || {
     echo "release: $TAG requires a published ${TAG}-* prerelease for $LOCAL_SHA" >&2
-    echo "         Wait for (or rerun) the automatic main workflow before promoting production." >&2
+    echo "         Wait for the automatic main workflow. If it published nothing because the app had not" >&2
+    echo "         changed, run ./scripts/release.sh --prerelease main.1, then promote that one." >&2
     exit 1
   }
 fi

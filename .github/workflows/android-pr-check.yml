@@ -125,6 +125,8 @@ jobs:
           check ./scripts/test-change-detectors.sh
           check ./scripts/test-ci-gradle-gate.sh
           check python3 -I -B ./scripts/test-already-passed.py
+          check python3 -I -B ./scripts/test-app-changed.py
+          check python3 -I -B ./scripts/test-restart-unstarted-jobs.py
           check ./scripts/test-pr-already-tested.sh
           check ./scripts/test-secret-scan.sh
           check ./scripts/test-check-duplicates.sh
