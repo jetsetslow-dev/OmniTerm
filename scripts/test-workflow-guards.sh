@@ -208,6 +208,21 @@ for scan_job in {j for j, _ in found.values()}:
     if key(scan_job, "environment") or "secrets." in body or not re.search(
             r"^    permissions:\n      contents: read\n(?!      )", body + "\n", re.M):
         problems.append(f"{scan_job}, which scans, must hold no environment or secret and only contents: read")
+# "The app has not changed" may skip main's automatic prerelease, never a tag or a manual run, and
+# anything but a clear "false" builds.
+if "changes" not in jobs:
+    problems.append("no job looks whether the app has changed")
+else:
+    trigger = key("changes", "if") or ""
+    for event in ("github.event_name == 'workflow_run' &&", "|| github.event_name == 'push'", "|| github.event_name == 'workflow_dispatch'"):
+        if event not in trigger:
+            problems.append(f"changes, which every job waits for, no longer runs on: {event}")
+    asks = [c for _, c, body in steps("changes") if any("scripts/app-changed.py" in l for l in body)]
+    if asks != ["github.event_name == 'workflow_run'"]:
+        problems.append("only main's automatic prerelease may ask scripts/app-changed.py")
+    for job in {"release"} | {j for j, _ in found.values()}:
+        if "changes" not in needs(job) or key(job, "if") != "needs.changes.outputs.app != 'false'":
+            problems.append(f"{job} must run unless changes answered 'false'")
 for p in problems:
     print(f"android-release.yml: {p}")
 sys.exit(1 if problems else 0)
@@ -813,19 +828,19 @@ SCAN_JOB='re.search(r"\n  vulnerability-scan:\n.*?(?=\n  release:\n)", s, re.S).
 expect_failure --release-scan scan-missing "
 import re, sys
 s = open(sys.argv[1]).read()
-s = s.replace($SCAN_JOB, '').replace('    needs: vulnerability-scan\n', '')
+s = s.replace($SCAN_JOB, '').replace('    needs: [changes, vulnerability-scan]\n', '    needs: changes\n')
 open(sys.argv[2], 'w').write(s)"
 expect_failure --release-scan publish-without-scan "
 import sys
 s = open(sys.argv[1]).read()
-assert '    needs: vulnerability-scan\n' in s, 'the needs line changed; update this test'
-open(sys.argv[2], 'w').write(s.replace('    needs: vulnerability-scan\n', ''))"
+assert '    needs: [changes, vulnerability-scan]\n' in s, 'the needs line changed; update this test'
+open(sys.argv[2], 'w').write(s.replace('    needs: [changes, vulnerability-scan]\n', '    needs: changes\n'))"
 expect_failure --release-scan scan-after-upload "
 import re, sys
 s = open(sys.argv[1]).read()
 job = $SCAN_JOB
 scan = job[job.index('\n      - name: Scan the Go tunnel library'):]
-s = s.replace(job, '').replace('    needs: vulnerability-scan\n', '')
+s = s.replace(job, '').replace('    needs: [changes, vulnerability-scan]\n', '    needs: changes\n')
 anchor = '          if-no-files-found: error\n'
 assert s.count(anchor) == 1, 'the upload step changed; update this test'
 open(sys.argv[2], 'w').write(s.replace(anchor, anchor + scan.rstrip('\n') + '\n'))"
@@ -833,7 +848,24 @@ expect_failure --release-scan tag-push-skips-scan "
 import re, sys
 s = open(sys.argv[1]).read()
 job = $SCAN_JOB
-open(sys.argv[2], 'w').write(s.replace(job, job.replace(\"      github.event_name == 'push' ||\n\", '')))"
+open(sys.argv[2], 'w').write(s.replace(job, job.replace(\" != 'false'\n\", \" != 'false' && github.event_name != 'push'\n\")))"
+# Skipping an unchanged app: only for main's automatic prerelease, and only on a clear "false".
+expect_failure --release-scan tag-push-may-be-skipped "
+import sys
+s = open(sys.argv[1]).read()
+step = \"        id: compare\n        if: github.event_name == 'workflow_run'\n\"
+assert s.count(step) == 1, 'the compare step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(step, '        id: compare\n'))"
+expect_failure --release-scan doubt-skips-release "
+import sys
+s = open(sys.argv[1]).read()
+open(sys.argv[2], 'w').write(s.replace(\"needs.changes.outputs.app != 'false'\", \"needs.changes.outputs.app == 'true'\"))"
+expect_failure --release-scan trigger-never-publishes "
+import sys
+s = open(sys.argv[1]).read()
+line = \"      github.event_name == 'push' ||\n\"
+assert s.count(line) == 1, 'the trigger condition changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(line, ''))"
 expect_failure --release-scan dry-run-skips-govulncheck "
 import sys
 s = open(sys.argv[1]).read()

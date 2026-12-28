@@ -16,8 +16,9 @@ env:
 #       channel with a deterministic per-commit tag. Waiting for that aggregate workflow prevents
 #       publishing a commit whose build, tests, lint, release tooling, or CodeQL analysis failed.
 #       Production releases stay manual (dispatch with release_channel=production or
-#       a bare v* tag push). No paths filter: mixing paths-ignore with the tags trigger can
-#       suppress tag-triggered runs, and a doc-only prerelease is harmless.
+#       a bare v* tag push). A commit that leaves the app as it was publishes nothing: the job
+#       "Look for changes to the app" decides that, because a paths filter beside the tags trigger
+#       can suppress tag-triggered runs.
 on:
   workflow_dispatch:
     inputs:
@@ -63,18 +64,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The CI vulnerability scans, on the exact commit this run would publish, before the publishing job
-  # starts: a finding fails this job, so `release` (which needs it) never runs, never asks for its
-  # environment (production's approval included) and never decodes a secret, and nothing is
-  # uploaded. Every trigger runs it, dry runs included: its `if` is the release job's own, and none of
-  # its steps has a condition (scripts/test-workflow-guards.sh keeps all of that). Read-only, no
-  # environment, no secrets. The Maven graphs come from the same Gradle configurations and init
-  # script as the SBOMs the release job publishes (scripts/generate-release-sboms.sh), built here
-  # because the release job only builds them after it has the environment and its secrets.
-  # .github/vulnerability-exceptions.toml applies; docs/RELEASE_RUNBOOK.md says what to do when this
-  # blocks a release.
-  vulnerability-scan:
-    name: Scan for known vulnerabilities
+  # main's automatic prerelease is skipped when the app is the same as in the newest published
+  # release (scripts/app-changed.py): it would only be the same app under a new number. A tag and a
+  # manual run never ask, so they always build, and so does every doubt: only the answer "false"
+  # skips the jobs below. Which triggers may publish at all is decided here, for every job.
+  changes:
+    name: Look for changes to the app
     if: >-
       (github.event_name == 'workflow_run' &&
        github.event.workflow_run.conclusion == 'success' &&
@@ -83,6 +78,42 @@ jobs:
        github.event.workflow_run.head_branch == 'main') ||
       github.event_name == 'push' ||
       github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      app: ${{ steps.compare.outputs.app }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ env.BUILD_SHA }}
+
+      - name: Compare with the newest release
+        id: compare
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 -I -B scripts/app-changed.py "$BUILD_SHA" 2> >(tee -a "$GITHUB_STEP_SUMMARY" >&2) >> "$GITHUB_OUTPUT"
+
+  # The CI vulnerability scans, on the exact commit this run would publish, before the publishing job
+  # starts: a finding fails this job, so `release` (which needs it) never runs, never asks for its
+  # environment (production's approval included) and never decodes a secret, and nothing is
+  # uploaded. Every run that builds has it, dry runs included: its `if` is the release job's own, and
+  # none of its steps has a condition (scripts/test-workflow-guards.sh keeps all of that). Read-only,
+  # no environment, no secrets. The Maven graphs come from the same Gradle configurations and init
+  # script as the SBOMs the release job publishes (scripts/generate-release-sboms.sh), built here
+  # because the release job only builds them after it has the environment and its secrets.
+  # .github/vulnerability-exceptions.toml applies; docs/RELEASE_RUNBOOK.md says what to do when this
+  # blocks a release.
+  vulnerability-scan:
+    name: Scan for known vulnerabilities
+    needs: changes
+    if: needs.changes.outputs.app != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -121,15 +152,8 @@ jobs:
 
   release:
     name: Build signed AAB and APK
-    needs: vulnerability-scan
-    if: >-
-      (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_repository.full_name == github.repository &&
-       github.event.workflow_run.head_branch == 'main') ||
-      github.event_name == 'push' ||
-      github.event_name == 'workflow_dispatch'
+    needs: [changes, vulnerability-scan]
+    if: needs.changes.outputs.app != 'false'
     runs-on: ubuntu-latest
     # The job took 36 to 45 minutes in the runs before 2026-12-07 (the unit tests and lint 22 to 26,
     # the signed build 11 to 15), and run 47821899059 hit the old 45-minute limit while the AAB was
