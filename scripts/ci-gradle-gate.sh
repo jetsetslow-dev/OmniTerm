@@ -62,7 +62,8 @@ case "${1:-}" in
       set -- "$1"
       for class in $GATE_ONLY; do set -- "$@" --tests "$class"; done
     fi
-    run_gradle_direct "$@"
+    # A failure does not hold back the part's other tasks: one run shows everything that is wrong.
+    run_gradle_direct "$@" --continue
     ;;
   *)
     echo "usage: ci-gradle-gate.sh compile | test <gradle task or argument>..." >&2
