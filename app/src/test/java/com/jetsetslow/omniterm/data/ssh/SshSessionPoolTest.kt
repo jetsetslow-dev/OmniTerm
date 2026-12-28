@@ -185,6 +185,41 @@ class SshSessionPoolTest {
         }
     }
 
+    /**
+     * OC-U2-files-4: closeAll can retire the entry an acquire has just selected (between its
+     * takeIf and its lease increment) because closeAll does not hold the per-key mutex. The
+     * acquire must then retry selection under the per-key mutex and return the replacement
+     * session, not fail with "pool was reset". The reset is driven from inside the selected
+     * session's isConnected answer — exactly the selection call — and a replacement is adopted
+     * in that same instant, also deterministically.
+     */
+    @Test
+    fun acquireRetryingAfterCloseAllRetiresSelectedSessionReturnsReplacement() = runBlocking {
+        val pool = SshSessionPool(connectTimeoutMs = 1_000)
+        val creds = creds("race.example")
+        val old = mockk<Session>(relaxed = true)
+        val replacement = connectedSession()
+        var reset = false
+        every { old.isConnected } answers {
+            if (!reset) {
+                reset = true
+                pool.closeAll()
+                pool.adopt(creds, replacement)?.close()
+            }
+            true
+        }
+        val firstLease = pool.adopt(creds, old)
+        check(firstLease != null)
+        firstLease.close()
+
+        val lease = pool.acquire(creds)
+        try {
+            assertTrue("acquire returns the replacement session", lease.session === replacement)
+        } finally {
+            lease.close()
+        }
+    }
+
     @Test
     fun sweepBeforeExpiryKeepsSessions() {
         val pool = SshSessionPool(connectTimeoutMs = 1_000)
