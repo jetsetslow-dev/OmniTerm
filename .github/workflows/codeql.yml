@@ -90,7 +90,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The full test run of both variants took 55 minutes on a good day and hit 60 on a slow runner.
+    timeout-minutes: 90
     env:
       # The build fetches the Go tunnel library's modules into .go-toolchain/ (ignored by git);
       # gomobile's example apps there are not ours to analyse. The extractor indexes XML by these

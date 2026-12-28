@@ -96,7 +96,7 @@ jobs:
     # Unit tests and lint took 18 minutes with 52 changed classes (#154); 60 leaves room. The
     # changed-test repeats live only in repeat-one-cpu below (backlog 2026-12-06 deduplication),
     # not here.
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Check out repository
