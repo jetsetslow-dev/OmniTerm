@@ -131,8 +131,8 @@ fun MonitorScreen(viewModel: AppViewModel) {
                 when (MonitorTab.entries.getOrNull(page)) {
                     MonitorTab.Overview, null -> OverviewTab(viewModel, srv)
                     MonitorTab.Specs -> SpecsTab(viewModel, srv)
-                    MonitorTab.Processes -> ProcessesTab(viewModel, srv)
-                    MonitorTab.Services -> ServicesTab(viewModel, srv)
+                    MonitorTab.Processes -> ProcessesTab(viewModel, srv, active = viewModel.activeMonitorTab == page)
+                    MonitorTab.Services -> ServicesTab(viewModel, srv, active = viewModel.activeMonitorTab == page)
                     MonitorTab.Logs -> LogsTab(viewModel)
                     MonitorTab.Scripts -> QuickScriptsMonitorTab(viewModel, srv)
                     MonitorTab.Cron -> CronMonitorTab(viewModel, srv)
@@ -1108,10 +1108,10 @@ private fun killWordings(windows: Boolean): List<KillWording> = if (windows) lis
 )
 
 @Composable
-fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
+fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity, active: Boolean = true) {
     // Real process list from `ps` over SSH, with a second of disk and GPU sampling; reloads on
     // host change. A sort change re-sorts what is loaded.
-    SafeLaunchedEffect(srv.id) { viewModel.loadProcesses() }
+    SafeLaunchedEffect(srv.id, active) { if (active) viewModel.loadProcesses() }
     val simProcesses = viewModel.processes
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
@@ -1309,8 +1309,8 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
 }
 
 @Composable
-fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
-    SafeLaunchedEffect(srv.id) { viewModel.loadServices() }
+fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity, active: Boolean = true) {
+    SafeLaunchedEffect(srv.id, active) { if (active) viewModel.loadServices() }
     val simServices = viewModel.services
     // One stream at a time: a second tap superseded (cancelled and restarted) the command that
     // was still running, so the row's controls wait for it instead.
@@ -1350,6 +1350,10 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
         }
         OverflowLazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f),
+            state = rememberTopAnchoredLazyListState(
+                order = simServices.map { it.name },
+                keys = simServices.map { it.name },
+            ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (!viewModel.servicesLoading && simServices.isEmpty()) item { EmptyState(stringResource(R.string.no_services_returned)) }

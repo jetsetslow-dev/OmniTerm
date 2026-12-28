@@ -15078,12 +15078,16 @@ class AppViewModel @JvmOverloads constructor(
     /** Which typed-name check is current: a cancelled one's late answer must not act. */
     private var tmuxNameCheckGeneration = 0L
 
+    private var tmuxNameCheckJob: Job? = null
+
     /**
      * Drops a running typed-name check: its answer is ignored, so a dismissed picker cannot
      * start a connection, and the busy state clears at once for a reopened picker.
      */
     fun cancelTmuxNameCheck() {
         tmuxNameCheckGeneration++
+        tmuxNameCheckJob?.cancel()
+        tmuxNameCheckJob = null
         tmuxNameCheckBusy = false
     }
 
@@ -15117,9 +15121,9 @@ class AppViewModel @JvmOverloads constructor(
             }
         }
         if (tmuxNameCheckBusy) return
-        tmuxNameCheckBusy = true
         val generation = ++tmuxNameCheckGeneration
-        safeScope.launch {
+        tmuxNameCheckBusy = true
+        tmuxNameCheckJob = safeScope.launch {
             val result = try {
                 val presence = withContext(Dispatchers.IO) {
                     remoteTmuxSessionExists(buildCredentials(srv), valid)

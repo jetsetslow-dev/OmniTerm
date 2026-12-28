@@ -2539,7 +2539,14 @@ fun ServersMainView(viewModel: AppViewModel) {
             // Outside the empty-list branch: a filter that shows no hosts for a moment (the Online
             // chip while the last online host is re-checked) must not throw the position away.
             val hostListState = rememberTopAnchoredLazyListState(
-                order = Triple(HostOrder(viewModel.hostSort, viewModel.hostSortDirection), viewModel.serverSearchText, viewModel.selectedGroupChips),
+                order = listOf(
+                    HostOrder(viewModel.hostSort, viewModel.hostSortDirection),
+                    viewModel.serverSearchText,
+                    viewModel.selectedGroupChips,
+                    viewModel.serversStatusChip,
+                    viewModel.selectedTagChips,
+                    viewModel.serversTagsMatchAll,
+                ),
                 keys = filteredList.map { it.id },
             )
             if (filteredList.isEmpty()) {
@@ -2888,7 +2895,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 Text(hostCheckingText(viewModel, server.id), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
                                             viewModel.tunnelDownReasons[server.id]?.let { tunnelDown ->
-                                                TunnelDownNotice(tunnelDown, "server.tunnelDown.${server.id}") { viewModel.navigateTo(Screen.VpnTunnels) }
+                                                TunnelDownNotice(tunnelDown, "server.tunnelDown.${server.id}") { viewModel.tunnelsPopupOpen = true }
                                             }
                                         }
                                     } else {
@@ -4699,11 +4706,13 @@ fun AddServerSheet(
         },
     )
 
+    // Captured when the dialog opens: route by this, not by flags that dismissal can clear.
+    val generateForJumpHost = showGenerateJumpKey
     if (showGenerateKeyForHost || showGenerateJumpKey) {
         GenerateKeyDialog(
             viewModel = viewModel,
             onDismiss = { showGenerateKeyForHost = false; showGenerateJumpKey = false },
-            onGenerated = { alias -> if (showGenerateJumpKey) proxyKeyAlias = alias else selectedKey = alias },
+            onGenerated = { alias -> if (generateForJumpHost) proxyKeyAlias = alias else selectedKey = alias },
         )
     }
     if (showImportKeyForHost || showImportJumpKey) {
