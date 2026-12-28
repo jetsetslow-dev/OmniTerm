@@ -1066,6 +1066,15 @@ internal val SSH_AUTH_FAILURE_NEEDLES = listOf(
     "auth fail", "auth cancel", "userauth fail", "permission denied", "authentication failed",
 )
 
+internal val SHARE_AUTH_FAILURE_NEEDLES = SSH_AUTH_FAILURE_NEEDLES + listOf(
+    "login failed", "logon failure", "logon_failure", "http 401", "http 403", "unauthorized",
+)
+
+internal fun isShareAuthFailure(message: String?): Boolean {
+    val msg = message.orEmpty()
+    return SHARE_AUTH_FAILURE_NEEDLES.any { msg.contains(it, ignoreCase = true) }
+}
+
 internal fun isTerminalAuthFailure(message: String?): Boolean {
     val msg = message.orEmpty().removePrefix("SSH Error:").trim()
     return SSH_AUTH_FAILURE_NEEDLES.any { msg.contains(it, ignoreCase = true) }
@@ -3522,9 +3531,19 @@ class AppViewModel @JvmOverloads constructor(
     private var networkShareAvailabilityJob: Job? = null
     private var networkShareAvailabilityRunning = false
 
+    /**
+     * Share id -> fingerprint of the credentials (and target/route) whose sign-in the server
+     * last rejected. Automatic checks must not present those credentials again — one failed
+     * sign-in a minute is how AD lockout and fail2ban arrive — until they change or the user
+     * taps Test on the share ([testNetworkShare], the one caller that bypasses this).
+     */
+    private val rejectedShareCredentials = java.util.concurrent.ConcurrentHashMap<Int, String>()
+
     // ── Cross-endpoint clipboard: copy/paste between shares and SFTP hosts, both directions ──
     var crossClipboard by mutableStateOf<List<RemoteFileRef>>(emptyList()); private set
     var crossClipboardIsMove by mutableStateOf(false); private set
+    /** Changes whenever the cross-endpoint clipboard is staged or cleared, so a finishing paste clears only the staging it pasted. */
+    private var crossClipboardGeneration = 0L
     var crossPasteRunning by mutableStateOf(false); private set
     /**
      * Opt-in: recurse into folders when pasting across endpoints. Off by default because a deep tree
@@ -21095,6 +21114,7 @@ class AppViewModel @JvmOverloads constructor(
             if (browsingShare?.id == share.id) closeShareBrowser()
             LiveRoutes.forget(LiveRoutes.share(share.id))
             shareTunnelDownReasons.remove(share.id)
+            rejectedShareCredentials.remove(share.id)
             showNetworkShareMessage("Deleted ${share.name}.")
         }
     }
@@ -21105,7 +21125,7 @@ class AppViewModel @JvmOverloads constructor(
                 repository.updateNetworkShare(it.copy(lastStatus = "checking"))
             }
             val problem = ShareHostLinks.problem(share, ShareHostLinks.linkedId(share)?.let { repository.getServerById(it) })
-            val check = updateNetworkShareAvailability(share)
+            val check = updateNetworkShareAvailability(share, manualRetest = true)
             val dialled = if (HostDisplay.hideSensitiveInfo) HostDisplay.address(share) else check.dialled
             withContext(Dispatchers.Main) {
                 showNetworkShareMessage(
@@ -21207,7 +21227,12 @@ class AppViewModel @JvmOverloads constructor(
      * as a host's is ([shareTunnelDownReasons]), and a check through a tunnel that reached the
      * share is the share list's tunnel badge ([LiveRoutes.CHECK]).
      */
-    private suspend fun updateNetworkShareAvailability(share: NetworkShareEntity): ShareCheck {
+    private suspend fun updateNetworkShareAvailability(share: NetworkShareEntity, manualRetest: Boolean = false): ShareCheck {
+        // No availability probing while the app is backgrounded (the periodic probe and every
+        // automatic recheck route through here); an explicit Test tap is taken in the foreground.
+        if (!manualRetest && telemetryProbingStopped.value) {
+            return ShareCheck(share.lastStatus, null, null, share.address)
+        }
         val route = ShareRoute.now(repository, share)
         val tunnelId = route.tunnelId
         val dialled = route.dialHost(share.address)
@@ -21244,8 +21269,14 @@ class AppViewModel @JvmOverloads constructor(
                         e.message ?: "This tunnel cannot carry this share."
                     }
                 }
+                val credentialKey = shareCredentialKey(share)
+                val credentialsRejected = !manualRetest && rejectedShareCredentials[share.id] == credentialKey
                 why = if (tunnelId != null && tunnelWhy != null) {
                     tunnelWhy
+                } else if (credentialsRejected) {
+                    // These exact credentials were just refused: presenting them again on the
+                    // next automatic cycle is another failed sign-in in the server's log.
+                    getApplication<Application>().getString(R.string.share_sign_in_rejected_saved_credentials)
                 } else {
                     try {
                         probeShareAuthenticated(share)
@@ -21253,9 +21284,12 @@ class AppViewModel @JvmOverloads constructor(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        e.message ?: "could not sign in or list the share"
+                        val failure = e.message ?: "could not sign in or list the share"
+                        if (isShareAuthFailure(failure)) rejectedShareCredentials[share.id] = credentialKey
+                        failure
                     }
                 }
+                if (why == null) rejectedShareCredentials.remove(share.id)
                 status = if (why == null) "online" else "unreachable"
             }
             else -> {
@@ -21288,6 +21322,35 @@ class AppViewModel @JvmOverloads constructor(
         }
         val tunnelName = tunnelId?.let { repository.getTunnel(it)?.name ?: "#$it" }
         return ShareCheck(status, why, tunnelName, dialled)
+    }
+
+    /**
+     * Fingerprint of everything a sign-in attempt presents: target, route and the effective
+     * credentials. Resolve linked profiles (and an SFTP key profile's key) so editing a profile's
+     * password or key changes the fingerprint; a missing/unusable profile is fingerprinted as
+     * unresolved (and fails before any sign-in is sent).
+     */
+    private suspend fun shareCredentialKey(share: NetworkShareEntity): String {
+        val effective = if (share.protocol.uppercase(Locale.ROOT) == "SFTP") {
+            runCatching { shareSshCredentials(share) }.getOrNull()?.let {
+                listOf(
+                    it.username, it.password.orEmpty(), it.privateKeyPem.orEmpty(),
+                    it.certificate.orEmpty(), it.passphrase.orEmpty(),
+                )
+            } ?: listOf("unresolved")
+        } else {
+            runCatching { shareCredentials(share) }.getOrNull()?.let { (user, pass) ->
+                listOf(user, pass)
+            } ?: listOf("unresolved")
+        }
+        val raw = listOf(
+            share.protocol, share.address, share.port.toString(), share.tunnelId?.toString().orEmpty(),
+            share.tunnelHost, share.authProfileId?.toString().orEmpty(),
+            share.anonymous.toString(), share.useHttps.toString(),
+        ) + effective
+        val joined = raw.joinToString("\u0000")
+        return MessageDigest.getInstance("SHA-256").digest(joined.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
     /**
@@ -22518,8 +22581,13 @@ class AppViewModel @JvmOverloads constructor(
     private val openWithMaxBytes = 256L * 1024 * 1024
 
     fun openSftpFileWithDevice(file: SftpFile, context: android.content.Context) {
+        val serverId = selectedServer?.id
         val path = joinPath(sftpPath, file.name)
-        openRemoteFileWithDevice(file.name, file.size, context, onStatus = { sftpStatus = it }) { out, onProgress ->
+        openRemoteFileWithDevice(
+            file.name, file.size, context,
+            onStatus = { sftpStatus = it },
+            stillCurrent = { selectedServer?.id == serverId },
+        ) { out, onProgress ->
             (sftpClientOrNull() ?: throw IllegalStateException("No SFTP connection"))
                 .downloadTo(path, out, onProgress)
         }
@@ -22527,8 +22595,14 @@ class AppViewModel @JvmOverloads constructor(
 
     fun openShareFileWithDevice(file: SftpFile, context: android.content.Context) {
         val share = browsingShare ?: return
+        val shareId = share.id
+        val generation = shareBrowserGeneration
         val path = shareEntryPath(file)
-        openRemoteFileWithDevice(file.name, file.size, context, onStatus = { shareStatus = it }) { out, onProgress ->
+        openRemoteFileWithDevice(
+            file.name, file.size, context,
+            onStatus = { shareStatus = it },
+            stillCurrent = { browsingShare?.id == shareId && shareBrowserGeneration == generation },
+        ) { out, onProgress ->
             browserClient(share).downloadTo(path, out, onProgress)
         }
     }
@@ -22538,6 +22612,7 @@ class AppViewModel @JvmOverloads constructor(
         sizeBytes: Long,
         context: android.content.Context,
         onStatus: (String) -> Unit,
+        stillCurrent: () -> Boolean = { true },
         download: suspend (java.io.OutputStream, (Long, Long) -> Unit) -> Unit,
     ) {
         if (openWithBusy) return
@@ -22561,6 +22636,7 @@ class AppViewModel @JvmOverloads constructor(
                         // Capped on the bytes actually arriving (the listing size is only a
                         // hint): past the ceiling the download aborts and the partial cache
                         // file is deleted below, never handed to another app as if complete.
+                        var copiedBytes = 0L
                         file.outputStream().use { raw ->
                             val out = CappedOutputStream(
                                 raw,
@@ -22573,6 +22649,16 @@ class AppViewModel @JvmOverloads constructor(
                                     onStatus("Preparing $safeName… ${(done * 100 / denominator).toInt()}%")
                                 }
                             }
+                            copiedBytes = out.size
+                        }
+                        // A download can end without throwing yet short — a closed browsing
+                        // client reads as EOF — and that partial file must not reach a viewer.
+                        if (sizeBytes > 0 && copiedBytes != sizeBytes) {
+                            throw java.io.IOException(
+                                appContext.getString(
+                                    R.string.share_open_with_download_ended_early, copiedBytes, sizeBytes,
+                                ),
+                            )
                         }
                     } catch (e: Exception) {
                         file.delete()
@@ -22580,6 +22666,13 @@ class AppViewModel @JvmOverloads constructor(
                     }
                     pruneOpenWithCache(dir)
                     file
+                }
+                // The browser/host moved on while downloading (its close ends the read as
+                // EOF): the file is no longer the one the user asked to open here.
+                if (!stillCurrent()) {
+                    runCatching { target.delete() }
+                    onStatus(appContext.getString(R.string.share_open_with_changed_while_downloading))
+                    return@launch
                 }
                 val uri = androidx.core.content.FileProvider.getUriForFile(
                     appContext, "${appContext.packageName}.fileprovider", target,
@@ -22742,12 +22835,14 @@ class AppViewModel @JvmOverloads constructor(
             (crossClipboard + refs).distinctBy { "${it.serverId}|${it.shareId}|${it.dir}|${it.name}" }
         }
         crossClipboardIsMove = move
+        crossClipboardGeneration++
         invalidateCrossPasteWarning()
     }
 
     fun clearCrossClipboard() {
         crossClipboard = emptyList()
         crossClipboardIsMove = false
+        crossClipboardGeneration++
         invalidateCrossPasteWarning()
     }
 
@@ -22782,6 +22877,8 @@ class AppViewModel @JvmOverloads constructor(
         val refs = crossClipboard
         if (refs.isEmpty()) return
         val isMove = crossClipboardIsMove
+        val crossGenerationAtStart = crossClipboardGeneration
+        val localGenerationAtStart = sftpClipboardGeneration
         val destLabel = destServer?.name ?: destShare?.let(::shareEndpointLabel).orEmpty()
         safeScope.launch {
             crossPasteRunning = true
@@ -22998,8 +23095,13 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 // A fully successful paste consumes the clipboard — for moves (the sources are
                 // gone) and for copies (pasting the same thing twice is almost never intended;
-                // re-copying is one tap). Partial failures keep it staged for a retry.
-                if (firstErr == null) {
+                // re-copying is one tap). Partial failures keep it staged for a retry. Staging
+                // done while this paste ran (either generation moved) is not this paste's to
+                // clear and stays for the next paste.
+                if (firstErr == null &&
+                    crossClipboardGeneration == crossGenerationAtStart &&
+                    sftpClipboardGeneration == localGenerationAtStart
+                ) {
                     clearCrossClipboard()
                     sftpClearClipboard()
                 }
@@ -24298,7 +24400,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     private suspend fun writeEndpointBookmark(serverId: Int?, shareId: Int?, path: String, replacing: EndpointBookmark?) {
-        val normalized = path.trim().ifBlank { "/" }
+        val normalized = path.ifBlank { "/" }
         bookmarksMutex.withLock {
             replacing?.let { old ->
                 val oldKey = when {
@@ -24374,16 +24476,23 @@ class AppViewModel @JvmOverloads constructor(
 
     fun sftpMkdir(name: String) {
         if (sftpOpRunning) return
-        val srv = selectedServer
+        val srv = selectedServer ?: run {
+            sftpError = getApplication<Application>().getString(R.string.sftp_mkdir_no_host)
+            return
+        }
+        val directory = sftpPath
+        val sudo = sftpSudo
+        val path = joinPath(directory, name)
         safeScope.launch {
             sftpOpRunning = true
             try {
-                val err = if (sftpSudo && srv != null)
-                    runSftpSudo(srv, "mkdir -- ${shellQuote(joinPath(sftpPath, name))}")
-                else { sftpClientOrNull()?.mkdir(joinPath(sftpPath, name)); null }
+                val err = if (sudo)
+                    runSftpSudo(srv, "mkdir -- ${shellQuote(path)}")
+                else { sftpClientFor(srv).mkdir(path); null }
                 if (err != null) { sftpError = err; return@launch }
-                sftpStatus = "Created \"$name\"${sudoTag()}"
-                loadSftp(sftpPath)  // reload only on success — loadSftp clears sftpError.
+                sftpStatus = "Created \"$name\"${if (sudo) " (sudo)" else ""}"
+                // Reload only if still viewing the captured folder — loadSftp clears sftpError.
+                if (isSftpLocation(srv.id, directory, sudo)) loadSftp(directory)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { sftpError = e.message ?: "Create failed" }
             finally { sftpOpRunning = false }
@@ -24509,8 +24618,14 @@ class AppViewModel @JvmOverloads constructor(
                 if (sftpSudo) RemoteCommands.sudoRefusal(listOut)?.let { sftpError = "Extract refused: $it"; return@launch }
                 val entries = RemoteCommands.parseArchiveList(file.name, listOut)
                 if (entries == null) {
-                    sftpError = "Extract refused: \"${file.name}\" could not be listed on this host, so its contents were not checked. " +
-                        "A listing tool (zipinfo, unzip, tar or bsdtar) may be missing on this host. Nothing was extracted."
+                    val listingTool = when {
+                        file.name.lowercase(Locale.ROOT).endsWith(".rar") -> "bsdtar or unrar"
+                        file.name.lowercase(Locale.ROOT).endsWith(".zip") -> "zipinfo or unzip"
+                        else -> "tar, zipinfo, unzip, bsdtar or unrar"
+                    }
+                    sftpError = getApplication<Application>().getString(
+                        R.string.sftp_extract_refused_unlisted, file.name, listingTool,
+                    )
                     return@launch
                 }
                 RemoteCommands.archiveEntryRefusal(entries)?.let { refusal ->
@@ -24751,6 +24866,7 @@ class AppViewModel @JvmOverloads constructor(
                 }
             }
             crossClipboardIsMove = move
+            crossClipboardGeneration++
             invalidateCrossPasteWarning()
         }
         val verb = if (move) "Cut" else "Copied"
@@ -25001,8 +25117,9 @@ class AppViewModel @JvmOverloads constructor(
                         "${if (context.isMove) "Moved" else "Copied"} " + getApplication<Application>().resources.getQuantityString(R.plurals.count_items, processedCount, processedCount) + " here" +
                             if (context.sudo) " (sudo)" else ""
                     }
-                    // A successful paste consumes the clipboard (copy included — re-copying is one tap).
-                    sftpClearClipboard()
+                    // A successful paste consumes the clipboard (copy included — re-copying is one
+                    // tap), unless a new staging replaced it while the paste ran.
+                    if (context.clipboardGeneration == sftpClipboardGeneration) sftpClearClipboard()
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { sftpError = "Paste failed: ${e.message}" }

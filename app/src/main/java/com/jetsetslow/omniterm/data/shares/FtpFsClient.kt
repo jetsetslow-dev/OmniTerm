@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm.data.shares
 
 import com.jetsetslow.omniterm.data.SftpFile
+import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -40,6 +41,13 @@ class FtpFsClient(
     // safely anyway; separate client instances still transfer in parallel.
     private val transferLock = Mutex()
     @Volatile private var pooledTransferFtp: FTPClient? = null
+
+    /**
+     * The data stream of the transfer in flight, if any. commons-net hands it out wrapped and
+     * does not track it, so dropping the control socket alone cannot wake a copy loop blocked
+     * reading/writing it during an outage — cancel/close must close this stream itself.
+     */
+    @Volatile private var activeDataStream: Closeable? = null
 
     private fun connectLocked(): FTPClient {
         ftp?.let { existing ->
@@ -243,21 +251,34 @@ class FtpFsClient(
             val total = runCatching { client.mlistFile(path)?.size ?: 0L }.getOrDefault(0L)
             val input = client.retrieveFileStream(path)
                 ?: throw IOException("FTP download failed: ${client.replyString?.trim()}")
-            val copied = input.use { copyWithProgress(it, output, total, onProgress) }
-            client.check(client.completePendingCommand(), "download")
-            copied
+            activeDataStream = input
+            if (!client.isConnected) throw IOException("cancelled")
+            try {
+                val copied = input.use { copyWithProgress(it, output, total, onProgress) }
+                client.check(client.completePendingCommand(), "download")
+                copied
+            } finally {
+                if (activeDataStream === input) activeDataStream = null
+            }
         }
 
     override suspend fun uploadStream(path: String, input: InputStream, totalBytes: Long, onProgress: ((Long, Long) -> Unit)?) {
         withTransferFtp { client ->
             val out = client.storeFileStream(path)
                 ?: throw IOException("FTP upload failed: ${client.replyString?.trim()}")
-            out.use { copyWithProgress(input, it, totalBytes, onProgress) }
-            client.check(client.completePendingCommand(), "upload")
+            activeDataStream = out
+            if (!client.isConnected) throw IOException("cancelled")
+            try {
+                out.use { copyWithProgress(input, it, totalBytes, onProgress) }
+                client.check(client.completePendingCommand(), "upload")
+            } finally {
+                if (activeDataStream === out) activeDataStream = null
+            }
         }
     }
 
     override fun close() {
+        runCatching { activeDataStream?.close() }
         teardownLocked()
         pooledTransferFtp?.let { client ->
             pooledTransferFtp = null
@@ -267,9 +288,13 @@ class FtpFsClient(
     }
 
     override fun cancelActiveTransfers() {
-        // Disconnecting the pooled control socket unblocks the in-flight transfer's data
-        // stream; withTransferFtp then tears the pooled client down and the next call redials.
-        pooledTransferFtp?.let { client -> runCatching { client.disconnect() } }
+        // Disconnect the control connection first, then close the data stream: a cancel
+        // that lands before the transfer sets activeDataStream still breaks the control
+        // channel, and the transfer checks isConnected right after publishing the stream.
+        val transfer = activeDataStream
+        val ftp = pooledTransferFtp
+        runCatching { ftp?.disconnect() }
+        runCatching { transfer?.close() }
     }
 }
 

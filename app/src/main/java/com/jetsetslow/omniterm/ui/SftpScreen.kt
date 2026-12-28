@@ -1664,7 +1664,7 @@ internal fun NetworkShareDialog(
                 "SFTP needs a username or credential profile."
             credentialProfiles.firstOrNull { it.id == authProfileId }
                 ?.let { !shareProfileOffered(it.authType, normalizedProtocol) } == true ->
-                "SSH key profiles can only be used for SFTP shares. Pick a password profile, or enter a username and password."
+                stringResource(R.string.ssh_key_profiles_sftp_shares_only)
             !anonymous && authProfileId == null && username.isBlank() ->
                 if (normalizedProtocol == "SFTP") stringResource(R.string.share_username_required)
                 else "Username is required when anonymous login is off and no profile is selected."
@@ -1928,7 +1928,7 @@ internal fun NetworkShareDialog(
                         hostId = hostId,
                     )
                 )
-            }) { Text(if (saving) "Saving…" else stringResource(R.string.save)) }
+            }) { Text(if (saving) stringResource(R.string.saving) else stringResource(R.string.save)) }
         },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text(stringResource(R.string.cancel)) } },
     )
@@ -3887,7 +3887,7 @@ private fun BookmarkEditDialog(
         confirmButton = {
             TextButton(
                 enabled = (selServerId != null || selShareId != null) && path.isNotBlank(),
-                onClick = { onSave(selServerId, selShareId, path.trim()) },
+                onClick = { onSave(selServerId, selShareId, path) },
             ) { Text(stringResource(R.string.save)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
