@@ -38,7 +38,7 @@ object RouteChanges {
     /** Each change, once its hosts have left the route they were on. */
     val moves: SharedFlow<Moved> = _moves.asSharedFlow()
 
-    internal fun announce(moved: Moved) {
+    fun announce(moved: Moved) {
         if (!moved.isEmpty()) _moves.tryEmit(moved)
     }
 }
