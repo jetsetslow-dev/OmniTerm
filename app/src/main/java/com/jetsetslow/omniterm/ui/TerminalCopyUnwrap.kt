@@ -1,5 +1,10 @@
 package com.jetsetslow.omniterm.ui
 
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
+import android.widget.TextView
+
 /**
  * Joins hard-wrapped rows from a full-screen app (Claude Code, vim, less) back into logical lines
  * for [Copy unwrapped]. A row joined onto the previous one is a row starting with exactly two
@@ -51,4 +56,40 @@ private fun joinSeparator(previous: String, current: String): String {
         previousToken.all { it in tokenChars } && currentToken.all { it in tokenChars } &&
         (previousToken.contains('/') || currentToken.contains('/'))
     return if (brokenToken) "" else " "
+}
+
+/** The selected part of this view's text, null when nothing is selected. */
+internal fun TextView.selectedText(): String? {
+    val from = minOf(selectionStart, selectionEnd)
+    val to = maxOf(selectionStart, selectionEnd)
+    return if (from in 0 until to) text.substring(from, to) else null
+}
+
+/**
+ * Adds [label] beside Copy in the menu Android shows over selected text; it hands over the selection.
+ * Copy itself stays exact: joining indented rows would break a copied YAML file or script.
+ */
+internal fun TextView.offerSelectionAction(label: String, onSelected: (String) -> Unit) {
+    customSelectionActionModeCallback = object : ActionMode.Callback {
+        private var item: MenuItem? = null
+
+        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+            val besideCopy = menu.findItem(android.R.id.copy)?.order ?: Menu.NONE
+            item = menu.add(Menu.NONE, Menu.NONE, besideCopy, label).apply { setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS) }
+            return true
+        }
+
+        override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
+
+        override fun onActionItemClicked(mode: ActionMode, clicked: MenuItem): Boolean {
+            if (clicked !== item) return false
+            selectedText()?.let(onSelected)
+            mode.finish()
+            return true
+        }
+
+        override fun onDestroyActionMode(mode: ActionMode) {
+            item = null
+        }
+    }
 }

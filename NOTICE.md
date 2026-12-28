@@ -49,7 +49,7 @@ features. No code from them is included; see the README's Acknowledgements for w
 ## Fonts
 
 The app's text is set in Public Sans (https://github.com/uswds/public-sans, Copyright 2015 The
-Public Sans Project Authors, a modified version of Libre Franklin) and its data and terminal in
+Public Sans Project Authors, a modified version of Libre Franklin) and its data in
 JetBrains Mono (https://github.com/JetBrains/JetBrainsMono, Copyright 2020 The JetBrains Mono
 Project Authors). Both are under the SIL Open Font License 1.1, shipped as separate font files with
 the licence in `app/src/main/res/raw/font_licenses.txt`.

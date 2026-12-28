@@ -84,7 +84,7 @@ class AutomationBroadcastTest {
 
     private companion object {
         const val SCRIPT = "automation broadcast fixture"
-        const val OFF = "Automation is off in OmniTerm. Turn it on in Tools → Automation."
+        const val OFF = "Automation is off in OmniTerm. Turn it on in Tools → Tasker & intents."
         const val REPLY = AutomationProbe.REPLY
         const val COMPLETE = AutomationProbe.COMPLETE
         const val ANSWER_MS = AutomationProbe.ANSWER_MS

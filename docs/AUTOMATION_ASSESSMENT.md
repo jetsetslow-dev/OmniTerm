@@ -1,5 +1,13 @@
 # Ansible and Terraform: should OmniTerm add them?
 
+## Outcome
+
+Both were built after this assessment, under **Infra → Ansible** and **Infra → Terraform** rather than in
+Fleet. Playbooks and Terraform configurations are saved on the phone and run on a control host, one of the
+saved hosts that has the tool installed: check and run for playbooks, plan, apply and destroy for Terraform
+(`ui/AutomationScreens.kt`). Nothing runs on the phone itself. The rest of this page is the assessment as
+it was written.
+
 Assessment requested 2026-12-11 ("add it as a new tab at the bottom, similar to how
 visual Compose works — deploy/plan visually as well as code-based, if it makes sense").
 Verdict up front: **Ansible yes, phased, starting inside Fleet. Terraform no on-device;

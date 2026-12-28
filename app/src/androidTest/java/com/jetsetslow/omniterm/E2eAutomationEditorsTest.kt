@@ -1,5 +1,8 @@
 package com.jetsetslow.omniterm
 
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.graphics.Rect
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -90,6 +93,47 @@ class E2eAutomationEditorsTest {
     }
 
     private fun mainTfInput(): SemanticsNodeInteraction = codeInputUnder("automation.terraform.mainTf")
+
+    /** Where on the screen the keyboard starts, or null while it is hidden. */
+    private fun keyboardTop(): Int? = InstrumentationRegistry.getInstrumentation().uiAutomation.windows
+        .firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        ?.let { window -> Rect().also(window::getBoundsInScreen).top }
+
+    private fun bottomOnScreen(tag: String): Float =
+        composeRule.onNodeWithTag(tag).fetchSemanticsNode().let { it.positionOnScreen.y + it.size.height }
+
+    /** Typing in a tall editor covered Save and Cancel with the keyboard. */
+    @Test fun saveStaysAboveTheKeyboard() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("omniterm_e2e_automation_editors") == "yes")
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        automation.serviceInfo = automation.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+        val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
+        composeRule.waitUntil(15_000) { vm.servers.value.any { it.name == HOST } }
+        val originalScreen = vm.currentScreen
+        val originalSelectedServerId = vm.selectedServerId
+        try {
+            composeRule.runOnUiThread {
+                vm.isAppLocked = false
+                vm.selectedServerId = vm.servers.value.single { it.name == HOST }.id
+                vm.infraSection = INFRA_SECTION_TERRAFORM
+                vm.navigateTo(Screen.Infra)
+            }
+            awaitTag("automation.terraform.add")
+            composeRule.onNodeWithTag("automation.terraform.add").performClick()
+            awaitTag("automation.terraform.tab.mainTf")
+            tapTab("automation.terraform.tab.mainTf")
+            mainTfInput().performClick()
+            composeRule.waitUntil(15_000) { keyboardTop() != null }
+            // The keyboard slides in, and the dialog moves with it.
+            composeRule.waitUntil(10_000) { keyboardTop()?.let { bottomOnScreen("automation.terraform.save") <= it } == true }
+        } finally {
+            composeRule.runOnUiThread {
+                vm.terraformConfigEditorDrafts.current?.let(vm::closeTerraformConfigEditor)
+                vm.selectedServerId = originalSelectedServerId
+                vm.navigateTo(originalScreen)
+            }
+        }
+    }
 
     @Test fun ansibleAndTerraformEditorsSaveEditAndReopen() {
         val args = InstrumentationRegistry.getArguments()

@@ -7,7 +7,6 @@ import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performSemanticsAction
@@ -15,7 +14,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
@@ -75,9 +73,7 @@ internal fun withHostsScreen(
         compose.setContent {
             dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
             MyApplicationTheme {
-                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
-                    Box(Modifier.fillMaxSize()) { content(model) }
-                }
+                OnAnyThreadLifecycle { Box(Modifier.fillMaxSize()) { content(model) } }
             }
         }
         compose.waitUntil(10_000) { compose.onAllNodesWithText(host.name).fetchSemanticsNodes().isNotEmpty() }

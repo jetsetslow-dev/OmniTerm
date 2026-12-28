@@ -21,6 +21,7 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.DiskUsage
 import com.jetsetslow.omniterm.data.HostMetrics
+import com.jetsetslow.omniterm.ui.AlertRuleEditorDialog
 import com.jetsetslow.omniterm.ui.AlertsToolView
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
@@ -120,6 +121,7 @@ class AlertMountSaveRobolectricTest {
             MyApplicationTheme {
                 CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
                     AlertsToolView(model)
+                    AlertRuleEditorDialog(model)
                 }
             }
         }

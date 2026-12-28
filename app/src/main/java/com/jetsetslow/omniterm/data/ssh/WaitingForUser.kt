@@ -7,6 +7,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -83,9 +85,17 @@ internal suspend fun <T : Any> withTimeOutsideQuestions(
     }
 }
 
+/** This one for the connection the calling coroutine makes; see [askingFor]. */
+internal suspend fun InteractiveAuth.askingForCaller(): InteractiveAuth {
+    val caller = currentCoroutineContext()
+    return askingFor(caller[WaitingForUser] ?: WaitingForUser(), caller.job)
+}
+
 /**
- * This one for the connection [connection] runs: its questions are time spent on the [user], and
+ * This one for the connection [connection] makes: its questions are time spent on the [user], and
  * cancelling the connection takes them off the screen instead of leaving them there unanswered.
+ * A forwarded security-key request is not one of them: it comes from a program on the host once the
+ * connection is up and [connection] is done, and has a limit of its own.
  */
 internal fun InteractiveAuth.askingFor(user: WaitingForUser, connection: Job): InteractiveAuth {
     val auth = this
@@ -93,7 +103,7 @@ internal fun InteractiveAuth.askingFor(user: WaitingForUser, connection: Job): I
         override suspend fun answer(request: InteractiveAuthRequest): List<String>? = ask { auth.answer(request) }
 
         override suspend fun signWithSecurityKey(request: SecurityKeySignRequest): SecurityKeyAssertion? =
-            ask { auth.signWithSecurityKey(request) }
+            if (request.forwarded) auth.signWithSecurityKey(request) else ask { auth.signWithSecurityKey(request) }
 
         private suspend fun <T> ask(question: suspend () -> T?): T? = user.during {
             val answer = coroutineScope {

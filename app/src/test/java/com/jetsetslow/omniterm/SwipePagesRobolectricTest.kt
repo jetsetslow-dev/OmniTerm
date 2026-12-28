@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -12,17 +13,23 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 import com.jetsetslow.omniterm.ui.LocalSwipeMotion
 import com.jetsetslow.omniterm.ui.SUBTAB_INDICATOR_TAG
 import com.jetsetslow.omniterm.ui.ScreenSwipeHost
+import com.jetsetslow.omniterm.ui.SubtabLabel
 import com.jetsetslow.omniterm.ui.SubtabPager
 import com.jetsetslow.omniterm.ui.SubtabPages
 import com.jetsetslow.omniterm.ui.SubtabRow
@@ -145,6 +152,31 @@ class SwipePagesRobolectricTest {
             if (share > 0.9999f) return shares
         }
         return shares
+    }
+
+    /** Two long names at a large font: the row scrolls and each keeps its one line; short names share the width. */
+    @Test
+    fun aRowWhoseNamesDoNotFitScrollsInsteadOfSplittingThem() {
+        var names by mutableStateOf(listOf("Quick scripts", "Fleet commands"))
+        composeRule.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                    Box(Modifier.width(240.dp)) {
+                        SubtabRow(rememberSubtabPages(selected, 2) { selected = it }, scrollableWhenOverflow = true) {
+                            names.forEachIndexed { index, name ->
+                                Tab(selected = selected == index, onClick = { selected = index }) { SubtabLabel(name) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onAllNodes(hasScrollAction()).assertCountEquals(1)
+
+        names = listOf("One", "Two")
+        composeRule.waitForIdle()
+        composeRule.onAllNodes(hasScrollAction()).assertCountEquals(0)
     }
 
     @Test

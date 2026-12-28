@@ -66,5 +66,5 @@ Mandatory for any change to UI, parsing, or state a screen reads.
   through the app's own renderer, not an independent writer, whenever a test asserts a render round-trip, otherwise the fixture
   drifts the first time formatting changes and the failure impersonates a parser bug.
 - `scripts/local-pr-check.sh` runs the whole instrumentation package; the hosted PR job stays data-layer-only on purpose. It is
-  pinned to API 29, which predates the ICU regex engine, so it cannot gate modern-device defects. Screen coverage is a local API 34+
+  pinned to API 29 and opens no screen, so it cannot gate screen or modern-device defects. Screen coverage is a local API 34+
   responsibility until hosted CI can boot API >= 36. Do not "align" the two by narrowing the local run.

@@ -2,7 +2,6 @@ package com.jetsetslow.omniterm
 
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -115,11 +114,7 @@ class E2eTerminalNavigationMatrixTest {
             composeRule.onNodeWithText("Show visible screen").assertIsDisplayed().performClick()
             composeRule.onNodeWithText("Visible screen").assertIsDisplayed()
             clickText("Close")
-            composeRule.onNodeWithContentDescription("Session actions").performClick()
-            composeRule.waitUntil(10_000) {
-                composeRule.onAllNodesWithContentDescription("Open terminal options").fetchSemanticsNodes().isNotEmpty()
-            }
-            composeRule.onNodeWithContentDescription("Open terminal options").performClick()
+            composeRule.openTerminalOptions()
             // Range actions are pinned outside the scroll body. On a tall portrait screen all
             // settings fit as well, so requiring overflow indicators here is incorrect. The
             // dedicated options matrix covers compact orientations and enlarged text.
@@ -151,11 +146,7 @@ class E2eTerminalNavigationMatrixTest {
                 )
             }
             clickText("Close")
-            composeRule.onNodeWithContentDescription("Session actions").performClick()
-            composeRule.waitUntil(10_000) {
-                composeRule.onAllNodesWithContentDescription("Open terminal options").fetchSemanticsNodes().isNotEmpty()
-            }
-            composeRule.onNodeWithContentDescription("Open terminal options").performClick()
+            composeRule.openTerminalOptions()
             clickText("Full buffer")
             composeRule.onNodeWithText("Show visible screen").assertIsDisplayed()
             val fullLines = copyTextLines("terminal_copy_text")

@@ -3,9 +3,8 @@ package com.jetsetslow.omniterm
 import android.content.pm.ActivityInfo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -99,17 +98,10 @@ class E2eTerminalOptionsTest {
                     // Resources update before the old Activity/Compose root is destroyed. Await
                     // the replacement's rendered action rather than tapping during that gap.
                     composeRule.waitUntil(10_000) {
-                        composeRule.onAllNodesWithContentDescription("Session actions")
-                            .fetchSemanticsNodes().isNotEmpty()
+                        composeRule.showsNode(hasTestTag("term.disconnect.quick"))
                     }
                     composeRule.waitForIdle()
-                    composeRule.onNodeWithContentDescription("Session actions").performClick()
-                    composeRule.waitUntil(10_000) {
-                        composeRule.onAllNodesWithContentDescription("Open terminal options")
-                            .fetchSemanticsNodes().isNotEmpty()
-                    }
-                    composeRule.waitForIdle()
-                    composeRule.onNodeWithContentDescription("Open terminal options").performClick()
+                    composeRule.openTerminalOptions()
                     composeRule.waitForIdle()
                     val configuration = "font scale $scale, " +
                         if (expected == android.content.res.Configuration.ORIENTATION_PORTRAIT) "portrait" else "landscape"

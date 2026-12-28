@@ -241,7 +241,7 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
             },
             confirmLabel = confirm.str(R.string.run),
             destructive = danger.isNotEmpty(),
-        ) { viewModel.runStreamingAction(title, command, inLoginShell = true) }
+        ) { viewModel.runStreamingAction(title, command, server = srv, inLoginShell = true) }
     }
     // The host's own details ({{host.name}} and the like) go in with the values.
     fun confirmTemplate(title: String, template: String, values: Map<String, String>) {
@@ -279,10 +279,12 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
     }
     // A live reading knows the OS; without one, the OS the last probe knew still decides which scripts fit.
     val filterMetrics = quickScriptFilterMetrics(metrics, hostOs)
-    val visibleScripts = scripts
-        .filter { quickScriptMatchesHost(it, filterMetrics) }
-        .sortedWith(compareBy<QuickScriptEntity> { it.category }.thenBy { it.sortOrder }.thenBy { it.name.lowercase() })
-    val grouped = visibleScripts.groupBy { it.category.ifBlank { "General" } }
+    val visibleScripts = remember(scripts, filterMetrics) {
+        scripts
+            .filter { quickScriptMatchesHost(it, filterMetrics) }
+            .sortedWith(compareBy<QuickScriptEntity> { it.category }.thenBy { it.sortOrder }.thenBy { it.name.lowercase() })
+    }
+    val grouped = remember(visibleScripts) { visibleScripts.groupBy { it.category.ifBlank { "General" } } }
 
     OverflowLazyColumn(
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -298,16 +300,19 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                     placeholder = { Text(stringResource(R.string.enter_host_command_script_here)) },
                     prefix = { Text("$ ", fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold) },
                     textStyle = LocalTextStyle.current.copy(fontFamily = OmniFonts.mono, fontSize = 14.sp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("term.scripts.command"),
                     minLines = 2,
                     shape = RoundedCornerShape(8.dp),
                     colors = omniTextFieldColors(),
                 )
                 Spacer(Modifier.height(10.dp))
+                // Less side padding than usual: with large text on a narrow phone "Save" broke in two.
+                val halfButton = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         enabled = customCommand.isNotBlank(),
                         onClick = { showSaveDialog = true },
+                        contentPadding = halfButton,
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -317,6 +322,7 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                     Button(
                         enabled = customCommand.isNotBlank() && srv.status == "online",
                         onClick = { confirmAndRun("custom · ${srv.name}", customCommand) },
+                        contentPadding = halfButton,
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(stringResource(R.string.run))
