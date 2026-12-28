@@ -147,7 +147,9 @@ class ScriptParamsTest {
     @Test
     fun aValueInsideTheScriptsOwnQuotesIsNeverRunByTheShell() {
         assumeTrue("needs sh", TestShell.sh != null)
-        val marker = java.io.File.createTempFile("params", ".ran").apply { delete() }
+        // A private directory: a plain temp file can be read by other users of the machine.
+        val dir = java.nio.file.Files.createTempDirectory("params").toFile().apply { deleteOnExit() }
+        val marker = java.io.File(dir, "ran")
         val hostile = listOf("\$(touch $marker)", "`touch $marker`", "a; touch $marker", "x\"; touch $marker; \"", "x'; touch $marker; '", "\\\"; touch $marker #")
         val scripts = listOf(
             "printf '%s' \"{{v}}\"", "printf '%s' '{{v}}'", "printf '%s' \"a \$(printf '%s' {{v}}) b\"",
