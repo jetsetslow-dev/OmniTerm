@@ -94,8 +94,27 @@ run("file no repository has", base, metadata(OLD + missing), expect=1, output="N
 unsafe = '<component group="org.example" name="lib" version="1.0">' + artifact("../../x.jar", JAR) + "</component>"
 run("unsafe name", base, metadata(OLD + unsafe), expect=1, output="UNSAFE org.example:lib:1.0 ../../x.jar")
 
+# AGENTS.md: SHA-256 and SHA-512 for every artifact. Gradle itself accepts an entry with one of them.
+def one_hash_only(path):
+    root = verify.ET.parse(path).getroot()
+    return [
+        f"{component.get('group')}:{component.get('name')}:{component.get('version')} {entry.get('name')}"
+        for component in root.iter(verify.Q + "component")
+        for entry in component.iter(verify.Q + "artifact")
+        if any(entry.find(verify.Q + algo) is None for algo in ("sha256", "sha512"))
+    ]
+
+
+with tempfile.TemporaryDirectory() as folder:
+    lone = Path(folder) / "lone.xml"
+    lone.write_text(metadata(LIB).replace("<sha512 ", "<sha1 ", 1))
+    if len(one_hash_only(lone)) != 1:
+        failures.append("an artifact without SHA-512 was not found")
+for entry in one_hash_only(HERE.parent / "gradle" / "verification-metadata.xml"):
+    failures.append(f"gradle/verification-metadata.xml: {entry} lacks SHA-256 or SHA-512")
+
 for failure in failures:
     print(f"test-verify-new-checksums: {failure}")
 if failures:
     sys.exit(1)
-print("test-verify-new-checksums: 12 cases passed")
+print("test-verify-new-checksums: 14 cases passed")

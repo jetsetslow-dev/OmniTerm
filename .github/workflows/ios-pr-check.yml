@@ -8,8 +8,8 @@ env:
   GIT_CONFIG_VALUE_0: main
   # XcodeGen generates iosApp/OmniTerm.xcodeproj from iosApp/project.yml. A pinned release with its
   # SHA-256, as GitHub's release digest lists it, rather than whatever Homebrew has today.
-  XCODEGEN_VERSION: "2.46.0"
-  XCODEGEN_SHA256: 4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806
+  XCODEGEN_VERSION: "2.49.1"
+  XCODEGEN_SHA256: 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
 
 # Builds the shared Kotlin module for iOS, runs its tests on the iOS simulator, binds the Go
 # tunnel engine for iOS (scripts/build-tunnel-ios.sh), and builds and tests the iOS app. The

@@ -1,4 +1,4 @@
-FROM alpine:3.22@sha256:14358309a308569c32bdc37e2e0e9694be33a9d99e68afb0f5ff33cc1f695dce AS docker-host
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS docker-host
 
 # restic and Borg give the Backup Age check real repositories to read (see start.sh).
 # ansible-core + sshpass run Fleet/Infrastructure playbooks for real in the automation
@@ -22,7 +22,7 @@ EXPOSE 2222
 ENTRYPOINT ["/usr/local/bin/omniterm-runtime-host"]
 ENV OMNITERM_TEST_RUNTIME=docker
 
-FROM alpine:3.22@sha256:14358309a308569c32bdc37e2e0e9694be33a9d99e68afb0f5ff33cc1f695dce AS podman-host
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS podman-host
 
 RUN mkdir -p /lib/modules \
     && apk add --no-cache openssh-server shadow sudo tmux curl \
