@@ -87,18 +87,11 @@ trap 'rm -rf "$work"' EXIT
 # The extractor sees only what the compiler actually runs, and a fresh CI checkout compiles
 # everything. Without the clean, up-to-date Kotlin tasks would leave the database nearly empty.
 ./gradlew clean --no-daemon --quiet
-# The workflow traces scripts/ci-gradle-gate.sh; on a pull request that is the compile of both
-# variants and nothing else. main's run also compiles the tests: its unit tests, lint and the Room
-# migration suite run under the same tracer. So an alert in test code showed only after a merge,
-# and alert 39 (ssh-keygen by relative path in SshSignInLiveTest) sat on main for six days. This
-# traces the pull request's compile and then the test sources main's run compiles.
+# The workflow traces the same command: the app and the test sources of both variants.
 cat > "$work/build.sh" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-GITHUB_EVENT_NAME=pull_request "$ROOT/scripts/ci-gradle-gate.sh"
-"$ROOT/gradlew" --no-daemon --no-build-cache --no-configuration-cache --quiet \\
-  :app:compileOpenSourceDebugUnitTestKotlin :app:compilePlayStoreDebugUnitTestKotlin \\
-  :app:compileOpenSourceDebugAndroidTestKotlin
+"$ROOT/scripts/ci-gradle-gate.sh" compile
 EOF
 chmod +x "$work/build.sh"
 # The repo-local Go toolchain's module cache (.go-toolchain/, ignored by git) holds gomobile's

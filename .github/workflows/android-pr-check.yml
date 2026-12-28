@@ -7,9 +7,8 @@ env:
   GIT_CONFIG_KEY_0: init.defaultBranch
   GIT_CONFIG_VALUE_0: main
 
-# Pull requests own pre-merge unit/lint/migration validation. The aggregate CodeQL workflow owns
-# the equivalent main-branch release gate, so running this workflow again after merge only burns a
-# second runner without adding a publication precondition.
+# Pull requests own the unit tests, lint and migrations. After the merge the aggregate CodeQL
+# workflow reuses this result when main holds exactly the same files, and runs them itself when not.
 on:
   pull_request:
     branches:
@@ -77,7 +76,7 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           match=0
-          grep -qE '^(app/|shared/|tunnel/|benchmark/|gradle/|scripts/|\.github/actions/|\.github/cyclonedx\.init\.gradle\.kts$|\.github/workflows/(android-pr-check|android-release|android-debug|codeql|dependabot-verification-metadata|dependency-review)\.yml$|gradle\.properties|build\.gradle\.kts|settings\.gradle\.kts|gradlew$|gradlew\.bat$)' "$changed_list" || match=$?
+          grep -qE '^(app/|shared/|tunnel/|benchmark/|gradle/|scripts/|\.github/actions/|\.github/cyclonedx\.init\.gradle\.kts$|\.github/workflows/(android-pr-check|android-release|android-debug|codeql|dependabot-verification-metadata|dependency-review|test-gate)\.yml$|gradle\.properties|build\.gradle\.kts|settings\.gradle\.kts|gradlew$|gradlew\.bat$)' "$changed_list" || match=$?
           rm -f "$changed_list"
           if [ "$match" -eq 0 ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
@@ -88,16 +87,13 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"
           fi
 
-  build-and-test:
-    name: Build & Test
+  # The scripts' own tests, the Go tunnel library's tests and the duplicate check.
+  tooling:
+    name: Release and CI tooling
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    # Unit tests and lint took 18 minutes with 52 changed classes (#154); 60 leaves room. The
-    # changed-test repeats live only in repeat-one-cpu below (backlog 2026-12-06 deduplication),
-    # not here.
-    timeout-minutes: 90
-
+    timeout-minutes: 30
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,7 +106,9 @@ jobs:
       - name: Validate release and CI tooling
         run: |
           ./scripts/test-release-version.sh
+          ./scripts/test-change-detectors.sh
           ./scripts/test-ci-gradle-gate.sh
+          ./scripts/test-pr-already-tested.sh
           ./scripts/test-secret-scan.sh
           ./scripts/test-check-duplicates.sh
           ./scripts/test-repeat-changed-tests.sh
@@ -143,33 +141,37 @@ jobs:
           python3 scripts/check-duplicates.py --baseline scripts/duplicate-code-baseline.json
           app/src/main/java app/src/playStore/java app/src/openSource/java benchmark/src
 
-      # Verification APKs never need signing continuity. Always use an ephemeral key so untrusted
-      # build/test code cannot access the stable sideload signing key.
-      - name: Provide debug keystore
+  # The unit tests and lint of both variants, in parts on several machines. The changed-test
+  # repeats live only in repeat-one-cpu below (backlog 2026-12-06 deduplication), not here.
+  tests:
+    name: Tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    uses: ./.github/workflows/test-gate.yml
+
+  # The required check. It always reports: green only when the change detector worked and either
+  # nothing build-affecting changed or both jobs above passed in full. A cancelled or skipped part
+  # is not a pass.
+  build-and-test:
+    name: Build & Test
+    needs: [changes, tooling, tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every part to have passed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          TOOLING: ${{ needs.tooling.result }}
+          TESTS: ${{ needs.tests.result }}
         run: |
-          umask 077
-          keytool -genkeypair -keystore debug.keystore -storepass android -keypass android \
-            -alias androiddebugkey -dname CN=Android-Debug -keyalg RSA -keysize 2048 -validity 1
-
-      # CodeQL already assembles both debug APK flavors on every PR for compiler tracing. Keep one
-      # Gradle process here for the complementary unit/lint gate and publish its diagnostic scan.
-      # Screenshot tests compare against their committed pictures (Roborazzi's verify mode): without
-      # it they draw and check nothing, as the greeting golden saved as text showed (2026-11-30).
-      # No offline fallback around test tasks (U7-1): a failing test must never be
-      # rerun offline and come back green.
-      - name: Run unit tests and Android lint
-        run: >-
-          ./gradlew
-          testOpenSourceDebugUnitTest testPlayStoreDebugUnitTest :shared:testAndroidHostTest
-          lintOpenSourceDebug lintPlayStoreDebug
-          --no-daemon --no-configuration-cache
-          -Dorg.gradle.jvmargs=-Xmx4g
-          -Proborazzi.test.verify=true
-          -Domniterm.publishScan=true
-
-      - name: Delete debug keystore
-        if: always()
-        run: rm -f debug.keystore
+          echo "changes=$CHANGES code=$CODE tooling=$TOOLING tests=$TESTS"
+          [ "$CHANGES" = success ] || exit 1
+          if [ "$CODE" = false ]; then
+            echo "No build-affecting files changed; nothing to build or test."; exit 0
+          fi
+          [ "$TOOLING" = success ] && [ "$TESTS" = success ]
 
   # The changed test classes five more times on ONE processor — the only repeats in PR Check:
   # a test racing a thread it starts can win every time on several processors and lose on one, as
@@ -196,6 +198,8 @@ jobs:
 
       - name: Set up Android Gradle
         uses: ./.github/actions/setup-android-gradle
+        with:
+          reuse-tunnel: "true"
 
       - name: Provide ephemeral debug keystore
         run: |
@@ -215,16 +219,6 @@ jobs:
         if: always()
         run: rm -f debug.keystore
 
-  build-and-test-skip:
-    # Companion no-op: satisfies the required "Build & Test" check on PRs that change no code.
-    name: Build & Test
-    needs: changes
-    if: needs.changes.outputs.code != 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - run: echo "No build-affecting files changed; skipping Build & Test."
-
   repeat-one-cpu-skip:
     # Companion no-op, so the check can be made required like Build & Test without holding up PRs
     # that change no code.
@@ -240,7 +234,7 @@ jobs:
     name: Validate Room migrations
     # CodeQL retains the migration matrix on main. PRs run it only after the cheaper build,
     # dependency-verification, unit-test, and lint gate succeeds, avoiding wasted emulator time.
-    needs: [changes, build-and-test]
+    needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -252,6 +246,8 @@ jobs:
 
       - name: Set up Android Gradle
         uses: ./.github/actions/setup-android-gradle
+        with:
+          reuse-tunnel: "true"
 
       - name: Provide ephemeral debug keystore
         run: |
@@ -325,7 +321,7 @@ jobs:
     # with harmless placeholder credentials, so a gap fails the PR instead of surfacing only after
     # merge on main. No secrets, signing, or publishing involved — that stays exclusive to
     # android-release.yml.
-    needs: [changes, build-and-test]
+    needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -51,6 +51,8 @@ step 5 out (say so in the PR).
   (`scripts/repeat-changed-tests.sh`, job **Repeat changed tests on one processor**, `--cpus 1`): a timing-dependent test passed
   PR Check once and then failed main's release build, and a test racing a thread it starts can pass every time on several
   processors and lose on one.
+- `.github/workflows/test-gate.yml` holds the unit tests and lint, in parts on several machines; **Build & Test** only collects
+  their results. A new part needs no other list: the guards and `scripts/pr-already-tested.sh` read the names there.
 - Build & Test runs the suite once and does not repeat it (backlog 2026-12-06: the one-processor set alone caught what the
   four-processor set caught; `scripts/test-workflow-guards.sh` keeps Build & Test repeat-free). The push gate no longer runs them.
 - Measured on the 91 classes #162 and #163 changed (a 6-core desktop): one repeat took 3 min 27 s on four workers and 4 min 41 s on one

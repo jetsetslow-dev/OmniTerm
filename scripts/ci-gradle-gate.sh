@@ -36,20 +36,28 @@ run_gradle_direct() {
   "$GRADLEW" "$@" "${COMMON_ARGS[@]}"
 }
 
-# This compile invocation is deliberately identical on pull requests and main. CodeQL needs
-# uncached compiler execution for both variants so its extractor observes all production sources.
-run_gradle \
-  :app:assembleOpenSourceDebug \
-  :app:assemblePlayStoreDebug
-
-# Pull requests run these tasks in the required PR Check workflow. Main repeats the exact gate for
-# the merge SHA, but in a fresh Gradle process so compiler analysis and lint do not accumulate in
-# the same constrained heap as both CodeQL-instrumented flavor assemblies.
-if [[ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]]; then
-  run_gradle_direct \
-    :app:testOpenSourceDebugUnitTest \
-    :app:testPlayStoreDebugUnitTest \
-    :shared:testAndroidHostTest \
-    :app:lintOpenSourceDebug \
-    :app:lintPlayStoreDebug
-fi
+case "${1:-}" in
+  compile)
+    # Deliberately identical on pull requests and main. CodeQL needs uncached compiler execution
+    # for both variants so its extractor observes all sources. The tests' too: alert 39 sat in test
+    # code on main for six days, because only main's run compiled the tests. Packaging the APKs adds
+    # nothing for the extractor; test-gate.yml does it.
+    run_gradle \
+      :app:compileOpenSourceDebugJavaWithJavac \
+      :app:compilePlayStoreDebugJavaWithJavac \
+      :app:compileOpenSourceDebugUnitTestKotlin \
+      :app:compilePlayStoreDebugUnitTestKotlin \
+      :app:compileOpenSourceDebugAndroidTestKotlin \
+      :shared:compileAndroidHostTest
+    ;;
+  test)
+    # The unit tests and lint, in the parts .github/workflows/test-gate.yml hands out.
+    shift
+    [[ $# -gt 0 ]] || { echo "ci-gradle-gate.sh test: name the tasks to run" >&2; exit 2; }
+    run_gradle_direct "$@"
+    ;;
+  *)
+    echo "usage: ci-gradle-gate.sh compile | test <gradle task or argument>..." >&2
+    exit 2
+    ;;
+esac

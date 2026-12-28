@@ -55,40 +55,33 @@ assert_common_args() {
 export OMNITERM_GRADLEW="$FAKE_GRADLEW"
 export OMNITERM_GRADLE_INVOCATIONS="$INVOCATIONS"
 
-GITHUB_EVENT_NAME=pull_request "$ROOT/scripts/ci-gradle-gate.sh"
+"$ROOT/scripts/ci-gradle-gate.sh" compile
 assert_invocation_count 1
-cp "$INVOCATIONS" "$TMP_DIR/pr-invocation"
-sed -n '/^<invocation>$/,/^--no-daemon$/p' "$INVOCATIONS" | sed '1d;$d' >"$TMP_DIR/pr-tasks"
-cat >"$TMP_DIR/compile-expected" <<'EOF'
-:app:assembleOpenSourceDebug
-:app:assemblePlayStoreDebug
-EOF
-diff -u "$TMP_DIR/compile-expected" "$TMP_DIR/pr-tasks"
 assert_common_args 1
+tasks_of() { sed -n '/^<invocation>$/,/^--no-daemon$/p' "$INVOCATIONS" | sed '1d;$d'; }
+diff -u <(printf '%s\n' :app:compileOpenSourceDebugJavaWithJavac :app:compilePlayStoreDebugJavaWithJavac \
+  :app:compileOpenSourceDebugUnitTestKotlin :app:compilePlayStoreDebugUnitTestKotlin \
+  :app:compileOpenSourceDebugAndroidTestKotlin :shared:compileAndroidHostTest) <(tasks_of)
 
 : >"$INVOCATIONS"
-GITHUB_EVENT_NAME=push "$ROOT/scripts/ci-gradle-gate.sh"
-assert_invocation_count 2
+"$ROOT/scripts/ci-gradle-gate.sh" test :app:testOpenSourceDebugUnitTest -Pomniterm.testShard=2/3
+assert_invocation_count 1
 assert_common_args 1
-assert_common_args 2
-sed -n '1,/^<\/invocation>$/p' "$INVOCATIONS" >"$TMP_DIR/main-compile-invocation"
-diff -u "$TMP_DIR/pr-invocation" "$TMP_DIR/main-compile-invocation"
-sed -n '/^<invocation>$/,/^--no-daemon$/p' "$INVOCATIONS" |
-  awk '
-    /^<invocation>$/ { invocation++; next }
-    /^--no-daemon$/ { next }
-    invocation == 2 { print }
-  ' >"$TMP_DIR/main-tasks"
-cat >"$TMP_DIR/main-expected" <<'EOF'
-:app:testOpenSourceDebugUnitTest
-:app:testPlayStoreDebugUnitTest
-:shared:testAndroidHostTest
-:app:lintOpenSourceDebug
-:app:lintPlayStoreDebug
-EOF
-diff -u "$TMP_DIR/main-expected" "$TMP_DIR/main-tasks"
+diff -u <(printf '%s\n' :app:testOpenSourceDebugUnitTest -Pomniterm.testShard=2/3) <(tasks_of)
 
-grep -Fq './scripts/ci-gradle-gate.sh' "$ROOT/.github/workflows/codeql.yml"
-grep -Fq '\.github/workflows/codeql\.yml' "$ROOT/.github/workflows/codeql.yml"
+# Nothing to run is an error, not a pass.
+for arguments in "" test everything; do
+  : >"$INVOCATIONS"
+  # shellcheck disable=SC2086
+  if "$ROOT/scripts/ci-gradle-gate.sh" $arguments 2>/dev/null; then
+    echo "ci-gradle-gate.sh '$arguments' passed without running anything" >&2; exit 1
+  fi
+  [[ ! -s "$INVOCATIONS" ]] || { echo "ci-gradle-gate.sh '$arguments' ran Gradle" >&2; exit 1; }
+done
+
+grep -Fq './scripts/ci-gradle-gate.sh compile' "$ROOT/.github/workflows/codeql.yml"
+grep -Fq '\.github/workflows/(codeql|test-gate)\.yml' "$ROOT/.github/workflows/codeql.yml"
+
+grep -Fq './scripts/ci-gradle-gate.sh test ' "$ROOT/.github/workflows/test-gate.yml"
 
 echo "CI Gradle gate tests passed"

@@ -233,6 +233,21 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
   inputs.file(rootProject.file("README.md"))
     .withPathSensitivity(PathSensitivity.RELATIVE)
     .withPropertyName("readme")
+  // CI runs one variant's tests in parts on several machines (.github/workflows/test-gate.yml):
+  // "2/3" is the second of three. A class belongs to the part its name's checksum gives, nested
+  // classes to their outer class, so the parts together run every class exactly once.
+  providers.gradleProperty("omniterm.testShard").orNull?.let { shard ->
+    val match = Regex("([1-9][0-9]?)/([1-9][0-9]?)").matchEntire(shard)
+    val part = match?.groupValues?.get(1)?.toLong() ?: 0
+    val parts = match?.groupValues?.get(2)?.toLong() ?: 0
+    require(part in 1..parts) { "-Pomniterm.testShard=$shard is not a part like 2/3" }
+    exclude { file ->
+      !file.isDirectory && file.name.endsWith(".class") && java.util.zip.CRC32().run {
+        update(file.path.removeSuffix(".class").substringBefore('$').toByteArray())
+        value % parts != part - 1
+      }
+    }
+  }
   if (lowResourceBuild || linuxArm64Host) {
     maxParallelForks = 1
     maxHeapSize = "768m"
