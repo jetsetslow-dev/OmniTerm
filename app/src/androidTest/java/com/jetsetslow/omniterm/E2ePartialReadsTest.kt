@@ -43,6 +43,7 @@ class E2ePartialReadsTest {
         assertEquals("Use the Docker runtime fixture", 2205, host.port)
         assertTrue("Use the repository fixture", host.host in listOf("127.0.0.1", "10.0.2.2"))
         composeRule.runOnUiThread { vm.selectedServerId = host.id }
+        val screenshotsBlocked = composeRule.allowE2eScreenshots(vm)
         try {
             standIn(vm, host, "df", "case \" \$* \" in *\" /\"*) exec /bin/df \"\$@\";; esac; $FRESH && exec sleep 600; exec /bin/df \"\$@\"")
             standIn(vm, host, "podman", "$FRESH && exec sleep 600; exit 127")
@@ -66,8 +67,8 @@ class E2ePartialReadsTest {
             composeRule.onNodeWithTag("monitor.disks.partial").assertIsDisplayed()
             composeRule.saveScreen("partial-monitor")
 
-            // System specs: the same fallback in its own probe.
-            open { vm.openSystemSpecs(host) }
+            // System specs: the same fallback in its own probe. Its pop-up belongs to the Hosts tab.
+            open { vm.navigateTo(Screen.Servers); vm.openSystemSpecs(host) }
             await("specs read", 90_000) { vm.systemSpecs[host.id]?.let { !it.loading } == true }
             val specs = vm.systemSpecs.getValue(host.id)
             assertNull(specs.error)
@@ -88,6 +89,7 @@ class E2ePartialReadsTest {
             composeRule.onNodeWithTag("infra.partial.0").assertIsDisplayed()
             composeRule.saveScreen("partial-containers")
         } finally {
+            runCatching { composeRule.blockE2eScreenshots(vm, screenshotsBlocked) }
             vm.executeSshCommand(
                 host,
                 "sudo -n rm -f /usr/local/bin/df /usr/local/bin/podman; docker rm -f $THROWAWAY; docker rmi $THROWAWAY:e2e",
