@@ -46,7 +46,7 @@ class HostDisplayMaskingTest {
     }
 
     /**
-     * The displayed user is the login user ([com.jetsetslow.omniterm.data.HostCredentials.loginName]):
+     * The displayed user is the login user ([com.jetsetslow.omniterm.data.loginName]):
      * a profile host's profile user, never its stale stored username; a missing or mismatched
      * profile (or no profile auth) falls back to the stored username.
      */

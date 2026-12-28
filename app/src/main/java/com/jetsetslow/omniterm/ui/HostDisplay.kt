@@ -4,11 +4,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
-import com.jetsetslow.omniterm.data.HostCredentials
 import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.ProxmoxServerEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.SnmpDeviceEntity
+import com.jetsetslow.omniterm.data.loginName
 
 /**
  * App-wide "Hide sensitive info" switch: when on, saved endpoints are identified by their
@@ -35,7 +35,7 @@ object HostDisplay {
 
     /** The usual "user@host" line for the user [srv] signs in as, honouring the hide-sensitive-info mode. */
     fun userAtHost(srv: ServerEntity, profiles: List<CredentialProfileEntity>): String =
-        "${HostCredentials.loginName(srv, profiles.find { it.id == srv.authProfileId })}@${host(srv)}"
+        "${loginName(srv, profiles.find { it.id == srv.authProfileId })}@${host(srv)}"
 
     /** Address-position text for a network share. */
     fun address(share: NetworkShareEntity): String =

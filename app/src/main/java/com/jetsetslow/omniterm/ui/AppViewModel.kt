@@ -9451,7 +9451,7 @@ class AppViewModel @JvmOverloads constructor(
             is com.jetsetslow.omniterm.incoming.Incoming.Link -> safeScope.launch {
                 val profiles = repository.getAllProfiles()
                 sshLinkMatches = repository.getAllServers().filter { srv ->
-                    incoming.link.matches(srv, HostCredentials.loginName(srv, profiles.find { it.id == srv.authProfileId }))
+                    incoming.link.matches(srv, loginName(srv, profiles.find { it.id == srv.authProfileId }))
                 }
                 pendingSshLink = incoming.link
             }

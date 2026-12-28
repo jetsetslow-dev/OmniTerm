@@ -102,7 +102,7 @@ object JumpHostLinks {
             if (row.proxyType != "ssh" || row.jumpHostId != null || row.proxyHost.isBlank()) continue
             if (row.proxyPassword.isNotEmpty()) continue
             val profile = profiles.firstOrNull { row.authType == "profile" && it.id == row.authProfileId }
-            val user = row.proxyUser.ifBlank { HostCredentials.loginName(row, profile) }
+            val user = row.proxyUser.ifBlank { loginName(row, profile) }
             val match = uniqueMatch(rows.filter { it.id != row.id }, profiles, row.proxyHost, row.proxyPort, user, row.tunnelId) ?: continue
             if (missingCredentialMessage(match.authType, match.authKeyAlias, match.authProfileId, keys, profiles) != null) continue
             val ownKey = row.proxyKeyAlias?.takeIf { it.isNotBlank() }

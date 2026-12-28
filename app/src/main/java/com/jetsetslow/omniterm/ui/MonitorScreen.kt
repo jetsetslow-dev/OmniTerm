@@ -503,7 +503,7 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                                 fontSize = 12.sp,
                             )
                         } else if (cronLines.isEmpty()) {
-                            Text(stringResource(R.string.no_crontab_entries_for, HostCredentials.loginName(srv, profiles.find { it.id == srv.authProfileId })), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                            Text(stringResource(R.string.no_crontab_entries_for, loginName(srv, profiles.find { it.id == srv.authProfileId })), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 cronLines.forEach { line ->

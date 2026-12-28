@@ -27,8 +27,8 @@ import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
-import com.jetsetslow.omniterm.data.HostCredentials
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.loginName
 
 /** `user@host:port`, with an IPv6 literal in brackets so the port is not read as part of the address. */
 internal fun hostEndpoint(user: String, host: String, port: Int): String {
@@ -63,7 +63,7 @@ internal fun HostCredentialLines(
     chipGap: androidx.compose.ui.unit.Dp = 4.dp,
     jumpHost: ServerEntity? = null,
 ) {
-    val user = HostCredentials.loginName(server, profile)
+    val user = loginName(server, profile)
     val (kind, name) = remember(server.authType, server.authKeyAlias, profile) { hostAuthKind(server, profile) }
     val authLabel = when (kind) {
         HostAuthKind.Password -> stringResource(R.string.host_auth_password)
@@ -145,4 +145,4 @@ fun HostAuthFailedRow(message: String, retryLabel: String, detail: String? = nul
 
 /** The `user@host:port` a card shows for [server] (the effective login, IPv6 bracketed). */
 internal fun hostEndpointOf(server: ServerEntity, profile: CredentialProfileEntity?): String =
-    hostEndpoint(HostCredentials.loginName(server, profile), HostDisplay.host(server), server.port)
+    hostEndpoint(loginName(server, profile), HostDisplay.host(server), server.port)
