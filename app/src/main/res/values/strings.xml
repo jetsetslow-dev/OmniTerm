@@ -3318,6 +3318,7 @@
         <item quantity="one">"%1$d file inside the folders will be overwritten"</item>
         <item quantity="other">"%1$d files inside the folders will be overwritten"</item>
     </plurals>
+    <string name="ssh_key_profiles_sftp_shares_only">"SSH key profiles can only be used for SFTP shares. Pick a password profile, or enter a username and password."</string>
     <plurals name="count_fleet_runs">
         <item quantity="one">"%1$d Fleet run"</item>
         <item quantity="other">"%1$d Fleet runs"</item>
