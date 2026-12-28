@@ -1010,9 +1010,11 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
                     // explain the partial result rather than quietly showing one row.
                     if (m.disks.isEmpty() && disksUnavailable != null) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text(disksUnavailable, fontSize = 10.sp, color = OmniTheme.status.warn)
+                        PartialNote(disksUnavailable, "monitor.disks.unavailable")
                     }
                 }
+                m.partial["DISKS"]?.let { PartialNote(it, "monitor.disks.partial") }
+                m.partial["SMART"]?.let { PartialNote(it, "monitor.disks.health.partial") }
             }
         }
 
@@ -1149,6 +1151,9 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity, active: Boolean = t
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             // They scroll with the list: fixed above it, they left it no room on a low screen with large text.
+            viewModel.processesError?.takeIf { simProcesses.isNotEmpty() }?.let { why ->
+                item(key = "partial") { PartialNote(why, "monitor.processes.partial") }
+            }
             viewModel.processMissingTool?.takeIf { !firstRead && it == HostTool.NvidiaSmi }?.let { tool ->
                 item(key = "tool") {
                     HostToolNotice(
@@ -1356,6 +1361,8 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity, active: Boolean = tr
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // The rows are right as far as they go; this says what the host did not answer.
+            if (servicesError != null && simServices.isNotEmpty()) item(key = "partial") { PartialNote(servicesError, "monitor.services.partial") }
             if (!viewModel.servicesLoading && simServices.isEmpty()) item { EmptyState(stringResource(R.string.no_services_returned)) }
             uniqueItems(simServices, key = { it.name }) { svc ->
                 OmniCard(modifier = Modifier.fillMaxWidth().animateItem(fadeInSpec = OmniMotion.effects(), placementSpec = OmniMotion.listPlacement, fadeOutSpec = OmniMotion.effects())) {

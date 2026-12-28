@@ -1,6 +1,8 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.data.HostChecks
 import com.jetsetslow.omniterm.data.HostTool
+import com.jetsetslow.omniterm.data.ImageUpdates
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.RemoteParsers
 import com.jetsetslow.omniterm.data.SimDockerNetwork
@@ -132,6 +134,10 @@ class RemoteCommandShellSyntaxTest {
             ),
             "SERVICES" to RemoteCommands.SERVICES,
             "SERVICES_BSD" to RemoteCommands.SERVICES_BSD,
+            "SERVICES_DARWIN" to RemoteCommands.SERVICES_DARWIN,
+            "PROCESSES" to RemoteCommands.PROCESSES,
+            "host checks" to HostChecks.PROBE,
+            "image updates" to ImageUpdates.LIST,
             "journal(Linux)" to RemoteCommands.journal(200, "Linux"),
             "dockerPruneImages" to RemoteCommands.dockerPruneImages(),
             "dockerPruneVolumes" to RemoteCommands.dockerPruneVolumes(),

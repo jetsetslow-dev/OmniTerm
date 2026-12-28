@@ -131,7 +131,8 @@ object DeviceChecks {
     fun proxmoxReading(metricName: String, target: String, overview: Proxmox.Overview): Reading? = when (metricName) {
         PROXMOX_BACKUP_FAILED -> {
             val failed = Proxmox.failedBackups(overview)
-            Reading(failed.size.toFloat(), failed)
+            // "Backups OK" needs every node's tasks; a failed one among those read is still failed.
+            if (failed.isEmpty() && overview.partial != null) null else Reading(failed.size.toFloat(), failed)
         }
         PROXMOX_GUEST_STOPPED -> {
             val byId = overview.guests.associateBy { it.vmid }

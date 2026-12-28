@@ -3712,6 +3712,8 @@ class AppViewModel @JvmOverloads constructor(
     // Why Images, Volumes or Networks could not be listed, by its Containers tab (INFRA_TAB_IMAGES and
     // so on), while the containers themselves could: only that tab shows it.
     var dockerListErrors by mutableStateOf<Map<Int, String>>(emptyMap()); private set
+    // What each Containers tab's list is missing and why (one of two runtimes hangs, say), by tab.
+    var dockerNotes by mutableStateOf<Map<Int, String>>(emptyMap()); private set
     // Usable container runtimes on the selected host ("docker"/"podman"); refreshed by loadDocker.
     // When both are present the compose builder offers a runtime picker for new stacks.
     var availableContainerRuntimes by mutableStateOf<Set<String>>(emptySet()); private set
@@ -6697,16 +6699,8 @@ class AppViewModel @JvmOverloads constructor(
             if (updateMonitor) hostMetrics = metrics
         }
         bufferMetricInsert(metrics.historyRow(srv.id, timestamp, latency))
-        evaluateAlertRules(
-            srv,
-            metrics.cpuPercent,
-            metrics.memPercent,
-            metrics.diskPercent,
-            latency,
-            metrics.disks,
-            metrics.cpuTempC,
-        )
-        startHostChecks(srv, metrics.disks)
+        evaluateAlertRules(srv, metrics, latency)
+        startHostChecks(srv, metrics)
     }
 
     /**
@@ -7063,11 +7057,7 @@ class AppViewModel @JvmOverloads constructor(
     private fun triggerWindowMs(window: String): Long =
         triggerWindowMinutes(window)?.takeIf { it >= 0 }?.let { it * 60_000L } ?: 2L * 60_000L
 
-    private suspend fun evaluateAlertRules(
-        srv: ServerEntity, cpu: Float, ram: Float, disk: Float, latency: Int,
-        mounts: List<DiskUsage> = emptyList(),
-        cpuTempC: Float? = null,
-    ) = alertStateMutex.withLock {
+    private suspend fun evaluateAlertRules(srv: ServerEntity, metrics: HostMetrics, latency: Int) = alertStateMutex.withLock {
         // A host with auto refresh off raises no alert, even from a refresh the user asked for.
         if (!alertsEnabled || !srv.autoRefresh) return@withLock
         // TLS and URL checks and host checks are not metrics: they run on their own pace
@@ -7087,16 +7077,18 @@ class AppViewModel @JvmOverloads constructor(
             // Disk rules check the rule's own mount point when we have per-mount data; the
             // aggregate figure is only a fallback for the root mount.
             val currentValue: Float? = when (r.metricName) {
-                "CPU Usage" -> cpu
-                "Memory Usage" -> ram
-                "Disk Usage" -> mounts.find { it.mount == r.mountPoint }?.percent
-                    ?: disk.takeIf { r.mountPoint.isBlank() || r.mountPoint == "/" }
+                "CPU Usage" -> metrics.cpuPercent
+                "Memory Usage" -> metrics.memPercent
+                "Disk Usage" -> metrics.disks.find { it.mount == r.mountPoint }?.percent
+                    ?: metrics.diskPercent.takeIf { r.mountPoint.isBlank() || r.mountPoint == "/" }
                 "Latency" -> latency.toFloat()
                 // Null on hosts with no thermal sensor (many VMs/containers). A null current value
                 // is treated as "not breaching", so the rule simply never fires there.
-                "Temperature" -> cpuTempC
+                "Temperature" -> metrics.cpuTempC
                 else -> null
             }
+            // A mount that did not answer was not measured: that neither opens nor closes its incident.
+            if (currentValue == null && r.metricName == "Disk Usage" && metrics.disksUnread) continue
             val overThreshold = currentValue != null && currentValue > r.thresholdValue
             applyAlertSample(r, srv.alertSubject(), currentValue, overThreshold, activeAlerts, now, staleGapMs, autoRefreshOverride = hostAutoRefresh)
         }
@@ -7387,10 +7379,10 @@ class AppViewModel @JvmOverloads constructor(
      * so the extra command never holds the host's metrics probe or the fleet-wide probe limit.
      * Asked during a run (a rule just added), it runs again right after, if that is due.
      */
-    private fun startHostChecks(srv: ServerEntity, disks: List<DiskUsage>) {
+    private fun startHostChecks(srv: ServerEntity, metrics: HostMetrics) {
         if (!alertsEnabled || !srv.autoRefresh) return
         hostCheckRuns.computeIfAbsent(srv.id) { LatestRun(safeScope, Dispatchers.IO) }.request {
-            if (System.currentTimeMillis() >= (hostChecksDueAt[srv.id] ?: 0L)) runHostChecks(srv, disks)
+            if (System.currentTimeMillis() >= (hostChecksDueAt[srv.id] ?: 0L)) runHostChecks(srv, metrics)
         }
     }
 
@@ -7441,7 +7433,7 @@ class AppViewModel @JvmOverloads constructor(
         hostChecksDueAt.remove(serverId)
     }
 
-    private suspend fun runHostChecks(srv: ServerEntity, disks: List<DiskUsage>) {
+    private suspend fun runHostChecks(srv: ServerEntity, metrics: HostMetrics) {
         // Paused with automatic probing: a LatestRun round queued before the app was
         // backgrounded does no SSH work while stopped (its due time is left untouched, so the
         // first sample after resume checks at once), and a round the stop catches mid-way
@@ -7474,7 +7466,7 @@ class AppViewModel @JvmOverloads constructor(
             hostCheckRulesLock.unlock()
         }
         val (probed, own) = rules.partition { HostChecks.needsProbe(it.metricName) }
-        if (probed.isNotEmpty()) runHostProbe(srv, probed, disks)
+        if (probed.isNotEmpty()) runHostProbe(srv, probed, metrics)
         if (telemetryProbingStopped.value) {
             rewindHostChecksDue(srv.id)
             return
@@ -7525,7 +7517,8 @@ class AppViewModel @JvmOverloads constructor(
                 val listing = ImageUpdates.parseListing(raw)
                 val now = System.currentTimeMillis()
                 val report = when {
-                    listing.runtimes.isEmpty() -> ImageUpdates.Report(now, emptyList(), app.getString(R.string.image_updates_no_runtime))
+                    listing.runtimes.isEmpty() ->
+                        ImageUpdates.Report(now, emptyList(), listing.partial ?: app.getString(R.string.image_updates_no_runtime))
                     !listing.curl && listing.images.isNotEmpty() ->
                         ImageUpdates.Report(now, emptyList(), app.getString(R.string.image_updates_no_curl))
                     else -> {
@@ -7617,7 +7610,9 @@ class AppViewModel @JvmOverloads constructor(
             // reused on resume) and let runHostChecks rewind the due time.
             if (telemetryProbingStopped.value) return@withLock
             if (repository.getAllRules().find { it.id == rule.id } != rule) return@withLock
+            // With a runtime missing, only updates that alert by themselves count (as HostChecks.sample).
             val problem = report.problem
+                ?: report.partial?.takeIf { ImageUpdates.count(report) <= rule.thresholdValue }
                 ?: report.images.firstOrNull()?.reason?.takeIf { report.images.isNotEmpty() && !report.anyCompared }
             if (problem != null) {
                 withContext(Dispatchers.Main) { hostCheckResults[key] = EndpointChecks.Result(null, app.getString(R.string.script_check_unknown, problem), "") }
@@ -7626,7 +7621,7 @@ class AppViewModel @JvmOverloads constructor(
             val value = ImageUpdates.count(report)
             val names = ImageUpdates.names(report)
             withContext(Dispatchers.Main) {
-                hostCheckResults[key] = EndpointChecks.Result(value, HostChecks.summary(HostChecks.IMAGE_UPDATES, value, names), "")
+                hostCheckResults[key] = EndpointChecks.Result(value, listOfNotNull(HostChecks.summary(HostChecks.IMAGE_UPDATES, value, names), report.partial).joinToString(" · "), "")
             }
             applyAlertSample(
                 rule, srv.alertSubject(), value, value > rule.thresholdValue, repository.getActiveAlerts(), System.currentTimeMillis(),
@@ -7708,8 +7703,11 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Reads every [HostChecks.PROBE] check in [rules] on [srv] with one command. */
-    private suspend fun runHostProbe(srv: ServerEntity, rules: List<AlertRuleEntity>, disks: List<DiskUsage>) {
+    /**
+     * Reads every [HostChecks.PROBE] check in [rules] on [srv] with one command. [metrics] is the
+     * sample that brought the drives' SMART health.
+     */
+    private suspend fun runHostProbe(srv: ServerEntity, rules: List<AlertRuleEntity>, metrics: HostMetrics) {
         // The probe is POSIX sh; Windows has none of these tools, so its checks stay unknown.
         val reading = if (hostOs(srv) == "Windows") {
             null
@@ -7717,7 +7715,12 @@ class AppViewModel @JvmOverloads constructor(
             val raw = executeSshCommand(srv, HostChecks.PROBE)
             // A probe that never ran says nothing; leave every incident as it is.
             if (!ranOnHost(raw)) return
-            HostChecks.parse(raw)
+            HostChecks.parse(raw).let { read ->
+                // A drive whose SMART did not answer is a hole in the storage check.
+                val smart = metrics.partial["SMART"] ?: return@let read
+                val why = listOfNotNull(read.missing[HostChecks.STORAGE_HEALTH], smart).joinToString("; ")
+                read.copy(missing = read.missing + (HostChecks.STORAGE_HEALTH to why))
+            }
         }
         val now = System.currentTimeMillis()
         alertStateMutex.withLock {
@@ -7734,11 +7737,15 @@ class AppViewModel @JvmOverloads constructor(
             for (rule in rules) {
                 if (currentRules[rule.id] != rule) continue
                 val key = rule.id to srv.id
-                val sample = reading?.let { HostChecks.valueOf(rule.metricName, it, disks, now / 1000) }
+                val sample = reading?.let {
+                    HostChecks.sample(rule.metricName, it, metrics.disks, now / 1000, rule.thresholdValue)
+                }
+                val missing = reading?.missing?.get(rule.metricName)
                 val result = if (sample == null) {
-                    EndpointChecks.Result(null, getApplication<Application>().getString(R.string.host_check_unknown), "")
+                    EndpointChecks.Result(null, missing ?: getApplication<Application>().getString(R.string.host_check_unknown), "")
                 } else {
-                    EndpointChecks.Result(sample.first, HostChecks.summary(rule.metricName, sample.first, sample.second), "")
+                    val summary = HostChecks.summary(rule.metricName, sample.first, sample.second)
+                    EndpointChecks.Result(sample.first, listOfNotNull(summary, missing).joinToString(" · "), "")
                 }
                 withContext(Dispatchers.Main) { hostCheckResults[key] = result }
                 if (sample == null) continue
@@ -7926,7 +7933,7 @@ class AppViewModel @JvmOverloads constructor(
                 } catch (e: Exception) {
                     null to (e.message ?: e.javaClass.simpleName)
                 }
-                evaluateDeviceRules(AlertSubject(subject, server.name, server.host), rules, failure, interval) { rule ->
+                evaluateDeviceRules(AlertSubject(subject, server.name, server.host), rules, failure, interval, overview?.partial) { rule ->
                     overview?.let { DeviceChecks.proxmoxReading(rule.metricName, rule.target, it) }
                 }
             }
@@ -7935,14 +7942,15 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Feeds each of [rules] what [read] gives it, or shows why it was not checked ([failure], or the
-     * device does not report it), for the rule list.
+     * Feeds each of [rules] what [read] gives it, or shows why it was not checked ([failure], the
+     * [partial] read, or the device does not report it), for the rule list.
      */
     private suspend fun evaluateDeviceRules(
         subject: AlertSubject,
         rules: List<AlertRuleEntity>,
         failure: String?,
         interval: Long,
+        partial: String? = null,
         read: (AlertRuleEntity) -> DeviceChecks.Reading?,
     ) {
         val app = getApplication<Application>()
@@ -7957,7 +7965,7 @@ class AppViewModel @JvmOverloads constructor(
                 val key = rule.id to subject.id
                 val reading = if (failure == null) read(rule) else null
                 if (reading == null) {
-                    val why = failure?.let { app.getString(R.string.script_check_unknown, it) } ?: app.getString(R.string.device_check_not_reported)
+                    val why = (failure ?: partial)?.let { app.getString(R.string.script_check_unknown, it) } ?: app.getString(R.string.device_check_not_reported)
                     withContext(Dispatchers.Main) { hostCheckResults[key] = EndpointChecks.Result(null, why, "") }
                     continue
                 }
@@ -10822,16 +10830,8 @@ class AppViewModel @JvmOverloads constructor(
             }
             if (probedServerIds[server.id] == true) evaluateHostOffline(server)
             val metrics = hostMetricsById[server.id] ?: continue
-            startHostChecks(server, metrics.disks)
-            evaluateAlertRules(
-                server,
-                metrics.cpuPercent,
-                metrics.memPercent,
-                metrics.diskPercent,
-                server.lastLatency,
-                metrics.disks,
-                metrics.cpuTempC,
-            )
+            startHostChecks(server, metrics)
+            evaluateAlertRules(server, metrics, server.lastLatency)
         }
     }
 
@@ -18186,6 +18186,7 @@ class AppViewModel @JvmOverloads constructor(
             dockerLoading = true
             dockerError = null
             dockerListErrors = emptyMap()
+            dockerNotes = emptyMap()
             try {
                 if (!requireUnixShell(srv, "Container management") { if (srv.id == selectedServerId) showDockerError(it) }) return@launch
                 var listedNetworks = ""
@@ -18210,7 +18211,9 @@ class AppViewModel @JvmOverloads constructor(
                             it.copy(serverId = srv.id, restartCount = restarts["${it.runtime}:${it.id}"] ?: restarts[it.id] ?: it.restartCount)
                         }
                         dockerContainers = parsedContainers
-                        syncStackRegistry(srv, parsedContainers)
+                        val missing = PartialReads.reason(out)
+                        noteList(INFRA_TAB_STACKS, out)
+                        syncStackRegistry(srv, parsedContainers, missing)
 
                         val imgOut = imagesAsync.await()
                         if (srv.id != selectedServerId) return@coroutineScope
@@ -18274,8 +18277,15 @@ class AppViewModel @JvmOverloads constructor(
         if (srv.id == selectedServerId) dockerNetworks = RemoteParsers.parseDockerNetworks(listed + "\n" + details)
     }
 
+    /** Keeps what [output] says it left out, to show above the rows of [tab]. */
+    private fun noteList(tab: Int, output: String) {
+        val why = PartialReads.reason(output)
+        dockerNotes = if (why == null) dockerNotes - tab else dockerNotes + (tab to why)
+    }
+
     /** [output] to parse, or nothing when the command failed: that error is then shown on [tab] alone. */
     private fun listedOrNone(tab: Int, output: String): String {
+        noteList(tab, output)
         if (!output.startsWith("SSH Error")) return output
         dockerListErrors = dockerListErrors + (tab to output)
         return ""
@@ -18283,6 +18293,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Show [message] in place of every container list, so none is left over from another host. */
     private fun showDockerError(message: String) {
+        dockerNotes = emptyMap()
         dockerError = message
         dockerContainers = emptyList()
         dockerImages = emptyList()
@@ -19474,7 +19485,7 @@ class AppViewModel @JvmOverloads constructor(
      * offer to bring it back — the same approach Portainer/Dockge take. A stack the app never saw
      * while it was up has nothing recorded and cannot be surfaced.
      */
-    private suspend fun syncStackRegistry(srv: ServerEntity, containers: List<SimContainer>) {
+    private suspend fun syncStackRegistry(srv: ServerEntity, containers: List<SimContainer>, missing: String?) {
         val now = System.currentTimeMillis()
         val live = containers.filter { it.group != "standalone" }.groupBy { it.runtime to it.group }
         val seen = live.mapNotNull { (key, list) ->
@@ -19496,6 +19507,8 @@ class AppViewModel @JvmOverloads constructor(
         runCatching {
             if (seen.isNotEmpty()) repository.upsertStacks(seen)
             val downed = repository.getStacksForServer(srv.id).filter { (it.runtime to it.project) !in live.keys }
+                // A runtime that did not answer has not said its stacks are down.
+                .filterNot { missing != null && it.runtime in missing }
             // A stack that just went down re-resolves its profiles when brought back up:
             // its file may be edited while down (and an empty cached result must not stick).
             downed.forEach { invalidateStackProfiles(srv.id, it.project) }
@@ -19940,7 +19953,7 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 services = RemoteParsers.parseServices(output)
                 servicesUnsupported = output.contains("---NOSYSTEMD---")
-                servicesError = null
+                servicesError = PartialReads.reason(output)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -20116,7 +20129,7 @@ class AppViewModel @JvmOverloads constructor(
                 processDiskReported = usage.disk.isNotEmpty()
                 processGpuReported = usage.gpuReported
                 processMissingTool = usage.missingTool
-                processesError = null
+                processesError = PartialReads.reason(output)
                 // A Disk or GPU sort chosen on another host may not apply to this one (shownProcessSort).
                 processes = sortProcesses(list, shownProcessSort, processSortDirection)
             } catch (e: CancellationException) {
@@ -20247,6 +20260,7 @@ class AppViewModel @JvmOverloads constructor(
         dockerJob?.cancel()
         dockerError = null
         dockerListErrors = emptyMap()
+        dockerNotes = emptyMap()
         dockerContainers = emptyList()
         dockerImages = emptyList()
         dockerVolumes = emptyList()

@@ -237,6 +237,8 @@ data class HostMetrics(
      * "df was blocked by an unreachable network mount", which is actionable.
      */
     val unavailable: Map<String, String> = emptyMap(),
+    /** Section name -> what the probe left out of a section that does have rows, and why. */
+    val partial: Map<String, String> = emptyMap(),
     // Remote OS family detected by the probe: "Linux" | "FreeBSD" | "Darwin" | "Windows" | "".
     val os: String = "",
     // Detected platform capabilities (e.g. "linux", "proxmox", "casaos", "homeassistant",
@@ -247,6 +249,9 @@ data class HostMetrics(
 ) {
     val memPercent: Float get() = UsageShare.ratio(memUsedBytes, memTotalBytes)
     val diskPercent: Float get() = UsageShare.ratio(diskUsedBytes, diskTotalBytes)
+
+    /** True when some mounts, or all, could not be read: one missing from [disks] may still be there. */
+    val disksUnread: Boolean get() = "DISKS" in unavailable || "DISKS" in partial
 
     /** Aggregate network rates across all interfaces (sum), for a headline figure. */
     val netRxPerSec: Long get() = netInterfaces.sumOf { it.rxPerSec }

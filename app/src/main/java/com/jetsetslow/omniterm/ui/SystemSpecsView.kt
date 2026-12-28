@@ -197,6 +197,7 @@ private fun SpecSectionCard(viewModel: AppViewModel, srv: ServerEntity, section:
             Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 (extraFields + section.fields).forEach { SpecFieldRow(it) }
                 section.items.forEach { SpecItemCard(it) }
+                section.problem?.let { PartialNote(it, "specs.problem.${section.kind}") }
                 section.notices.forEach { notice ->
                     val tool = notice.tool
                     if (tool != null) {

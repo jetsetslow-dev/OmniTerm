@@ -374,6 +374,30 @@ class InfraScreenStatesRobolectricTest {
         compose.onNodeWithText("Retry").assertExists()
     }
 
+    /** Podman hangs, Docker answers: its stacks show with the reason, and Podman's are not "down". */
+    @Test
+    fun aRuntimeThatHangsIsNamedAboveTheOthersStacks() = withScreen { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        transport.psOutput = runningContainer + "\n" + runningContainer.replace("docker\t", "podman\t").replace("media", "books")
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { model.dockerLoading || model.dockerContainers.size < 2 }
+        withTimeout(10_000) { while (repository.getStacksForServer(a).size < 2) delay(20) }
+
+        transport.psOutput = "$runningContainer\n!PARTIAL podman did not answer within 10s"
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { model.dockerLoading || model.dockerNotes.isEmpty() }
+        showScreen(model)
+        awaitStackCard()
+        compose.onNodeWithTag("infra.partial.$INFRA_TAB_STACKS").assertExists()
+        compose.onNodeWithText("podman did not answer within 10s").assertExists()
+        compose.onNodeWithTag("infra.stack.podman.books").assertDoesNotExist()
+
+        transport.psOutput = runningContainer
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { model.dockerLoading || model.dockerNotes.isNotEmpty() }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("infra.stack.podman.books").fetchSemanticsNodes().isNotEmpty() }
+    }
+
     /** Answers the container probes, streams actions, and records every streamed command. */
     private class FakeTransport : SshTransport {
         @Volatile var psOutput = ""
