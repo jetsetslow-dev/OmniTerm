@@ -1066,6 +1066,15 @@ internal val SSH_AUTH_FAILURE_NEEDLES = listOf(
     "auth fail", "auth cancel", "userauth fail", "permission denied", "authentication failed",
 )
 
+internal val SHARE_AUTH_FAILURE_NEEDLES = SSH_AUTH_FAILURE_NEEDLES + listOf(
+    "login failed", "logon failure", "logon_failure", "http 401", "http 403", "unauthorized",
+)
+
+internal fun isShareAuthFailure(message: String?): Boolean {
+    val msg = message.orEmpty()
+    return SHARE_AUTH_FAILURE_NEEDLES.any { msg.contains(it, ignoreCase = true) }
+}
+
 internal fun isTerminalAuthFailure(message: String?): Boolean {
     val msg = message.orEmpty().removePrefix("SSH Error:").trim()
     return SSH_AUTH_FAILURE_NEEDLES.any { msg.contains(it, ignoreCase = true) }
@@ -3521,6 +3530,14 @@ class AppViewModel @JvmOverloads constructor(
     private var shareJob: Job? = null
     private var networkShareAvailabilityJob: Job? = null
     private var networkShareAvailabilityRunning = false
+
+    /**
+     * Share id -> fingerprint of the credentials (and target/route) whose sign-in the server
+     * last rejected. Automatic checks must not present those credentials again — one failed
+     * sign-in a minute is how AD lockout and fail2ban arrive — until they change or the user
+     * taps Test on the share ([testNetworkShare], the one caller that bypasses this).
+     */
+    private val rejectedShareCredentials = java.util.concurrent.ConcurrentHashMap<Int, String>()
 
     // ── Cross-endpoint clipboard: copy/paste between shares and SFTP hosts, both directions ──
     var crossClipboard by mutableStateOf<List<RemoteFileRef>>(emptyList()); private set
@@ -21083,6 +21100,7 @@ class AppViewModel @JvmOverloads constructor(
             if (browsingShare?.id == share.id) closeShareBrowser()
             LiveRoutes.forget(LiveRoutes.share(share.id))
             shareTunnelDownReasons.remove(share.id)
+            rejectedShareCredentials.remove(share.id)
             showNetworkShareMessage("Deleted ${share.name}.")
         }
     }
@@ -21093,7 +21111,7 @@ class AppViewModel @JvmOverloads constructor(
                 repository.updateNetworkShare(it.copy(lastStatus = "checking"))
             }
             val problem = ShareHostLinks.problem(share, ShareHostLinks.linkedId(share)?.let { repository.getServerById(it) })
-            val check = updateNetworkShareAvailability(share)
+            val check = updateNetworkShareAvailability(share, manualRetest = true)
             val dialled = if (HostDisplay.hideSensitiveInfo) HostDisplay.address(share) else check.dialled
             withContext(Dispatchers.Main) {
                 showNetworkShareMessage(
@@ -21195,7 +21213,12 @@ class AppViewModel @JvmOverloads constructor(
      * as a host's is ([shareTunnelDownReasons]), and a check through a tunnel that reached the
      * share is the share list's tunnel badge ([LiveRoutes.CHECK]).
      */
-    private suspend fun updateNetworkShareAvailability(share: NetworkShareEntity): ShareCheck {
+    private suspend fun updateNetworkShareAvailability(share: NetworkShareEntity, manualRetest: Boolean = false): ShareCheck {
+        // No availability probing while the app is backgrounded (the periodic probe and every
+        // automatic recheck route through here); an explicit Test tap is taken in the foreground.
+        if (!manualRetest && telemetryProbingStopped.value) {
+            return ShareCheck(share.lastStatus, null, null, share.address)
+        }
         val route = ShareRoute.now(repository, share)
         val tunnelId = route.tunnelId
         val dialled = route.dialHost(share.address)
@@ -21232,8 +21255,14 @@ class AppViewModel @JvmOverloads constructor(
                         e.message ?: "This tunnel cannot carry this share."
                     }
                 }
+                val credentialKey = shareCredentialKey(share)
+                val credentialsRejected = !manualRetest && rejectedShareCredentials[share.id] == credentialKey
                 why = if (tunnelId != null && tunnelWhy != null) {
                     tunnelWhy
+                } else if (credentialsRejected) {
+                    // These exact credentials were just refused: presenting them again on the
+                    // next automatic cycle is another failed sign-in in the server's log.
+                    getApplication<Application>().getString(R.string.share_sign_in_rejected_saved_credentials)
                 } else {
                     try {
                         probeShareAuthenticated(share)
@@ -21241,9 +21270,12 @@ class AppViewModel @JvmOverloads constructor(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        e.message ?: "could not sign in or list the share"
+                        val failure = e.message ?: "could not sign in or list the share"
+                        if (isShareAuthFailure(failure)) rejectedShareCredentials[share.id] = credentialKey
+                        failure
                     }
                 }
+                if (why == null) rejectedShareCredentials.remove(share.id)
                 status = if (why == null) "online" else "unreachable"
             }
             else -> {
@@ -21276,6 +21308,35 @@ class AppViewModel @JvmOverloads constructor(
         }
         val tunnelName = tunnelId?.let { repository.getTunnel(it)?.name ?: "#$it" }
         return ShareCheck(status, why, tunnelName, dialled)
+    }
+
+    /**
+     * Fingerprint of everything a sign-in attempt presents: target, route and the effective
+     * credentials. Resolve linked profiles (and an SFTP key profile's key) so editing a profile's
+     * password or key changes the fingerprint; a missing/unusable profile is fingerprinted as
+     * unresolved (and fails before any sign-in is sent).
+     */
+    private suspend fun shareCredentialKey(share: NetworkShareEntity): String {
+        val effective = if (share.protocol.uppercase(Locale.ROOT) == "SFTP") {
+            runCatching { shareSshCredentials(share) }.getOrNull()?.let {
+                listOf(
+                    it.username, it.password.orEmpty(), it.privateKeyPem.orEmpty(),
+                    it.certificate.orEmpty(), it.passphrase.orEmpty(),
+                )
+            } ?: listOf("unresolved")
+        } else {
+            runCatching { shareCredentials(share) }.getOrNull()?.let { (user, pass) ->
+                listOf(user, pass)
+            } ?: listOf("unresolved")
+        }
+        val raw = listOf(
+            share.protocol, share.address, share.port.toString(), share.tunnelId?.toString().orEmpty(),
+            share.tunnelHost, share.authProfileId?.toString().orEmpty(),
+            share.anonymous.toString(), share.useHttps.toString(),
+        ) + effective
+        val joined = raw.joinToString("\u0000")
+        return MessageDigest.getInstance("SHA-256").digest(joined.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
     /**

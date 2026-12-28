@@ -3506,4 +3506,5 @@
     <string name="sftp_mkdir_no_host">"Select a host before creating a folder."</string>
     <string name="share_open_with_download_ended_early">"Download ended early (%1$d of %2$d bytes) — nothing was opened."</string>
     <string name="share_open_with_changed_while_downloading">"The share or host changed while downloading — nothing was opened."</string>
+    <string name="share_sign_in_rejected_saved_credentials">"Sign-in was rejected for the saved credentials — edit the share or tap Test to try again."</string>
 </resources>

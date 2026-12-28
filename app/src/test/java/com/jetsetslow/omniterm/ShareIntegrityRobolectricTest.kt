@@ -601,6 +601,119 @@ class ShareIntegrityRobolectricTest {
     }
 
     @Test
+    fun rejectedShareCredentialsAreNotRetriedAutomaticallyOrInBackground() = withModel { model, main, repository ->
+        // A fake FTP server that refuses every login, counting each connection (each sign-in
+        // attempt the client makes is one connection here).
+        val signIns = java.util.concurrent.atomic.AtomicInteger(0)
+        val serverSocket = java.net.ServerSocket(0)
+        val serverThread = Thread {
+            try {
+                while (!serverSocket.isClosed) {
+                    val socket = serverSocket.accept()
+                    signIns.incrementAndGet()
+                    socket.use { conn ->
+                        val out = conn.getOutputStream()
+                        out.write("220 FakeFTP ready\r\n".toByteArray()); out.flush()
+                        val reader = conn.getInputStream().bufferedReader()
+                        reader.readLine()
+                        out.write("530 Login incorrect\r\n".toByteArray()); out.flush()
+                        runCatching { reader.readLine() }
+                    }
+                }
+            } catch (e: Exception) {
+                // socket closed at test end
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+        try {
+            val ftpId = repository.insertNetworkShare(
+                NetworkShareEntity(
+                    name = "fakeftp-retry", protocol = "FTP", address = "127.0.0.1",
+                    port = serverSocket.localPort, username = "alice", password = "wrong",
+                    anonymous = false,
+                ),
+            ).toInt()
+            val ftpShare = repository.getAllNetworkShares().single { it.id == ftpId }
+            withContext(main) { model.testNetworkShare(ftpShare) }
+            waitWhileOnMain(main, 15_000) { model.networkShareMessage == null }
+            assertEquals("unreachable", repository.getAllNetworkShares().single { it.id == ftpId }.lastStatus)
+            val afterManualTest = signIns.get()
+            assertTrue("the manual test signed in at least once", afterManualTest > 0)
+
+            withContext(main) {
+                model.dismissNetworkShareMessage()
+                model.refreshNetworkSharesAvailability()
+            }
+            waitWhileOnMain(main, 15_000) { model.networkShareMessage == null }
+            assertEquals("rejected credentials are not retried by a refresh", afterManualTest, signIns.get())
+
+            // Even with the credentials changed (so the suppression no longer applies), a
+            // backgrounded app must not probe at all.
+            val changed = ftpShare.copy(password = "wrong2")
+            repository.updateNetworkShare(changed)
+            model.setTelemetryProbingStopped(true)
+            withContext(main) {
+                model.dismissNetworkShareMessage()
+                model.refreshNetworkSharesAvailability()
+            }
+            waitWhileOnMain(main, 15_000) { model.networkShareMessage == null }
+            assertEquals("no probing while the app is backgrounded", afterManualTest, signIns.get())
+            model.setTelemetryProbingStopped(false)
+
+            withContext(main) {
+                model.dismissNetworkShareMessage()
+                model.testNetworkShare(changed)
+            }
+            waitWhileOnMain(main, 15_000) { model.networkShareMessage == null }
+            assertTrue("an explicit test signs in again", signIns.get() > afterManualTest)
+            assertEquals("unreachable", repository.getAllNetworkShares().single { it.id == ftpId }.lastStatus)
+
+            val profile = CredentialProfileEntity(
+                profileName = "ftp-profile",
+                username = "alice",
+                authType = "password",
+                password = "wrong",
+            )
+            val profileId = repository.insertProfile(profile).toInt()
+            val profileShareId = repository.insertNetworkShare(
+                NetworkShareEntity(
+                    name = "fakeftp-profile-retry",
+                    protocol = "FTP",
+                    address = "127.0.0.1",
+                    port = serverSocket.localPort,
+                    authProfileId = profileId,
+                    anonymous = false,
+                ),
+            ).toInt()
+            val profileShare = repository.getAllNetworkShares().single { it.id == profileShareId }
+            withContext(main) {
+                model.dismissNetworkShareMessage()
+                model.testNetworkShare(profileShare)
+            }
+            waitWhileOnMain(main, 15_000) { model.networkShareMessage == null }
+            val afterProfileTest = signIns.get()
+            withContext(main) {
+                model.dismissNetworkShareMessage()
+                model.refreshNetworkSharesAvailability()
+            }
+            waitWhileOnMain(main, 15_000) { model.networkShareMessage == null }
+            assertEquals("rejected profile credentials are not retried unchanged", afterProfileTest, signIns.get())
+
+            repository.insertProfile(profile.copy(id = profileId, password = "changed"))
+            withContext(main) {
+                model.dismissNetworkShareMessage()
+                model.refreshNetworkSharesAvailability()
+            }
+            waitWhileOnMain(main, 15_000) { model.networkShareMessage == null }
+            assertTrue("a changed profile password is eligible for a new sign-in", signIns.get() > afterProfileTest)
+        } finally {
+            runCatching { serverSocket.close() }
+        }
+    }
+
+
+    @Test
     fun openWithRefusesATruncatedDownload() = withModel { model, main, repository ->
         // U2-11: a fake WebDAV server lists clip.bin as 10 bytes but the GET ends after 3
         // (what a browser close mid-download looks like from the client's side). Open-with
