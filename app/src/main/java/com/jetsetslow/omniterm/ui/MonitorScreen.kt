@@ -958,7 +958,7 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
         if (metricsAvailable) {
         item {
             OmniCard(modifier = Modifier.fillMaxWidth()) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(stringResource(R.string.disk_mounts), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                     if (m.diskReadPerSec > 0 || m.diskWritePerSec > 0) {
                         Text(
@@ -986,9 +986,10 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
                 } else {
                     mounts.forEach { d ->
                         Spacer(modifier = Modifier.height(6.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Text(d.mount, fontSize = 14.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        // The figures go below a mount that leaves them no room.
+                        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(d.mount, modifier = Modifier.weight(1f, fill = false), fontSize = 14.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 if (d.health.isNotBlank()) {
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(

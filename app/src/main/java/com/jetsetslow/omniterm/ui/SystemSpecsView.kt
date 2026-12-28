@@ -194,11 +194,12 @@ private fun SpecSectionCard(viewModel: AppViewModel, srv: ServerEntity, section:
     var expanded by rememberSaveable(section.kind) { mutableStateOf(false) }
     OmniCard(modifier = Modifier.fillMaxWidth()) {
         ExpandableHeader(expanded, { expanded = !expanded }, title, section.summary, specIcon(section.kind))
+        // Outside the part that opens: a closed section would hide that something is missing.
+        section.problem?.let { PartialNote(it, "specs.problem.${section.kind}") }
         AnimatedVisibility(expanded) {
             Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 (extraFields + section.fields).forEach { SpecFieldRow(it) }
                 section.items.forEach { SpecItemCard(it) }
-                section.problem?.let { PartialNote(it, "specs.problem.${section.kind}") }
                 section.notices.forEach { notice ->
                     val tool = notice.tool
                     if (tool != null) {
