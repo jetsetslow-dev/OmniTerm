@@ -1351,7 +1351,7 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity, active: Boolean = tr
         OverflowLazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f),
             state = rememberTopAnchoredLazyListState(
-                order = "name",
+                order = simServices.map { it.name },
                 keys = simServices.map { it.name },
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
