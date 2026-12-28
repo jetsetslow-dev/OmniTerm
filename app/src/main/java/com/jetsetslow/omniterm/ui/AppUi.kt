@@ -4699,11 +4699,13 @@ fun AddServerSheet(
         },
     )
 
+    // Captured when the dialog opens: route by this, not by flags that dismissal can clear.
+    val generateForJumpHost = showGenerateJumpKey
     if (showGenerateKeyForHost || showGenerateJumpKey) {
         GenerateKeyDialog(
             viewModel = viewModel,
             onDismiss = { showGenerateKeyForHost = false; showGenerateJumpKey = false },
-            onGenerated = { alias -> if (showGenerateJumpKey) proxyKeyAlias = alias else selectedKey = alias },
+            onGenerated = { alias -> if (generateForJumpHost) proxyKeyAlias = alias else selectedKey = alias },
         )
     }
     if (showImportKeyForHost || showImportJumpKey) {
