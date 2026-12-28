@@ -3502,4 +3502,5 @@
     <string name="compose_validation_project_name_required">"A new stack needs a project name. Use lowercase letters, numbers, dashes, or underscores, starting with a letter or number."</string>
     <string name="compose_validation_project_name_invalid">"Project name %1$s is invalid. Use lowercase letters, numbers, dashes, or underscores, starting with a letter or number."</string>
     <string name="sftp_extract_refused_unlisted">"Extract refused: \"%1$s\" could not be listed on this host, so its contents were not checked. A listing tool (%2$s) may be missing on this host. Nothing was extracted."</string>
+    <string name="sftp_mkdir_no_host">"Select a host before creating a folder."</string>
 </resources>

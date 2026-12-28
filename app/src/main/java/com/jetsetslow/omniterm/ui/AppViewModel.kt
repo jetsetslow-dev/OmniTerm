@@ -24360,16 +24360,23 @@ class AppViewModel @JvmOverloads constructor(
 
     fun sftpMkdir(name: String) {
         if (sftpOpRunning) return
-        val srv = selectedServer
+        val srv = selectedServer ?: run {
+            sftpError = getApplication<Application>().getString(R.string.sftp_mkdir_no_host)
+            return
+        }
+        val directory = sftpPath
+        val sudo = sftpSudo
+        val path = joinPath(directory, name)
         safeScope.launch {
             sftpOpRunning = true
             try {
-                val err = if (sftpSudo && srv != null)
-                    runSftpSudo(srv, "mkdir -- ${shellQuote(joinPath(sftpPath, name))}")
-                else { sftpClientOrNull()?.mkdir(joinPath(sftpPath, name)); null }
+                val err = if (sudo)
+                    runSftpSudo(srv, "mkdir -- ${shellQuote(path)}")
+                else { sftpClientFor(srv).mkdir(path); null }
                 if (err != null) { sftpError = err; return@launch }
-                sftpStatus = "Created \"$name\"${sudoTag()}"
-                loadSftp(sftpPath)  // reload only on success — loadSftp clears sftpError.
+                sftpStatus = "Created \"$name\"${if (sudo) " (sudo)" else ""}"
+                // Reload only if still viewing the captured folder — loadSftp clears sftpError.
+                if (isSftpLocation(srv.id, directory, sudo)) loadSftp(directory)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { sftpError = e.message ?: "Create failed" }
             finally { sftpOpRunning = false }
