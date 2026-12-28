@@ -14160,12 +14160,6 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Input typed after control-mode init failed used to vanish with no sign: it was neither
-     * queued (init is over) nor sent. Re-post the init-failure red line — the same line
-     * [initControlModeSession] feeds when init fails — once per failure episode, so the first
-     * keystroke tells the user typing is disabled instead of swallowing it silently.
-     */
-    /**
      * Input typed while control mode was marked ready but had no active pane used to vanish
      * silently. It is queued for the next flush now; post one red line per episode so the user
      * knows typing is being held, not lost.
@@ -14181,6 +14175,12 @@ class AppViewModel @JvmOverloads constructor(
         TerminalSessionManager.publishTerminalSnapshot(session)
     }
 
+    /**
+     * Input typed after control-mode init failed used to vanish with no sign: it was neither
+     * queued (init is over) nor sent. Re-post the init-failure red line — the same line
+     * [initControlModeSession] feeds when init fails — once per failure episode, so the first
+     * keystroke tells the user typing is disabled instead of swallowing it silently.
+     */
     private fun warnControlInitFailedInput(session: ShellSession) {
         if (session.controlInitFailureWarned) return
         session.controlInitFailureWarned = true

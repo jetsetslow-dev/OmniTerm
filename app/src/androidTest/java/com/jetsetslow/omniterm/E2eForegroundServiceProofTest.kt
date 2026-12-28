@@ -238,9 +238,8 @@ class E2eForegroundServiceProofTest {
             delay(3_000)
         } finally {
             DeviceShell.run("cmd statusbar collapse")
-            // Teardown runs on the main-thread executor directly (not composeRule.runOnUiThread),
-            // because the on-camera Home+return may have left the rule's Activity handle stale — a
-            // runOnUiThread against it can NPE. The ViewModel and repository work regardless.
+            // Teardown runs on the main-thread executor directly (not composeRule.runOnUiThread) so it
+            // does not depend on the rule's Activity handle. The ViewModel and repository work regardless.
             val mainExecutor = androidx.core.content.ContextCompat.getMainExecutor(
                 InstrumentationRegistry.getInstrumentation().targetContext,
             )
