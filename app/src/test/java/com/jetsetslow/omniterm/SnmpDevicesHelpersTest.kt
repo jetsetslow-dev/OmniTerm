@@ -52,6 +52,13 @@ class SnmpDevicesHelpersTest {
     }
 
     @Test
+    fun nonTextOctetsShowAsTwoDigitHexBytes() {
+        val bytes = byteArrayOf(0x00, 0x0f, 0x80.toByte(), 0xff.toByte())
+        val snapshot = SnmpDevices.snapshot(0L, mapOf(SnmpDevices.SYS_NAME to SnmpValue.Text(bytes)), emptyMap())
+        assertEquals("00:0f:80:ff", snapshot.name)
+    }
+
+    @Test
     fun noAnswerNamesTheCredentialKindForEachSnmpVersion() {
         assertEquals(
             "no answer within 3 s: check the address, port, community and that UDP reaches it",
