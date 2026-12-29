@@ -52,6 +52,7 @@ class E2eAlertRunbookTest {
         val originalAlertsEnabled = vm.alertsEnabled
         val originalScreen = vm.currentScreen
         val originalTab = vm.activeAlertsTab
+        val screenshotsBlocked = composeRule.allowE2eScreenshots(vm)
         AlertRunbooks.resetCooldowns()
         val (check, fix) = runBlocking {
             repository.getAllScripts().filter { it.name == CHECK || it.name == FIX }.forEach { repository.deleteScript(it) }
@@ -133,6 +134,7 @@ class E2eAlertRunbookTest {
                 vm.activeAlertsTab = originalTab
                 vm.navigateTo(originalScreen)
             }
+            runCatching { composeRule.blockE2eScreenshots(vm, screenshotsBlocked) }
         }
     }
 

@@ -313,6 +313,8 @@ class E2eRollingFleetTest {
                 assertEquals("the other host still runs at the retry", BroadcastStatus.Running, otherStatus())
                 composeRule.onNodeWithTag(retryTag).performClick()
                 composeRule.onNodeWithText("Run again on 1 host?").assertIsDisplayed()
+                // Fleet's history gives way to the cards, where the retry runs on.
+                if (fromHistory) composeRule.onNodeWithTag("fleet.history.details").assertDoesNotExist()
                 composeRule.onNodeWithText("Run").performClick()
                 withTimeout(90_000) { while (vm.isBroadcastExecuting) delay(50) }
                 val besides = vm.broadcastResults.associateBy { it.serverId }
@@ -320,7 +322,6 @@ class E2eRollingFleetTest {
                 assertEquals("the failed host's second attempt", 2, besides.getValue(failedId).attempt)
                 assertTrue(besides.toString(), besides.getValue(failedId).output.contains("retried"))
                 assertTrue(besides.toString(), besides.values.single { it.serverId != failedId }.output.contains("waited"))
-                if (fromHistory) composeRule.onNodeWithTag("fleet.history.details").assertExists("the run stays open in History")
                 composeRule.saveScreen(if (fromHistory) "fleet-retry-12-history-both-done" else "fleet-retry-10-both-done")
             }
         } finally {
