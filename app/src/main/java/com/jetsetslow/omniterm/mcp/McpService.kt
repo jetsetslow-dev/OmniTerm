@@ -369,6 +369,7 @@ class McpService : Service() {
             serverVersion = BuildConfig.VERSION_NAME,
             instructions = getString(R.string.mcp_server_instructions),
             tools = { McpTools(backend).all() },
+            bearerTokenHash = McpHttpServer::bearerTokenHash,
             onCall = { caller, tool, result ->
                 repository.recordMcpCall(
                     McpCallEntity(
