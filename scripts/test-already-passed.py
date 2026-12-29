@@ -27,6 +27,7 @@ def check(ok, what):
 # --- the lists against this repository -------------------------------------------------------------
 tracked = scope.git("ls-files", "-z").split("\0")[:-1]
 unrelated = set(scope.selected(tracked, lookup.UNRELATED))
+unrelated_to_ios = set(scope.selected(tracked, lookup.unrelated_to(lookup.IOS)))
 pr_check = (ROOT / ".github/workflows/android-pr-check.yml").read_text()
 
 
@@ -51,6 +52,8 @@ for path in tracked:
 for path in sorted(unrelated):
     if path.startswith("scripts/") and not path.startswith(("scripts/test-hosts/", "scripts/os-lab/")):
         for where, text in runs.items():
+            if where.endswith("/ios-pr-check.yml") and path not in unrelated_to_ios:
+                continue
             # change-scope.py holds the names of the device scripts for the local gate only.
             if where != "scripts/change-scope.py" and re.search(rf"(?<![\w-]){re.escape(pathlib.Path(path).name)}", code_of(text)):
                 check(False, f"{where} uses {path}, which UNRELATED says no check reads")
