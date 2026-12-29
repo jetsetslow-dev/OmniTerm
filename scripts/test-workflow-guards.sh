@@ -666,7 +666,8 @@ PY
 check_ios() {
   python3 -I - "$1" <<'PY'
 import re, sys
-text = open(sys.argv[1]).read()
+job = re.search(r"^  ios:\n(.*?)(?=^  \S|\Z)", open(sys.argv[1]).read(), re.M | re.S)
+text = job.group(1) if job else ""
 def step(name):
     m = re.search(r"\n      - name: " + re.escape(name) + r"\n(.*?)(?=\n      - name: |\Z)", text, re.S)
     return m.group(1) if m else None
