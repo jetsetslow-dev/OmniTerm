@@ -377,7 +377,6 @@ dependencies {
   implementation(libs.kotlinx.serialization.json)
   // The file editor's Markdown preview parses with JetBrains' Kotlin Multiplatform parser
   // (Apache-2.0, depends on kotlin-stdlib only) and draws with the app's own renderer.
-  implementation(libs.markdown)
   implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)

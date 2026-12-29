@@ -54,20 +54,20 @@ const val MARKDOWN_PREVIEW_BUDGET_MS = 8_000L
  * The parser's time and memory grow with the square of one line's nesting (20,000 `>` on a line ran
  * it out of memory), while real files nest a few levels.
  */
-internal const val MAX_MARKERS_PER_LINE = 32
+const val MAX_MARKERS_PER_LINE = 32
 
 /** A table shows at most this many columns; the preview says how many more there are. */
-internal const val MAX_TABLE_COLUMNS = 30
+const val MAX_TABLE_COLUMNS = 30
 
 /** A table cell, heading or link address shows at most this many characters. */
-internal const val MAX_CELL_CHARS = 1_000
-internal const val MAX_URL_CHARS = 2_048
+const val MAX_CELL_CHARS = 1_000
+const val MAX_URL_CHARS = 2_048
 
 /** A paragraph or a code block is drawn in pieces of at most this many characters... */
-internal const val CHUNK_CHARS = 4_000
+const val CHUNK_CHARS = 4_000
 
 /** ...and a code block's pieces hold at most this many lines. */
-internal const val CODE_CHUNK_LINES = 60
+const val CODE_CHUNK_LINES = 60
 
 /** Where a link in the preview may lead. Anything else is not a link: its text shows as plain text. */
 sealed interface MdLink {
@@ -189,7 +189,7 @@ fun buildMarkdownPreview(
         throw e
     } catch (e: RuntimeException) {
         MarkdownPreviewResult.Unreadable
-    } catch (e: StackOverflowError) {
+    } catch (e: Error) {
         // Every walk here keeps its own stack; this is for one inside the parser, should it have one.
         MarkdownPreviewResult.Unreadable
     }
@@ -200,7 +200,7 @@ fun buildMarkdownPreview(
  * rest of the line reads as text. Lines within the limit, nearly every line of nearly every file,
  * are left exactly as they are.
  */
-internal fun limitNesting(text: String): String {
+fun limitNesting(text: String): String {
     var out: StringBuilder? = null
     var copied = 0
     var lineStart = 0
@@ -724,7 +724,7 @@ private fun dropIndent(line: String, indent: Int): String {
 }
 
 /** End of the piece of a code block from [start]: whole lines, at most [CODE_CHUNK_LINES] and [CHUNK_CHARS]. */
-internal fun codeChunkEnd(text: String, start: Int): Int {
+fun codeChunkEnd(text: String, start: Int): Int {
     var i = start
     var lines = 0
     while (lines < CODE_CHUNK_LINES && i < text.length) {
@@ -741,7 +741,7 @@ internal fun codeChunkEnd(text: String, start: Int): Int {
 private fun safeCut(text: String, at: Int): Int = if (at in 1 until text.length && text[at - 1].isHighSurrogate()) at - 1 else at
 
 /** [MdText] cut into pieces of at most [max] characters, at a space where there is one. */
-internal fun MdText.chunked(max: Int): List<MdText> {
+fun MdText.chunked(max: Int): List<MdText> {
     if (text.length <= max) return listOf(this)
     val out = ArrayList<MdText>()
     var start = 0
@@ -757,7 +757,7 @@ internal fun MdText.chunked(max: Int): List<MdText> {
     return out
 }
 
-internal fun MdText.slice(start: Int, end: Int): MdText = MdText(
+fun MdText.slice(start: Int, end: Int): MdText = MdText(
     text.substring(start, end),
     spans.mapNotNull { span ->
         val from = maxOf(span.start, start)
@@ -824,7 +824,7 @@ fun linkTarget(address: String): MdLink? {
 }
 
 /** GitHub's anchor for a heading: lower case, letters, digits, `-` and `_` kept, spaces as `-`. */
-internal fun headingSlug(text: String): String = buildString {
+fun headingSlug(text: String): String = buildString {
     for (c in text.lowercase()) {
         when {
             c.isLetterOrDigit() || c == '-' || c == '_' -> append(c)
@@ -836,7 +836,7 @@ internal fun headingSlug(text: String): String = buildString {
 private const val ESCAPABLE = "!\"#\$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
 
 /** Markdown text as it reads: backslash escapes and HTML character references decoded. */
-internal fun unescapeMarkdown(text: String): String {
+fun unescapeMarkdown(text: String): String {
     if (text.indexOf('\\') < 0 && text.indexOf('&') < 0) return text
     val out = StringBuilder(text.length)
     var i = 0

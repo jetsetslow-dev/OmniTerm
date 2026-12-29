@@ -13,12 +13,19 @@ import java.io.File
  */
 class MarkdownPreviewSourceGuardTest {
 
-    private val dir: File = generateSequence(File("").absoluteFile) { it.parentFile }
-        .map { File(it, "app/src/main/java/com/jetsetslow/omniterm/ui/markdown") }
-        .firstOrNull { it.isDirectory }
+    private val roots: List<File> = generateSequence(File("").absoluteFile) { it.parentFile }
+        .firstNotNullOfOrNull { root ->
+            val dirs = listOf(
+                File(root, "app/src/main/java/com/jetsetslow/omniterm/ui/markdown"),
+                File(root, "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/markdown"),
+            ).filter { it.isDirectory }
+            dirs.ifEmpty { null }
+        }
         ?: error("the Markdown preview's sources were not found")
 
-    private val sources: Map<String, String> = dir.listFiles { f -> f.extension == "kt" }!!.associate { it.name to it.readText() }
+    private val sources: Map<String, String> = roots
+        .flatMap { dir -> dir.listFiles { f -> f.extension == "kt" }!!.toList() }
+        .associate { it.name to it.readText() }
 
     private val allowedImports = listOf(
         "androidx.compose.foundation.",

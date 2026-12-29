@@ -40,6 +40,7 @@ kotlin {
       implementation(project.dependencies.platform(libs.kotlinx.serialization.bom))
       implementation(libs.kotlinx.serialization.json)
       implementation(libs.androidx.room.common)
+      implementation(libs.markdown)
     }
     // Compose Multiplatform is the iOS app's UI for now. Android keeps its Jetpack Compose BOM
     // until screens move to commonMain, so the shipped app's dependencies do not change.
