@@ -167,7 +167,7 @@ class SftpButtonAuditRobolectricTest {
         seed = { model ->
             setModelState(model, "sftpPath", "/home/fixture")
             setModelState(model, "sftpEntries", fixtureFiles())
-            model.sftpSelected.add("aaa.txt")
+            model.sftpToggleSelect(model.sftpPicks.keyOf(model.sftpEntries.first { it.name == "aaa.txt" }))
         },
     ) { model ->
         compose.setContent {
