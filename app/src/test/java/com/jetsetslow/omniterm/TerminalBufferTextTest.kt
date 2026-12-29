@@ -324,4 +324,11 @@ class TerminalBufferTextTest {
         )
         assertEquals("Terminal output:", terminalContentDescriptionText(emptyList(), cols = 20, prefix = "Terminal output: "))
     }
+
+    @Test
+    fun utf8ByteSizeMatchesJvmForLoneSurrogates() {
+        for (s in listOf("\uD800", "\uDFFF", "\uD800\uD800", "A\uD800B", "\uDFFFZ")) {
+            assertEquals("utf8 bytes for lone surrogate", s.toByteArray(Charsets.UTF_8).size, s.encodeToByteArray().size)
+        }
+    }
 }
