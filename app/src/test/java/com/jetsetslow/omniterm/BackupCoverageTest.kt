@@ -27,7 +27,7 @@ class BackupCoverageTest {
     private val code = File(app, "src/main/java/com/jetsetslow/omniterm")
     private val model = File(code, "ui/AppViewModel.kt").readText()
     private val history = File(code, "ui/BackupHistory.kt").readText()
-    private val fleet = File(code, "ui/FleetTargets.kt").readText()
+    private val fleet = File(code, "ui/BackupFleetTargets.kt").readText()
 
     /** Each table and its columns, from the newest exported schema. */
     private val schema: Map<String, List<String>> by lazy {
