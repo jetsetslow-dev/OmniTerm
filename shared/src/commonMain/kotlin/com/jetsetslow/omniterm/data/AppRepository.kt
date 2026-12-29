@@ -1,14 +1,16 @@
 package com.jetsetslow.omniterm.data
 
-import androidx.room.withTransaction
-import kotlinx.coroutines.CoroutineScope
+import androidx.room.useWriterConnection
+import com.jetsetslow.omniterm.data.mcp.McpSettings
 import com.jetsetslow.omniterm.data.shares.ShareHostLinks
 import com.jetsetslow.omniterm.data.tunnel.AccessHostInUse
 import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
 import com.jetsetslow.omniterm.data.tunnel.TunnelAddress
 import com.jetsetslow.omniterm.data.tunnel.TunnelNetworks
 import com.jetsetslow.omniterm.data.tunnel.TunnelRules
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -17,6 +19,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.concurrent.Volatile
 import kotlin.coroutines.CoroutineContext
 
 /** What a grant restore added, and the labels of the tokens this phone already had (kept as they were). */
@@ -29,22 +32,19 @@ data class AutomationGrantRestoreResult(val added: Int, val dedupedLabels: List<
  * joined with "|||") still loads: anything that is not a parseable JSON array is read the old
  * way. Blank entries are dropped either way, as the legacy reader always did.
  */
-internal fun decodeBookmarkPaths(raw: String?): List<String> {
+fun decodeBookmarkPaths(raw: String?): List<String> {
     if (raw.isNullOrBlank()) return emptyList()
     val trimmed = raw.trim()
     if (trimmed.startsWith("[")) {
-        val decoded = runCatching {
-            val array = org.json.JSONArray(trimmed)
-            (0 until array.length()).mapNotNull { array.optString(it).takeIf { path -> path.isNotBlank() } }
-        }.getOrNull()
-        if (decoded != null) return decoded
+        val decoded = runCatching { readJsonTree(trimmed).list().map { it.text() } }.getOrNull()
+        if (decoded != null) return decoded.filter { it.isNotBlank() }
     }
     return raw.split("|||").filter { it.isNotBlank() }
 }
 
 /** Encode [paths] for storage as a JSON string array — see [decodeBookmarkPaths]. */
-internal fun encodeBookmarkPaths(paths: List<String>): String =
-    org.json.JSONArray(paths.filter { it.isNotBlank() }).toString()
+fun encodeBookmarkPaths(paths: List<String>): String =
+    orgJsonText(paths.filter { it.isNotBlank() })
 
 /**
  * Memoizes server-secret decrypts by ciphertext (round-2 N10). [AppRepository.serversFlow] emits
@@ -56,20 +56,21 @@ internal fun encodeBookmarkPaths(paths: List<String>): String =
  * whole past [maxEntries] distinct ciphertexts rather than growing for the process's life.
  * [decrypt] is injectable so the counting regression test runs on the JVM.
  */
-internal class ServerSecretDecryptCache(
+class ServerSecretDecryptCache(
     private val decrypt: (String?) -> String?,
     private val maxEntries: Int = 4096,
 ) {
+    private val lock = SyncLock()
     private val byCiphertext = HashMap<String, String?>()
 
     private fun decryptCached(ciphertext: String?): String? {
         if (ciphertext.isNullOrEmpty()) return decrypt(ciphertext)
-        synchronized(byCiphertext) {
-            if (byCiphertext.containsKey(ciphertext)) return byCiphertext[ciphertext]
+        return lock.withLock {
+            if (byCiphertext.containsKey(ciphertext)) return@withLock byCiphertext[ciphertext]
             val plain = decrypt(ciphertext)
             if (byCiphertext.size >= maxEntries) byCiphertext.clear()
             byCiphertext[ciphertext] = plain
-            return plain
+            plain
         }
     }
 
@@ -88,8 +89,9 @@ internal class ServerSecretDecryptCache(
     }
 }
 
-class AppRepository(private val db: AppDatabase) {
-    suspend fun <T> inTransaction(block: suspend () -> T): T = db.withTransaction(block)
+/** The app's saved data. [secrets] encrypts passwords, keys and tokens before they reach [db]. */
+class AppRepository(private val db: AppDatabase, private val secrets: SavedSecrets) {
+    suspend fun <T> inTransaction(block: suspend () -> T): T = db.transaction(block)
 
     // Server functions
     val serversFlow: Flow<List<ServerEntity>> =
@@ -103,7 +105,7 @@ class AppRepository(private val db: AppDatabase) {
         return getAllServers().firstOrNull { it.id != candidate.id && serverIdentity(it, profiles) == identity }
     }
 
-    suspend fun saveUniqueServer(server: ServerEntity, update: Boolean = false): Long = db.withTransaction {
+    suspend fun saveUniqueServer(server: ServerEntity, update: Boolean = false): Long = db.transaction {
         val servers = getAllServers()
         // The editor's name label says "unique": enforce it here, inside the saving transaction
         // (on adds and on renames alike), case-insensitively and excluding the host itself.
@@ -194,7 +196,7 @@ class AppRepository(private val db: AppDatabase) {
         },
     )
 
-    suspend fun deleteServerAndDependents(serverId: Int) = db.withTransaction {
+    suspend fun deleteServerAndDependents(serverId: Int) = db.transaction {
         detachJumpDependents(setOf(serverId))
         // Shares that use this host keep its address without a login, so they say so instead of connecting.
         ShareHostLinks.linkedTo(getAllNetworkShares(), setOf(serverId)).forEach { updateNetworkShare(ShareHostLinks.detached(it)) }
@@ -247,7 +249,7 @@ class AppRepository(private val db: AppDatabase) {
      * transaction, so a batch taken before a host's delete and stored after it commits never
      * lands as orphan rows for that host.
      */
-    suspend fun insertMetrics(metrics: List<MetricHistoryEntity>) = db.withTransaction {
+    suspend fun insertMetrics(metrics: List<MetricHistoryEntity>) = db.transaction {
         val live = metrics.map { it.serverId }.distinct().filter { db.serverDao().getServerById(it) != null }.toSet()
         db.metricHistoryDao().insertMetrics(metrics.filter { it.serverId in live })
     }
@@ -276,7 +278,7 @@ class AppRepository(private val db: AppDatabase) {
     val profilesFlow: Flow<List<CredentialProfileEntity>> =
         db.credentialProfileDao().getAllProfilesFlow().map { list -> list.map(::decryptProfile) }.flowOn(Dispatchers.Default)
     suspend fun getAllProfiles(): List<CredentialProfileEntity> = db.credentialProfileDao().getAllProfiles().map(::decryptProfile)
-    suspend fun insertProfile(profile: CredentialProfileEntity): Long = db.withTransaction {
+    suspend fun insertProfile(profile: CredentialProfileEntity): Long = db.transaction {
         if (profile.id > 0) {
             // Identity fields are plaintext; do not decrypt unrelated secrets for this check.
             val conflicts = profileServerConflicts(
@@ -329,7 +331,7 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun getAllScripts(): List<QuickScriptEntity> = db.quickScriptDao().getAllScripts()
 
     val mcpCallsFlow: Flow<List<McpCallEntity>> = db.mcpCallDao().callsFlow()
-    suspend fun recordMcpCall(call: McpCallEntity, keep: Int = com.jetsetslow.omniterm.data.mcp.McpSettings.KEEP_CALLS) = db.withTransaction {
+    suspend fun recordMcpCall(call: McpCallEntity, keep: Int = McpSettings.KEEP_CALLS) = db.transaction {
         db.mcpCallDao().insert(call)
         db.mcpCallDao().prune(keep)
     }
@@ -354,7 +356,7 @@ class AppRepository(private val db: AppDatabase) {
     /** [homeWifi] for a host that goes through tunnel [id], read on every dial; null when that tunnel no longer exists. */
     suspend fun homeWifiFor(id: Int): String? = db.tunnelDao().settingForTunnel(id, TunnelNetworks.HOME_WIFI_SETTING)
     /** Makes the home Wi-Fi list what [change] makes of the one stored now; returns both, as stored. */
-    suspend fun changeHomeWifi(change: (List<String>) -> List<String>): HomeWifiChange = db.withTransaction {
+    suspend fun changeHomeWifi(change: (List<String>) -> List<String>): HomeWifiChange = db.transaction {
         val before = homeWifi()
         val after = TunnelNetworks.stored(change(TunnelNetworks.names(before)))
         if (after != before) insertSetting(TunnelNetworks.HOME_WIFI_SETTING, after)
@@ -367,8 +369,8 @@ class AppRepository(private val db: AppDatabase) {
      * Renames [id], and replaces its configuration when [config] is given. [newNode] forgets its
      * node state, so it signs in again as a new device.
      */
-    suspend fun updateTunnel(id: Int, name: String, config: String?, newNode: Boolean = false) = db.withTransaction {
-        val stored = db.tunnelDao().get(id) ?: return@withTransaction
+    suspend fun updateTunnel(id: Int, name: String, config: String?, newNode: Boolean = false) = db.transaction {
+        val stored = db.tunnelDao().get(id) ?: return@transaction
         db.tunnelDao().update(
             stored.copy(
                 name = name,
@@ -387,7 +389,7 @@ class AppRepository(private val db: AppDatabase) {
      */
     suspend fun updateAccessTunnel(
         id: Int, name: String, settings: CloudflareAccessSettings, renames: Map<String, String>,
-    ): Map<String, List<String>> = db.withTransaction {
+    ): Map<String, List<String>> = db.transaction {
         val before = getTunnel(id)?.let { CloudflareAccessSettings.parse(it.config) }?.hostnames.orEmpty()
         val after = CloudflareAccessSettings.cleanHostnames(settings.hostnames)
         val inUse = linkedMapOf<String, MutableList<String>>()
@@ -426,10 +428,10 @@ class AppRepository(private val db: AppDatabase) {
         inUse
     }
     /** Tunnel [id]'s node state (a Tailscale node's keys and sign-in), or "" for none. */
-    suspend fun tunnelNodeState(id: Int): String = db.tunnelDao().nodeState(id)?.let(SecretStore::decrypt).orEmpty()
+    suspend fun tunnelNodeState(id: Int): String = db.tunnelDao().nodeState(id)?.let(secrets::decrypt).orEmpty()
     /** Keeps [state] as tunnel [id]'s node state, encrypted; "" forgets it. */
     suspend fun saveTunnelNodeState(id: Int, state: String) = db.tunnelDao().setNodeState(
-        id, requireNotNull(SecretStore.encrypt(state)) { "The tunnel's state could not be encrypted on this phone." },
+        id, requireNotNull(secrets.encrypt(state)) { "The tunnel's state could not be encrypted on this phone." },
     )
     /**
      * Deletes [id] unless something still goes through it ([ResourceUsage]), and returns those users. One whose tunnel is selected never goes direct, so the user picks another
@@ -468,15 +470,15 @@ class AppRepository(private val db: AppDatabase) {
     )
 
     /** Runs [delete] in one transaction with the check, so nothing can start using [resource] in between. */
-    private suspend fun deleteUnlessUsed(resource: SharedResource, delete: suspend () -> Unit): List<ResourceUser> = db.withTransaction {
+    private suspend fun deleteUnlessUsed(resource: SharedResource, delete: suspend () -> Unit): List<ResourceUser> = db.transaction {
         val blockers = ResourceUsage.blockers(resource, usageRows())
         if (blockers.isEmpty()) delete()
         blockers
     }
     private fun encryptTunnel(tunnel: TunnelEntity) = tunnel.copy(
-        config = requireNotNull(SecretStore.encrypt(tunnel.config)) { "The tunnel could not be encrypted on this phone." },
+        config = requireNotNull(secrets.encrypt(tunnel.config)) { "The tunnel could not be encrypted on this phone." },
     )
-    private fun decryptTunnel(tunnel: TunnelEntity) = tunnel.copy(config = SecretStore.decrypt(tunnel.config).orEmpty(), nodeState = "")
+    private fun decryptTunnel(tunnel: TunnelEntity) = tunnel.copy(config = secrets.decrypt(tunnel.config).orEmpty(), nodeState = "")
     // Ansible playbooks and Terraform configs (Fleet > Playbooks / Terraform).
     val ansiblePlaybooksFlow: Flow<List<AnsiblePlaybookEntity>> = db.ansiblePlaybookDao().getAllFlow()
     suspend fun getAllAnsiblePlaybooks(): List<AnsiblePlaybookEntity> = db.ansiblePlaybookDao().getAll()
@@ -508,7 +510,7 @@ class AppRepository(private val db: AppDatabase) {
      */
     suspend fun deleteScriptKeepingGrants(script: QuickScriptEntity) = deleteScriptCascade(script, deleteGrants = false)
 
-    private suspend fun deleteScriptCascade(script: QuickScriptEntity, deleteGrants: Boolean) = db.withTransaction {
+    private suspend fun deleteScriptCascade(script: QuickScriptEntity, deleteGrants: Boolean) = db.transaction {
         val doomedRules = db.alertRuleDao().getAllRules()
             .filter { it.metricName == HostChecks.SCRIPT_CHECK && ScriptChecks.scriptId(it) == script.id }
         val doomedRuleIds = doomedRules.map { it.id }.toSet()
@@ -537,7 +539,7 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun automationGrantById(id: Int): AutomationGrantEntity? = db.automationGrantDao().byId(id)
     suspend fun insertAutomationGrant(grant: AutomationGrantEntity): Int = db.automationGrantDao().insert(grant).toInt()
     /** Revokes grant [id]; its use history goes with it. */
-    suspend fun deleteAutomationGrant(id: Int) = db.withTransaction {
+    suspend fun deleteAutomationGrant(id: Int) = db.transaction {
         db.automationUseDao().deleteForGrant(id)
         db.automationGrantDao().delete(id)
     }
@@ -565,16 +567,16 @@ class AppRepository(private val db: AppDatabase) {
         serverIds: List<Int>,
         label: String,
         authenticatedForStoredServerIds: Collection<Int>? = null,
-    ): AutomationGrantScopeSave = db.withTransaction {
+    ): AutomationGrantScopeSave = db.transaction {
         val dao = db.automationGrantDao()
-        val stored = dao.byId(id) ?: return@withTransaction AutomationGrantScopeSave.Missing
+        val stored = dao.byId(id) ?: return@transaction AutomationGrantScopeSave.Missing
         val storedServerIds = Automation.parseServerIds(stored.serverIds)
         if (authenticatedForStoredServerIds != null) {
             if (storedServerIds.toSet() != authenticatedForStoredServerIds.toSet()) {
-                return@withTransaction AutomationGrantScopeSave.ChangedSinceAuthentication
+                return@transaction AutomationGrantScopeSave.ChangedSinceAuthentication
             }
         } else if (automationGrantScopeWidens(storedServerIds, serverIds)) {
-            return@withTransaction AutomationGrantScopeSave.NeedsReauthentication(storedServerIds)
+            return@transaction AutomationGrantScopeSave.NeedsReauthentication(storedServerIds)
         }
         dao.updateScope(id, Automation.joinServerIds(serverIds), label.trim())
         AutomationGrantScopeSave.Applied
@@ -589,7 +591,7 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun fleetTargetSets(): List<FleetTargetSetEntity> = db.fleetTargetSetDao().all()
 
     /** Saves [set], replacing a set with the same name (whatever its case), and returns its id. */
-    suspend fun saveFleetTargetSet(set: FleetTargetSetEntity): Int = db.withTransaction {
+    suspend fun saveFleetTargetSet(set: FleetTargetSetEntity): Int = db.transaction {
         val same = db.fleetTargetSetDao().byName(set.name)
         db.fleetTargetSetDao().upsert(set.copy(id = same?.id ?: set.id)).toInt()
     }
@@ -618,7 +620,7 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun deleteFleetSchedule(id: Int) = db.fleetScheduleDao().delete(id)
 
     /** Adds [use] to its token's history, keeping the newest [keep]; returns the new row id. */
-    suspend fun recordAutomationUse(use: AutomationUseEntity, keep: Int = Automation.KEEP_USES): Long = db.withTransaction {
+    suspend fun recordAutomationUse(use: AutomationUseEntity, keep: Int = Automation.KEEP_USES): Long = db.transaction {
         val id = db.automationUseDao().insert(use.copy(detail = use.detail.take(Automation.USE_DETAIL_CHARS)))
         db.automationUseDao().prune(use.grantId, keep)
         id
@@ -643,7 +645,7 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun restoreAutomationGrants(
         grants: List<Pair<AutomationGrantEntity, List<AutomationUseEntity>>>,
         keepUses: Int = Automation.KEEP_USES,
-    ): AutomationGrantRestoreResult = db.withTransaction {
+    ): AutomationGrantRestoreResult = db.transaction {
         val dao = db.automationGrantDao()
         val uses = db.automationUseDao()
         var added = 0
@@ -685,7 +687,7 @@ class AppRepository(private val db: AppDatabase) {
      * drops the runs past the newest [keep].
      */
     suspend fun recordFleetRun(run: FleetRunEntity, hosts: List<FleetRunHostEntity>, keep: Int = FleetRunHistory.KEEP_RUNS) =
-        db.withTransaction {
+        db.transaction {
             val dao = db.fleetRunDao()
             val earlier = dao.byKey(run.runKey)
             val id = dao.insertRun(run.copy(id = earlier?.id ?: 0, startedAt = earlier?.startedAt ?: run.startedAt)).toInt()
@@ -696,7 +698,7 @@ class AppRepository(private val db: AppDatabase) {
             }
         }
 
-    suspend fun deleteFleetRun(runId: Int) = db.withTransaction {
+    suspend fun deleteFleetRun(runId: Int) = db.transaction {
         db.fleetRunDao().deleteHostsOf(runId)
         db.fleetRunDao().deleteRunRow(runId)
     }
@@ -705,7 +707,7 @@ class AppRepository(private val db: AppDatabase) {
      * Clears the run history, but keeps runs still going: their runner saves them again as each
      * host finishes, so deleting them only brought them back.
      */
-    suspend fun clearFleetRuns() = db.withTransaction {
+    suspend fun clearFleetRuns() = db.transaction {
         val dao = db.fleetRunDao()
         val running = dao.runningRunIds()
         dao.clearHostsExcept(running)
@@ -727,7 +729,7 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun restoreFleetRuns(
         runs: List<Pair<FleetRunEntity, List<FleetRunHostEntity>>>,
         keep: Int = FleetRunHistory.KEEP_RUNS,
-    ): Int = db.withTransaction {
+    ): Int = db.transaction {
         val dao = db.fleetRunDao()
         val added = mutableSetOf<Int>()
         for ((run, hosts) in runs) {
@@ -774,8 +776,8 @@ class AppRepository(private val db: AppDatabase) {
     /** Adds the calls this phone has not logged, then keeps the newest [keep] as the log does. */
     suspend fun restoreMcpCalls(
         calls: List<McpCallEntity>,
-        keep: Int = com.jetsetslow.omniterm.data.mcp.McpSettings.KEEP_CALLS,
-    ): Int = db.withTransaction {
+        keep: Int = McpSettings.KEEP_CALLS,
+    ): Int = db.transaction {
         val dao = db.mcpCallDao()
         val logged = dao.all().mapTo(mutableSetOf()) { it.copy(id = 0) }
         val added = calls.map { it.copy(id = 0) }.filter(logged::add).map { dao.insert(it).toInt() }.toMutableSet()
@@ -819,7 +821,7 @@ class AppRepository(private val db: AppDatabase) {
         val servers = db.serverDao().getAllServers()
         return rows.map { shown(it, servers) }
     }
-    suspend fun deleteSnmpDevice(id: Int) = db.withTransaction {
+    suspend fun deleteSnmpDevice(id: Int) = db.transaction {
         deleteAlertRowsOf(AlertSubjects.snmp(id))
         db.snmpDeviceDao().deleteSnmpDevice(id)
     }
@@ -827,7 +829,7 @@ class AppRepository(private val db: AppDatabase) {
     val wolTargetsFlow: Flow<List<WolTargetEntity>> =
         db.wolTargetDao().getAllWolTargetsFlow().map { list -> list.map(::decryptWolTarget) }.flowOn(Dispatchers.Default)
     suspend fun getAllWolTargets(): List<WolTargetEntity> = db.wolTargetDao().getAllWolTargets().map(::decryptWolTarget)
-    suspend fun insertWolTarget(target: WolTargetEntity): Long = db.withTransaction {
+    suspend fun insertWolTarget(target: WolTargetEntity): Long = db.transaction {
         val existing = if (target.id > 0) db.wolTargetDao().getSecureOnPassword(target.id) else null
         db.wolTargetDao().insertWolTarget(target.copy(secureOnPassword = encryptPreserving(target.secureOnPassword, existing)))
     }
@@ -835,7 +837,7 @@ class AppRepository(private val db: AppDatabase) {
     /** Encrypts the SecureOn passwords that older versions saved as plain text. */
     suspend fun encryptSavedWolPasswords() = replacingPlainText {
         val plain = db.wolTargetDao().getAllWolTargets().filter { isStoredPlain(it.secureOnPassword) }
-        plain.forEach { db.wolTargetDao().updateSecureOnPassword(it.id, SecretStore.encrypt(it.secureOnPassword)) }
+        plain.forEach { db.wolTargetDao().updateSecureOnPassword(it.id, secrets.encrypt(it.secureOnPassword)) }
         plain.isNotEmpty()
     }
 
@@ -851,18 +853,18 @@ class AppRepository(private val db: AppDatabase) {
      * until SQLite's log is written back into it, which on a quiet app can take days: do it now.
      */
     private suspend fun replacingPlainText(update: suspend () -> Boolean) {
-        if (!db.withTransaction { update() }) return
+        if (!db.transaction { update() }) return
         withContext(Dispatchers.IO) {
-            db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+            db.useWriterConnection { it.usePrepared("PRAGMA wal_checkpoint(TRUNCATE)") { result -> result.step() } }
         }
     }
 
-    private fun isStoredPlain(stored: String?) = !stored.isNullOrEmpty() && !SecretStore.isEncrypted(stored)
+    private fun isStoredPlain(stored: String?) = !stored.isNullOrEmpty() && !secrets.isEncrypted(stored)
 
     // A password not converted yet ([encryptSavedWolPasswords]) is used as it is.
     private fun decryptWolTarget(target: WolTargetEntity): WolTargetEntity =
         if (isStoredPlain(target.secureOnPassword)) target
-        else target.copy(secureOnPassword = SecretStore.decrypt(target.secureOnPassword))
+        else target.copy(secureOnPassword = secrets.decrypt(target.secureOnPassword))
     suspend fun updateLastWoken(id: Int, time: Long) = db.wolTargetDao().updateLastWoken(id, time)
     suspend fun deleteWolTarget(target: WolTargetEntity) = db.wolTargetDao().deleteWolTarget(target)
 
@@ -920,7 +922,7 @@ class AppRepository(private val db: AppDatabase) {
      */
     suspend fun readAppPin(): AppPinRead {
         val row = db.appSettingDao().getSetting("app_pin") ?: return AppPinRead.Absent
-        val decrypted = SecretStore.decrypt(row.value)
+        val decrypted = secrets.decrypt(row.value)
         return if (decrypted.isNullOrBlank()) AppPinRead.Unreadable else AppPinRead.Present(decrypted)
     }
 
@@ -945,7 +947,7 @@ class AppRepository(private val db: AppDatabase) {
         db.persistentSessionDao().rename(serverId, oldName, newName)
 
     /** Ciphertext-keyed memo for [decryptServer] (see [ServerSecretDecryptCache]). */
-    private val serverSecretCache = ServerSecretDecryptCache(decrypt = { SecretStore.decrypt(it) })
+    private val serverSecretCache = ServerSecretDecryptCache(decrypt = { secrets.decrypt(it) })
 
     private fun decryptServer(server: ServerEntity): ServerEntity = serverSecretCache.decryptServer(server)
 
@@ -957,11 +959,11 @@ class AppRepository(private val db: AppDatabase) {
      */
     private fun encryptPreserving(incoming: String?, existingCipher: String?): String? {
         if (incoming.isNullOrEmpty() && !existingCipher.isNullOrEmpty() &&
-            SecretStore.isEncrypted(existingCipher) && SecretStore.decrypt(existingCipher) == null
+            secrets.isEncrypted(existingCipher) && secrets.decrypt(existingCipher) == null
         ) {
             return existingCipher
         }
-        return SecretStore.encrypt(incoming)
+        return secrets.encrypt(incoming)
     }
 
     private fun encryptServer(server: ServerEntity, existing: ServerEntity? = null): ServerEntity = server.copy(
@@ -980,19 +982,19 @@ class AppRepository(private val db: AppDatabase) {
 
     // A rule's password is kept only encrypted: one that cannot be encrypted is not saved.
     private fun encryptRule(rule: AlertRuleEntity): AlertRuleEntity = rule.copy(
-        secret = requireNotNull(SecretStore.encrypt(rule.secret)) { "The rule's password could not be encrypted on this phone." },
+        secret = requireNotNull(secrets.encrypt(rule.secret)) { "The rule's password could not be encrypted on this phone." },
     )
-    private fun decryptRule(rule: AlertRuleEntity): AlertRuleEntity = rule.copy(secret = SecretStore.decrypt(rule.secret).orEmpty())
+    private fun decryptRule(rule: AlertRuleEntity): AlertRuleEntity = rule.copy(secret = secrets.decrypt(rule.secret).orEmpty())
 
     private fun decryptKey(key: SshKeyEntity): SshKeyEntity =
-        key.copy(privateKey = SecretStore.decrypt(key.privateKey) ?: "")
+        key.copy(privateKey = secrets.decrypt(key.privateKey) ?: "")
 
     private fun encryptKey(key: SshKeyEntity, existingCipher: String? = null): SshKeyEntity =
         key.copy(privateKey = encryptPreserving(key.privateKey, existingCipher) ?: "")
 
     private fun decryptProfile(profile: CredentialProfileEntity): CredentialProfileEntity {
-        val decrypted = SecretStore.decrypt(profile.password)
-        val sudoDecrypted = SecretStore.decrypt(profile.sudoPassword)
+        val decrypted = secrets.decrypt(profile.password)
+        val sudoDecrypted = secrets.decrypt(profile.sudoPassword)
         return profile.copy(password = decrypted, sudoPassword = sudoDecrypted).apply {
             passwordUnreadable = !profile.password.isNullOrEmpty() && decrypted == null
             sudoPasswordUnreadable = !profile.sudoPassword.isNullOrEmpty() && sudoDecrypted == null
@@ -1006,7 +1008,7 @@ class AppRepository(private val db: AppDatabase) {
         )
 
     private fun decryptKubeCluster(cluster: KubeClusterEntity): KubeClusterEntity =
-        cluster.copy(clientKeyPem = SecretStore.decrypt(cluster.clientKeyPem) ?: "", token = SecretStore.decrypt(cluster.token) ?: "")
+        cluster.copy(clientKeyPem = secrets.decrypt(cluster.clientKeyPem) ?: "", token = secrets.decrypt(cluster.token) ?: "")
 
     private fun encryptKubeCluster(cluster: KubeClusterEntity, existing: KubeClusterEntity? = null): KubeClusterEntity =
         cluster.copy(
@@ -1019,9 +1021,9 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun getAllProxmoxServers(): List<ProxmoxServerEntity> =
         withHosts(db.proxmoxServerDao().getAll().map(::decryptProxmoxServer), { it.hostId }, DeviceHostLinks::shown)
     suspend fun insertProxmoxServer(server: ProxmoxServerEntity): Long = db.proxmoxServerDao().insert(
-        DeviceHostLinks.stored(server).copy(tokenSecret = requireNotNull(SecretStore.encrypt(server.tokenSecret)) { "The token could not be encrypted on this phone." }),
+        DeviceHostLinks.stored(server).copy(tokenSecret = requireNotNull(secrets.encrypt(server.tokenSecret)) { "The token could not be encrypted on this phone." }),
     )
-    suspend fun deleteProxmoxServer(id: Int) = db.withTransaction {
+    suspend fun deleteProxmoxServer(id: Int) = db.transaction {
         deleteAlertRowsOf(AlertSubjects.proxmox(id))
         db.proxmoxServerDao().delete(id)
     }
@@ -1032,22 +1034,22 @@ class AppRepository(private val db: AppDatabase) {
         db.activeAlertDao().deleteForServer(subject)
         db.alertHistoryDao().deleteForServer(subject)
     }
-    private fun decryptProxmoxServer(server: ProxmoxServerEntity) = server.copy(tokenSecret = SecretStore.decrypt(server.tokenSecret).orEmpty())
+    private fun decryptProxmoxServer(server: ProxmoxServerEntity) = server.copy(tokenSecret = secrets.decrypt(server.tokenSecret).orEmpty())
 
     // A device's community and passwords are kept only encrypted: one that cannot be encrypted is not saved.
     private fun encryptSnmpDevice(device: SnmpDeviceEntity): SnmpDeviceEntity {
-        fun enc(value: String) = requireNotNull(SecretStore.encrypt(value)) { "The device's community or password could not be encrypted on this phone." }
+        fun enc(value: String) = requireNotNull(secrets.encrypt(value)) { "The device's community or password could not be encrypted on this phone." }
         return device.copy(community = enc(device.community), authPassword = enc(device.authPassword), privPassword = enc(device.privPassword))
     }
 
     private fun decryptSnmpDevice(device: SnmpDeviceEntity): SnmpDeviceEntity = device.copy(
-        community = SecretStore.decrypt(device.community).orEmpty(),
-        authPassword = SecretStore.decrypt(device.authPassword).orEmpty(),
-        privPassword = SecretStore.decrypt(device.privPassword).orEmpty(),
+        community = secrets.decrypt(device.community).orEmpty(),
+        authPassword = secrets.decrypt(device.authPassword).orEmpty(),
+        privPassword = secrets.decrypt(device.privPassword).orEmpty(),
     )
 
     private fun decryptNetworkShare(share: NetworkShareEntity): NetworkShareEntity =
-        share.copy(password = SecretStore.decrypt(share.password) ?: "")
+        share.copy(password = secrets.decrypt(share.password) ?: "")
 
     private fun encryptNetworkShare(share: NetworkShareEntity, existingCipher: String? = null): NetworkShareEntity {
         val row = ShareHostLinks.stored(share)
@@ -1060,11 +1062,11 @@ class AppRepository(private val db: AppDatabase) {
         setting.key !in secureSettingKeys -> setting
         // An address not converted yet ([encryptSavedAlertAddress]) is used as it is.
         setting.key == AlertForwarding.SETTING_URL && isStoredPlain(setting.value) -> setting
-        else -> setting.copy(value = SecretStore.decrypt(setting.value) ?: "")
+        else -> setting.copy(value = secrets.decrypt(setting.value) ?: "")
     }
 
     private fun encryptSetting(setting: AppSettingEntity): AppSettingEntity =
-        if (setting.key in secureSettingKeys) setting.copy(value = SecretStore.encrypt(setting.value) ?: "") else setting
+        if (setting.key in secureSettingKeys) setting.copy(value = secrets.encrypt(setting.value) ?: "") else setting
 
     companion object {
         private val secureSettingKeys = setOf("app_pin", AlertForwarding.SETTING_URL, AlertForwarding.SETTING_TOKEN)
@@ -1108,7 +1110,7 @@ data class HostDependentCounts(
  * and a label is not part of a scope's hosts, so a subset, an equal set and a label-only
  * change never widen.
  */
-internal fun automationGrantScopeWidens(storedServerIds: Collection<Int>, newServerIds: Collection<Int>): Boolean =
+fun automationGrantScopeWidens(storedServerIds: Collection<Int>, newServerIds: Collection<Int>): Boolean =
     newServerIds.toSet() - storedServerIds.toSet() != emptySet<Int>()
 
 /** What [AppRepository.saveAutomationGrantScope] did (see its note). */

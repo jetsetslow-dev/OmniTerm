@@ -6,9 +6,12 @@ package com.jetsetslow.omniterm.data
  * a list of texts.
  */
 fun orgJsonText(vararg fields: Pair<String, Any>): String = fields.joinToString(",", "{", "}") { (name, value) ->
-    val text = if (value is List<*>) value.joinToString(",", "[", "]") { orgJsonQuoted(it.toString()) } else orgJsonQuoted(value.toString())
+    val text = if (value is List<*>) orgJsonText(value) else orgJsonQuoted(value.toString())
     orgJsonQuoted(name) + ":" + text
 }
+
+/** [texts] as the text Android's `org.json.JSONArray` writes. */
+fun orgJsonText(texts: List<*>): String = texts.joinToString(",", "[", "]") { orgJsonQuoted(it.toString()) }
 
 /** The field [name] of a tree from [readJsonTree] as `JSONObject.getString` gives it: a number as its text, null as "null". Null when it is missing. */
 fun Map<*, *>.orgJsonString(name: String): String? = if (this[name] != null) text(name) else "null".takeIf { containsKey(name) }

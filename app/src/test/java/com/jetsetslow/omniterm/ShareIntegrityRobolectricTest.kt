@@ -903,6 +903,10 @@ class ShareIntegrityRobolectricTest {
             listOf("/a|||b", "/c"),
             decodeBookmarkPaths(encodeBookmarkPaths(listOf("/a|||b", "/c"))),
         )
+        // The stored text stays what org.json, which earlier versions used, writes and reads.
+        val odd = listOf("/a \"b\"\\c", "/tab\t\u0001é\u2028😀")
+        assertEquals(org.json.JSONArray(odd).toString(), encodeBookmarkPaths(odd))
+        assertEquals(odd, decodeBookmarkPaths(org.json.JSONArray(odd).toString()))
         // Legacy "|||"-joined values (the only format older installs wrote) load as before,
         // blanks dropped.
         assertEquals(listOf("/x", "/y"), decodeBookmarkPaths("/x|||/y"))
