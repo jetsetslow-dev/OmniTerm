@@ -1,7 +1,9 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
@@ -10,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material3.AlertDialog
@@ -18,8 +19,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.PrimaryScrollableTabRow
-import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -35,10 +34,12 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.ui.theme.OmniMotion
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 
 /**
@@ -178,23 +179,27 @@ fun rememberEditorChanges(ready: Boolean = true, fields: () -> List<Any?>): () -
     return { baseline != null && baseline != latest() }
 }
 
+/** The tabs of an editor, for [EditorTabRow] and [EditorPager]: a tap slides to the next one, as on every screen. */
+@Composable
+fun rememberEditorPages(selected: Int, pageCount: Int, onSelect: (Int) -> Unit): SubtabPages =
+    rememberSubtabPages(selected, pageCount, swiped = false, onSelect = onSelect)
+
 /**
  * An editor's tabs. A tab in [flagged] is one the user left with a problem on it, marked so the
  * problem is found from any tab. [tags] name each tab for tests.
  */
 @Composable
 fun EditorTabRow(
+    pages: SubtabPages,
     labels: List<String>,
-    selected: Int,
     flagged: Set<Int>,
-    onSelect: (Int) -> Unit,
     tags: List<String>,
     modifier: Modifier = Modifier,
 ) {
-    val tabs: @Composable () -> Unit = {
+    SubtabRow(pages, modifier, scrollableWhenOverflow = true) {
         labels.forEachIndexed { index, label ->
             val marked = index in flagged
-            Tab(selected = selected == index, onClick = { onSelect(index) }, modifier = Modifier.testTag(tags[index])) {
+            Tab(selected = pages.selected == index, onClick = { pages.onSelect(index) }, modifier = Modifier.testTag(tags[index])) {
                 MarkedLabel(
                     marker = if (marked) {
                         {
@@ -213,19 +218,16 @@ fun EditorTabRow(
             }
         }
     }
-    // As SubtabRow: a name wider than its equal share of the row scrolls instead of breaking.
-    val contentOverflows = tabsOverflow(tabs)
-    if (contentOverflows) {
-        val scroll = rememberScrollState()
-        PrimaryScrollableTabRow(
-            selectedTabIndex = selected,
-            modifier = modifier.scrollOverflowIndicators(scroll, horizontal = true, arrowStrip = true),
-            scrollState = scroll,
-            minTabWidth = 0.dp,
-            tabs = tabs,
-        )
-    } else {
-        PrimaryTabRow(selectedTabIndex = selected, modifier = modifier, tabs = tabs)
+}
+
+/**
+ * The page of an editor's tab shown, in a form that scrolls as a whole. It is as tall as what it
+ * holds and grows or shrinks to the next page's height instead of jumping there.
+ */
+@Composable
+fun EditorPager(pages: SubtabPages, spacing: Dp, page: @Composable ColumnScope.(index: Int) -> Unit) {
+    SubtabPager(pages, Modifier.fillMaxWidth().animateContentSize(OmniMotion.settleAfterTap())) { index ->
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing)) { page(index) }
     }
 }
 

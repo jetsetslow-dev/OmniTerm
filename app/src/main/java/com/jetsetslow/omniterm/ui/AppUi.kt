@@ -4294,13 +4294,13 @@ fun AddServerSheet(
                         Text(stringResource(R.string.import_from_ssh_config_file))
                     }
                 }
+                val pages = rememberEditorPages(activeTab, HostEditorTab.entries.size) { goToTab(it) }
                 EditorTabRow(
+                    pages,
                     labels = HostEditorTab.entries.map { stringResource(it.label) },
-                    selected = activeTab,
                     // A tab the user left with a problem on it is marked.
                     flagged = HostEditorTab.entries.filter { tab -> tab.ordinal in checkedTabs && problems.any { it.tab == tab } }
                         .map { it.ordinal }.toSet(),
-                    onSelect = { goToTab(it) },
                     tags = HostEditorTab.entries.map { "serverForm.tab.${it.name.lowercase()}" },
                 )
 
@@ -4310,380 +4310,168 @@ fun AddServerSheet(
                     Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp).testTag("serverForm.problem"))
                 }
 
-                if (activeTab == 0) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(stringResource(R.string.display_name_unique)) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                        OutlinedTextField(value = host, onValueChange = { host = it }, label = { Text(stringResource(R.string.ip_address_hostname)) }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true)
-                        OutlinedTextField(
-                            value = port,
-                            onValueChange = { port = it.filter { c -> c.isDigit() } },
-                            label = { Text(stringResource(R.string.ssh_port)) },
-                            modifier = Modifier.fillMaxWidth(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            isError = portError(port) != null,
-                            supportingText = portError(port)?.let { { Text(it.resolve()) } },
-                        )
-                        AccessPortNote(savedTunnels, tunnelId)
-
-                        // Group label: pick an existing one (prevents typo-forked labels) or type a new one.
-                        var groupMenuOpen by remember { mutableStateOf(false) }
-                        Box {
+                EditorPager(pages, spacing = 0.dp) { tab ->
+                    if (tab == 0) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(stringResource(R.string.display_name_unique)) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            OutlinedTextField(value = host, onValueChange = { host = it }, label = { Text(stringResource(R.string.ip_address_hostname)) }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true)
                             OutlinedTextField(
-                                value = group,
-                                onValueChange = { group = it },
-                                label = { Text(stringResource(R.string.group_optional)) },
+                                value = port,
+                                onValueChange = { port = it.filter { c -> c.isDigit() } },
+                                label = { Text(stringResource(R.string.ssh_port)) },
                                 modifier = Modifier.fillMaxWidth(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 singleLine = true,
-                                trailingIcon = {
-                                    IconButton(onClick = { groupMenuOpen = true }) {
-                                        Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.pick_existing_group))
+                                isError = portError(port) != null,
+                                supportingText = portError(port)?.let { { Text(it.resolve()) } },
+                            )
+                            AccessPortNote(savedTunnels, tunnelId)
+
+                            // Group label: pick an existing one (prevents typo-forked labels) or type a new one.
+                            var groupMenuOpen by remember { mutableStateOf(false) }
+                            Box {
+                                OutlinedTextField(
+                                    value = group,
+                                    onValueChange = { group = it },
+                                    label = { Text(stringResource(R.string.group_optional)) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    trailingIcon = {
+                                        IconButton(onClick = { groupMenuOpen = true }) {
+                                            Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.pick_existing_group))
+                                        }
                                     }
-                                }
-                            )
-                            OverflowDropdownMenu(expanded = groupMenuOpen, onDismissRequest = { groupMenuOpen = false }) {
-                                existingGroups.forEach { g ->
-                                    DropdownMenuItem(text = { Text(g) }, onClick = { group = g; groupMenuOpen = false })
-                                }
-                            }
-                        }
-
-                        // Tags: any number, typed with commas; the fleet's other tags are a tap away.
-                        OutlinedTextField(
-                            value = tags,
-                            onValueChange = { tags = it },
-                            label = { Text(stringResource(R.string.host_tags)) },
-                            supportingText = { Text(stringResource(R.string.host_tags_help)) },
-                            modifier = Modifier.fillMaxWidth().testTag("server.tags"),
-                            singleLine = true,
-                        )
-                        val typedTags = HostTags.parse(tags)
-                        val offeredTags = existingTags.filter { tag -> typedTags.none { it.equals(tag, ignoreCase = true) } }
-                        if (offeredTags.isNotEmpty()) {
-                            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-                            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                offeredTags.forEach { tag ->
-                                    AssistChip(
-                                        onClick = { tags = HostTags.format(typedTags + tag) },
-                                        label = { Text("+ $tag", fontSize = 12.sp) },
-                                        modifier = Modifier.testTag("server.tags.add.$tag"),
-                                    )
-                                }
-                            }
-                        }
-                        // Fleet's group, tag and All online picks, its lists and its runs include this
-                        // host unless it is left out here (owner, 2026-12-08).
-                        CheckboxRow(
-                            inFleet, { inFleet = it }, stringResource(R.string.server_in_fleet),
-                            detail = stringResource(R.string.server_in_fleet_detail), tag = "server.inFleet",
-                        )
-                        // Auto refresh was only in the host's ⋮ menu; the form shows it too.
-                        CheckboxRow(
-                            autoRefresh, { autoRefresh = it }, stringResource(R.string.server_auto_refresh),
-                            detail = stringResource(R.string.server_auto_refresh_detail), tag = "server.autoRefresh",
-                        )
-                        // Said, not set here: turning it on asks who you are, which the host's ⋮ menu does.
-                        if (serverToEdit != null) {
-                            Text(
-                                mcpHostAccessText(mcpConfig, serverToEdit.id),
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 12.dp).testTag("server.aiAccess"),
-                            )
-                        }
-
-                        HostColorPicker(selectedColor = serverColor, onColorSelected = { serverColor = it })
-                    }
-                } else if (activeTab == 1) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        // Username lives with credentials; a selected profile overrides it.
-                        OutlinedTextField(
-                            value = if (authType == "profile") savedProfiles.firstOrNull { it.id == selectedProfileId }?.username.orEmpty() else user,
-                            onValueChange = { user = it },
-                            label = { Text(stringResource(R.string.ssh_username)) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            enabled = authType != "profile",
-                            supportingText = if (authType == "profile") { { Text(stringResource(R.string.provided_by_the_selected_profile)) } } else null,
-                        )
-                        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-                        androidx.compose.foundation.layout.FlowRow(
-                            verticalArrangement = Arrangement.Center,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            // The label picks too, not just the circle beside it.
-                            listOf("password" to R.string.password, "key" to R.string.ssh_private_key, "profile" to R.string.profile).forEach { (type, label) ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .selectable(selected = authType == type, role = Role.RadioButton) { authType = type }
-                                        .padding(end = 8.dp)
-                                        .testTag("addHost.auth.$type"),
-                                ) {
-                                    RadioButton(
-                                        selected = authType == type,
-                                        onClick = null,
-                                        modifier = Modifier.clearAndSetSemantics {},
-                                    )
-                                    Text(stringResource(label))
-                                }
-                            }
-                        }
-
-                        if (authType == "password") {
-                            StoredSecretField(
-                                value = password,
-                                onValueChange = { password = it },
-                                label = stringResource(R.string.ssh_password),
-                                hasStored = hasStoredPassword,
-                                forgetStored = forgetPassword,
-                                onForgetStoredChange = { forgetPassword = it },
-                                modifier = Modifier.fillMaxWidth(),
-                                storedUnreadable = storedPasswordUnreadable,
-                            )
-                            CheckboxRow(
-                                saveProfile, { saveProfile = it }, stringResource(R.string.save_securely_to_credential_store),
-                                fontSize = 12.sp, labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            if (saveProfile) {
-                                Text(stringResource(R.string.a_new_credentials_profile_will_be), fontSize = 11.sp, color = OmniTheme.status.ok, modifier = Modifier.padding(start = 12.dp))
-                            } else {
-                                Text(stringResource(R.string.either_way_the_password_is_stored),
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 12.dp),
                                 )
-                            }
-                        } else if (authType == "key") {
-                            // Generate or import a key right here (the same dialogs as Tools > Auth
-                            // & keys); either becomes this host's key.
-                            val keyActions = @Composable {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(onClick = { showGenerateKeyForHost = true }) { Text(stringResource(R.string.host_generate_key)) }
-                                    TextButton(onClick = { showImportKeyForHost = true }, modifier = Modifier.testTag("host.key.import")) {
-                                        Text(stringResource(R.string.host_import_key))
+                                OverflowDropdownMenu(expanded = groupMenuOpen, onDismissRequest = { groupMenuOpen = false }) {
+                                    existingGroups.forEach { g ->
+                                        DropdownMenuItem(text = { Text(g) }, onClick = { group = g; groupMenuOpen = false })
                                     }
                                 }
                             }
-                            if (savedKeys.isEmpty()) {
-                                Text(stringResource(R.string.no_ssh_keys_saved_yet_go), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                                keyActions()
-                            } else {
-                                Text(stringResource(R.string.select_keypair_alias))
+
+                            // Tags: any number, typed with commas; the fleet's other tags are a tap away.
+                            OutlinedTextField(
+                                value = tags,
+                                onValueChange = { tags = it },
+                                label = { Text(stringResource(R.string.host_tags)) },
+                                supportingText = { Text(stringResource(R.string.host_tags_help)) },
+                                modifier = Modifier.fillMaxWidth().testTag("server.tags"),
+                                singleLine = true,
+                            )
+                            val typedTags = HostTags.parse(tags)
+                            val offeredTags = existingTags.filter { tag -> typedTags.none { it.equals(tag, ignoreCase = true) } }
+                            if (offeredTags.isNotEmpty()) {
                                 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-                                androidx.compose.foundation.layout.FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    savedKeys.forEach { key ->
-                                        ElevatedFilterChip(
-                                            selected = selectedKey == key.alias,
-                                            onClick = { selectedKey = key.alias },
-                                            label = { Text(key.alias) }
+                                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    offeredTags.forEach { tag ->
+                                        AssistChip(
+                                            onClick = { tags = HostTags.format(typedTags + tag) },
+                                            label = { Text("+ $tag", fontSize = 12.sp) },
+                                            modifier = Modifier.testTag("server.tags.add.$tag"),
                                         )
                                     }
                                 }
-                                keyActions()
                             }
-                        } else if (authType == "profile") {
-                            if (savedProfiles.isEmpty()) {
-                                Text(stringResource(R.string.no_credentials_profiles_found_go_to), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                                TextButton(onClick = { showCreateProfileForHost = true }) { Text(stringResource(R.string.host_new_profile)) }
-                            } else {
-                                Text(stringResource(R.string.select_credentials_profile))
-                                OverflowLazyColumn(modifier = Modifier.height(100.dp)) {
-                                    items(savedProfiles) { profile ->
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.fillMaxWidth()
-                                                .selectable(selected = selectedProfileId == profile.id, role = Role.RadioButton) { selectedProfileId = profile.id }
-                                                .padding(vertical = 4.dp)
-                                        ) {
-                                            RadioButton(
-                                                selected = selectedProfileId == profile.id,
-                                                onClick = null,
-                                                modifier = Modifier.clearAndSetSemantics {},
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Column {
-                                                Text(profile.profileName)
-                                                Text(stringResource(R.string.user, profile.username), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            }
+                            // Fleet's group, tag and All online picks, its lists and its runs include this
+                            // host unless it is left out here (owner, 2026-12-08).
+                            CheckboxRow(
+                                inFleet, { inFleet = it }, stringResource(R.string.server_in_fleet),
+                                detail = stringResource(R.string.server_in_fleet_detail), tag = "server.inFleet",
+                            )
+                            // Auto refresh was only in the host's ⋮ menu; the form shows it too.
+                            CheckboxRow(
+                                autoRefresh, { autoRefresh = it }, stringResource(R.string.server_auto_refresh),
+                                detail = stringResource(R.string.server_auto_refresh_detail), tag = "server.autoRefresh",
+                            )
+                            // Said, not set here: turning it on asks who you are, which the host's ⋮ menu does.
+                            if (serverToEdit != null) {
+                                Text(
+                                    mcpHostAccessText(mcpConfig, serverToEdit.id),
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp).testTag("server.aiAccess"),
+                                )
+                            }
+
+                            HostColorPicker(selectedColor = serverColor, onColorSelected = { serverColor = it })
+                        }
+                    } else if (tab == 1) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            // Username lives with credentials; a selected profile overrides it.
+                            OutlinedTextField(
+                                value = if (authType == "profile") savedProfiles.firstOrNull { it.id == selectedProfileId }?.username.orEmpty() else user,
+                                onValueChange = { user = it },
+                                label = { Text(stringResource(R.string.ssh_username)) },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                enabled = authType != "profile",
+                                supportingText = if (authType == "profile") { { Text(stringResource(R.string.provided_by_the_selected_profile)) } } else null,
+                            )
+                            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                            androidx.compose.foundation.layout.FlowRow(
+                                verticalArrangement = Arrangement.Center,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                // The label picks too, not just the circle beside it.
+                                listOf("password" to R.string.password, "key" to R.string.ssh_private_key, "profile" to R.string.profile).forEach { (type, label) ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .selectable(selected = authType == type, role = Role.RadioButton) { authType = type }
+                                            .padding(end = 8.dp)
+                                            .testTag("addHost.auth.$type"),
+                                    ) {
+                                        RadioButton(
+                                            selected = authType == type,
+                                            onClick = null,
+                                            modifier = Modifier.clearAndSetSemantics {},
+                                        )
+                                        Text(stringResource(label))
+                                    }
+                                }
+                            }
+
+                            if (authType == "password") {
+                                StoredSecretField(
+                                    value = password,
+                                    onValueChange = { password = it },
+                                    label = stringResource(R.string.ssh_password),
+                                    hasStored = hasStoredPassword,
+                                    forgetStored = forgetPassword,
+                                    onForgetStoredChange = { forgetPassword = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    storedUnreadable = storedPasswordUnreadable,
+                                )
+                                CheckboxRow(
+                                    saveProfile, { saveProfile = it }, stringResource(R.string.save_securely_to_credential_store),
+                                    fontSize = 12.sp, labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (saveProfile) {
+                                    Text(stringResource(R.string.a_new_credentials_profile_will_be), fontSize = 11.sp, color = OmniTheme.status.ok, modifier = Modifier.padding(start = 12.dp))
+                                } else {
+                                    Text(stringResource(R.string.either_way_the_password_is_stored),
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(start = 12.dp),
+                                    )
+                                }
+                            } else if (authType == "key") {
+                                // Generate or import a key right here (the same dialogs as Tools > Auth
+                                // & keys); either becomes this host's key.
+                                val keyActions = @Composable {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(onClick = { showGenerateKeyForHost = true }) { Text(stringResource(R.string.host_generate_key)) }
+                                        TextButton(onClick = { showImportKeyForHost = true }, modifier = Modifier.testTag("host.key.import")) {
+                                            Text(stringResource(R.string.host_import_key))
                                         }
                                     }
                                 }
-                                if (savedProfiles.firstOrNull { it.id == selectedProfileId }?.passwordUnreadable == true) {
-                                    Text(
-                                        stringResource(R.string.stored_password_unreadable_retype),
-                                        color = OmniTheme.status.error,
-                                        fontSize = 11.sp,
-                                    )
-                                }
-                            }
-                        }
-                        HostSudoPasswordField(
-                            value = sudoPassword,
-                            onValueChange = { sudoPassword = it },
-                            hasStored = hasStoredSudoPassword,
-                            forgetStored = forgetSudoPassword,
-                            onForgetStoredChange = { forgetSudoPassword = it },
-                            profile = savedProfiles.firstOrNull { authType == "profile" && it.id == selectedProfileId },
-                        )
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.server_notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2)
-                        Text(stringResource(R.string.keep_alive_interval))
-                        val intervals = listOf("10s", "20s", "30s", "60s", "120s")
-                        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-                        androidx.compose.foundation.layout.FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            intervals.forEach { item ->
-                                FilterChip(
-                                    selected = keepAlive == item.replace("s", ""),
-                                    onClick = { keepAlive = item.replace("s", "") },
-                                    label = { Text(item) }
-                                )
-                            }
-                        }
-                        CheckboxRow(compression, { compression = it }, stringResource(R.string.use_ssh_payload_compression), tag = "server.compression")
-                        CheckboxRow(
-                            persistentSession, { persistentSession = it }, stringResource(R.string.persistent_session_tmux),
-                            detail = stringResource(R.string.runs_shells_inside_tmux_so_a), tag = "server.persistent",
-                        )
-                        if (persistentSession) {
-                            HostTmuxControlModeRow(
-                                value = if (tmuxControlModeTouched) tmuxControlMode else src?.tmuxControlMode,
-                                default = viewModel.tmuxControlMode,
-                                onCheckedChange = {
-                                    tmuxControlMode = it
-                                    tmuxControlModeTouched = true
-                                },
-                                tag = "server.tmuxControlMode",
-                            )
-                        }
-                        CheckboxRow(
-                            agentForwarding, { agentForwarding = it }, stringResource(R.string.forward_ssh_agent_ssh_a),
-                            detail = stringResource(R.string.lets_onward_ssh_hops_from_this), tag = "server.agentForwarding",
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        VpnTunnelPicker(
-                            tunnels = savedTunnels,
-                            selected = tunnelId,
-                            onSelect = { tunnelId = it },
-                            tunnelHost = tunnelHost,
-                            onTunnelHostChange = { tunnelHost = it },
-                            accessHostnames = accessHostnames,
-                            ownAddress = host,
-                            onOwnAddress = { host = it },
-                            firstHop = firstHop,
-                            directOn = homeWifi,
-                            onManageTunnels = { viewModel.tunnelsPopupOpen = true },
-                        )
-
-                        Spacer(Modifier.height(12.dp))
-                        Text(stringResource(R.string.proxy_ssh_jump), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-                        androidx.compose.foundation.layout.FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(vertical = 4.dp),
-                        ) {
-                            listOf("none" to "None", "http" to "HTTP", "socks5" to "SOCKS5", "ssh" to "SSH Jump").forEach { (key, label) ->
-                                FilterChip(selected = proxyType == key, onClick = { proxyType = key }, label = { Text(label, fontSize = 11.sp) })
-                            }
-                        }
-                        if (proxyType != "none") {
-                            SavedJumpHostPicker(
-                                servers = allServers,
-                                candidates = proxyHostCandidates,
-                                profiles = savedProfiles,
-                                linkedId = linkedJump(),
-                                onPick = { candidate ->
-                                    // Resolve through the candidate's credential profile. An SSH jump
-                                    // links the host, so later edits to it reach this one; its address
-                                    // is kept beside the link only to show if it goes missing. No
-                                    // password is ever copied into a form field.
-                                    val fields = jumpHostFields(candidate, savedProfiles)
-                                    fillJumpFields(fields)
-                                    if (proxyType == "ssh") {
-                                        jumpHostId = candidate.id
-                                        proxyKeyAlias = ""
-                                    } else {
-                                        jumpHostId = null
-                                        proxyKeyAlias = fields.keyAlias
-                                    }
-                                    // Also forget any previously saved proxy password, so an edit does not keep
-                                    // it for a different jump host.
-                                    proxyPassword = ""
-                                    forgetProxyPassword = true
-                                },
-                                onUnlink = {
-                                    // Unlinking keeps the jump host's current address as manual fields
-                                    // (its key too, never its password), as deleting it would.
-                                    linkedJumpRow?.let { target ->
-                                        val fields = jumpHostFields(target, savedProfiles)
-                                        fillJumpFields(fields)
-                                        proxyKeyAlias = fields.keyAlias
-                                    }
-                                    jumpHostId = null
-                                },
-                                tagPrefix = "serverForm",
-                                ownTunnelId = tunnelId,
-                            )
-                            if (linkedJumpRow != null) {
-                                // Only a host on its jump host's own tunnel is dialled at that tunnel address now.
-                                val tunnelAddressLost = JumpHostLinks.addressFrom(linkedJumpRow, tunnelId).through.isNotEmpty()
-                                Text(
-                                    stringResource(
-                                        if (tunnelAddressLost) R.string.jump_unlink_loses_tunnel_address else R.string.jump_unlink_keeps_plain_address,
-                                        linkedJumpRow.host,
-                                    ),
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.testTag("serverForm.jump.unlinkNote"),
-                                )
-                            }
-                            Spacer(Modifier.height(4.dp))
-                        }
-                        if (proxyType != "none" && linkedJump() == null) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(value = proxyHost, onValueChange = { proxyHost = it }, label = { Text(stringResource(R.string.proxy_host)) }, modifier = Modifier.weight(2f), singleLine = true)
-                                OutlinedTextField(
-                                    value = proxyPort,
-                                    onValueChange = { proxyPort = it.filter { c -> c.isDigit() } },
-                                    label = { Text(stringResource(R.string.port)) },
-                                    modifier = Modifier.weight(1f),
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    isError = proxyPort.isNotBlank() && portError(proxyPort) != null,
-                                )
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(value = proxyUser, onValueChange = { proxyUser = it }, label = { Text(if (proxyType == "ssh") stringResource(R.string.jump_user_optional) else stringResource(R.string.proxy_user_optional)) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                            Spacer(Modifier.height(8.dp))
-                            StoredSecretField(
-                                value = proxyPassword,
-                                onValueChange = { proxyPassword = it },
-                                label = if (proxyType == "ssh") stringResource(R.string.jump_password_optional) else stringResource(R.string.proxy_password_optional),
-                                hasStored = hasStoredProxyPassword,
-                                forgetStored = forgetProxyPassword,
-                                onForgetStoredChange = { forgetProxyPassword = it },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            if (proxyType == "ssh") {
-                                Spacer(Modifier.height(8.dp))
-                                Text(stringResource(R.string.jump_host_key_optional), fontSize = 12.sp)
                                 if (savedKeys.isEmpty()) {
                                     Text(stringResource(R.string.no_ssh_keys_saved_yet_go), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        TextButton(onClick = { showGenerateJumpKey = true }) { Text(stringResource(R.string.host_generate_key)) }
-                                        TextButton(onClick = { showImportJumpKey = true }) { Text(stringResource(R.string.host_import_key)) }
-                                    }
+                                    keyActions()
                                 } else {
+                                    Text(stringResource(R.string.select_keypair_alias))
                                     @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
                                     androidx.compose.foundation.layout.FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -4691,11 +4479,225 @@ fun AddServerSheet(
                                     ) {
                                         savedKeys.forEach { key ->
                                             ElevatedFilterChip(
-                                                selected = proxyKeyAlias == key.alias,
-                                                // Tap again to deselect — key auth on the jump host is optional.
-                                                onClick = { proxyKeyAlias = if (proxyKeyAlias == key.alias) "" else key.alias },
+                                                selected = selectedKey == key.alias,
+                                                onClick = { selectedKey = key.alias },
                                                 label = { Text(key.alias) }
                                             )
+                                        }
+                                    }
+                                    keyActions()
+                                }
+                            } else if (authType == "profile") {
+                                if (savedProfiles.isEmpty()) {
+                                    Text(stringResource(R.string.no_credentials_profiles_found_go_to), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                                    TextButton(onClick = { showCreateProfileForHost = true }) { Text(stringResource(R.string.host_new_profile)) }
+                                } else {
+                                    Text(stringResource(R.string.select_credentials_profile))
+                                    OverflowLazyColumn(modifier = Modifier.height(100.dp)) {
+                                        items(savedProfiles) { profile ->
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.fillMaxWidth()
+                                                    .selectable(selected = selectedProfileId == profile.id, role = Role.RadioButton) { selectedProfileId = profile.id }
+                                                    .padding(vertical = 4.dp)
+                                            ) {
+                                                RadioButton(
+                                                    selected = selectedProfileId == profile.id,
+                                                    onClick = null,
+                                                    modifier = Modifier.clearAndSetSemantics {},
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Column {
+                                                    Text(profile.profileName)
+                                                    Text(stringResource(R.string.user, profile.username), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (savedProfiles.firstOrNull { it.id == selectedProfileId }?.passwordUnreadable == true) {
+                                        Text(
+                                            stringResource(R.string.stored_password_unreadable_retype),
+                                            color = OmniTheme.status.error,
+                                            fontSize = 11.sp,
+                                        )
+                                    }
+                                }
+                            }
+                            HostSudoPasswordField(
+                                value = sudoPassword,
+                                onValueChange = { sudoPassword = it },
+                                hasStored = hasStoredSudoPassword,
+                                forgetStored = forgetSudoPassword,
+                                onForgetStoredChange = { forgetSudoPassword = it },
+                                profile = savedProfiles.firstOrNull { authType == "profile" && it.id == selectedProfileId },
+                            )
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.server_notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+                            Text(stringResource(R.string.keep_alive_interval))
+                            val intervals = listOf("10s", "20s", "30s", "60s", "120s")
+                            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                            androidx.compose.foundation.layout.FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                intervals.forEach { item ->
+                                    FilterChip(
+                                        selected = keepAlive == item.replace("s", ""),
+                                        onClick = { keepAlive = item.replace("s", "") },
+                                        label = { Text(item) }
+                                    )
+                                }
+                            }
+                            CheckboxRow(compression, { compression = it }, stringResource(R.string.use_ssh_payload_compression), tag = "server.compression")
+                            CheckboxRow(
+                                persistentSession, { persistentSession = it }, stringResource(R.string.persistent_session_tmux),
+                                detail = stringResource(R.string.runs_shells_inside_tmux_so_a), tag = "server.persistent",
+                            )
+                            if (persistentSession) {
+                                HostTmuxControlModeRow(
+                                    value = if (tmuxControlModeTouched) tmuxControlMode else src?.tmuxControlMode,
+                                    default = viewModel.tmuxControlMode,
+                                    onCheckedChange = {
+                                        tmuxControlMode = it
+                                        tmuxControlModeTouched = true
+                                    },
+                                    tag = "server.tmuxControlMode",
+                                )
+                            }
+                            CheckboxRow(
+                                agentForwarding, { agentForwarding = it }, stringResource(R.string.forward_ssh_agent_ssh_a),
+                                detail = stringResource(R.string.lets_onward_ssh_hops_from_this), tag = "server.agentForwarding",
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            VpnTunnelPicker(
+                                tunnels = savedTunnels,
+                                selected = tunnelId,
+                                onSelect = { tunnelId = it },
+                                tunnelHost = tunnelHost,
+                                onTunnelHostChange = { tunnelHost = it },
+                                accessHostnames = accessHostnames,
+                                ownAddress = host,
+                                onOwnAddress = { host = it },
+                                firstHop = firstHop,
+                                directOn = homeWifi,
+                                onManageTunnels = { viewModel.tunnelsPopupOpen = true },
+                            )
+
+                            Spacer(Modifier.height(12.dp))
+                            Text(stringResource(R.string.proxy_ssh_jump), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                            androidx.compose.foundation.layout.FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            ) {
+                                listOf("none" to "None", "http" to "HTTP", "socks5" to "SOCKS5", "ssh" to "SSH Jump").forEach { (key, label) ->
+                                    FilterChip(selected = proxyType == key, onClick = { proxyType = key }, label = { Text(label, fontSize = 11.sp) })
+                                }
+                            }
+                            if (proxyType != "none") {
+                                SavedJumpHostPicker(
+                                    servers = allServers,
+                                    candidates = proxyHostCandidates,
+                                    profiles = savedProfiles,
+                                    linkedId = linkedJump(),
+                                    onPick = { candidate ->
+                                        // Resolve through the candidate's credential profile. An SSH jump
+                                        // links the host, so later edits to it reach this one; its address
+                                        // is kept beside the link only to show if it goes missing. No
+                                        // password is ever copied into a form field.
+                                        val fields = jumpHostFields(candidate, savedProfiles)
+                                        fillJumpFields(fields)
+                                        if (proxyType == "ssh") {
+                                            jumpHostId = candidate.id
+                                            proxyKeyAlias = ""
+                                        } else {
+                                            jumpHostId = null
+                                            proxyKeyAlias = fields.keyAlias
+                                        }
+                                        // Also forget any previously saved proxy password, so an edit does not keep
+                                        // it for a different jump host.
+                                        proxyPassword = ""
+                                        forgetProxyPassword = true
+                                    },
+                                    onUnlink = {
+                                        // Unlinking keeps the jump host's current address as manual fields
+                                        // (its key too, never its password), as deleting it would.
+                                        linkedJumpRow?.let { target ->
+                                            val fields = jumpHostFields(target, savedProfiles)
+                                            fillJumpFields(fields)
+                                            proxyKeyAlias = fields.keyAlias
+                                        }
+                                        jumpHostId = null
+                                    },
+                                    tagPrefix = "serverForm",
+                                    ownTunnelId = tunnelId,
+                                )
+                                if (linkedJumpRow != null) {
+                                    // Only a host on its jump host's own tunnel is dialled at that tunnel address now.
+                                    val tunnelAddressLost = JumpHostLinks.addressFrom(linkedJumpRow, tunnelId).through.isNotEmpty()
+                                    Text(
+                                        stringResource(
+                                            if (tunnelAddressLost) R.string.jump_unlink_loses_tunnel_address else R.string.jump_unlink_keeps_plain_address,
+                                            linkedJumpRow.host,
+                                        ),
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.testTag("serverForm.jump.unlinkNote"),
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                            }
+                            if (proxyType != "none" && linkedJump() == null) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(value = proxyHost, onValueChange = { proxyHost = it }, label = { Text(stringResource(R.string.proxy_host)) }, modifier = Modifier.weight(2f), singleLine = true)
+                                    OutlinedTextField(
+                                        value = proxyPort,
+                                        onValueChange = { proxyPort = it.filter { c -> c.isDigit() } },
+                                        label = { Text(stringResource(R.string.port)) },
+                                        modifier = Modifier.weight(1f),
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        isError = proxyPort.isNotBlank() && portError(proxyPort) != null,
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(value = proxyUser, onValueChange = { proxyUser = it }, label = { Text(if (proxyType == "ssh") stringResource(R.string.jump_user_optional) else stringResource(R.string.proxy_user_optional)) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                                Spacer(Modifier.height(8.dp))
+                                StoredSecretField(
+                                    value = proxyPassword,
+                                    onValueChange = { proxyPassword = it },
+                                    label = if (proxyType == "ssh") stringResource(R.string.jump_password_optional) else stringResource(R.string.proxy_password_optional),
+                                    hasStored = hasStoredProxyPassword,
+                                    forgetStored = forgetProxyPassword,
+                                    onForgetStoredChange = { forgetProxyPassword = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                if (proxyType == "ssh") {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(stringResource(R.string.jump_host_key_optional), fontSize = 12.sp)
+                                    if (savedKeys.isEmpty()) {
+                                        Text(stringResource(R.string.no_ssh_keys_saved_yet_go), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            TextButton(onClick = { showGenerateJumpKey = true }) { Text(stringResource(R.string.host_generate_key)) }
+                                            TextButton(onClick = { showImportJumpKey = true }) { Text(stringResource(R.string.host_import_key)) }
+                                        }
+                                    } else {
+                                        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                                        androidx.compose.foundation.layout.FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            savedKeys.forEach { key ->
+                                                ElevatedFilterChip(
+                                                    selected = proxyKeyAlias == key.alias,
+                                                    // Tap again to deselect — key auth on the jump host is optional.
+                                                    onClick = { proxyKeyAlias = if (proxyKeyAlias == key.alias) "" else key.alias },
+                                                    label = { Text(key.alias) }
+                                                )
+                                            }
                                         }
                                     }
                                 }
