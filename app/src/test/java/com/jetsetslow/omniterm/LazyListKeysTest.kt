@@ -4,7 +4,6 @@ import com.jetsetslow.omniterm.ui.LazyKeys
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 /**
  * Containers → Images crashed with "Key "docker:20efdcdbcc28" was already used": one image ID listed
@@ -12,8 +11,6 @@ import java.io.File
  * `uniqueItems` / `uniqueItemsIndexed` ([LazyKeys]), and this guard keeps it that way.
  */
 class LazyListKeysTest {
-    private val root = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
-
     @Test
     fun repeatsGetTheirOwnKeyAndFirstOccurrencesKeepTheirs() {
         val keys = LazyKeys.uniqueKeys(listOf("docker:20efdcdbcc28", "docker:20efdcdbcc28", "podman:20efdcdbcc28", "docker:20efdcdbcc28", 7, 7))
@@ -38,20 +35,18 @@ class LazyListKeysTest {
     @Test
     fun noListPassesKeysToLazyItemsDirectly() {
         val call = Regex("""(?<![A-Za-z0-9_.])(items|itemsIndexed)\s*\(""")
-        val offenders = root.walkTopDown()
-            .filter { it.extension == "kt" && it.name != "UniqueLazyItems.kt" }
-            .flatMap { file ->
-                val text = file.readText()
+        val offenders = allKotlinSources()
+            .filterKeys { !it.endsWith("UniqueLazyItems.kt") }
+            .flatMap { (file, text) ->
                 call.findAll(text).mapNotNull { match ->
                     val args = arguments(text, match.range.last)
                     if (Regex("""\bkey\s*=""").containsMatchIn(args)) {
-                        "${file.name}:${text.substring(0, match.range.first).count { it == '\n' } + 1}"
+                        "$file:${text.substring(0, match.range.first).count { it == '\n' } + 1}"
                     } else {
                         null
                     }
-                }
+                }.toList()
             }
-            .toList()
 
         assertTrue(
             "Keyed lazy lists must use uniqueItems / uniqueItemsIndexed (ui/UniqueLazyItems.kt), " +

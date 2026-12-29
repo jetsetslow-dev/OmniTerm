@@ -10,8 +10,7 @@ import androidx.core.content.res.ResourcesCompat
 import com.jetsetslow.omniterm.R
 
 /**
- * The bundled faces, loaded from Android resources (the one file in this package that reads them;
- * ThemePortabilityTest allows it). Bundling them is what makes Android and iOS look alike: a system
+ * The bundled faces, loaded from Android resources; the iOS app carries the same files. Bundling them is what makes Android and iOS look alike: a system
  * font would be Roboto on one and San Francisco on the other.
  *
  * - [ui]: Public Sans (SIL Open Font License 1.1, https://github.com/uswds/public-sans), three static

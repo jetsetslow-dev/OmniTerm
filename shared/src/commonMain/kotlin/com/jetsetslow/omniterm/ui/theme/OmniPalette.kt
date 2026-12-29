@@ -11,9 +11,6 @@ import androidx.compose.ui.graphics.Color
  * screen reads them through Material's colour scheme ([toColorScheme]) or [OmniTheme.status]
  * ([toStatusColors]); nothing paints a raw colour. Grey by default, colour for meaning: one accent
  * for selection and focus, red, amber and green only for state, a host's colour only on its swatch.
- *
- * Plain [Color]s and Material's scheme builders, nothing Android-only, so the palettes move to the
- * shared iOS code unchanged (ThemePortabilityTest keeps it that way).
  */
 @Immutable
 data class OmniPalette(

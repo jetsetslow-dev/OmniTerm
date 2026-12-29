@@ -24,6 +24,9 @@ internal fun allKotlinSources(): Map<String, String> {
     return app + under(sharedSources()).mapKeys { (path, _) -> if (path in app) "shared/$path" else path }
 }
 
+/** The one file at [path] below the package, wherever it lives. */
+internal fun kotlinSource(path: String): String = allKotlinSources()[path] ?: error("$path was not found")
+
 /** The same by file name alone; two files with one name give their texts together. */
 internal fun allKotlinSourcesByName(): Map<String, String> = allKotlinSources().entries
     .groupBy({ it.key.substringAfterLast('/') }, { it.value }).mapValues { it.value.joinToString("\n") }

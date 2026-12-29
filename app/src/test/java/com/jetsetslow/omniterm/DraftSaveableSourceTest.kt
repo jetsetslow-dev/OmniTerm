@@ -1,7 +1,6 @@
 package com.jetsetslow.omniterm
 
 import com.google.common.truth.Truth.assertWithMessage
-import java.io.File
 import org.junit.Test
 
 /**
@@ -13,12 +12,7 @@ import org.junit.Test
  */
 class DraftSaveableSourceTest {
 
-    private val root: File = generateSequence(File("").absoluteFile) { it.parentFile }
-        .map { File(it, "app/src/main/java/com/jetsetslow/omniterm") }
-        .firstOrNull { it.isDirectory }
-        ?: error("the app's sources were not found")
-
-    private fun source(path: String) = File(root, path).readText()
+    private fun source(path: String) = kotlinSource(path)
 
     private fun count(text: String, needle: String) = text.split(needle).size - 1
 
@@ -126,8 +120,8 @@ class DraftSaveableSourceTest {
      */
     @Test
     fun noEditorSecretGoesThroughSavedState() {
-        val files = root.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
-        val handles = files.filter { it.readText().contains("SavedStateHandle") }.map { it.relativeTo(root).path }
+        val files = allKotlinSources()
+        val handles = files.filterValues { it.contains("SavedStateHandle") }.keys
         assertWithMessage("files using SavedStateHandle").that(handles).isEmpty()
 
         // The credential fields the older editors hold (a typo'd name must not hide one).
@@ -136,13 +130,13 @@ class DraftSaveableSourceTest {
             "authPassword", "privPassword", "password", "passphrase", "pPass", "pin", "pinConfirm",
         )
         val declaration = Regex("""\b(?:var|val)\s+(\w+)[^\n]*rememberSaveable""")
-        val saved = files.flatMap { file ->
-            file.readLines().withIndex()
+        val saved = files.flatMap { (file, text) ->
+            text.lines().withIndex()
                 .filter { (_, line) -> !line.trim().startsWith("//") }
                 .flatMap { (index, line) ->
                     declaration.findAll(line).map { it.groupValues[1] }
                         .filter { name -> secretFields.any { it.equals(name, ignoreCase = true) } }
-                        .map { name -> "${file.relativeTo(root).path}:${index + 1}: $name" }
+                        .map { name -> "$file:${index + 1}: $name" }
                 }
         }
         assertWithMessage("secret fields declared in saved state").that(saved).isEmpty()

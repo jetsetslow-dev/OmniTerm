@@ -86,7 +86,8 @@ def unrelated_to(check, tasks=""):
         # The E2e suites compile into the same test app; CodeQL's job compiles them on every change.
         return UNRELATED + APP_TESTS + ["app/src/androidTest/java/**/E2e*.kt"]
     if check == IOS:
-        return UNRELATED + ["!iosApp/**", "!scripts/test-tunnel.sh", "app/**", "benchmark/**"]
+        # The iOS app carries Android's own font files (iosApp/project.yml).
+        return UNRELATED + ["!iosApp/**", "!scripts/test-tunnel.sh", "app/**", "!app/src/main/res/font/**", "benchmark/**"]
     # Lint, which leaves test code out (app/build.gradle.kts, ignoreTestSources).
     return UNRELATED + APP_TESTS + [DEVICE_TESTS]
 

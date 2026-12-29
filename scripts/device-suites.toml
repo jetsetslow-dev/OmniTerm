@@ -990,6 +990,7 @@ areas = ["applock"]
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/theme/**",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/theme/**",
   "app/src/main/java/com/jetsetslow/omniterm/ui/HostColorPicker.kt",
 ]
 areas = ["theme", "screenshots"]

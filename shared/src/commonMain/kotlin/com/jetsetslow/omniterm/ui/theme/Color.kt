@@ -5,7 +5,7 @@ import androidx.compose.ui.graphics.luminance
 
 /**
  * The host identity palette: the colour a host shows on its swatch, so a list of hosts can be told
- * apart at a glance. Plain [Color]s, no Android dependency, so it moves to the shared iOS code as is.
+ * apart at a glance.
  *
  * The app's neon primitives (cyan, magenta, amber on navy, from the first React prototype) retired
  * with the "Console" redesign; themes now come from [OmniPalette].

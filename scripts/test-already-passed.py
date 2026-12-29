@@ -96,6 +96,7 @@ def test_source(name, body="1", package="com.jetsetslow.omniterm"):
 
 FILES = {
     "app/src/main/java/App.kt": "val app = 1\n",
+    "app/src/main/res/font/face.ttf": "face\n",
     "app/src/androidTest/java/com/jetsetslow/omniterm/E2eThingTest.kt": "class E2eThingTest\n",
     "app/src/androidTest/java/com/jetsetslow/omniterm/MigrationTest.kt": "class MigrationTest\n",
     "iosApp/App.swift": "// app\n", "shared/build.gradle.kts": "// shared\n", "docs/guide.md": "guide\n", "README.md": "readme\n",
@@ -196,6 +197,7 @@ try:
     case("two test classes", {PKG + "OneTest.kt": test_source("OneTest", "2"), PKG + "TwoTest.kt": test_source("TwoTest", "2")},
          rest | idle2, few2, "tested")
     case("the app", {"app/src/main/java/App.kt": "val app = 3\n"}, {lookup.IOS})
+    case("a font both apps carry", {"app/src/main/res/font/face.ttf": "new\n"}, [])
     case("a shared build file", {"shared/build.gradle.kts": "// new\n"}, [])
     case("a new folder", {"new/file.txt": "new\n"}, [])
     case("a workflow", {".github/workflows/other.yml": "name: other\n"}, [])

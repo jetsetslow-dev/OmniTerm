@@ -21,6 +21,9 @@ targets:
     platform: iOS
     sources:
       - path: OmniTerm
+      # The fonts Android bundles, from its own files, so both apps draw in the same faces.
+      - path: ../app/src/main/res/font
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.jetsetslow.omniterm.ios
