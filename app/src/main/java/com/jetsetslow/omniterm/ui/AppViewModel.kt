@@ -26470,12 +26470,7 @@ class AppViewModel @JvmOverloads constructor(
             val updated = hosts.map { host ->
                 if ((host.serverId to host.attempt) in stale) host.copy(status = BroadcastStatus.Failure.name, note = note) else host
             }
-            try {
-                repository.recordFleetRun(run.copy(finishedAt = now), updated)
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                android.util.Log.w("OmniTermFleet", "Ending an interrupted fleet run failed", e)
-            }
+            recordFleetRunOrLog(run.copy(finishedAt = now), updated, "Ending an interrupted fleet run failed")
         }
     }
 
@@ -26793,15 +26788,31 @@ class AppViewModel @JvmOverloads constructor(
         if (saves.isEmpty()) return
         val scope = if (safeScope.isActive) safeScope else TerminalSessionManager.scope
         scope.launch {
-            for ((run, hosts) in saves) {
-                try {
-                    repository.recordFleetRun(run, hosts)
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    android.util.Log.w("OmniTermFleet", "Saving a run to the history failed", e)
-                }
-            }
+            for ((run, hosts) in saves) recordFleetRunOrLog(run, hosts, "Saving a run to the history failed")
         }
+    }
+
+    /** Saves [run] with [hosts]; a save that fails is logged as [failure] and never ends the run itself. */
+    private suspend fun recordFleetRunOrLog(run: FleetRunEntity, hosts: List<FleetRunHostEntity>, failure: String) {
+        try {
+            repository.recordFleetRun(run, hosts)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            android.util.Log.w("OmniTermFleet", failure, e)
+        }
+    }
+
+    /**
+     * Saves [serverId]'s result as it ends while others of its run still go, as automation's runs do: the run
+     * opened from the history then says what the cards say, and a process that dies keeps what had finished.
+     * The run's last host is left to [saveFleetRunHistory], which knows when the run ended.
+     */
+    private suspend fun saveFinishedFleetHost(serverId: Int) {
+        val run = broadcastCardRun[serverId]?.let(historyRuns::get) ?: return
+        fun going(item: BroadcastResultItem) = item.status == BroadcastStatus.Running || item.status == BroadcastStatus.Waiting
+        val card = broadcastResults.firstOrNull { it.serverId == serverId }?.takeUnless(::going) ?: return
+        if (broadcastResults.none { broadcastCardRun[it.serverId] == run.runKey && going(it) }) return
+        recordFleetRunOrLog(pendingFleetRunEntity(run, run.startedAt), listOf(savedFleetHost(card)), "Saving a finished host to the history failed")
     }
 
     /** [item], a host's attempt, as its history row. */
@@ -26844,12 +26855,7 @@ class AppViewModel @JvmOverloads constructor(
         } + missing.map { (id, name) ->
             FleetRunHistory.host(id, name, BroadcastStatus.NotRun.name, removed, "", truncated = false, attempt = attempts[id] ?: 1)
         }
-        try {
-            repository.recordFleetRun(pendingFleetRunEntity(run, run.startedAt), earlier + hosts)
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            android.util.Log.w("OmniTermFleet", "Saving a started run to the history failed", e)
-        }
+        recordFleetRunOrLog(pendingFleetRunEntity(run, run.startedAt), earlier + hosts, "Saving a started run to the history failed")
     }
 
     /**
@@ -27021,6 +27027,7 @@ class AppViewModel @JvmOverloads constructor(
                             else -> broadcastHostPlain(srv, cmd, options.sudo)
                         }
                     }
+                    saveFinishedFleetHost(srv.id)
                 }
             }.awaitAll()
         }
@@ -27382,6 +27389,7 @@ class AppViewModel @JvmOverloads constructor(
                     return@launch
                 }
                 block(srv)
+                saveFinishedFleetHost(serverId)
             } catch (e: CancellationException) {
                 // A superseded job (stopped, then relaunched for the same host) must not mark
                 // the replacement job's card failed or unregister it.

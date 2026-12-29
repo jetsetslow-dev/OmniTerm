@@ -376,171 +376,7 @@ fun FleetBroadcastView(
     // run on, and the picked hosts the script's target leaves out.
     // paramsRequest itself is VM-held (broadcastParamsRequest), as the push/history dialogs are.
 
-    // The hosts a run goes to, as its confirmation lists them: each host, what a retry keeps, how a
-    // rolling run takes them, and the picked hosts left out while offline. A retry ([retry], not
-    // null) runs as its run did, whatever the switches say now.
-    fun StringBuilder.appendRunTargets(targets: List<ServerEntity>, retry: FleetRunOptions?) {
-        val skipped = if (retry != null) emptyList() else offlinePicks
-        val stopOnFailure = retry?.stopOnFailure ?: viewModel.broadcastStopOnFailure
-        val failurePercent = retry?.failurePercent ?: viewModel.broadcastFailurePercent
-        val batchSize = (retry?.batchSize ?: viewModel.broadcastBatchSize).takeIf { it in 1 until targets.size }
-        appendLine()
-        targets.forEach { appendLine("• ${HostDisplay.name(it)} (${HostDisplay.userAtHost(it, profiles)})") }
-        if (retry != null) {
-            appendLine()
-            appendLine(confirm.str(R.string.broadcast_retry_keeps_others))
-        }
-        if (batchSize != null) {
-            appendLine()
-            appendLine(
-                when {
-                    !stopOnFailure -> confirm.str(R.string.broadcast_rolling_confirm, batchSize)
-                    failurePercent == 0 -> confirm.str(R.string.broadcast_rolling_stop_confirm, batchSize)
-                    else -> confirm.str(R.string.broadcast_rolling_threshold_confirm, batchSize, failurePercent)
-                },
-            )
-        }
-        if (skipped.isNotEmpty()) {
-            appendLine()
-            appendLine(confirm.str(R.string.broadcast_skipped_offline, skipped.joinToString(", ") { HostDisplay.name(it) }))
-        }
-    }
-
-    // Shows exactly what will run where, and runs that exact list on confirm. A retry ([retry]: how
-    // its run ran) runs the command again on hosts that did not succeed and keeps the other cards;
-    // [onRetry] starts it, the cards' run's retry unless given (a run from the history).
-    fun confirmBroadcast(
-        cmd: String,
-        targets: List<ServerEntity>,
-        mismatched: List<ServerEntity>,
-        values: Map<String, String>,
-        retry: FleetRunOptions? = null,
-        source: String = FleetRunHistory.SOURCE_FLEET,
-        mismatchedScript: QuickScriptEntity? = activePreset,
-        onRetry: (List<Int>) -> Unit = { viewModel.retryFailedBroadcastHosts(it) },
-    ) {
-        val shown = if (values.isEmpty()) cmd else ScriptParams.preview(cmd, values)
-        val danger = fleetCommandDangerWarning(shown)
-        val plural = if (targets.size == 1) "" else "s"
-        // A restricted script keeps hosts it has not probed yet (ScriptFilters), unchecked
-        // against its target: name them here, as offline picks are named, so the user sees
-        // the risk before confirming. Execution is unchanged: they were picked by hand.
-        val unprobed = if (mismatchedScript != null && !scriptTargetsAnyHost(mismatchedScript)) {
-            targets.filter { viewModel.knownOs(it).isBlank() }
-        } else {
-            emptyList()
-        }
-        // A retry runs as its run did, whatever the switches say now.
-        val sudo = retry?.sudo ?: viewModel.broadcastSudo
-        val inTmux = retry?.inTmux ?: (viewModel.broadcastInTmux && !sudo)
-        confirm.ask(
-            title = confirm.str(if (retry != null) R.string.broadcast_retry_title else R.string.run_on_host, targets.size, plural),
-            message = buildString {
-                appendLine(viewModel.fleetPrompt(sudo) + shown)
-                if (ScriptParams.usesHostVars(cmd)) appendLine(confirm.str(R.string.broadcast_host_vars))
-                appendRunTargets(targets, retry)
-                if (mismatched.isNotEmpty() && mismatchedScript != null) {
-                    appendLine()
-                    appendLine(
-                        confirm.str(
-                            R.string.broadcast_skipped_target,
-                            scriptTargetLabel(mismatchedScript, confirm.str(R.string.script_target_unix_only)),
-                            mismatched.joinToString(", ") { HostDisplay.name(it) },
-                        ),
-                    )
-                }
-                if (unprobed.isNotEmpty() && mismatchedScript != null) {
-                    appendLine()
-                    appendLine(
-                        confirm.str(
-                            R.string.broadcast_unchecked_hosts,
-                            scriptTargetLabel(mismatchedScript, confirm.str(R.string.script_target_unix_only)),
-                            unprobed.joinToString(", ") { HostDisplay.name(it) },
-                        ),
-                    )
-                }
-                appendLine()
-                if (sudo) {
-                    appendLine(confirm.str(R.string.broadcast_sudo_confirm))
-                    appendLine()
-                }
-                appendLine(confirm.str(if (inTmux) R.string.broadcast_tmux_confirm else R.string.broadcast_drop_warning))
-                if (danger != null) {
-                    appendLine()
-                    append("⚠ $danger")
-                }
-            }.trimEnd(),
-            confirmLabel = confirm.str(R.string.run),
-            destructive = danger != null,
-        ) {
-            if (retry != null) onRetry(targets.map { it.id })
-            else viewModel.runFleetBroadcast(cmd, targets.map { it.id }, values, source = source, sudo = sudo, frozenNames = targets.associate { it.id to HostDisplay.name(it) })
-        }
-    }
-
-    // The file [push] goes to [targets]; a retry ([retry]: how its run ran) pushes the run's file
-    // again to the hosts it failed on.
-    fun confirmPush(push: FleetPush, targets: List<ServerEntity>, retry: FleetRunOptions? = null) {
-        val plural = if (targets.size == 1) "" else "s"
-        confirm.ask(
-            title = confirm.str(if (retry != null) R.string.fleet_push_retry_title else R.string.fleet_push_confirm_title, targets.size, plural),
-            message = buildString {
-                appendLine(confirm.str(R.string.fleet_push_confirm, push.fileName, formatBytes(push.size), push.destination))
-                appendRunTargets(targets, retry)
-                if (retry?.sudo ?: viewModel.broadcastSudo) {
-                    appendLine()
-                    appendLine(confirm.str(R.string.fleet_push_sudo_confirm))
-                }
-                appendLine()
-                append(confirm.str(R.string.fleet_push_replaces))
-            }.trimEnd(),
-            confirmLabel = confirm.str(R.string.fleet_push_run),
-            destructive = false,
-        ) {
-            if (retry != null) {
-                viewModel.retryFailedBroadcastHosts(targets.map { it.id })
-            } else {
-                viewModel.runFleetPush(targets.map { it.id }, targets.associate { it.id to HostDisplay.name(it) })
-                viewModel.closeFleetPushDialog()
-                viewModel.clearFleetPushPick()
-            }
-        }
-    }
-
-    // Retries [ids] of the cards' run (one card's hosts, or every host that did not succeed) after
-    // the confirmation, as the run ran. The run's other hosts may still be going.
-    fun confirmRetryFailed(ids: List<Int> = viewModel.broadcastRetryableIds) {
-        if (!viewModel.canRetryBroadcastHosts) return
-        // Every host named, offline now or not: a retry is asked for by host, and shows what it met.
-        val byId = allHosts.associateBy { it.id }
-        val targets = ids.mapNotNull(byId::get)
-        if (targets.isEmpty() || viewModel.lastBroadcastCommand.isBlank()) return
-        val push = viewModel.lastBroadcastPush
-        val options = viewModel.lastBroadcastOptions
-        if (push != null) confirmPush(push, targets, retry = options)
-        else confirmBroadcast(viewModel.lastBroadcastCommand, targets, emptyList(), viewModel.lastBroadcastParams, retry = options)
-    }
-
-    // Retries [ids] of [run] from the history after the confirmation, as it ran: on the cards' run,
-    // as there; otherwise the run takes the cards. A saved script's hosts of another system are
-    // left out and named, as a run leaves them out.
-    fun confirmHistoryRetry(run: FleetRunEntity, ids: List<Int>) {
-        if (viewModel.isOnBroadcastCards(run.runKey)) {
-            confirmRetryFailed(ids)
-            return
-        }
-        if (viewModel.isBroadcastExecuting) return
-        val byId = allHosts.associateBy { it.id }
-        val picked = ids.mapNotNull(byId::get)
-        val script = run.scriptName?.let { name -> quickScripts.firstOrNull { it.name == name && it.command.trim() == run.command } }
-        val mismatched = fleetHostsScriptSkips(script, picked, viewModel.hostMetricsById)
-        val targets = picked - mismatched.toSet()
-        if (targets.isEmpty()) return
-        confirmBroadcast(
-            run.command, targets, mismatched, emptyMap(), retry = FleetRunOptions.of(run), mismatchedScript = script,
-            onRetry = { viewModel.retryFleetRunHosts(run, it) },
-        )
-    }
+    val runConfirm = FleetRunConfirm(viewModel, confirm, allHosts, profiles, quickScripts, activePreset, offlinePicks)
 
     // Snapshot the targets at tap time; group membership/online status is not re-resolved after the
     // dialog.
@@ -567,7 +403,7 @@ fun FleetBroadcastView(
             return
         }
         if (ScriptParams.hasParams(cmd)) viewModel.beginBroadcastParams(BroadcastParamsRequest(targets, mismatched, source))
-        else confirmBroadcast(cmd, targets, mismatched, emptyMap(), source = source)
+        else runConfirm.confirmBroadcast(cmd, targets, mismatched, emptyMap(), source = source)
     }
 
     viewModel.broadcastParamsRequest?.let { (targets, mismatched, source) ->
@@ -584,7 +420,7 @@ fun FleetBroadcastView(
             onDismiss = { viewModel.cancelBroadcastParams() },
             onSubmit = { values ->
                 viewModel.cancelBroadcastParams()
-                confirmBroadcast(cmd, targets, mismatched, values, source = source)
+                runConfirm.confirmBroadcast(cmd, targets, mismatched, values, source = source)
             },
         )
     }
@@ -722,7 +558,7 @@ fun FleetBroadcastView(
             targetCount = viewModel.fleetPushSnapshot.size,
             onPush = {
                 val push = viewModel.fleetPushPick?.copy(destination = viewModel.fleetPushDestination.trim().ifEmpty { "~/" })
-                if (push != null && viewModel.fleetPushSnapshot.isNotEmpty()) confirmPush(push, viewModel.fleetPushSnapshot)
+                if (push != null && viewModel.fleetPushSnapshot.isNotEmpty()) runConfirm.confirmPush(push, viewModel.fleetPushSnapshot)
             },
             onDismiss = {
                 viewModel.closeFleetPushDialog()
@@ -774,7 +610,7 @@ fun FleetBroadcastView(
                         stringResource(R.string.broadcast_retry_failed, retryable),
                         "fleet.broadcast.retry",
                         color = OmniTheme.status.warn,
-                    ) { confirmRetryFailed() }
+                    ) { runConfirm.confirmRetryFailed() }
                 }
                 if (viewModel.broadcastResults.isNotEmpty() && !viewModel.isBroadcastExecuting) {
                     FleetTextLink(stringResource(R.string.broadcast_share_output), "fleet.broadcast.share") {
@@ -840,7 +676,7 @@ fun FleetBroadcastView(
                     modifier = Modifier.animateItem(fadeInSpec = OmniMotion.effects(), placementSpec = OmniMotion.listPlacement, fadeOutSpec = OmniMotion.effects()),
                 ) { accent ->
                     BroadcastHostFooter(viewModel, item, accent, same.size) {
-                        confirmRetryFailed(same.map { it.serverId })
+                        runConfirm.confirmRetryFailed(same.map { it.serverId })
                     }
                 }
             }
@@ -944,7 +780,7 @@ fun FleetBroadcastView(
             onDismiss = { viewModel.closeFleetRunHistory() },
             onRetry = { run, ids ->
                 viewModel.closeFleetRunHistory()
-                confirmHistoryRetry(run, ids)
+                runConfirm.confirmHistoryRetry(run, ids)
             },
         )
     }
@@ -2054,9 +1890,8 @@ internal fun FleetRunHistoryDialog(
     viewModel: AppViewModel,
     allHosts: List<ServerEntity>,
     onDismiss: () -> Unit,
-    // Null where Fleet's own Run confirmation is not at hand (an alert's run, opened from the
-    // alerts popup): the run's details show without Retry, which Fleet offers.
-    onRetry: ((FleetRunEntity, List<Int>) -> Unit)?,
+    // Asks before the retry ([FleetRunConfirm.confirmHistoryRetry]).
+    onRetry: (FleetRunEntity, List<Int>) -> Unit,
     // The run to open at once, and what to do once it is open: Fleet's own request by default.
     openRunKey: String? = viewModel.openFleetRunKey,
     onOpened: () -> Unit = viewModel::consumeOpenFleetRun,
@@ -2197,7 +2032,7 @@ private fun FleetRunDetailsDialog(
     allHosts: List<ServerEntity>,
     onBack: () -> Unit,
     onDone: () -> Unit,
-    onRetry: ((FleetRunEntity, List<Int>) -> Unit)?,
+    onRetry: (FleetRunEntity, List<Int>) -> Unit,
 ) {
     val run = summary.run
     val context = LocalContext.current
@@ -2206,8 +2041,10 @@ private fun FleetRunDetailsDialog(
     val running = summary.running > 0
     // A result by its host and attempt: a retried host has one for each.
     val expanded = remember(run.id) { mutableStateMapOf<String, Boolean>() }
-    val retryProblem = if (viewModel.isOnBroadcastCards(run.runKey)) null else FleetRetry.problem(run)
-    val canRetry = onRetry != null && !running && !viewModel.isBroadcastExecuting && retryProblem == null
+    // On Broadcast's cards a failed host is retried while the run's other hosts still go, as there.
+    val onCards = viewModel.isOnBroadcastCards(run.runKey)
+    val retryProblem = if (onCards) null else FleetRetry.problem(run)
+    val canRetry = if (onCards) viewModel.canRetryBroadcastHosts else !running && !viewModel.isBroadcastExecuting && retryProblem == null
     val hostIds = remember(allHosts) { allHosts.mapTo(HashSet()) { it.id } }
     var filter by remember(run.id) { mutableStateOf(FleetOutputFilter()) }
     // Why the last Share failed, kept in the dialog it was tapped in.
@@ -2261,16 +2098,7 @@ private fun FleetRunDetailsDialog(
                             card.any { it.didNotSucceed && FleetRetry.isLatest(it, loaded) && it.serverId in hostIds }
                         }
                     } ?: 0
-                    if (onRetry == null && retryable.isNotEmpty() && !running) {
-                        // Opened over the alerts: a retry needs Fleet's Run confirmation.
-                        Text(
-                            stringResource(R.string.fleet_history_retry_in_fleet),
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp).testTag("fleet.history.retry.inFleet"),
-                        )
-                    }
-                    if (onRetry != null && retryableAll.isNotEmpty() && !running) {
+                    if (retryableAll.isNotEmpty() && (onCards || !running)) {
                         if (retryProblem != null) {
                             Text(
                                 stringResource(retryProblem),
@@ -2322,7 +2150,7 @@ private fun FleetRunDetailsDialog(
                             val again = same.filter { it.didNotSucceed && FleetRetry.isLatest(it, loaded) && it.serverId in hostIds }
                             if (canRetry && again.isNotEmpty()) {
                                 FleetRetryButton(again.size, accent, Modifier.padding(top = 6.dp).testTag("fleet.history.output.${item.serverId}.retry")) {
-                                    onRetry?.invoke(run, again.map { it.serverId })
+                                    onRetry(run, again.map { it.serverId })
                                 }
                             }
                         }
