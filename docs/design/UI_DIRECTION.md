@@ -398,7 +398,7 @@ needs no colour of its own; the terminal has no selection colour (text is copied
   bright red `#FB4934` → `#FB533F`, foreground `#EBDBB2` → `#FBF1C7`; Nord red `#BF616A` → `#CF888F`,
   purple `#B48EAD` → `#B590AF`, bright black `#4C566A` → `#969CA7`, foreground `#D8DEE9` → `#F1F3F7`;
   Dracula bright black `#6272A4` → `#8390B7`; Catppuccin bright black `#585B70` → `#838695`,
-  foreground `#CDD6F4` → `#D8DFF7`.
+  foreground `#CDD6F4` → `#D8DFF7`. Coloured backgrounds keep the published colours.
 - **Sources and licences**: xterm's colours (MIT/X11 licence, Thomas Dickey's xterm); Solarized (MIT,
   Ethan Schoonover); Gruvbox (MIT, morhetz); Nord (MIT, Arctic Ice Studio); Dracula (MIT, Dracula
   Theme); Catppuccin (MIT, Catppuccin); Omni Dark, Matrix and the light, Console and High Contrast

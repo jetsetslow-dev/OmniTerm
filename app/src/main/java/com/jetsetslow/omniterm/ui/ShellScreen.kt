@@ -7,7 +7,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import android.graphics.Paint
-import android.graphics.Typeface
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -4026,6 +4025,9 @@ private fun PaneTerminalContent(
                                     val textView = android.widget.TextView(ctx).apply {
                                         tag = "terminal_copy_text"
                                         typeface = OmniFonts.terminalTypeface(ctx)
+                                        // The font joins "->" or "!=" into one sign; the terminal, which
+                                        // draws cell by cell, never does.
+                                        fontFeatureSettings = "'calt' 0, 'liga' 0"
                                         textSize = 11f
                                         setLineSpacing(0f, 1.05f)
                                         setTextColor(textColor)
