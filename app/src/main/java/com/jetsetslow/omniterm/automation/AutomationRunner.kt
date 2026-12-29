@@ -6,6 +6,7 @@ import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
+import com.jetsetslow.omniterm.data.AutomationTokens
 import com.jetsetslow.omniterm.data.AutomationUseEntity
 import com.jetsetslow.omniterm.data.FleetRunEntity
 import com.jetsetslow.omniterm.data.FleetRunHistory
@@ -54,7 +55,7 @@ class AutomationGate(context: Context, private val repository: AppRepository) {
 
     /** The grant [token] opens, or null when OmniTerm does not know the token. */
     suspend fun grantFor(token: String?): AutomationGrantEntity? =
-        token?.takeIf(Automation::looksLikeToken)?.let { repository.automationGrantByTokenHash(Automation.hash(it)) }
+        token?.takeIf(Automation::looksLikeToken)?.let { repository.automationGrantByTokenHash(AutomationTokens.hash(it)) }
 
     /** Why the holder of a known token may not run it now, or null when it may. */
     suspend fun refusal(): String? = if (enabled()) null else context.getString(R.string.automation_is_off)

@@ -8003,7 +8003,7 @@ class AppViewModel @JvmOverloads constructor(
      * failure with no answer or a server error is tried twice more; a refusal is not.
      */
     private fun forwardAlert(event: AlertForwarding.Event) {
-        val request = AlertForwarding.request(alertForwarding, event) ?: return
+        val request = AlertForwardingDelivery.request(alertForwarding, event) ?: return
         safeScope.launch(Dispatchers.IO) {
             // Persisted BEFORE waiting for the delivery mutex: an event queued behind an
             // in-flight delivery survives a process death from this moment, instead of
@@ -8060,8 +8060,8 @@ class AppViewModel @JvmOverloads constructor(
         // log alone: a delivery whose retry could not be recorded still sends now, but the
         // user is told a restart would not resume it.
         var persistProblem: String? = persistForwardPending(event, attemptsDone, System.currentTimeMillis(), outcome = null, configOverride = persistConfig)
-        var outcome = AlertForwarding.send(
-            firstRequest ?: AlertForwarding.request(alertForwarding, event) ?: run {
+        var outcome = AlertForwardingDelivery.send(
+            firstRequest ?: AlertForwardingDelivery.request(alertForwarding, event) ?: run {
                 removeForwardEntry(event)
                 surfaceForwardDrop("its forwarding settings no longer send it")
                 return
@@ -8086,12 +8086,12 @@ class AppViewModel @JvmOverloads constructor(
                     // the CURRENT forwarding settings — rebuilt here (or, after a restart, in
                     // resumeForwardPending from the database). Stop, and say so, when the
                     // current settings send nothing for this event any more.
-                    val retry = AlertForwarding.request(alertForwarding, event) ?: run {
+                    val retry = AlertForwardingDelivery.request(alertForwarding, event) ?: run {
                         persistProblem = removeForwardEntry(event).first ?: persistProblem
                         surfaceForwardDrop("forwarding was switched off or retargeted while it waited to retry")
                         return
                     }
-                    outcome = AlertForwarding.send(retry)
+                    outcome = AlertForwardingDelivery.send(retry)
                     attempts++
                 }
             }
@@ -8359,7 +8359,7 @@ class AppViewModel @JvmOverloads constructor(
                 val waitMs = (entry.nextAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
                 if (waitMs > 0) delay(waitMs)
                 val config = readAlertForwardingConfig()
-                val request = AlertForwarding.request(config, entry.event)
+                val request = AlertForwardingDelivery.request(config, entry.event)
                 if (request == null) {
                     removeForwardEntry(entry.event)
                     surfaceForwardDrop("forwarding is now off, retargeted, or no longer sends this alert")
@@ -8409,11 +8409,11 @@ class AppViewModel @JvmOverloads constructor(
                 title = "OmniTerm test alert", text = "Alert forwarding from OmniTerm works.",
                 value = 0f, threshold = 0f, timeMs = System.currentTimeMillis(),
             )
-            val request = AlertForwarding.request(config, event)
+            val request = AlertForwardingDelivery.request(config, event)
             val outcome = if (request == null) {
-                AlertForwarding.Outcome(false, AlertForwarding.configError(config) ?: "Forwarding is off")
+                AlertForwarding.Outcome(false, AlertForwardingDelivery.configError(config) ?: "Forwarding is off")
             } else {
-                withContext(Dispatchers.IO) { AlertForwarding.send(request) }
+                withContext(Dispatchers.IO) { AlertForwardingDelivery.send(request) }
             }
             onResult(outcome)
         }
@@ -28134,7 +28134,7 @@ class AppViewModel @JvmOverloads constructor(
         onCreated: (String) -> Unit = {},
         insertGrant: suspend (AutomationGrantEntity) -> Int = { repository.insertAutomationGrant(it) },
     ) {
-        val token = Automation.newToken()
+        val token = AutomationTokens.newToken()
         // The draft this token is made from, captured at staging: only that draft is
         // identity-closed on success, so a draft opened since is never dropped by this
         // save landing late. A failed insert retains the draft and says why in it.
@@ -28146,7 +28146,7 @@ class AppViewModel @JvmOverloads constructor(
                     AutomationGrantEntity(
                         scriptId = scriptId,
                         serverIds = Automation.joinServerIds(serverIds),
-                        tokenHash = Automation.hash(token),
+                        tokenHash = AutomationTokens.hash(token),
                         label = label.trim(),
                         createdAt = System.currentTimeMillis(),
                     ),
@@ -28400,9 +28400,9 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Makes the server's token and puts it in [mcpShownOnceToken] for its one showing: only its hash is kept. */
     fun makeMcpToken(onCreated: () -> Unit = {}) {
-        val token = Automation.newToken()
+        val token = AutomationTokens.newToken()
         safeScope.launch {
-            persistSettingNow(McpSettings.TOKEN_HASH, Automation.hash(token))
+            persistSettingNow(McpSettings.TOKEN_HASH, AutomationTokens.hash(token))
             withContext(Dispatchers.Main) {
                 mcpShownOnceToken = token
                 onCreated()

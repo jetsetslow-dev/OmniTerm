@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.Automation
+import com.jetsetslow.omniterm.data.TaskerPlugin
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.RunNotify
@@ -119,7 +120,7 @@ fun AutomationToolView(viewModel: AppViewModel) {
                     Text(
                         stringResource(
                             R.string.automation_how_tasker,
-                            Automation.Plugin.VAR_OUTPUT, Automation.Plugin.VAR_EXIT, Automation.Plugin.VAR_FAILED_HOSTS,
+                            TaskerPlugin.VAR_OUTPUT, TaskerPlugin.VAR_EXIT, TaskerPlugin.VAR_FAILED_HOSTS,
                         ),
                         fontSize = 12.sp,
                     )
