@@ -898,7 +898,7 @@ areas = ["shares"]
 [[rule]]
 # Host Scan.
 paths = [
-  "app/src/main/java/com/jetsetslow/omniterm/data/LanScan.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/LanScan.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/LanNetwork.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/AndroidLanLinks.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/EndpointPortProbe.kt",

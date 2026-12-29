@@ -55,7 +55,7 @@ expect(suites([APP + "data/tunnel/TunnelManager.kt"]), scope.ordered(TUNNELS + S
        "the app's tunnel code (and its screens' smoke set)")
 expect(suites(["tunnel/tools/go.mod"]), [], "govulncheck's module")
 expect(suites([APP + "data/shares/SmbFsClient.kt"]), SHARES + ["crash-smoke"], "shares code")
-expect(suites([APP + "data/LanScan.kt"]), ["discovery", "crash-smoke"], "Host Scan")
+expect(suites(["shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/LanScan.kt"]), ["discovery", "crash-smoke"], "Host Scan")
 # The crash smoke: every area with screens runs it, last; the Go library alone does not; a change
 # to the script itself runs it.
 expect([a for a, e in CONFIG["area"].items() if "crash-smoke" not in e["suites"]], ["tunnels"],
