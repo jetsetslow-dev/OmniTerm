@@ -210,7 +210,7 @@ internal fun NameAddressPortFields(
  * [note] explains what a tunnel means for this kind of thing, under the chips while one is picked.
  * [blocked] says why no tunnel can be picked for this kind of thing yet: the tunnel chips are greyed
  * out with it under them. A saved tunnel stays shown, with [note], and is kept until Direct is
- * picked. Direct is always available.
+ * picked. Direct is always available. Manage tunnels opens the tunnels over the form, which stays as it is.
  */
 @Composable
 internal fun TunnelChoice(
@@ -231,7 +231,9 @@ internal fun TunnelChoice(
     val visible = tunnels.filter { carries(it.kind) }
     val selectedExcluded = tunnels.firstOrNull { it.id == tunnelId && !carries(it.kind) }
     if (visible.isEmpty() && tunnelId == null) return
-    Text(stringResource(R.string.snmp_tunnel), fontSize = 12.sp)
+    TunnelHeading(tagPrefix, onManage = { viewModel.tunnelsPopupOpen = true }) {
+        Text(stringResource(R.string.snmp_tunnel), fontSize = 12.sp)
+    }
     TunnelChipRow(
         directLabel = stringResource(R.string.snmp_direct),
         selected = tunnelId,
