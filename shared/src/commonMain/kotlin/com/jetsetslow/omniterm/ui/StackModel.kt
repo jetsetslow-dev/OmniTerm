@@ -6,12 +6,12 @@ import com.jetsetslow.omniterm.data.SimContainer
 import com.jetsetslow.omniterm.data.StackRegistryEntity
 
 /** The group `docker ps` is parsed into for containers no Compose project owns. */
-internal const val STANDALONE_GROUP = "standalone"
+const val STANDALONE_GROUP = "standalone"
 
 /** What a stack, or one service of it, is doing as a whole. [UNHEALTHY] wins over everything else. */
 enum class StackState { RUNNING, PARTLY, UNHEALTHY, RESTARTING, PAUSED, STOPPED, DOWN }
 
-internal fun stackState(containers: List<SimContainer>): StackState = when {
+fun stackState(containers: List<SimContainer>): StackState = when {
     containers.isEmpty() -> StackState.DOWN
     containers.any { it.health == "unhealthy" } -> StackState.UNHEALTHY
     containers.any { it.status == "restarting" } -> StackState.RESTARTING
@@ -22,7 +22,7 @@ internal fun stackState(containers: List<SimContainer>): StackState = when {
 }
 
 /** One service of a stack, or one container of the standalone group. */
-internal data class StackService(val name: String, val containers: List<SimContainer>) {
+data class StackService(val name: String, val containers: List<SimContainer>) {
     val state = stackState(containers)
     val running = containers.count { it.status == "running" }
     val needsAttention = containers.any { HostChecks.containerProblem(it) != null }
@@ -38,8 +38,11 @@ internal data class StackService(val name: String, val containers: List<SimConta
     }
 }
 
+/** One published port row of [PendingStackPorts]: its service, its container and its ports text. */
+data class PendingStackPortRow(val service: String, val container: String, val ports: String)
+
 /** A stack on the list: one with containers, or one taken [down] that OmniTerm remembers. */
-internal data class StackSummary(
+data class StackSummary(
     val name: String,
     val runtime: String,
     val workingDir: String,
@@ -59,13 +62,13 @@ internal data class StackSummary(
     val createdOn = containers.mapNotNull { it.createdAt.takeIf(String::isNotBlank) }.minOrNull()?.take(10)
     val portRows = services.flatMap { service ->
         service.containers.filter { it.ports.isNotBlank() && it.ports != "—" }
-            .map { AppViewModel.PendingStackPortRow(service.name, it.name, it.ports) }
+            .map { PendingStackPortRow(service.name, it.name, it.ports) }
     }
     val ports = services.flatMap { it.ports }.distinct().sortedBy { it.substringBefore('-').toIntOrNull() ?: Int.MAX_VALUE }
 }
 
 /** The host ports in [ports] as `docker ps` prints them: `0.0.0.0:8080->80/tcp, :::8080->80/tcp` is `8080`. */
-internal fun publishedPorts(ports: String): List<String> =
+fun publishedPorts(ports: String): List<String> =
     ports.split(',').filter { "->" in it }.map { it.substringBefore("->").substringAfterLast(':').trim() }
         .filter { it.isNotEmpty() }.distinct()
 
@@ -74,7 +77,7 @@ internal fun publishedPorts(ports: String): List<String> =
  * `docker ps`, which lists the newest container first, so a card stays where it was after an
  * action. Containers of no stack come last, each as a service of its own.
  */
-internal fun stackSummaries(containers: List<SimContainer>, downed: List<StackRegistryEntity>): List<StackSummary> {
+fun stackSummaries(containers: List<SimContainer>, downed: List<StackRegistryEntity>): List<StackSummary> {
     val live = containers.groupBy { it.runtime to it.group }.map { (key, list) ->
         val (runtime, name) = key
         val configFiles = list.firstOrNull { it.composeConfigFiles.isNotBlank() }?.composeConfigFiles.orEmpty()
@@ -103,4 +106,4 @@ internal fun stackSummaries(containers: List<SimContainer>, downed: List<StackRe
 }
 
 /** [services] with the ones that need attention first, each part keeping its order. */
-internal fun problemsFirst(services: List<StackService>): List<StackService> = services.sortedByDescending { it.needsAttention }
+fun problemsFirst(services: List<StackService>): List<StackService> = services.sortedByDescending { it.needsAttention }
