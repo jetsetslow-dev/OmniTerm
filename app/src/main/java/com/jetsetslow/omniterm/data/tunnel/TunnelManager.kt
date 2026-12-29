@@ -20,10 +20,6 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
-
-/** A tunnel that cannot carry a connection said so, in the user's words; nothing was dialled. */
-class TunnelCannotCarry(message: String) : IOException(message)
-
 /**
  * Runs the tunnels hosts go through. A tunnel starts when a connection first needs it and stops
  * once nothing has used it for [IDLE_STOP_MS]; while a terminal or a transfer is open through it,
