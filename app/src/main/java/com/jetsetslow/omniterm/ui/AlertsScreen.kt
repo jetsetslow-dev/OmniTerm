@@ -52,15 +52,19 @@ fun AlertsToolView(viewModel: AppViewModel) {
     // the history open, [runToOpen] opens that run's details once.
     var shownRun by remember { mutableStateOf<String?>(null) }
     var runToOpen by remember { mutableStateOf<String?>(null) }
+    val retryConfirm = rememberVmConfirm(viewModel, "alerts.fleet.retry")
+    val runRetry = FleetRunConfirm(viewModel, retryConfirm, serversList, profiles, scripts)
     if (shownRun != null) {
         FleetRunHistoryDialog(
             viewModel, serversList,
             onDismiss = { shownRun = null; runToOpen = null },
-            onRetry = null,
+            onRetry = runRetry::confirmHistoryRetry,
             openRunKey = runToOpen,
             onOpened = { runToOpen = null },
         )
     }
+    // After the history, so it shows on top: the run stays open and fills in as its retry goes.
+    ConfirmHost(retryConfirm)
     // Rules still fire with notifications blocked, but nothing reaches the shade — a working feature
     // the user cannot see. Re-read on every resume so returning from system settings updates it.
     val context = LocalContext.current

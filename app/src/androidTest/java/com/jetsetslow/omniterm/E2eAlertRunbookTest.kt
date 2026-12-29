@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.automation.AlertRunbooks
@@ -30,7 +31,16 @@ import org.junit.Test
 class E2eAlertRunbookTest {
     @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
 
-    @Test fun aRunbookRunsOnItsOwnWhenTheIncidentOpensAndFixesIt() {
+    @Test fun aRunbookRunsOnItsOwnWhenTheIncidentOpensAndFixesIt() =
+        runbookFixes("mkdir -p $DIR && touch $DIR/ok && echo $MARKER", failsFirst = false)
+
+    /** A runbook that failed is retried from the run the incident opens, without leaving the alerts. */
+    @Test fun aRunbookThatFailedIsRetriedOverTheAlertsAndFixesIt() = runbookFixes(
+        "if [ -f $DIR/tried ]; then touch $DIR/ok && echo $MARKER; else mkdir -p $DIR && touch $DIR/tried; exit 1; fi",
+        failsFirst = true,
+    )
+
+    private fun runbookFixes(fixCommand: String, failsFirst: Boolean) {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("omniterm_e2e_alert_runbook") == "yes")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -46,7 +56,7 @@ class E2eAlertRunbookTest {
         val (check, fix) = runBlocking {
             repository.getAllScripts().filter { it.name == CHECK || it.name == FIX }.forEach { repository.deleteScript(it) }
             repository.insertScript(QuickScriptEntity(emoji = "", name = CHECK, command = "test -f $DIR/ok", color = "cyan"))
-            repository.insertScript(QuickScriptEntity(emoji = "", name = FIX, command = "mkdir -p $DIR && touch $DIR/ok && echo $MARKER", color = "cyan"))
+            repository.insertScript(QuickScriptEntity(emoji = "", name = FIX, command = fixCommand, color = "cyan"))
             repository.getAllScripts().let { all -> all.single { it.name == CHECK } to all.single { it.name == FIX } }
         }
         fun ourRules() = runBlocking { repository.getAllRules().filter { it.notes == NOTE } }
@@ -83,8 +93,8 @@ class E2eAlertRunbookTest {
             val run = runBlocking { repository.fleetRunByKey(runKey)!! }
             assertEquals(FleetRunHistory.SOURCE_ALERT, run.source)
             val ranOn = runBlocking { repository.fleetRunHosts(run.id).single() }
-            assertEquals(ranOn.output, BroadcastStatus.Success.name, ranOn.status)
-            assertTrue(ranOn.output, ranOn.output.contains(MARKER))
+            assertEquals(ranOn.output, (if (failsFirst) BroadcastStatus.Failure else BroadcastStatus.Success).name, ranOn.status)
+            assertEquals(ranOn.output, !failsFirst, ranOn.output.contains(MARKER))
 
             // The incident says so, and opens the run.
             composeRule.runOnUiThread {
@@ -96,6 +106,18 @@ class E2eAlertRunbookTest {
             // The run opens over the alerts, not on Fleet's screen (owner, 2026-12-08: no screen jumps).
             composeRule.waitUntil(10_000) { runCatching { composeRule.onNodeWithTag("fleet.history.details").assertExists() }.isSuccess }
             assertEquals(Screen.Alerts, vm.currentScreen)
+            if (failsFirst) {
+                composeRule.waitUntil(10_000) { runCatching { composeRule.onNodeWithTag("fleet.history.output.${host.id}.retry").assertExists() }.isSuccess }
+                composeRule.onNodeWithTag("fleet.history.output.${host.id}.retry").performScrollTo().performClick()
+                composeRule.waitUntil(10_000) { runCatching { composeRule.onNodeWithTag("confirm.ok").assertExists() }.isSuccess }
+                composeRule.onNodeWithTag("confirm.ok").performClick()
+                composeRule.waitUntil(60_000) {
+                    runBlocking { repository.fleetRunHosts(run.id).any { it.status == BroadcastStatus.Success.name && it.output.contains(MARKER) } }
+                }
+                composeRule.onNodeWithTag("fleet.history.details").assertExists()
+                assertEquals(Screen.Alerts, vm.currentScreen)
+                composeRule.saveScreen("alert-runbook-retried")
+            }
 
             // What it fixed, the next checks see (a minute apart, two clean ones): the incident closes.
             poll(240_000, poke = { vm.refreshServer(host.id) }) {
