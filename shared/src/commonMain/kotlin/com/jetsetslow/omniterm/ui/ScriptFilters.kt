@@ -35,7 +35,7 @@ private fun isUnixOnlyPreset(script: QuickScriptEntity): Boolean =
         homelabPresetScripts.any { it.presetKey == script.presetKey && it.command == script.command }
 
 /** Whether [script] is a built-in preset a Windows host cannot run, [os] as known for it; an unknown OS never skips. */
-internal fun scriptSkippedOnWindows(script: QuickScriptEntity, os: String): Boolean =
+fun scriptSkippedOnWindows(script: QuickScriptEntity, os: String): Boolean =
     isUnixOnlyPreset(script) && !RemoteCommands.hasUnixShell(os)
 
 /**
