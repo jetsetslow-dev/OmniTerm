@@ -15,7 +15,10 @@ plugins {
 kotlin {
   android {
     namespace = "com.jetsetslow.omniterm.shared"
-    compileSdk = 37
+    // The same as the app: Compose 1.13 needs API 37.1.
+    compileSdk {
+      version = release(37) { minorApiLevel = 1 }
+    }
     minSdk = 24
     // commonTest also runs on the JVM, beside the app's own unit tests.
     withHostTestBuilder {}.configure {}
