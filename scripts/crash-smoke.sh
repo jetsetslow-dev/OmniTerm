@@ -116,6 +116,8 @@ declare -A WAS=()
 for setting in "${PLAIN_SETTINGS[@]}"; do
   WAS[$setting]="$(ds settings get $setting)"
 done
+# No font scale set is a scale of 1.0, and Android 14 writes that 1.0 itself once the setting is deleted.
+[[ "${WAS[system font_scale]}" == null ]] && WAS[system font_scale]=1.0
 # The ones set by a command rather than `settings put`, in the order they are put back (airplane
 # mode first: it switches the radios after it).
 STATES=(airplane wifi data bluetooth location dnd night nav)
