@@ -1157,7 +1157,7 @@ areas = ["fleet", "containers", "smoke"]
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/KubernetesTab.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/Kube.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/Kube.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/KubeApi.kt",
 ]
 areas = ["kubernetes"]

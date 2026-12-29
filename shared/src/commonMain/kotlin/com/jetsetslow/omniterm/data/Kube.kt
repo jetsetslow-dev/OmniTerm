@@ -449,8 +449,8 @@ object Kube {
     }
 
     private fun trimNumber(value: Double): String {
-        val rounded = Math.round(value * 10) / 10.0
-        return if (rounded == Math.floor(rounded)) rounded.toLong().toString() else rounded.toString()
+        val rounded = kotlin.math.round(value * 10) / 10.0
+        return if (rounded == kotlin.math.floor(rounded)) rounded.toLong().toString() else rounded.toString()
     }
 
     private val TIME = Regex("(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})")
