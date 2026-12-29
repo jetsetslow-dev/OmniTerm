@@ -20,6 +20,7 @@ import com.jetsetslow.omniterm.LongOperationNotifications
 import com.jetsetslow.omniterm.SessionService
 import com.jetsetslow.omniterm.keepAwakeSetting
 import com.jetsetslow.omniterm.R
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -1632,31 +1633,6 @@ data class RemoteFileRef(
 /** Join one entry [name] segment under [base] (the ViewModel's private joinPath delegates here). */
 internal fun joinRemotePath(base: String, name: String): String =
     if (base == "/" || base.isEmpty()) "/$name" else "$base/$name"
-
-/** Pick key for a listed entry: its path plus its position among entries with the same path. */
-internal fun filePickKey(path: String, occurrenceAmongEquals: Int): String = "$path\u0000$occurrenceAmongEquals"
-
-/** Pick keys for [entries] in [dir], in list order. Entries sharing a path get distinct positions. */
-internal fun filePickKeys(entries: List<SftpFile>, dir: String): List<String> {
-    val seen = HashMap<String, Int>(entries.size * 2)
-    return entries.map { entry ->
-        val path = joinRemotePath(dir, entry.encodedName ?: entry.name)
-        val n = seen[path] ?: 0
-        seen[path] = n + 1
-        filePickKey(path, n)
-    }
-}
-
-/** Paths that appear more than once in [entries] (same path listed twice). */
-internal fun ambiguousPickPaths(entries: List<SftpFile>, dir: String): Set<String> {
-    val seen = HashSet<String>()
-    val dup = HashSet<String>()
-    for (entry in entries) {
-        val path = joinRemotePath(dir, entry.encodedName ?: entry.name)
-        if (!seen.add(path)) dup.add(path)
-    }
-    return dup
-}
 
 /**
  * True when a DECODED entry name would escape the folder it was listed in if joined as a path:
@@ -4394,9 +4370,17 @@ class AppViewModel @JvmOverloads constructor(
         // Hiding a selected dotfile would leave it selected but out of sight, so a later bulk
         // delete or move would act on something the user cannot see.
         if (!showSftpHidden) {
-            val dotKeys = filePickKeys(sftpEntries.filter { it.name.startsWith(".") }, sftpPath).toSet()
-            sftpSelected.removeAll { it in dotKeys }
+            val hidden = sftpEntries.filter { it.name.startsWith(".") }.mapTo(HashSet(), sftpPicks::keyOf)
+            sftpSelected.removeAll { it in hidden }
         }
+    }
+
+    /** The keys [sftpSelected] holds, for every entry of the listing. */
+    internal val sftpPicks by derivedStateOf { FilePicks(sftpEntries, sftpPath) }
+
+    /** What to say when an action that changes files can't tell two same-named [files] apart; else null. */
+    private fun FilePicks.sameNameProblem(files: List<SftpFile>): String? = firstSharingItsPath(files)?.let {
+        getApplication<Application>().getString(R.string.files_same_name_refused, it.name)
     }
 
     /** The rows the listing shows: [sftpEntries] without dotfiles when they are hidden. */
@@ -22135,12 +22119,14 @@ class AppViewModel @JvmOverloads constructor(
         // Defense in depth behind the dialog's inline error: a path separator or dot-segment
         // must never reach the protocol rename (WebDAV MOVE / SFTP rename would act on it).
         entryNameError(trimmed)?.let { shareError = it; return }
+        sharePicks.sameNameProblem(listOf(file))?.let { shareError = it; return }
         shareMutate("Renamed to \"$trimmed\"") {
             it.rename(shareEntryPath(file), joinPath(sharePath, plainSegmentFor(it, trimmed)), file.isDirectory)
         }
     }
 
     fun shareDelete(file: SftpFile) {
+        sharePicks.sameNameProblem(listOf(file))?.let { shareError = it; return }
         // Folders go through the recursive tree delete (their rmdir refuses non-empty folders
         // on SMB/FTP/SFTP); a symbolic link is unlinked only, whatever it points at.
         shareMutate("Deleted \"${file.name}\"") { client ->
@@ -22281,15 +22267,16 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // ── Share browser: multi-select + batch actions ──
-    /** Names within [sharePath] selected for a bulk action; non-empty ⇒ selection mode. */
+    /** [sharePicks] keys of the rows selected for a bulk action; non-empty ⇒ selection mode. */
     val shareSelected = mutableStateListOf<String>()
+    internal val sharePicks by derivedStateOf { FilePicks(shareEntries, sharePath) }
     val shareSelectionMode: Boolean get() = shareSelected.isNotEmpty()
     fun shareToggleSelect(key: String) {
         if (key in shareSelected) shareSelected.remove(key) else shareSelected.add(key)
     }
     fun shareSelectAll() {
         shareSelected.clear()
-        shareSelected.addAll(filePickKeys(shareEntries, sharePath.ifBlank { "/" }))
+        shareSelected.addAll(sharePicks.all)
     }
     fun shareClearSelection() = shareSelected.clear()
 
@@ -22297,28 +22284,9 @@ class AppViewModel @JvmOverloads constructor(
     fun shareClipSelection(move: Boolean) {
         val share = browsingShare ?: return
         if (shareSelected.isEmpty()) return
-        val byKey = filePickKeys(shareEntries, sharePath).zip(shareEntries).toMap()
-        val selected = shareSelected.mapNotNull { byKey[it] }
-        if (move) {
-            val ambiguous = ambiguousPickPaths(shareEntries, sharePath)
-            val blocked = selected.firstOrNull { joinPath(sharePath, it.encodedName ?: it.name) in ambiguous }
-            if (blocked != null) {
-                shareError = getApplication<Application>().getString(R.string.ambiguous_pick_same_name, blocked.name)
-                return
-            }
-        }
-        val refs = selected.map { f ->
-            RemoteFileRef(
-                shareId = share.id,
-                sourceLabel = shareEndpointLabel(share),
-                dir = sharePath.ifBlank { "/" },
-                name = f.name,
-                encodedName = f.encodedName,
-                isDirectory = f.isDirectory,
-                size = f.size,
-                isSymbolicLink = f.isSymbolicLink,
-            )
-        }
+        val selected = sharePicks.entriesOf(shareSelected)
+        if (move) sharePicks.sameNameProblem(selected)?.let { shareError = it; return }
+        val refs = selected.map { shareRef(share, it) }
         stageCrossRefs(refs, move)
         clearLocalSftpClipboard()
         val verb = if (move) "Cut" else "Copied"
@@ -22330,14 +22298,8 @@ class AppViewModel @JvmOverloads constructor(
     fun shareDeleteSelected() {
         val share = browsingShare ?: return
         if (shareSelected.isEmpty() || shareOpRunning) return
-        val byKey = filePickKeys(shareEntries, sharePath).zip(shareEntries).toMap()
-        val targets = shareSelected.mapNotNull { byKey[it] }
-        val ambiguous = ambiguousPickPaths(shareEntries, sharePath)
-        val blocked = targets.firstOrNull { joinPath(sharePath, it.encodedName ?: it.name) in ambiguous }
-        if (blocked != null) {
-            shareError = getApplication<Application>().getString(R.string.ambiguous_pick_same_name, blocked.name)
-            return
-        }
+        val targets = sharePicks.entriesOf(shareSelected)
+        sharePicks.sameNameProblem(targets)?.let { shareError = it; return }
         safeScope.launch {
             shareOpRunning = true
             var ok = 0
@@ -22373,8 +22335,7 @@ class AppViewModel @JvmOverloads constructor(
     /** Download every selected file into a SAF-picked destination folder (folders are skipped). */
     fun shareDownloadSelectedToFolder(keys: List<String>, treeUri: android.net.Uri, context: android.content.Context) {
         val share = browsingShare ?: return
-        val byKey = filePickKeys(shareEntries, sharePath).zip(shareEntries).toMap()
-        val files = keys.mapNotNull { byKey[it] }.filter { !it.isDirectory }
+        val files = sharePicks.entriesOf(keys).filter { !it.isDirectory }
         if (files.isEmpty()) return
         safeScope.launch {
             shareTransferRunning = true
@@ -22961,20 +22922,22 @@ class AppViewModel @JvmOverloads constructor(
 
     // ── Cross-endpoint copy/paste ──
 
+    private fun shareRef(share: NetworkShareEntity, file: SftpFile) = RemoteFileRef(
+        shareId = share.id,
+        sourceLabel = shareEndpointLabel(share),
+        dir = sharePath.ifBlank { "/" },
+        name = file.name,
+        encodedName = file.encodedName,
+        isDirectory = file.isDirectory,
+        size = file.size,
+        isSymbolicLink = file.isSymbolicLink,
+    )
+
     /** Stage one browsed-share entry on the cross-endpoint clipboard (appends while staging). */
     fun shareClipFile(file: SftpFile, move: Boolean) {
         val share = browsingShare ?: return
-        val ref = RemoteFileRef(
-            shareId = share.id,
-            sourceLabel = shareEndpointLabel(share),
-            dir = sharePath.ifBlank { "/" },
-            name = file.name,
-            isDirectory = file.isDirectory,
-            size = file.size,
-            isSymbolicLink = file.isSymbolicLink,
-            encodedName = file.encodedName,
-        )
-        stageCrossRefs(listOf(ref), move)
+        if (move) sharePicks.sameNameProblem(listOf(file))?.let { shareError = it; return }
+        stageCrossRefs(listOf(shareRef(share, file)), move)
         // A share staging replaces any same-server SFTP staging (the two would be ambiguous).
         clearLocalSftpClipboard()
         shareStatus = "${if (move) "Cut" else "Copied"} \"${file.name}\" — paste in a folder here, another share, or the SFTP tab"
@@ -22982,7 +22945,7 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun stageCrossRefs(refs: List<RemoteFileRef>, move: Boolean) {
         crossClipboard = if (crossClipboardIsMove != move) refs else {
-            (crossClipboard + refs).distinctBy { "${it.serverId}|${it.shareId}|${it.dir}|${it.name}" }
+            (crossClipboard + refs).distinctBy { "${it.serverId}|${it.shareId}|${it.dir}|${it.encodedName ?: it.name}" }
         }
         crossClipboardIsMove = move
         crossClipboardGeneration++
@@ -24092,7 +24055,7 @@ class AppViewModel @JvmOverloads constructor(
                 sftpLoadedServerId = srv.id
                 sftpSessionPaths[srv.id] = target
                 // Drop any selection that no longer refers to entries in the new listing.
-                val validKeys = filePickKeys(sftpEntries, target).toSet()
+                val validKeys = sftpPicks.all.toHashSet()
                 sftpSelected.retainAll { it in validKeys }
                 // Janitor: staging files a dead process left here are swept in the background.
                 sweepStaleStagedFilesAsync(client, target, listing) { selectedServerId == targetServerId }
@@ -24693,12 +24656,8 @@ class AppViewModel @JvmOverloads constructor(
      * selections), which can never collide.
      */
     fun plannedArchiveName(format: String, only: SftpFile? = null): String? {
-        val entries = if (only != null) listOf(only) else {
-            val byKey = filePickKeys(sftpEntries, sftpPath).zip(sftpEntries).toMap()
-            sftpSelected.mapNotNull { byKey[it] }
-        }
-        if (entries.size != 1) return null
-        val name = entries.first().name
+        val entries = if (only != null) listOf(only) else sftpPicks.entriesOf(sftpSelected)
+        val name = entries.map { it.name }.distinct().singleOrNull() ?: return null
         val ext = when (format) { "zip" -> "zip"; "tar" -> "tar"; "7z" -> "7z"; else -> "tar.gz" }
         return "${name.substringBeforeLast('.', name)}.$ext"
     }
@@ -24710,12 +24669,9 @@ class AppViewModel @JvmOverloads constructor(
     fun sftpArchiveSelection(format: String, only: SftpFile? = null) {
         if (sftpOpRunning) return
         val srv = selectedServer ?: return
-        val entries = if (only != null) listOf(only) else {
-            val byKey = filePickKeys(sftpEntries, sftpPath).zip(sftpEntries).toMap()
-            sftpSelected.mapNotNull { byKey[it] }
-        }
-        if (entries.isEmpty()) return
-        val names = entries.map { it.name }
+        val entries = if (only != null) listOf(only) else sftpPicks.entriesOf(sftpSelected)
+        val names = entries.map { it.name }.distinct()
+        if (names.isEmpty()) return
         val ext = when (format) { "zip" -> "zip"; "tar" -> "tar"; "7z" -> "7z"; else -> "tar.gz" }
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(java.util.Date())
         val base = if (names.size == 1) names.first().substringBeforeLast('.', names.first()) else "archive-$stamp"
@@ -24862,6 +24818,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun sftpDelete(file: SftpFile) {
         if (sftpOpRunning) return
+        sftpPicks.sameNameProblem(listOf(file))?.let { sftpError = it; return }
         val srv = selectedServer
         safeScope.launch {
             sftpOpRunning = true
@@ -24887,6 +24844,7 @@ class AppViewModel @JvmOverloads constructor(
         val trimmed = newName.trim()
         if (trimmed.isBlank() || trimmed == file.name) return
         if (sftpOpRunning) return
+        sftpPicks.sameNameProblem(listOf(file))?.let { sftpError = it; return }
         val srv = selectedServer
         safeScope.launch {
             sftpOpRunning = true
@@ -24991,27 +24949,24 @@ class AppViewModel @JvmOverloads constructor(
         sftpSelected.clear()
         // Visible rows only: with dotfiles hidden, selecting rows the user cannot see would let a
         // bulk delete or move act on them unseen.
-        sftpSelected.addAll(filePickKeys(sftpVisibleEntries, sftpPath))
+        sftpSelected.addAll(sftpVisibleEntries.map(sftpPicks::keyOf))
     }
 
     fun sftpClearSelection() = sftpSelected.clear()
 
     /** Stage the current selection on the clipboard. [move] = cut (the originals are removed on paste). */
-    fun sftpClipSelection(move: Boolean) {
-        if (sftpSelected.isEmpty()) return
+    fun sftpClipSelection(move: Boolean) = sftpClip(sftpPicks.entriesOf(sftpSelected), move)
+
+    /** Stage [files] of the open folder on the clipboard and end the selection. */
+    fun sftpClip(files: List<SftpFile>, move: Boolean) {
+        val picks = sftpPicks
+        // Two entries with one path are one copy: pasting it twice would clash with itself.
+        val selected = files.distinctBy(picks::pathOf)
+        if (selected.isEmpty()) return
+        if (move) picks.sameNameProblem(selected)?.let { sftpError = it; return }
         val srv = selectedServer
-        val byKey = filePickKeys(sftpEntries, sftpPath).zip(sftpEntries).toMap()
-        val selected = sftpSelected.mapNotNull { byKey[it] }
-        if (move) {
-            val ambiguous = ambiguousPickPaths(sftpEntries, sftpPath)
-            val blocked = selected.firstOrNull { joinPath(sftpPath, it.encodedName ?: it.name) in ambiguous }
-            if (blocked != null) {
-                sftpError = getApplication<Application>().getString(R.string.ambiguous_pick_same_name, blocked.name)
-                return
-            }
-        }
         sftpClipboardGeneration++
-        sftpClipboard = selected.map { joinPath(sftpPath, it.encodedName ?: it.name) }
+        sftpClipboard = selected.map(picks::pathOf)
         sftpClipboardIsMove = move
         sftpClipboardServerId = srv?.id
         clearPendingSftpPaste()
@@ -25302,14 +25257,8 @@ class AppViewModel @JvmOverloads constructor(
     fun sftpDeleteSelected() {
         if (sftpSelected.isEmpty() || sftpOpRunning) return
         val srv = selectedServer
-        val byKey = filePickKeys(sftpEntries, sftpPath).zip(sftpEntries).toMap()
-        val targets = sftpSelected.mapNotNull { byKey[it] }
-        val ambiguous = ambiguousPickPaths(sftpEntries, sftpPath)
-        val blocked = targets.firstOrNull { joinPath(sftpPath, it.encodedName ?: it.name) in ambiguous }
-        if (blocked != null) {
-            sftpError = getApplication<Application>().getString(R.string.ambiguous_pick_same_name, blocked.name)
-            return
-        }
+        val targets = sftpPicks.entriesOf(sftpSelected)
+        sftpPicks.sameNameProblem(targets)?.let { sftpError = it; return }
         // Capture the directory (and sudo mode) the selection was made in. The loop suspends on
         // each delete; re-reading the live sftpPath per iteration would delete same-named files
         // in whatever folder the user navigated to meanwhile.
@@ -25425,8 +25374,7 @@ class AppViewModel @JvmOverloads constructor(
             val srv = selectedServer ?: return@launch
             val client = sftpClientFor(srv)
             val remoteDir = sftpPath
-            val byKey = filePickKeys(sftpEntries, remoteDir).zip(sftpEntries).toMap()
-            val items = remoteKeys.distinct().mapNotNull { byKey[it] }
+            val items = sftpPicks.entriesOf(remoteKeys.distinct())
             if (items.isEmpty()) return@launch
             var ok = 0
             var firstErr: String? = null

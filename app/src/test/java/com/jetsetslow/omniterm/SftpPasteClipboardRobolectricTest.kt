@@ -90,14 +90,14 @@ class SftpPasteClipboardRobolectricTest {
                 model.loadSftp("/dest")
             }.join()
             withContext(main) {
-                model.sftpSelected.add("a.txt")
+                model.sftpToggleSelect(model.sftpPicks.keyOf(model.sftpEntries.first { it.name == "a.txt" }))
                 model.sftpClipSelection(false)
                 assertThat(model.sftpClipboard).containsExactly("/dest/a.txt")
                 model.sftpBeginPaste()
             }
             withTimeout(10_000) { transport.pasteStarted.await() }
             withContext(main) {
-                model.sftpSelected.add("b.txt")
+                model.sftpToggleSelect(model.sftpPicks.keyOf(model.sftpEntries.first { it.name == "b.txt" }))
                 model.sftpClipSelection(false)
             }
             transport.pasteFinish.complete(Unit)

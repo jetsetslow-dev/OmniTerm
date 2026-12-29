@@ -1880,7 +1880,7 @@
         <item quantity="other">"Delete %1$d items?"</item>
     </plurals>
     <string name="delete_the_selected_items_from_the">"Delete the selected items from the share? This cannot be undone."</string>
-    <string name="ambiguous_pick_same_name">Two entries have the same name (%1$s). Can\u2019t tell which one to use.</string>
+    <string name="files_same_name_refused">Two entries here are named \"%1$s\". The server can\u2019t tell them apart, so nothing was changed.</string>
     <string name="close_search">"Close search"</string>
     <string name="could_not_remove_bookmark">"Could not remove the bookmark. %1$s"</string>
     <string name="could_not_save_bookmark">"Could not save the bookmark. %1$s"</string>
