@@ -46,4 +46,17 @@ class TunnelSettingsConfigTest {
             assertThat(settings.toConfig()).isEqualTo(expected.toString())
         }
     }
+
+    /** Saved settings read back, also fields that hold no text, as org.json read them. */
+    @Test
+    fun parseReadsWhatOrgJsonRead() {
+        for (text in listOf("{\"controlUrl\":\"https:\\/\\/a\",\"authKey\":5}", "{\"hostname\":null}", "{\"hostname\":true,\"authKey\":1.5}", "{}")) {
+            val o = JSONObject(text)
+            assertThat(TailscaleSettings.parse(text)).isEqualTo(TailscaleSettings(o.optString("controlUrl"), o.optString("authKey"), o.optString("hostname")))
+        }
+        val several = CloudflareAccessSettings(listOf("a.example.com", "b.example.com"), "id-value-1", "secret-value-1")
+        assertThat(CloudflareAccessSettings.parse(several.toConfig())).isEqualTo(several)
+        assertThat(CloudflareAccessSettings.parse("{\"hostname\":\"a.example.com\",\"clientId\":\"id-value-1\"}")).isNull()
+        assertThat(CloudflareAccessSettings.parse("[]")).isNull()
+    }
 }

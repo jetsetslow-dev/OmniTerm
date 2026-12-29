@@ -1,6 +1,8 @@
 package com.jetsetslow.omniterm.data.tunnel
 
-import com.jetsetslow.omniterm.data.encodeJsonString
+import com.jetsetslow.omniterm.data.list
+import com.jetsetslow.omniterm.data.orgJsonString
+import com.jetsetslow.omniterm.data.orgJsonText
 import com.jetsetslow.omniterm.data.readJsonTree
 
 /**
@@ -14,22 +16,8 @@ data class CloudflareAccessSettings(val hostnames: List<String>, val clientId: S
     /** One hostname is stored exactly as before there could be several, so older backups still match. */
     fun toConfig(): String {
         val names = cleanHostnames(hostnames)
-        return buildString {
-            append('{')
-            append(encodeJsonString("hostname")); append(':'); append(encodeJsonString(names.firstOrNull().orEmpty()))
-            append(','); append(encodeJsonString("clientId")); append(':'); append(encodeJsonString(tokenValue(clientId)))
-            append(','); append(encodeJsonString("clientSecret")); append(':'); append(encodeJsonString(tokenValue(clientSecret)))
-            if (names.size > 1) {
-                append(','); append(encodeJsonString("hostnames")); append(':')
-                append('[')
-                names.drop(1).forEachIndexed { i, name ->
-                    if (i > 0) append(',')
-                    append(encodeJsonString(name))
-                }
-                append(']')
-            }
-            append('}')
-        }
+        val fields = arrayOf("hostname" to names.firstOrNull().orEmpty(), "clientId" to tokenValue(clientId), "clientSecret" to tokenValue(clientSecret))
+        return if (names.size > 1) orgJsonText(*fields, "hostnames" to names.drop(1)) else orgJsonText(*fields)
     }
 
     /** Fills blank token fields of an edit with [before]'s saved token. */
@@ -44,9 +32,8 @@ data class CloudflareAccessSettings(val hostnames: List<String>, val clientId: S
     companion object {
         fun parse(config: String): CloudflareAccessSettings? = runCatching {
             val o = readJsonTree(config) as? Map<*, *> ?: return@runCatching null
-            val more = o["hostnames"] as? List<*> ?: emptyList<Any?>()
-            val hostnames = cleanHostnames(listOf(stringField(o, "hostname")) + more.map { it as String })
-            CloudflareAccessSettings(hostnames, stringField(o, "clientId"), stringField(o, "clientSecret"))
+            val names = listOf(o.orgJsonString("hostname")!!) + o.list("hostnames").map { it?.toString() ?: "null" }
+            CloudflareAccessSettings(cleanHostnames(names), o.orgJsonString("clientId")!!, o.orgJsonString("clientSecret")!!)
         }.getOrNull()
 
         fun cleanHostnames(names: List<String>): List<String> = names.map(TunnelRules::hostname).filter { it.isNotEmpty() }.distinct()
@@ -54,10 +41,5 @@ data class CloudflareAccessSettings(val hostnames: List<String>, val clientId: S
         /** Cloudflare shows a new token as two header lines to copy; the header's name is not part of the value. */
         private fun tokenValue(pasted: String): String = pasted.trim().replace(HEADER, "")
         private val HEADER = Regex("^CF-Access-Client-(Id|Secret)\\s*:\\s*", RegexOption.IGNORE_CASE)
-
-        private fun stringField(o: Map<*, *>, key: String): String {
-            val value = o[key] ?: throw IllegalArgumentException("Missing $key")
-            return value as? String ?: throw IllegalArgumentException("$key is not a string")
-        }
     }
 }
