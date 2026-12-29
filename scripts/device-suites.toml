@@ -1034,7 +1034,7 @@ areas = ["fleet"]
 # never selects them on their own; without a rule their changes would fall to smoke.
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreen.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/Automation.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/Automation.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/FleetScheduleTiming.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/ScriptParams.kt",
   "app/src/androidTest/java/com/jetsetslow/omniterm/AutomationBroadcastTest.kt",

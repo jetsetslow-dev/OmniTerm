@@ -1,5 +1,8 @@
 package com.jetsetslow.omniterm.data
 
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
+
 /**
  * Automation: other apps (Tasker, Locale-style plug-in hosts, anything that can send a broadcast)
  * run one saved script on chosen hosts. Each grant is a token the user made in OmniTerm for one
@@ -50,7 +53,7 @@ object Automation {
     /** The longest [AutomationUseEntity.detail] and [McpCallEntity.detail]. */
     const val USE_DETAIL_CHARS = 160
 
-    internal const val TOKEN_PREFIX = "omt_"
+    const val TOKEN_PREFIX = "omt_"
 
     /** Whether [text] has a token's shape; anything else is refused before a database read. */
     fun looksLikeToken(text: String?): Boolean =
@@ -128,6 +131,7 @@ object Automation {
     }
 
     /** A new run's key in Fleet's history. */
-    fun newRunKey(): String = "automation-" + java.util.UUID.randomUUID()
+    @OptIn(ExperimentalUuidApi::class)
+    fun newRunKey(): String = "automation-" + Uuid.random()
 
 }
