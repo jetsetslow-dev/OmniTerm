@@ -1,8 +1,6 @@
 package com.jetsetslow.omniterm.data
 
 import kotlinx.coroutines.flow.Flow
-import kotlin.math.abs
-import kotlin.math.round
 import kotlin.math.roundToInt
 
 /** The trimmed host or address for a ping, or null when it is not a safe endpoint. */
@@ -65,20 +63,9 @@ fun pingLine(event: PingEvent): String? = when (event) {
 
 /** A reply time as `ping` shows it: three digits after the point below 10 ms, fewer above. */
 private fun pingMs(ms: Float): String = when {
-    ms < 10f -> formatPingMs(ms, 3)
-    ms < 100f -> formatPingMs(ms, 2)
-    else -> formatPingMs(ms, 1)
-}
-
-private fun formatPingMs(value: Float, decimals: Int): String {
-    var factor = 1L
-    repeat(decimals) { factor *= 10L }
-    val scaled = round(value.toDouble() * factor).toLong()
-    val absScaled = abs(scaled)
-    val intPart = absScaled / factor
-    val frac = (absScaled % factor).toString().padStart(decimals, '0')
-    val sign = if (scaled < 0) "-" else ""
-    return "$sign$intPart.$frac"
+    ms < 10f -> formatUsDecimal(ms.toDouble(), 3)
+    ms < 100f -> formatUsDecimal(ms.toDouble(), 2)
+    else -> formatUsDecimal(ms.toDouble(), 1)
 }
 
 /**
@@ -125,7 +112,7 @@ fun tracerouteHop(ttl: Int, events: List<PingEvent>, elapsedMs: Double): Tracero
         return TracerouteHop("${ttl.toString().padStart(2, ' ')}  ${reply.from}  ${trimMs(reply.timeMs)} ms", true)
     }
     events.filterIsInstance<PingEvent.Expired>().firstOrNull()?.let { hop ->
-        return TracerouteHop("${ttl.toString().padStart(2, ' ')}  ${hop.from}  ~${round(elapsedMs).toLong()} ms", false)
+        return TracerouteHop("${ttl.toString().padStart(2, ' ')}  ${hop.from}  ~${formatUsDecimal(elapsedMs, 0)} ms", false)
     }
     return TracerouteHop("${ttl.toString().padStart(2, ' ')}  *", false)
 }
