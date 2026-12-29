@@ -1,7 +1,7 @@
 package com.jetsetslow.omniterm.ui
 
 import com.jetsetslow.omniterm.data.LanNetwork
-import com.jetsetslow.omniterm.text.R
+import com.jetsetslow.omniterm.text.TextIds as R
 
 /**
  * Validators for typed numeric input.

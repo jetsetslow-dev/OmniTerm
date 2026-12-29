@@ -9,9 +9,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /** The texts the iOS app carries are the ones Android shows, plain and filled in. */
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class BundledTextsRobolectricTest {
     private val resources = ApplicationProvider.getApplicationContext<android.content.Context>().resources
     private val document = generateSequence(File("").absoluteFile) { it.parentFile }

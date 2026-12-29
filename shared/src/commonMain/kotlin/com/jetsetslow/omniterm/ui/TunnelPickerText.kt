@@ -1,7 +1,7 @@
 package com.jetsetslow.omniterm.ui
 
 import com.jetsetslow.omniterm.data.tunnel.TunnelRules
-import com.jetsetslow.omniterm.text.R
+import com.jetsetslow.omniterm.text.TextIds as R
 
 /** What [VpnTunnelPicker] says, in a host's words or a network share's. */
 data class TunnelPickerText(

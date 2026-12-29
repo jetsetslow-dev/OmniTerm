@@ -3,7 +3,7 @@ package com.jetsetslow.omniterm.ui
 import com.jetsetslow.omniterm.data.FleetRunEntity
 import com.jetsetslow.omniterm.data.FleetRunHistory
 import com.jetsetslow.omniterm.data.ScriptParams
-import com.jetsetslow.omniterm.text.R
+import com.jetsetslow.omniterm.text.TextIds as R
 
 /**
  * How a Fleet run ran, kept with it ([FleetRunEntity]) so a retry of its failed hosts runs the same

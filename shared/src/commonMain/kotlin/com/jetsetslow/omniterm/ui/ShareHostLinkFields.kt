@@ -5,7 +5,7 @@ import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.shares.ShareHostLinks
-import com.jetsetslow.omniterm.text.R
+import com.jetsetslow.omniterm.text.TextIds as R
 import com.jetsetslow.omniterm.text.stringResource
 
 /**

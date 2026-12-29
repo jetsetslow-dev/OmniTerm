@@ -27,7 +27,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
-import com.jetsetslow.omniterm.text.R
+import com.jetsetslow.omniterm.text.TextIds as R
 import com.jetsetslow.omniterm.text.Texts
 import com.jetsetslow.omniterm.text.currentTexts
 import com.jetsetslow.omniterm.text.stringResource

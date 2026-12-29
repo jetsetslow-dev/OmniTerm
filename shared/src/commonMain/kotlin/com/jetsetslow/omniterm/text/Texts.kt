@@ -4,7 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 
 /**
- * One of the app's texts by its [R] id, filled in like Android's function of this name. The texts are
+ * One of the app's texts by its [TextIds] id, filled in like Android's function of this name. The texts are
  * in one place for both apps, Android's `strings.xml`: Android reads them as its own resources, iOS
  * from [BundledTexts], which the build makes from that file.
  */

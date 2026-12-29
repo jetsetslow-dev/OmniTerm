@@ -7,7 +7,7 @@ import kotlin.test.assertEquals
 class TextsIosTest {
     @Test
     fun anIdGivesItsOwnText() {
-        assertEquals("OmniTerm", textOf(R.string.app_name))
-        assertEquals("Cancel", textOf(R.string.cancel))
+        assertEquals("OmniTerm", textOf(TextIds.string.app_name))
+        assertEquals("Cancel", textOf(TextIds.string.cancel))
     }
 }

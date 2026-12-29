@@ -1,6 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
-import com.jetsetslow.omniterm.text.R
+import com.jetsetslow.omniterm.text.TextIds as R
 
 /**
  * How much room a card on the Hosts list takes. Comfortable is the default; Compact keeps the same

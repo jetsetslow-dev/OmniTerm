@@ -1,7 +1,7 @@
 package com.jetsetslow.omniterm.ui
 
 import androidx.compose.runtime.Composable
-import com.jetsetslow.omniterm.text.R
+import com.jetsetslow.omniterm.text.TextIds as R
 import com.jetsetslow.omniterm.text.stringResource
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 

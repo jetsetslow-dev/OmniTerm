@@ -95,7 +95,8 @@ tasks.withType<org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimu
 
 // The app's texts for the screens both apps share. They stay in the Android app's strings.xml; this
 // makes from it, for shared code, the ids (R.string.x, R.plurals.x), for Android this module's own copy
-// of the resources, which the app's merge back into one, and for iOS the texts themselves.
+// of the resources, which the app's merge back into one, and for iOS the texts themselves. The ids are
+// called TextIds, and imported as R: the Android build leaves a library's own classes named R out.
 abstract class SharedTextsTask : DefaultTask() {
   @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val strings: RegularFileProperty
   @get:OutputDirectory abstract val common: DirectoryProperty
@@ -115,7 +116,7 @@ abstract class SharedTextsTask : DefaultTask() {
     val counted = entries.filter { it.tagName == "plurals" }
 
     fun ids(keyword: String, value: ((String, String, Int) -> String)?) = buildString {
-      append("package com.jetsetslow.omniterm.text\n\n/** The app's texts, from its strings.xml. */\n$keyword object R {\n")
+      append("package com.jetsetslow.omniterm.text\n\n/** The app's texts, from its strings.xml. */\n$keyword object TextIds {\n")
       listOf("string" to texts, "plurals" to counted).forEach { (kind, list) ->
         append("    ${if (value == null) "" else "actual "}object $kind {\n")
         list.forEachIndexed { index, entry ->
@@ -127,11 +128,11 @@ abstract class SharedTextsTask : DefaultTask() {
       }
       append("}\n")
     }
-    write(common, "R.kt", ids("expect", null))
-    write(android, "R.android.kt", ids("actual") { kind, name, _ -> "com.jetsetslow.omniterm.shared.R.$kind.$name" })
-    write(ios, "R.ios.kt", ids("actual") { _, _, index -> "$index" })
+    write(common, "TextIds.kt", ids("expect", null))
+    write(android, "TextIds.android.kt", ids("actual") { kind, name, _ -> "com.jetsetslow.omniterm.shared.R.$kind.$name" })
+    write(ios, "TextIds.ios.kt", ids("actual") { _, _, index -> "$index" })
     write(common, "BundledTexts.kt", buildString {
-      append("package com.jetsetslow.omniterm.text\n\n/** The texts as the iOS app carries them, in the order of [R]. */\nobject BundledTexts {\n")
+      append("package com.jetsetslow.omniterm.text\n\n/** The texts as the iOS app carries them, in the order of [TextIds]. */\nobject BundledTexts {\n")
       append("    val strings: Array<String> = arrayOf(\n")
       texts.forEach { append("        ${literal(it)},\n") }
       append("    )\n\n    /** One, and any other number. */\n    val plurals: Array<Pair<String, String>> = arrayOf(\n")

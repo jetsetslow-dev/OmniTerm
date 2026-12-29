@@ -87,7 +87,7 @@ import com.jetsetslow.omniterm.data.tunnel.LiveRoute
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import com.jetsetslow.omniterm.data.tunnel.TunnelsNow
 import com.jetsetslow.omniterm.data.wallClockMs
-import com.jetsetslow.omniterm.text.R
+import com.jetsetslow.omniterm.text.TextIds as R
 import com.jetsetslow.omniterm.text.fillIn
 import com.jetsetslow.omniterm.text.stringResource
 import com.jetsetslow.omniterm.ui.theme.OmniColors

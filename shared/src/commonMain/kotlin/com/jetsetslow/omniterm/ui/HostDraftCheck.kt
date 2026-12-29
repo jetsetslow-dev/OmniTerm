@@ -1,6 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
-import com.jetsetslow.omniterm.text.R
+import com.jetsetslow.omniterm.text.TextIds as R
 
 /** The host editor's tabs, in their order. */
 enum class HostEditorTab(val label: Int) {
