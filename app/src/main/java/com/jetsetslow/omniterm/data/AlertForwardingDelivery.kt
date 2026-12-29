@@ -8,6 +8,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
+/** Checks, builds and sends the deliveries of [AlertForwarding]. */
 object AlertForwardingDelivery {
     /** Why [config] cannot be used, or null when it can. Off is always usable. */
     fun configError(config: AlertForwarding.Config): String? {

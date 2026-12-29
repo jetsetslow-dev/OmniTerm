@@ -10,8 +10,7 @@ import kotlin.uuid.Uuid
  * revoked. Nothing runs while the Automation switch is off, and a script runs only when it could
  * be a script check too (see [UnattendedScripts]).
  *
- * Credit: The Nov 7 review of competing apps asked for
- * Tasker actions (see the README's acknowledgements).
+ * Idea credit: the Nov 7 review of competing apps asked for Tasker actions (see the README's acknowledgements).
  */
 object Automation {
     /** The setting that turns automation on; off unless the user turns it on. */

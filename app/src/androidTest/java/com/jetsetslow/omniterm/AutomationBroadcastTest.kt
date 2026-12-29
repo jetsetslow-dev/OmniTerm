@@ -6,7 +6,9 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
+import com.jetsetslow.omniterm.data.AutomationTokens
 import com.jetsetslow.omniterm.data.QuickScriptEntity
+import com.jetsetslow.omniterm.data.TaskerPlugin
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -26,7 +28,7 @@ class AutomationBroadcastTest {
     private val probe = AutomationProbe(context)
     private var scriptId = 0
     private var grantId = 0
-    private val token = Automation.newToken()
+    private val token = AutomationTokens.newToken()
     private var originalSwitch: String? = null
 
     @Before fun setUp(): Unit = runBlocking {
@@ -35,7 +37,7 @@ class AutomationBroadcastTest {
         scriptId = repository.getAllScripts().last { it.name == SCRIPT }.id
         // A host id nothing has, so no run can reach a network.
         grantId = repository.insertAutomationGrant(
-            AutomationGrantEntity(scriptId = scriptId, serverIds = "987654", tokenHash = Automation.hash(token), label = "device test", createdAt = 1L),
+            AutomationGrantEntity(scriptId = scriptId, serverIds = "987654", tokenHash = AutomationTokens.hash(token), label = "device test", createdAt = 1L),
         )
     }
 
@@ -47,11 +49,11 @@ class AutomationBroadcastTest {
 
     @Test fun anUnknownTokenGetsNoAnswerOnEitherPath() {
         repository.setSwitch(true)
-        val unknown = Automation.newToken()
+        val unknown = AutomationTokens.newToken()
         assertNull("no plain reply", probe.awaitBroadcast(REPLY, QUIET_MS) { context.sendBroadcast(probe.plainRun(unknown)) })
         var code: Int? = null
         val completion = probe.awaitBroadcast(COMPLETE, QUIET_MS) { code = probe.fire(unknown) }
-        assertEquals(Automation.Plugin.RESULT_FAILED, code)
+        assertEquals(TaskerPlugin.RESULT_FAILED, code)
         assertNull("no completion intent", completion)
     }
 
@@ -64,9 +66,9 @@ class AutomationBroadcastTest {
 
         var code: Int? = null
         val completion = answer(probe.awaitBroadcast(COMPLETE, ANSWER_MS) { code = probe.fire(token) })
-        assertEquals("the result follows on the completion intent", Automation.Plugin.RESULT_PENDING, code)
-        assertEquals(Automation.Plugin.RESULT_FAILED, completion.getIntExtra(Automation.Plugin.EXTRA_RESULT_CODE, 0))
-        val vars = completion.getBundleExtra(Automation.Plugin.EXTRA_VARIABLES)!!
+        assertEquals("the result follows on the completion intent", TaskerPlugin.RESULT_PENDING, code)
+        assertEquals(TaskerPlugin.RESULT_FAILED, completion.getIntExtra(TaskerPlugin.EXTRA_RESULT_CODE, 0))
+        val vars = completion.getBundleExtra(TaskerPlugin.EXTRA_VARIABLES)!!
         assertEquals(OFF, vars.getString("%errmsg"))
         assertEquals("1", vars.getString("%exit"))
     }

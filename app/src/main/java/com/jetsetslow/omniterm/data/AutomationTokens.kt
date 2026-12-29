@@ -5,10 +5,11 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
 
+/** Makes the tokens of [Automation]'s grants, and the hash that is kept of them. */
 object AutomationTokens {
     private const val TOKEN_BYTES = 16
 
-    /** A new token: [TOKEN_PREFIX] and 128 random bits, URL-safe so it survives being typed into another app. */
+    /** A new token: [Automation.TOKEN_PREFIX] and 128 random bits, URL-safe so it survives being typed into another app. */
     fun newToken(random: SecureRandom = SecureRandom()): String {
         val bytes = ByteArray(TOKEN_BYTES).also(random::nextBytes)
         return Automation.TOKEN_PREFIX + Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)

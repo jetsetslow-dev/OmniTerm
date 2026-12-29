@@ -21,10 +21,12 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
+import com.jetsetslow.omniterm.data.AutomationTokens
 import com.jetsetslow.omniterm.data.AutomationUseEntity
 import com.jetsetslow.omniterm.data.FleetRunHistory
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.RunNotify
+import com.jetsetslow.omniterm.data.TaskerPlugin
 import com.jetsetslow.omniterm.data.UseOutcome
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.Screen
@@ -103,7 +105,7 @@ class E2eAutomationTest {
                 .config[SemanticsProperties.Text].joinToString("") { it.text }
             assertTrue(token, Automation.looksLikeToken(token))
             val grant = grants().single()
-            assertEquals(Automation.hash(token), grant.tokenHash)
+            assertEquals(AutomationTokens.hash(token), grant.tokenHash)
             assertEquals(listOf(host.id), Automation.parseServerIds(grant.serverIds))
             composeRule.onNodeWithTag("automation.token.done").performClick()
             composeRule.onNodeWithTag("automation.token").assertDoesNotExist()
@@ -123,7 +125,7 @@ class E2eAutomationTest {
             composeRule.onNodeWithTag("automation.edit.save").assertIsEnabled().performClick()
             composeRule.waitUntil(5_000) { runBlocking { repository.automationGrantById(grant.id) }?.label == EDITED_LABEL }
             val edited = runBlocking { repository.automationGrantById(grant.id) }!!
-            assertEquals("the token itself did not change", Automation.hash(token), edited.tokenHash)
+            assertEquals("the token itself did not change", AutomationTokens.hash(token), edited.tokenHash)
             assertEquals(listOf(host.id), Automation.parseServerIds(edited.serverIds))
 
             fun uses(): List<AutomationUseEntity> = runBlocking { repository.automationUsesFlow(grant.id).first() }
@@ -133,10 +135,10 @@ class E2eAutomationTest {
             // Tasker: "pending", then the result on the completion intent.
             var code: Int? = null
             val completion = probe.awaitBroadcast(AutomationProbe.COMPLETE, 120_000) { code = probe.fire(token) }
-            assertEquals(Automation.Plugin.RESULT_PENDING, code)
+            assertEquals(TaskerPlugin.RESULT_PENDING, code)
             assertNotNull("Tasker hears back", completion)
-            val vars = completion!!.getBundleExtra(Automation.Plugin.EXTRA_VARIABLES)!!
-            assertEquals(vars.getString("%errmsg"), Automation.Plugin.RESULT_OK, completion.getIntExtra(Automation.Plugin.EXTRA_RESULT_CODE, 0))
+            val vars = completion!!.getBundleExtra(TaskerPlugin.EXTRA_VARIABLES)!!
+            assertEquals(vars.getString("%errmsg"), TaskerPlugin.RESULT_OK, completion.getIntExtra(TaskerPlugin.EXTRA_RESULT_CODE, 0))
             assertTrue(vars.getString("%output"), vars.getString("%output")!!.startsWith("e2e-automation-ran\nLinux"))
             assertEquals("0", vars.getString("%exit"))
             assertEquals("", vars.getString("%failed_hosts"))

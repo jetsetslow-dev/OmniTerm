@@ -17,8 +17,10 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
+import com.jetsetslow.omniterm.data.AutomationTokens
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.TaskerPlugin
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -36,7 +38,7 @@ class TaskerEditActivityTest {
 
     private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
     private val repository = AppRepository(AppDatabase.getDatabase(context))
-    private val token = Automation.newToken()
+    private val token = AutomationTokens.newToken()
     private var grantId = 0
     private var serverId = 0
 
@@ -45,7 +47,7 @@ class TaskerEditActivityTest {
         val scriptId = repository.getAllScripts().last { it.name == SCRIPT }.id
         serverId = repository.insertServer(ServerEntity(name = HOST, host = "192.0.2.10", username = "fixture")).toInt()
         grantId = repository.insertAutomationGrant(
-            AutomationGrantEntity(scriptId = scriptId, serverIds = "$serverId", tokenHash = Automation.hash(token), label = "Tasker", createdAt = 1L),
+            AutomationGrantEntity(scriptId = scriptId, serverIds = "$serverId", tokenHash = AutomationTokens.hash(token), label = "Tasker", createdAt = 1L),
         )
     }
 
@@ -56,17 +58,17 @@ class TaskerEditActivityTest {
     }
 
     @Test fun aPastedTokenIsCheckedThenSavedForTheCallingApp() {
-        val edit = Intent(Automation.Plugin.ACTION_EDIT_SETTING)
+        val edit = Intent(TaskerPlugin.ACTION_EDIT_SETTING)
             .setClassName(context, TaskerEditActivity::class.java.name)
             .putExtra(
-                Automation.Plugin.EXTRA_HOST_CAPABILITIES,
-                Automation.Plugin.CAPABILITY_SYNCHRONOUS or Automation.Plugin.CAPABILITY_RELEVANT_VARIABLES,
+                TaskerPlugin.EXTRA_HOST_CAPABILITIES,
+                TaskerPlugin.CAPABILITY_SYNCHRONOUS or TaskerPlugin.CAPABILITY_RELEVANT_VARIABLES,
             )
         ActivityScenario.launchActivityForResult<TaskerEditActivity>(edit).use { scenario ->
             composeRule.onNodeWithTag("automation.plugin.caller").assertExists()
             composeRule.onNodeWithTag("automation.plugin.save").assertIsNotEnabled()
 
-            composeRule.onNodeWithTag("automation.plugin.token").performTextReplacement(Automation.newToken())
+            composeRule.onNodeWithTag("automation.plugin.token").performTextReplacement(AutomationTokens.newToken())
             composeRule.waitUntil(10_000) { composeRule.onAllNodes(hasTestTag("automation.plugin.unknown")).fetchSemanticsNodes().isNotEmpty() }
             composeRule.onNodeWithTag("automation.plugin.save").assertIsNotEnabled()
 
@@ -78,18 +80,18 @@ class TaskerEditActivityTest {
             val result = scenario.result
             assertEquals(Activity.RESULT_OK, result.resultCode)
             val data = result.resultData
-            assertEquals(token, Automation.Plugin.tokenFrom(data.getBundleExtra(Automation.Plugin.EXTRA_BUNDLE)))
-            assertEquals("$SCRIPT on $HOST", data.getStringExtra(Automation.Plugin.EXTRA_BLURB))
-            assertEquals(Automation.TASKER_TIMEOUT_MS, data.getIntExtra(Automation.Plugin.EXTRA_REQUESTED_TIMEOUT, 0))
-            val variables = data.getStringArrayExtra(Automation.Plugin.EXTRA_RELEVANT_VARIABLES)!!.map { it.substringBefore('\n') }
+            assertEquals(token, TaskerPlugin.tokenFrom(data.getBundleExtra(TaskerPlugin.EXTRA_BUNDLE)))
+            assertEquals("$SCRIPT on $HOST", data.getStringExtra(TaskerPlugin.EXTRA_BLURB))
+            assertEquals(Automation.TASKER_TIMEOUT_MS, data.getIntExtra(TaskerPlugin.EXTRA_REQUESTED_TIMEOUT, 0))
+            val variables = data.getStringArrayExtra(TaskerPlugin.EXTRA_RELEVANT_VARIABLES)!!.map { it.substringBefore('\n') }
             assertEquals(listOf("%output", "%exit", "%failed_hosts"), variables)
         }
     }
 
     @Test fun anAppNotWaitingForAResultGetsNothingToSave() {
-        val edit = Intent(Automation.Plugin.ACTION_EDIT_SETTING)
+        val edit = Intent(TaskerPlugin.ACTION_EDIT_SETTING)
             .setClassName(context, TaskerEditActivity::class.java.name)
-            .putExtra(Automation.Plugin.EXTRA_BUNDLE, Automation.Plugin.bundleFor(token))
+            .putExtra(TaskerPlugin.EXTRA_BUNDLE, TaskerPlugin.bundleFor(token))
         ActivityScenario.launch<TaskerEditActivity>(edit).use {
             // The saved token is checked on opening, and still cannot be saved anywhere.
             composeRule.waitUntil(10_000) { composeRule.onAllNodes(hasTestTag("automation.plugin.grant")).fetchSemanticsNodes().isNotEmpty() }
