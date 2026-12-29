@@ -47,6 +47,15 @@ expected="com.example.AddedTest
 com.example.EditedTest
 com.example.inner.MovedTest"
 [[ "$(listed)" == "$expected" ]] || fail "committed changes listed as: $(listed)"
+
+# The parts share the classes: together every one, none twice; a bad part is refused.
+for parts in 2 3 9; do
+  shared="$(for ((part = 1; part <= parts; part++)); do listed --part "$part/$parts"; done | LC_ALL=C sort)"
+  [[ "$shared" == "$(listed | LC_ALL=C sort)" ]] || fail "$parts parts together list: $shared"
+done
+for part in 0/3 4/3 x 3; do
+  if listed --part "$part" >/dev/null 2>&1; then fail "--part $part was accepted"; fi
+done
 # The script sorts in the C locale whatever the caller uses, so LocalTest comes before inner/.
 [[ "$(LC_ALL=en_US.UTF-8 listed --worktree 2>/dev/null)" == "com.example.AddedTest
 com.example.EditedTest

@@ -26,23 +26,14 @@ main_tree="$(api "$REPO/git/commits/$SHA" --jq .tree.sha)" || no "GitHub did not
 head_tree="$(api "$REPO/git/commits/$head" --jq .tree.sha)" || no "GitHub did not give the pull request's tree"
 [[ "$main_tree" =~ ^[0-9a-f]{40}$ && "$main_tree" == "$head_tree" ]] ||
   no "main's files differ from the pull request's last commit"
-checks="$(api --paginate "$REPO/commits/$head/check-runs?filter=latest&per_page=100" \
-  --jq '.check_runs[] | select(.app.slug == "github-actions") | [.name, (.conclusion // "running")] | @tsv')" ||
+checks="$(python3 -I -B "$(dirname "${BASH_SOURCE[0]}")/already-passed.py" checks "$head" 2>/dev/null)" ||
   no "GitHub did not give the pull request's checks"
-
-# A check that ran and passed: at least one success under that name, and nothing but success and the
-# skipped twin that reports for changes with nothing to build.
-passed() {
-  awk -F '\t' -v name="$1" '
-    $1 == name && $2 == "success" { ok = 1 }
-    $1 == name && $2 != "success" && $2 != "skipped" { bad = 1 }
-    END { exit !(ok && !bad) }' <<<"$checks"
-}
+passed() { grep -Fxq -- "$1" <<<"$checks"; }
 for name in "Build & Test" "Validate Room migrations" "Validate release SBOM generation" "Analyze Java/Kotlin"; do
   passed "$name" || no "the pull request's '$name' did not pass"
 done
-# Build & Test also passes when nothing build-affecting changed. Then no test ran on this code, so
-# every part of the gate must have passed under its own name.
+# Every part of the gate must also have passed under its own name. A part may have passed without
+# running, because it did run on an earlier commit with the same input files (already-passed.py).
 parts="$(sed -n 's/^          - name: //p' "$(dirname "${BASH_SOURCE[0]}")/../.github/workflows/test-gate.yml")"
 [[ -n "$parts" ]] || no "test-gate.yml names no parts"
 while IFS= read -r part; do

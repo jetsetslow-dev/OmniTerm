@@ -1,0 +1,50 @@
+name: Restart jobs that got no machine
+
+# actions/checkout initializes a temporary repository; define its branch name so Git does not emit
+# the legacy-default-branch warning on every job.
+env:
+  GIT_CONFIG_COUNT: 1
+  GIT_CONFIG_KEY_0: init.defaultBranch
+  GIT_CONFIG_VALUE_0: main
+
+# GitHub cancels a Mac job that finds no free Mac within 15 minutes and does not try it again.
+# scripts/restart-unstarted-jobs.py starts those again, never one that ran. It runs when the iOS
+# Check ends, and on a timer because a restart made here may not start this workflow again
+# when it ends. It always runs main's copy of the script, never a pull request's.
+on:
+  workflow_run:
+    workflows:
+      - iOS Check
+    types:
+      - completed
+  schedule:
+    - cron: "11,41 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: restart-unstarted-jobs
+  cancel-in-progress: false
+
+jobs:
+  restart:
+    name: Restart jobs that got no machine
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # the open pull requests' present commits
+      checks: read # GitHub's note that no runner took the job
+      actions: write # restarting a job
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restart them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 -I -B scripts/restart-unstarted-jobs.py

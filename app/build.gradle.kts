@@ -143,6 +143,9 @@ android {
   lint {
     disable += "NewerVersionAvailable"
     disable += "GradleDependency"
+    // The tests are not part of the app. Reading them too took lint minutes and only ever found
+    // composable names in them.
+    ignoreTestSources = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
 

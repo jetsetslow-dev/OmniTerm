@@ -44,8 +44,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lookup:
+    name: Detect iOS changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read # scripts/already-passed.py reads what passed on this pull request's commits
+    outputs:
+      passed: ${{ steps.lookup.outputs.passed || '[]' }}
+    steps:
+      - name: Check out repository
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Look up what already passed
+        id: lookup
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/already-passed.py plan >> "$GITHUB_OUTPUT"
+
   ios:
     name: iOS build and tests
+    needs: lookup
+    if: ${{ !cancelled() && !contains(fromJSON(needs.lookup.outputs.passed || '[]'), 'iOS build and tests') }}
     runs-on: macos-26
     timeout-minutes: 45
     steps:

@@ -212,6 +212,21 @@ for scan_job in {j for j, _ in found.values()}:
     if key(scan_job, "environment") or "secrets." in body or not re.search(
             r"^    permissions:\n      contents: read\n(?!      )", body + "\n", re.M):
         problems.append(f"{scan_job}, which scans, must hold no environment or secret and only contents: read")
+# "The app has not changed" may skip main's automatic prerelease, never a tag or a manual run, and
+# anything but a clear "false" builds.
+if "changes" not in jobs:
+    problems.append("no job looks whether the app has changed")
+else:
+    trigger = key("changes", "if") or ""
+    for event in ("github.event_name == 'workflow_run' &&", "|| github.event_name == 'push'", "|| github.event_name == 'workflow_dispatch'"):
+        if event not in trigger:
+            problems.append(f"changes, which every job waits for, no longer runs on: {event}")
+    asks = [c for _, c, body in steps("changes") if any("scripts/app-changed.py" in l for l in body)]
+    if asks != ["github.event_name == 'workflow_run'"]:
+        problems.append("only main's automatic prerelease may ask scripts/app-changed.py")
+    for job in {"release"} | {j for j, _ in found.values()}:
+        if "changes" not in needs(job) or key(job, "if") != "needs.changes.outputs.app != 'false'":
+            problems.append(f"{job} must run unless changes answered 'false'")
 for p in problems:
     print(f"android-release.yml: {p}")
 sys.exit(1 if problems else 0)
@@ -297,7 +312,8 @@ PY
 }
 
 # check_repeats <android-pr-check.yml>: the one-processor repeats are the only repeats, run on
-# every code change in parallel with Build & Test, which itself must not repeat them.
+# every changed test class in parallel with Build & Test, which itself must not repeat them. The
+# parts together take every class, and only a part without classes may leave the step out.
 check_repeats() {
   python3 -I - "$1" <<'PY'
 import re, sys
@@ -315,19 +331,27 @@ if one is None:
 else:
     if not any(re.match(r"^    needs: changes\s*$", l) for l in one):
         problems.append("repeat-one-cpu must need only the change filter, so it runs beside Build & Test")
-    if not any(l.strip() == "if: needs.changes.outputs.code == 'true'" for l in one):
-        problems.append("repeat-one-cpu does not run on every code change")
+    if any(re.match(r"^    if:", l) for l in one):
+        problems.append("repeat-one-cpu has a condition; a part with nothing to repeat must still report")
     body = "\n".join(one)
+    parts = re.search(r"^        part: \[(.+)\]$", body, re.M)
+    parts = parts.group(1).split(", ") if parts else []
+    if not parts or parts != [f"{n}/{len(parts)}" for n in range(1, len(parts) + 1)]:
+        problems.append(f"repeat-one-cpu does not run every part exactly once: {parts}")
+    find = re.search(r"- name: Find the classes to repeat\n(.*?)(?=\n      - name: )", body, re.S)
+    if find is None or "        if:" in find.group(1) or "exit 0" not in find.group(1).split("PASSED")[-1].split("\n")[0] \
+            or '--base "$BASE_SHA" --part "$PART" --list' not in find.group(1):
+        problems.append("repeat-one-cpu does not list the part's classes unless they passed already")
     step = re.search(r"- name: Repeat changed unit tests on one processor\n(.*?)(?=\n      - name: |\Z)", body, re.S)
     if step is None:
         problems.append("repeat-one-cpu has no repeat step")
     else:
         text = step.group(1)
-        for needle in ("scripts/repeat-changed-tests.sh", '--base "$BASE_SHA"', "--runs 5", "--cpus 1"):
+        for needle in ("scripts/repeat-changed-tests.sh", '--base "$BASE_SHA"', "--runs 5", "--cpus 1", '--part "$PART"'):
             if needle not in text:
                 problems.append(f"the one-processor repeat step does not pass {needle}")
-        if re.search(r"^        if:", text, re.M):
-            problems.append("the one-processor repeat step has a condition")
+        if re.findall(r"^        if: (.+)$", text, re.M) != ["steps.classes.outputs.any == 'true'"]:
+            problems.append("the one-processor repeat step does not run exactly when there are classes to repeat")
 both = (job("build-and-test") or []) + (job("tooling") or [])
 if any("scripts/repeat-changed-tests.sh" in l for l in both):
     problems.append("Build & Test repeats the changed tests again; repeats belong to "
@@ -430,9 +454,30 @@ if "continue-on-error" in gate or "ci-gradle-gate.sh test $GATE_TASKS" not in ga
     problems.append("test-gate.yml: a part's failure is ignored, or its tasks are not run")
 USES = "    uses: ./.github/workflows/test-gate.yml\n"
 required = job(pr, "build-and-test")
-if USES not in job(pr, "tests") or "    needs: [changes, tooling, tests]\n    if: always()\n" not in required \
-        or '[ "$TOOLING" = success ] && [ "$TESTS" = success ]' not in required or "continue-on-error" in required:
+WITH = "    with:\n      passed: ${{ needs.changes.outputs.passed }}\n      only: ${{ needs.changes.outputs.only }}\n"
+if USES + WITH not in job(pr, "tests") or re.search(r"^    if:", job(pr, "tests"), re.M):
+    problems.append("android-pr-check.yml: the tests are not told what already passed, or can be skipped whole")
+if "    with:" in job(main, "test-gate"):
+    problems.append("codeql.yml: main leaves out parts of the tests")
+# A part may leave its steps out only when the lookup says it passed, and must run what is left.
+SKIP = "      RUNS: ${{ !contains(fromJSON(inputs.passed), format('Tests / {0}', matrix.name)) }}\n"
+ONLY = "          GATE_ONLY: ${{ fromJSON(inputs.only)[format('Tests / {0}', matrix.name)] }}\n"
+RUN = "      - name: Run unit tests and Android lint\n        if: env.RUNS == 'true'\n"
+if SKIP not in gate or ONLY not in gate or RUN not in gate or '        default: "[]"\n' not in gate or '        default: "{}"\n' not in gate:
+    problems.append("test-gate.yml: a part can leave its tests out without having passed before")
+lookup = 'python3 -I -B scripts/already-passed.py plan >> "$GITHUB_OUTPUT"'
+if lookup not in job(pr, "changes"):
+    problems.append("android-pr-check.yml: the lookup does not run scripts/already-passed.py")
+if "    needs: [changes, tooling, tests]\n    if: always()\n" not in required \
+        or '[ "$TESTS" = success ] || exit 1\n' not in required \
+        or '[ "$TOOLING" = success ] || { [ "$CODE" = false ] && [ "$TOOLING" = skipped ]; }\n' not in required or "continue-on-error" in required:
     problems.append("android-pr-check.yml: Build & Test does not always report and require the tooling and the tests")
+tooling = re.search(r"- name: Validate release and CI tooling\n        run: \|\n((?:          .*\n)+)", job(pr, "tooling"))
+listed = [l.strip() for l in tooling.group(1).splitlines()] if tooling else []
+if len(listed) < 10 or listed[:2] != ["failed=()", 'check() { echo "== $*"; "$@" || failed+=("$*"); }'] \
+        or not all(l.startswith("check ") for l in listed[2:-1]) \
+        or listed[-1] != """if [ "${#failed[@]}" -gt 0 ]; then printf 'FAILED: %s\\n' "${failed[@]}"; exit 1; fi""":
+    problems.append("android-pr-check.yml: a failed tooling check is ignored, or holds back the checks after it")
 RUNS = "    needs: tested\n    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.tested.outputs.reuse != 'true' }}\n"
 if USES not in job(main, "test-gate") or RUNS not in job(main, "test-gate") or RUNS not in job(main, "migrations"):
     problems.append("codeql.yml: main neither runs the tests and migrations nor proves the pull request did")
@@ -836,19 +881,19 @@ SCAN_JOB='re.search(r"\n  vulnerability-scan:\n.*?(?=\n  release:\n)", s, re.S).
 expect_failure --release-scan scan-missing "
 import re, sys
 s = open(sys.argv[1]).read()
-s = s.replace($SCAN_JOB, '').replace('    needs: vulnerability-scan\n', '')
+s = s.replace($SCAN_JOB, '').replace('    needs: [changes, vulnerability-scan]\n', '    needs: changes\n')
 open(sys.argv[2], 'w').write(s)"
 expect_failure --release-scan publish-without-scan "
 import sys
 s = open(sys.argv[1]).read()
-assert '    needs: vulnerability-scan\n' in s, 'the needs line changed; update this test'
-open(sys.argv[2], 'w').write(s.replace('    needs: vulnerability-scan\n', ''))"
+assert '    needs: [changes, vulnerability-scan]\n' in s, 'the needs line changed; update this test'
+open(sys.argv[2], 'w').write(s.replace('    needs: [changes, vulnerability-scan]\n', '    needs: changes\n'))"
 expect_failure --release-scan scan-after-upload "
 import re, sys
 s = open(sys.argv[1]).read()
 job = $SCAN_JOB
 scan = job[job.index('\n      - name: Scan the Go tunnel library'):]
-s = s.replace(job, '').replace('    needs: vulnerability-scan\n', '')
+s = s.replace(job, '').replace('    needs: [changes, vulnerability-scan]\n', '    needs: changes\n')
 anchor = '          if-no-files-found: error\n'
 assert s.count(anchor) == 1, 'the upload step changed; update this test'
 open(sys.argv[2], 'w').write(s.replace(anchor, anchor + scan.rstrip('\n') + '\n'))"
@@ -856,7 +901,24 @@ expect_failure --release-scan tag-push-skips-scan "
 import re, sys
 s = open(sys.argv[1]).read()
 job = $SCAN_JOB
-open(sys.argv[2], 'w').write(s.replace(job, job.replace(\"      github.event_name == 'push' ||\n\", '')))"
+open(sys.argv[2], 'w').write(s.replace(job, job.replace(\" != 'false'\n\", \" != 'false' && github.event_name != 'push'\n\")))"
+# Skipping an unchanged app: only for main's automatic prerelease, and only on a clear "false".
+expect_failure --release-scan tag-push-may-be-skipped "
+import sys
+s = open(sys.argv[1]).read()
+step = \"        id: compare\n        if: github.event_name == 'workflow_run'\n\"
+assert s.count(step) == 1, 'the compare step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(step, '        id: compare\n'))"
+expect_failure --release-scan doubt-skips-release "
+import sys
+s = open(sys.argv[1]).read()
+open(sys.argv[2], 'w').write(s.replace(\"needs.changes.outputs.app != 'false'\", \"needs.changes.outputs.app == 'true'\"))"
+expect_failure --release-scan trigger-never-publishes "
+import sys
+s = open(sys.argv[1]).read()
+line = \"      github.event_name == 'push' ||\n\"
+assert s.count(line) == 1, 'the trigger condition changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(line, ''))"
 expect_failure --release-scan dry-run-skips-govulncheck "
 import sys
 s = open(sys.argv[1]).read()
@@ -884,13 +946,19 @@ open(sys.argv[2], "w").write(s.replace(OLD, NEW, 1))'
 expect_failure --repeats repeats-dropped "OLD = '      - name: Repeat changed unit tests on one processor\n'
 NEW = '      - name: Repeat changed unit tests\n'
 $REPEAT_EDIT"
-expect_failure --repeats repeats-every-processor "OLD = ' --runs 5 --cpus 1 -- '
-NEW = ' --runs 5 -- '
+expect_failure --repeats repeats-every-processor "OLD = ' --runs 5 --cpus 1 --part '
+NEW = ' --runs 5 --part '
 $REPEAT_EDIT"
-expect_failure --repeats repeats-after-build "OLD = '    name: Repeat changed tests on one processor\n    needs: changes\n'
-NEW = '    name: Repeat changed tests on one processor\n    needs: [changes, build-and-test]\n'
+expect_failure --repeats repeats-after-build "OLD = '    name: Repeat changed tests on one processor \${{ matrix.part }}\n    needs: changes\n'
+NEW = '    name: Repeat changed tests on one processor \${{ matrix.part }}\n    needs: [changes, build-and-test]\n'
 $REPEAT_EDIT"
-expect_failure --repeats repeats-skippable "OLD = '      - name: Repeat changed unit tests on one processor\n'
+expect_failure --repeats repeats-part-missing "OLD = 'part: [1/3, 2/3, 3/3]'
+NEW = 'part: [1/3, 2/3]'
+$REPEAT_EDIT"
+expect_failure --repeats repeats-list-everything-but-run-nothing "OLD = '--part \"\$PART\" --list'
+NEW = '--list'
+$REPEAT_EDIT"
+expect_failure --repeats repeats-skippable "OLD = '      - name: Repeat changed unit tests on one processor\n        if: steps.classes.outputs.any == \'true\'\n'
 NEW = '      - name: Repeat changed unit tests on one processor\n        if: github.event.pull_request.draft == false\n'
 $REPEAT_EDIT"
 expect_failure --repeats repeats-back-in-build-and-test "OLD = '      - name: Require every part to have passed\n'
@@ -974,8 +1042,26 @@ $GATE_EDIT"
 expect_failure --test-gate failures-ignored "OLD = '    timeout-minutes: 45\n'
 NEW = '    timeout-minutes: 45\n    continue-on-error: true\n'
 $GATE_EDIT"
-expect_failure --gate-pr tests-not-required "OLD = '[ \"\$TOOLING\" = success ] && [ \"\$TESTS\" = success ]'
-NEW = '[ \"\$TOOLING\" = success ]'
+expect_failure --gate-pr tests-not-required "OLD = '          [ \"\$TESTS\" = success ] || exit 1\n'
+NEW = ''
+$GATE_EDIT"
+expect_failure --gate-pr tooling-failure-ignored "OLD = 'exit 1; fi'
+NEW = 'fi'
+$GATE_EDIT"
+expect_failure --gate-pr tooling-stops-at-first-failure "OLD = '          check ./scripts/test-secret-scan.sh'
+NEW = '          ./scripts/test-secret-scan.sh'
+$GATE_EDIT"
+expect_failure --gate-pr tests-skipped-whole "OLD = '    uses: ./.github/workflows/test-gate.yml\n'
+NEW = '    if: needs.changes.outputs.code == \'true\'\n    uses: ./.github/workflows/test-gate.yml\n'
+$GATE_EDIT"
+expect_failure --test-gate parts-left-out "OLD = 'RUNS: \${{ !contains(fromJSON(inputs.passed)'
+NEW = 'RUNS: \${{ contains(fromJSON(inputs.passed)'
+$GATE_EDIT"
+expect_failure --test-gate narrow-run-unsaid "OLD = '          GATE_ONLY: \${{ fromJSON(inputs.only)'
+NEW = '          GATE_FEW: \${{ fromJSON(inputs.only)'
+$GATE_EDIT"
+expect_failure --gate-main main-leaves-tests-out "OLD = '    uses: ./.github/workflows/test-gate.yml\n'
+NEW = '    uses: ./.github/workflows/test-gate.yml\n    with:\n      passed: \'[\"Tests / PlayStore lint\"]\'\n'
 $GATE_EDIT"
 expect_failure --gate-pr build-and-test-can-be-skipped "OLD = '    needs: [changes, tooling, tests]\n    if: always()\n'
 NEW = '    needs: [changes, tooling, tests]\n'

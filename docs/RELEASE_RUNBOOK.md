@@ -14,6 +14,8 @@ The public Git history was intentionally reset after `v0.9.239` to remove creden
 ## Normal flow
 
 1. Merge or push a tested commit to `main`. The aggregate CodeQL workflow analyzes the code and makes sure both flavors were tested and linted: it reuses the pull request's result when main holds exactly the same files (`scripts/pr-already-tested.sh`) and runs the tests itself otherwise. Signed files are always built from main, never taken from a pull request. Only its successful completion starts the automatic prerelease. Its tag is deterministic for that SHA (for example `v1.2.3-main.1`), so rerunning the workflow does not allocate a new version.
+
+   A commit that leaves the app as it was in the newest published release (documents, tests, checks) publishes nothing: the run ends green after its first job, **Look for changes to the app**, which prints the reason (`scripts/app-changed.py`). It compares with the newest published release, so an app change whose own release failed goes out with the next merge.
 2. Confirm the Android build/tests, provenance attestation, internal Play upload, and GitHub prerelease all succeeded.
 3. From a clean local `main` exactly equal to `origin/main`, run:
 
@@ -22,6 +24,8 @@ The public Git history was intentionally reset after `v0.9.239` to remove creden
    ```
 
    The script requires a fully published prerelease for the same SHA and base version, then promotes it to the suffix-free build-99 tag. It pushes only the tag and never pushes `main`, which prevents duplicate branch-plus-tag release races.
+
+   When `main`'s newest commit published nothing because the app had not changed, make its prerelease first with `./scripts/release.sh --prerelease main.1` (a manual run always builds), then promote that one.
 4. Verify the internal Play release and install the open-source APK. Promote to wider Play tracks in Play Console only after smoke testing.
 
 For an explicit version use `./scripts/release.sh --tag vMAJOR.MINOR.PATCH[-SUFFIX]`. For an additional prerelease line use `./scripts/release.sh --prerelease rc.2`, which starts a manual run of the release workflow from `main`; a pushed prerelease tag is refused, because the `testing` environment accepts `main` only. The helper refuses non-increasing versions and existing tags.
