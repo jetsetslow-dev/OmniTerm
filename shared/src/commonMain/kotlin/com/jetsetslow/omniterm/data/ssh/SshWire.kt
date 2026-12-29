@@ -106,36 +106,22 @@ object SshWire {
     fun publicLine(blob: ByteArray, comment: String): String =
         (algorithm(blob) + " " + Base64.encode(blob) + " " + comment).trim()
 
-    internal fun decodeBase64(text: String): ByteArray {
-        val stripped = text.filter { it != ' ' && it != '\n' && it != '\r' && it != '\t' }
-        if (stripped.isEmpty()) return Base64.decode(stripped)
-        return Base64.decode(maskNonZeroTrailingBits(stripped))
+    /** Base64 as key files carry it: broken over lines, and with leftover bits in the last letter. */
+    internal fun decodeBase64(text: String): ByteArray =
+        Base64.decode(withoutLeftoverBits(text.filterNot { it in " \n\r\t" }))
+
+    /** Kotlin's decoder refuses bits past the last whole byte; pasted keys that hold them stay readable. */
+    private fun withoutLeftoverBits(text: String): String {
+        val end = text.trimEnd('=')
+        val unused = when (text.length - end.length) {
+            1 -> 0b11
+            2 -> 0b1111
+            else -> return text
+        }
+        val value = end.lastOrNull()?.let(LETTERS::indexOf) ?: -1
+        if (value < 0) return text
+        return end.dropLast(1) + LETTERS[value and unused.inv()] + text.substring(end.length)
     }
 
-    private fun maskNonZeroTrailingBits(s: String): String {
-        val pad = if (s.endsWith("==")) 2 else if (s.endsWith('=')) 1 else return s
-        val lastData = s.length - pad - 1
-        if (lastData < 0) return s
-        val v = when (val c = s[lastData]) {
-            in 'A'..'Z' -> c - 'A'
-            in 'a'..'z' -> c - 'a' + 26
-            in '0'..'9' -> c - '0' + 52
-            '+' -> 62
-            '/' -> 63
-            else -> return s
-        }
-        val masked = when (pad) {
-            2 -> v and 0x30
-            else -> v and 0x3C
-        }
-        if (masked == v) return s
-        val replacement = when (masked) {
-            in 0..25 -> ('A' + masked)
-            in 26..51 -> ('a' + (masked - 26))
-            in 52..61 -> ('0' + (masked - 52))
-            62 -> '+'
-            else -> '/'
-        }
-        return s.substring(0, lastData) + replacement + s.substring(lastData + 1)
-    }
+    private const val LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 }

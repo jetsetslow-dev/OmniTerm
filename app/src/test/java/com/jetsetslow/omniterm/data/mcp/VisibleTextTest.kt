@@ -28,6 +28,11 @@ class VisibleTextTest {
     fun allCodePointsMatchTheOldCode() {
         for (c in 0..0x10FFFF) {
             val text = String(intArrayOf(c), 0, 1)
+            // Java 17 knows Unicode 13 only: U+13439..U+1343F are format characters since 15.
+            if (c in 0x13439..0x1343F && Character.getType(c).toByte() == Character.UNASSIGNED) {
+                assertEquals("[U+${c.toString(16).uppercase()}]", VisibleText.of(text))
+                continue
+            }
             assertEquals("code point U+${c.toString(16).uppercase()}", oldOf(text), VisibleText.of(text))
         }
     }
