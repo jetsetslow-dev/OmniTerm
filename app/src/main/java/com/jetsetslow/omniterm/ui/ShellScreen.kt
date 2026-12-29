@@ -6,6 +6,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
+import com.jetsetslow.omniterm.ui.theme.TerminalFonts
 import android.graphics.Paint
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
@@ -2534,7 +2535,7 @@ private fun PaneTerminalContent(
     val density = LocalDensity.current
     val context = LocalContext.current
     val fontSizePx = with(density) { viewModel.terminalFontSize.sp.toPx() }
-    val cellMetrics = remember(fontSizePx, context) { OmniFonts.terminalCellPx(context, fontSizePx) }
+    val cellMetrics = remember(fontSizePx, context) { TerminalFonts.terminalCellPx(context, fontSizePx) }
 
     Box(Modifier.fillMaxSize().background(palette.background)) {
         BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 4.dp)) {
@@ -4016,7 +4017,7 @@ private fun PaneTerminalContent(
                                     isFillViewport = true
                                     val textView = android.widget.TextView(ctx).apply {
                                         tag = "terminal_copy_text"
-                                        typeface = OmniFonts.terminalTypeface(ctx)
+                                        typeface = TerminalFonts.terminalTypeface(ctx)
                                         // The font joins "->" or "!=" into one sign; the terminal, which
                                         // draws cell by cell, never does.
                                         fontFeatureSettings = "'calt' 0, 'liga' 0"
@@ -4204,8 +4205,8 @@ internal fun TerminalCanvas(
     // streaming terminal is pure GC churn. Per-span attributes (color/skew/underline/strike/
     // alpha) are reset for every span below before use, and the rest are fixed per remember key.
     val context = LocalContext.current
-    val terminalTypeface = remember(context) { OmniFonts.terminalTypeface(context) }
-    val terminalBoldTypeface = remember(context) { OmniFonts.terminalBoldTypeface(context) }
+    val terminalTypeface = remember(context) { TerminalFonts.terminalTypeface(context) }
+    val terminalBoldTypeface = remember(context) { TerminalFonts.terminalBoldTypeface(context) }
     val regularPaint = remember(fontSizePx, foregroundArgb, terminalTypeface) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = terminalTypeface

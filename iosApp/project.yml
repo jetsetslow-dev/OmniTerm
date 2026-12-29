@@ -22,7 +22,7 @@ targets:
     sources:
       - path: OmniTerm
       # The fonts Android bundles, from its own files, so both apps draw in the same faces.
-      - path: ../app/src/main/res/font
+      - path: ../shared/src/androidMain/res/font
         buildPhase: resources
     settings:
       base:

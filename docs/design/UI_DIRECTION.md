@@ -325,8 +325,8 @@ The tokens live in `ui/theme` of the shared code: `OmniPalette.kt` (one palette 
 onto Material's roles and the status colours), `Type.kt` (the scale above, built from two font
 families), `Shape.kt`
 (radii and the spacing steps), `OmniMotion.kt` (section 4.1), `TerminalColors.kt` and
-`OmniMaterialTheme.kt`, which puts them on a screen. The Android app adds `Theme.kt` (dynamic colour)
-and `Fonts.kt` (fonts from resources); the iOS app loads the same font files. `ThemeContrastTest`
+`OmniMaterialTheme.kt`, which puts them on a screen, and `Fonts.kt` (Android loads the font files from
+resources, iOS the same files from its bundle). The Android app adds `Theme.kt` (dynamic colour). `ThemeContrastTest`
 checks every role pair of every theme.
 
 Changes from the table in 4.2, found by checking text on all four surfaces (the table measured three):

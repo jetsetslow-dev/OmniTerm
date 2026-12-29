@@ -8,6 +8,7 @@ import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.ssh.JschSftp
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
+import com.jetsetslow.omniterm.text.ResourceTexts
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ConfirmController
 import com.jetsetslow.omniterm.ui.HostDisplay
@@ -97,7 +98,7 @@ class ShareHostLinkWiringRobolectricTest {
     fun deletingTheHostNamesTheShareAndLeavesItWithoutALogin() = withAppModel { model, main, repo ->
         val host = repo.insertServer(nas()).toInt()
         val id = repo.insertNetworkShare(typed().copy(hostId = host)).toInt()
-        val confirm = ConfirmController().apply { resources = application.resources }
+        val confirm = ConfirmController().apply { texts = ResourceTexts(application.resources) }
         val message = hostDeleteMessage(confirm, "Lead.", model.hostDeletionCounts(setOf(host)))
         assertTrue(message, "media" in message && "need a login" in message)
 

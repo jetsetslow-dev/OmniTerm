@@ -18,6 +18,7 @@ class OmniTermApplication : Application() {
         super.onCreate()
         installStrictMode(BuildConfig.DEBUG)
         CrashRecorder.install(this)
+        KeptRunning.install()
     }
 }
 

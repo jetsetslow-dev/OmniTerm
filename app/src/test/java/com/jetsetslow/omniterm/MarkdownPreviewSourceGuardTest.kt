@@ -32,7 +32,7 @@ class MarkdownPreviewSourceGuardTest {
         "androidx.compose.material3.",
         "androidx.compose.runtime.",
         "androidx.compose.ui.",
-        "com.jetsetslow.omniterm.R",
+        "com.jetsetslow.omniterm.text.",
         "com.jetsetslow.omniterm.ui.",
         "kotlinx.coroutines.",
         "org.intellij.markdown.",

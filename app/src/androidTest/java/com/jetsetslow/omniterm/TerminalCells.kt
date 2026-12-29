@@ -2,7 +2,7 @@ package com.jetsetslow.omniterm
 
 import android.app.Activity
 import com.jetsetslow.omniterm.ui.AppViewModel
-import com.jetsetslow.omniterm.ui.theme.OmniFonts
+import com.jetsetslow.omniterm.ui.theme.TerminalFonts
 
 /** Width and height of a terminal cell in px, measured as the terminal measures it. */
 internal fun terminalCellPx(activity: Activity, vm: AppViewModel): Pair<Float, Float> {
@@ -11,5 +11,5 @@ internal fun terminalCellPx(activity: Activity, vm: AppViewModel): Pair<Float, F
         "large" -> 1.1f
         else -> 0.92f
     }
-    return OmniFonts.terminalCellPx(activity, vm.terminalFontSize * activity.resources.displayMetrics.scaledDensity * appScale)
+    return TerminalFonts.terminalCellPx(activity, vm.terminalFontSize * activity.resources.displayMetrics.scaledDensity * appScale)
 }

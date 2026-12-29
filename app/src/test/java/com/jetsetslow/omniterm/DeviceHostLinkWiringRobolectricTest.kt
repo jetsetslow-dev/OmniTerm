@@ -10,9 +10,16 @@ import com.jetsetslow.omniterm.data.SnmpDeviceEntity
 import com.jetsetslow.omniterm.data.SnmpDevices
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
+import com.jetsetslow.omniterm.text.ResourceTexts
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ConfirmController
 import com.jetsetslow.omniterm.ui.hostDeleteMessage
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -30,12 +37,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.concurrent.thread
 
 /**
  * SNMP devices and Proxmox servers that use a saved host: saved without an address, reached where the
@@ -135,7 +136,7 @@ class DeviceHostLinkWiringRobolectricTest {
         val host = repo.insertServer(lab().copy(tunnelId = tunnel, tunnelHost = "100.64.0.9")).toInt()
         repo.insertSnmpDevice(device(host))
         repo.insertProxmoxServer(server(host))
-        val confirm = ConfirmController().apply { resources = application.resources }
+        val confirm = ConfirmController().apply { texts = ResourceTexts(application.resources) }
         val message = hostDeleteMessage(confirm, "Lead.", model.hostDeletionCounts(setOf(host)))
         assertTrue(message, "switch" in message && "pve" in message)
 

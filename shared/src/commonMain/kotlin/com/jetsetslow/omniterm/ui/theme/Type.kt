@@ -14,7 +14,7 @@ import androidx.compose.ui.unit.sp
  * UI face (Public Sans) for words, and a mono face (JetBrains Mono) only for data: addresses,
  * values, paths, commands and the terminal. Sentence case everywhere; nothing smaller than 11 sp.
  *
- * The families come in as parameters: `OmniFonts` loads them on Android, `bundledType` on iOS.
+ * The families come in as parameters; [OmniFonts.type] is the scale on the bundled ones.
  */
 @Immutable
 class OmniTypeScale(ui: FontFamily, mono: FontFamily) {

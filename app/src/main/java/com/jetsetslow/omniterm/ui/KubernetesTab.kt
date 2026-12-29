@@ -18,18 +18,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.EventNote
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material.icons.automirrored.filled.EventNote
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -56,10 +56,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.data.Kube
 import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.KubeConfigFile
 import com.jetsetslow.omniterm.data.KubeContextConfig
-import com.jetsetslow.omniterm.data.Kube
 import com.jetsetslow.omniterm.data.KubeDeployment
 import com.jetsetslow.omniterm.data.KubeHealth
 import com.jetsetslow.omniterm.data.KubeNode
@@ -69,8 +69,9 @@ import com.jetsetslow.omniterm.data.KubeSnapshot
 import com.jetsetslow.omniterm.data.KubeView
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.tunnel.TunnelUse
-import com.jetsetslow.omniterm.ui.theme.OmniTheme
+import com.jetsetslow.omniterm.data.wallClockMs
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 
 /**
  * The Containers screen's Kubernetes tab: the cluster that the kubectl on [srv] reaches, with its
@@ -362,7 +363,7 @@ private fun KubeCluster(viewModel: AppViewModel, serverId: Int, snapshot: KubeSn
     // A saved cluster is one context already; only a host's kubectl offers others.
     val viaHost = viewModel.kubeCluster(serverId) == null
     // Ages count from when the lists arrived, like the rest of what they show.
-    val now = remember(snapshot) { System.currentTimeMillis() }
+    val now = remember(snapshot) { wallClockMs() }
     var search by remember(serverId) { mutableStateOf("") }
     val query = search.trim()
     fun matches(name: String, namespace: String = "") =

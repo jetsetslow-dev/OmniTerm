@@ -14,7 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.ComposeUIViewController
 import com.jetsetslow.omniterm.ui.theme.OmniMaterialTheme
-import com.jetsetslow.omniterm.ui.theme.bundledType
+import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import com.jetsetslow.omniterm.ui.theme.omniThemeKind
 import platform.UIKit.UIViewController
 
@@ -24,7 +24,7 @@ import platform.UIKit.UIViewController
  */
 @Suppress("FunctionName") // Swift calls it as MainViewControllerKt.MainViewController().
 fun MainViewController(): UIViewController = ComposeUIViewController {
-    OmniMaterialTheme(omniThemeKind(isSystemInDarkTheme(), highContrast = false, amoled = false), bundledType) {
+    OmniMaterialTheme(omniThemeKind(isSystemInDarkTheme(), highContrast = false, amoled = false), OmniFonts.type) {
         InDevelopmentScreen()
     }
 }

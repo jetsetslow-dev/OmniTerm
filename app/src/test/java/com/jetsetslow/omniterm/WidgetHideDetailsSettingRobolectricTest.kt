@@ -84,8 +84,7 @@ class WidgetHideDetailsSettingRobolectricTest {
     fun aFailedSaveLeavesTheWidgetAndPutsTheStoredValueBack() = withModel { model, main, repository ->
         model.settingPersistGate = { key -> if (key == KEY) error("disk full") }
         // Tests rethrow what the app catches; the app itself says so and keeps running.
-        val loud = CrashGuard.loud
-        CrashGuard.loud = false
+        KeptRunning.install(loud = false)
         try {
             runBlocking {
                 addWidget()
@@ -98,7 +97,7 @@ class WidgetHideDetailsSettingRobolectricTest {
                 assertNull(shadowOf(widgets).getViewFor(WIDGET))
             }
         } finally {
-            CrashGuard.loud = loud
+            KeptRunning.install()
         }
     }
 

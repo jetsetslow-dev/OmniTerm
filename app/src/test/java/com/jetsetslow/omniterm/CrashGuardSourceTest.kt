@@ -34,6 +34,13 @@ class CrashGuardSourceTest {
         )
     }
 
+    /** Without this line a release build would crash on every error the guard catches. */
+    @Test
+    fun theAppStartsTheSafetyNet() {
+        val application = stripComments(File(root, "OmniTermApplication.kt").readText())
+        assertTrue("OmniTermApplication.onCreate must call KeptRunning.install()", application.contains("KeptRunning.install()"))
+    }
+
     /** The check itself, on planted sources: each way back to an unguarded coroutine is caught. */
     @Test
     fun theCheckCatchesEachUnguardedForm() {

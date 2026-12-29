@@ -1,6 +1,5 @@
 package com.jetsetslow.omniterm.ui
 
-import com.jetsetslow.omniterm.data.UsageShare
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,8 +31,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
-import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AlertSubjects
 import com.jetsetslow.omniterm.data.DeviceHostLinks
@@ -41,10 +38,11 @@ import com.jetsetslow.omniterm.data.Proxmox
 import com.jetsetslow.omniterm.data.ProxmoxApi
 import com.jetsetslow.omniterm.data.ProxmoxServerEntity
 import com.jetsetslow.omniterm.data.ProxmoxUntrusted
-import com.jetsetslow.omniterm.ui.theme.OmniTheme
+import com.jetsetslow.omniterm.data.UsageShare
+import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
+import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
-import java.text.DateFormat
-import java.util.Date
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 
 /**
  * Tools → Proxmox VE: saved servers, each read over its API when the screen opens and on Refresh.
@@ -160,7 +158,7 @@ private fun ProxmoxServerCard(
             view?.overview?.let {
                 // One failed refresh must not take the guests away, but they are no longer current.
                 if (view.error != null) {
-                    val at = view.readAt?.let { ms -> DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(ms)) }
+                    val at = view.readAt?.let { ms -> formatNumericDateTime(ms) }
                     Text(
                         if (at != null) stringResource(R.string.proxmox_last_good_read, at) else stringResource(R.string.proxmox_last_good_read_undated),
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("proxmox.stale.${server.id}"),
@@ -212,7 +210,7 @@ private fun ProxmoxOverviewView(id: Int, overview: Proxmox.Overview, onGuest: (P
         }
         val guests = overview.runs.firstOrNull { it.task.upid == t.upid }?.guests?.keys?.sorted().orEmpty()
         val what = t.id.ifBlank { if (guests.isEmpty()) stringResource(R.string.proxmox_backup_all) else guests.joinToString(", ") }
-        val at = t.start?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it * 1000)) }.orEmpty()
+        val at = t.start?.let { formatNumericDateTime(it * 1000) }.orEmpty()
         Text(
             "$what · $result · $at · ${t.node}",
             fontSize = 11.sp, fontFamily = OmniFonts.mono,
@@ -321,7 +319,7 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
                     Text(stringResource(R.string.proxmox_no_snapshots), fontSize = 12.sp)
                 }
                 list?.forEach { s ->
-                    val at = s.time?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it * 1000)) }.orEmpty()
+                    val at = s.time?.let { formatNumericDateTime(it * 1000) }.orEmpty()
                     Column(Modifier.fillMaxWidth().testTag("proxmox.snap.${s.name}")) {
                         Text(s.name, fontSize = 12.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.SemiBold)
                         Text(listOf(at, s.description).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
