@@ -14,33 +14,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
-
-data class HostKeyApprovalRequest(
-    val host: String,
-    val keyType: String,
-    val fingerprint: String,
-    val deferred: CompletableDeferred<Boolean>,
-) {
-    /** Where the question is; its time limit starts again with each phase but [HostKeyQuestionPhase.WAITING]. */
-    internal val phase = MutableStateFlow(HostKeyQuestionPhase.ASKED)
-}
-
-internal enum class HostKeyQuestionPhase {
-    /** Handed to the UI, which has not taken it yet. The limit runs, in case it never does. */
-    ASKED,
-
-    /** Behind another question, where nobody can see it. The limit is on hold. */
-    WAITING,
-
-    /** On screen. The limit runs. */
-    SHOWN,
-}
 
 /**
  * Runs [connect], a blocking SSH connect, for the calling coroutine: cancelling that coroutine

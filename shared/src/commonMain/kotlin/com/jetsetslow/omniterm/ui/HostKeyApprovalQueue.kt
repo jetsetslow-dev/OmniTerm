@@ -11,7 +11,7 @@ import com.jetsetslow.omniterm.data.ssh.HostKeyQuestionPhase
  * other way (its time limit, its connection cancelled, its host removed, [close]) is refused, and
  * the next one is shown. Main thread only.
  */
-internal class HostKeyApprovalQueue(private val onShown: (HostKeyApprovalRequest?) -> Unit) {
+class HostKeyApprovalQueue(private val onShown: (HostKeyApprovalRequest?) -> Unit) {
     private var shown: HostKeyApprovalRequest? = null
     private val waiting = ArrayDeque<HostKeyApprovalRequest>()
     private var closed = false
@@ -23,7 +23,7 @@ internal class HostKeyApprovalQueue(private val onShown: (HostKeyApprovalRequest
             request.deferred.isCompleted -> Unit
             shown == null -> show(request)
             else -> {
-                request.phase.value = HostKeyQuestionPhase.WAITING
+                request.currentPhase.value = HostKeyQuestionPhase.WAITING
                 waiting.addLast(request)
             }
         }
@@ -67,6 +67,6 @@ internal class HostKeyApprovalQueue(private val onShown: (HostKeyApprovalRequest
     private fun show(request: HostKeyApprovalRequest?) {
         shown = request
         onShown(request)
-        request?.phase?.value = HostKeyQuestionPhase.SHOWN
+        request?.currentPhase?.value = HostKeyQuestionPhase.SHOWN
     }
 }

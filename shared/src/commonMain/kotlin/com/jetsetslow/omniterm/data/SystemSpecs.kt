@@ -130,7 +130,7 @@ object SystemSpecsCommands {
      * One that passes nothing through is marked [NO_PASSTHROUGH] and read as plain SCSI, which still
      * names the drive. A card reader slot with no card in it is skipped.
      */
-    internal fun smart(drives: String): String {
+    fun smart(drives: String): String {
         val refused = "*'-T permissive'*|*'-d option'*"
         return "echo '@SMART'; if command -v smartctl >/dev/null 2>&1; then for d in $drives; do " +
             "[ \"\$(cat /sys/block/\$d/size 2>/dev/null)\" = 0 ] && continue; " +
@@ -347,7 +347,7 @@ object SystemSpecsParser {
     private fun count(n: Int, one: String, many: String) = if (n == 1) "1 $one" else "$n $many"
 
     private fun megahertz(mhz: Long?): String? = mhz?.takeIf { it > 0 }?.let {
-        if (it >= 1000) String.format(java.util.Locale.US, "%.2f GHz", it / 1000.0) else "$it MHz"
+        if (it >= 1000) "${formatUsDecimal(it / 1000.0, 2)} GHz" else "$it MHz"
     }
 
     /** Link speed in Mb/s as people say it: "1 Gb/s", "2.5 Gb/s", "100 Mb/s". */
@@ -380,7 +380,7 @@ object SystemSpecsParser {
      * dmidecode's memory array (type 16) and memory devices (type 17): the array gives the slot
      * count and maximum, each device one module or an empty slot. Shared by Linux and the BSDs.
      */
-    internal fun dmidecodeMemory(text: String?): Pair<List<SpecField>, List<SpecItem>> {
+    fun dmidecodeMemory(text: String?): Pair<List<SpecField>, List<SpecItem>> {
         val arrayFields = mutableListOf<SpecField>()
         val modules = mutableListOf<SpecItem>()
         text.orEmpty().split(Regex("\\n\\s*\\n")).forEach { block ->
@@ -414,7 +414,7 @@ object SystemSpecsParser {
     }
 
     /** One drive's `smartctl -i -H -A`: identity, the overall verdict, and each attribute's raw value. */
-    internal fun smartctl(text: String?): Map<String, List<SpecField>> {
+    fun smartctl(text: String?): Map<String, List<SpecField>> {
         val byDevice = LinkedHashMap<String, List<SpecField>>()
         text.orEmpty().split(SystemSpecsCommands.DEVICE_MARKER).drop(1).forEach { chunk ->
             val device = chunk.lineSequence().first().trim()
@@ -787,7 +787,7 @@ object SystemSpecsParser {
                         field("Vendor", real(d["VENDOR"])),
                         field("Serial number", real(d["SERIAL"])),
                         field("Firmware", real(d["REV"])),
-                        field("Size", d["SIZE"]?.toLongOrNull()?.let { "${RemoteParsers.humanBytes(it)} (${"%,d".format(java.util.Locale.US, it)} bytes)" }),
+                        field("Size", d["SIZE"]?.toLongOrNull()?.let { "${RemoteParsers.humanBytes(it)} (${formatUsGroupedWhole(it)} bytes)" }),
                         field("Type", kind),
                         field("Interface", d["TRAN"]?.uppercase()),
                         field("Removable", if (d["RM"] == "1") "Yes" else null),
@@ -1274,7 +1274,7 @@ object SystemSpecsParser {
                     field("Form factor", m["FormFactor"]?.toIntOrNull()?.let { FORM_FACTORS[it] }),
                     field("Speed", m["Speed"]?.let { "$it MT/s" }),
                     field("Configured speed", m["ConfiguredClockSpeed"]?.let { "$it MT/s" }),
-                    field("Voltage", m["ConfiguredVoltage"]?.toIntOrNull()?.takeIf { it > 0 }?.let { String.format(java.util.Locale.US, "%.2f V", it / 1000.0) }),
+                    field("Voltage", m["ConfiguredVoltage"]?.toIntOrNull()?.takeIf { it > 0 }?.let { "${formatUsDecimal(it / 1000.0, 2)} V" }),
                     field("Manufacturer", real(m["Manufacturer"])),
                     field("Part number", real(m["PartNumber"])),
                 ),
