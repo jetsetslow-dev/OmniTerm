@@ -14,6 +14,8 @@ import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.widget.OmniTermWidgetService
+import com.jetsetslow.omniterm.ui.widget.widgetCheckTime
+import java.util.Calendar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -26,6 +28,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSettings
 
 /**
  * What the widget's own rows show for the two privacy switches. "Hide sensitive info" replaces
@@ -43,7 +46,7 @@ class WidgetHideDetailsRobolectricTest {
         repository.insertSetting("hide_sensitive_info", "true")
         val rows = render(factory)
 
-        assertTrue("$rows", rows.any { "prod-db" in it && "HP 93" in it && "CPU 12%" in it && "1m ago" in it })
+        assertTrue("$rows", rows.any { "prod-db" in it && "HP 93" in it && "CPU 12%" in it && "checked " in it })
         assertTrue("$rows", rows.any { "Unnamed host" in it && "HP 71" in it && "CPU 21%" in it })
         assertNoAddress(rows)
     }
@@ -74,6 +77,26 @@ class WidgetHideDetailsRobolectricTest {
         assertTrue(shown, "prod-db" in shown && "HP 93" in shown && "CPU 12%" in shown)
         assertEquals(0xFF22D3EE.toInt(), view.findViewById<TextView>(R.id.widget_server_health).currentTextColor)
         assertEquals(0xFFD1D5DB.toInt(), view.findViewById<TextView>(R.id.widget_server_metrics).currentTextColor)
+    }
+
+    @Test
+    fun aCheckIsShownWithItsClockTimeAndOnAnotherDayWithItsDate() {
+        fun at(day: Int, hour: Int, minute: Int) = Calendar.getInstance().run {
+            clear()
+            set(2026, Calendar.DECEMBER, day, hour, minute)
+            timeInMillis
+        }
+        val now = at(29, 15, 46)
+        ShadowSettings.set24HourTimeFormat(true)
+
+        assertEquals("15:45", widgetCheckTime(application, at(29, 15, 45), now))
+        assertEquals("00:01", widgetCheckTime(application, at(29, 0, 1), now))
+        val yesterday = widgetCheckTime(application, at(28, 23, 59), now)
+        assertTrue(yesterday, "23:59" in yesterday && "Dec 28" in yesterday)
+
+        ShadowSettings.set24HourTimeFormat(false)
+        val afternoon = widgetCheckTime(application, at(29, 15, 45), now)
+        assertTrue(afternoon, "3:45" in afternoon && "PM" in afternoon)
     }
 
     private var namedId = 0

@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.hardware.usb.UsbManager
-import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import androidx.annotation.StringRes
@@ -29,6 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jetsetslow.omniterm.ui.widget.HIDE_WIDGET_DETAILS_KEY
+import com.jetsetslow.omniterm.background.HostCheckTimes
+import com.jetsetslow.omniterm.data.phoneHasNetwork
 import com.jetsetslow.omniterm.ui.widget.OmniTermWidgetUpdater
 import com.jetsetslow.omniterm.background.BackgroundChecks
 import com.jetsetslow.omniterm.billing.UnlockState
@@ -5125,8 +5126,7 @@ class AppViewModel @JvmOverloads constructor(
             repository.updateAuthState(srv.id, "ok", null)
             repository.updateReachability(srv.id, "online", srv.lastLatency.coerceAtLeast(0))
             withContext(Dispatchers.Main) {
-                probedServerIds[srv.id] = true
-                lastCheckedAt[srv.id] = System.currentTimeMillis()
+                noteChecked(srv.id)
             }
         }
     }
@@ -5699,6 +5699,8 @@ class AppViewModel @JvmOverloads constructor(
         // Doing this once in init (at process/viewmodel start) avoids periodic performance hits.
         // Every status, health and sign-in write waits for it (the repository orders them), so a
         // probe or terminal that reports first is never wiped by a reset landing after it.
+        // A state that was set back was not found by a check, so no check time stands beside it.
+        HostCheckTimes.clear(application)
         repository.startConnectionStateReset(safeScope)
         // Load settings, security configs, generate examples
         loadSecuritySettings()
@@ -6441,8 +6443,7 @@ class AppViewModel @JvmOverloads constructor(
                 if (completed) {
                     withContext(NonCancellable) {
                         withContext(Dispatchers.Main) {
-                            probedServerIds[srv.id] = true
-                            lastCheckedAt[srv.id] = System.currentTimeMillis()
+                            noteChecked(srv.id)
                         }
                     }
                 }
@@ -6819,6 +6820,14 @@ class AppViewModel @JvmOverloads constructor(
 
     /** When each host was last checked, by the poll or by hand, for the state a host with auto refresh off shows. */
     val lastCheckedAt = mutableStateMapOf<Int, Long>()
+
+    /** Host [serverId]'s check ended with a result; the widget reads the time after the app is closed. */
+    private fun noteChecked(serverId: Int) {
+        val now = System.currentTimeMillis()
+        probedServerIds[serverId] = true
+        lastCheckedAt[serverId] = now
+        HostCheckTimes.record(getApplication(), serverId, now)
+    }
 
     /**
      * Turns host [serverId]'s auto refresh on or off. Off, nothing automatic reaches it: no polling,
@@ -7260,15 +7269,7 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /**
-     * Whether the phone has a network at all. Without one every host and endpoint looks down, so
-     * Host Offline and the phone-side checks record nothing rather than alert about all of them.
-     * Unknown counts as yes, so a platform quirk cannot silence alerts.
-     */
-    private fun phoneHasNetwork(): Boolean = runCatching {
-        val cm = getApplication<Application>().getSystemService(ConnectivityManager::class.java) ?: return@runCatching true
-        cm.activeNetwork != null
-    }.getOrDefault(true)
+    private fun phoneHasNetwork(): Boolean = phoneHasNetwork(getApplication())
 
     /** When each host's [HostChecks.PROBE] is next due, by host id. */
     private val hostChecksDueAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
@@ -8551,12 +8552,7 @@ class AppViewModel @JvmOverloads constructor(
         widgetRefreshJob?.cancel()
         widgetRefreshJob = safeScope.launch {
             if (delayMs > 0) delay(delayMs)
-            runCatching { OmniTermWidgetUpdater.updateAll(getApplication()) }
-                .onFailure { failure ->
-                    if (failure !is CancellationException) {
-                        android.util.Log.w("OmniTermWidget", "Widget refresh failed", failure)
-                    }
-                }
+            OmniTermWidgetUpdater.updateAllLogged(getApplication())
         }
     }
 

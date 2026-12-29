@@ -31,7 +31,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 /**
  * The opt-in periodic check: off unless the user turned it on in Settings after the battery
@@ -53,6 +56,9 @@ object BackgroundChecks {
 
     /** Android's own floor for periodic jobs; asking for less is silently raised to it. */
     const val PERIOD_MINUTES = 15L
+
+    /** How many hosts one round checks at the same time. */
+    private const val PARALLEL_HOSTS = 4
 
     /** Only the explicit "true" is on: a fresh install and an upgrade (no row) read as off. */
     fun isEnabled(stored: String?): Boolean = stored == "true"
@@ -99,25 +105,43 @@ object BackgroundChecks {
         transport: SshTransport,
     ): Boolean {
         if (!isEnabled(repository.getSetting(SETTING_KEY))) return false
+        val hosts = repository.getAllServers().filter { it.autoRefresh }
+        checkHosts(context, repository, transport, hosts)
+        if (hosts.isNotEmpty()) OmniTermWidgetUpdater.updateAllLogged(context)
+        return true
+    }
+
+    /**
+     * Checks [hosts], [PARALLEL_HOSTS] at a time so one that does not answer does not hold up the
+     * others, and calls [onChecked] after each one that got a result.
+     */
+    suspend fun checkHosts(
+        context: Context,
+        repository: AppRepository,
+        transport: SshTransport,
+        hosts: List<ServerEntity>,
+        onChecked: suspend (ServerEntity) -> Unit = {},
+    ) {
         // The same pinned-key store (TOFU) the interactive sessions use. A job may start the
         // process with no screen open, and nobody is there to approve an unknown key: an unpinned
         // host fails closed, never trusted silently.
         SshHostKeyTrust.init(context)
-        val hosts = repository.getAllServers().filter { it.autoRefresh }
-        for (srv in hosts) {
-            try {
-                checkHost(repository, transport, srv)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("OmniTermBackground", "Background check of \"${srv.name}\" failed", e)
+        val permits = Semaphore(PARALLEL_HOSTS)
+        coroutineScope {
+            for (srv in hosts) launch {
+                permits.withPermit {
+                    try {
+                        checkHost(repository, transport, srv)
+                        HostCheckTimes.record(context, srv.id)
+                        onChecked(srv)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("OmniTermBackground", "Background check of \"${srv.name}\" failed", e)
+                    }
+                }
             }
         }
-        if (hosts.isNotEmpty()) {
-            runCatching { OmniTermWidgetUpdater.updateAll(context) }
-                .onFailure { if (it !is CancellationException) Log.w("OmniTermWidget", "Widget refresh failed", it) }
-        }
-        return true
     }
 
     /** The metrics probe for one host, followed by the same writes the app makes for its reading. */

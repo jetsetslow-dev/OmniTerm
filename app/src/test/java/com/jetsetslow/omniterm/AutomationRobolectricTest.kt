@@ -238,5 +238,9 @@ class AutomationRobolectricTest {
         prefs.edit().putInt("next_job_id", 0xFFFF).commit()
         assertEquals(0x4F4D_FFFF, AutomationJobs.nextJobId(context))
         assertEquals(0x4F4D_0000, AutomationJobs.nextJobId(context))
+        // The background checks' own job sits in the range and is never handed out.
+        prefs.edit().putInt("next_job_id", 0x1000).commit()
+        assertEquals(0x4F4D_1001, AutomationJobs.nextJobId(context))
+        assertEquals(0x4F4D_1002, AutomationJobs.nextJobId(context))
     }
 }

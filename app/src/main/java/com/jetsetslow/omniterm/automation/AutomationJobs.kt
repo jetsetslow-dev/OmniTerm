@@ -12,6 +12,7 @@ import android.os.PersistableBundle
 import android.util.Log
 import com.jetsetslow.omniterm.CrashGuard
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.background.BackgroundChecks
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
@@ -106,7 +107,9 @@ object AutomationJobs {
     /** The next job id, advancing the persisted counter first. */
     internal fun nextJobId(context: Context): Int = synchronized(jobIdLock) {
         val prefs = context.applicationContext.getSharedPreferences(JOB_PREFS, Context.MODE_PRIVATE)
-        val next = prefs.getInt(KEY_NEXT_JOB_ID, 0) and 0xFFFF
+        var next = prefs.getInt(KEY_NEXT_JOB_ID, 0) and 0xFFFF
+        // The background checks' periodic job has an id in this range: a run must not replace it.
+        if (JOB_ID_BASE + next == BackgroundChecks.JOB_ID) next++
         prefs.edit().putInt(KEY_NEXT_JOB_ID, (next + 1) and 0xFFFF).commit()
         JOB_ID_BASE + next
     }
@@ -123,9 +126,15 @@ object AutomationJobs {
      * with no delay before that. False when Android refused both.
      */
     fun schedule(context: Context, request: AutomationRequest): Boolean {
-        val scheduler = context.getSystemService(JobScheduler::class.java) ?: return false
         val id = nextJobId(context)
-        fun builder() = JobInfo.Builder(id, ComponentName(context, AutomationJobService::class.java)).setExtras(request.toExtras())
+        return scheduleNow(context) {
+            JobInfo.Builder(id, ComponentName(context, AutomationJobService::class.java)).setExtras(request.toExtras())
+        }
+    }
+
+    /** Schedules the job [builder] describes to start right away, as [schedule] says. */
+    internal fun scheduleNow(context: Context, builder: () -> JobInfo.Builder): Boolean {
+        val scheduler = context.getSystemService(JobScheduler::class.java) ?: return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             // Out of expedited quota, Android refuses the job rather than delaying it; run it as a plain job then.
             if (scheduler.schedule(builder().setExpedited(true).build()) == JobScheduler.RESULT_SUCCESS) return true

@@ -62,7 +62,27 @@ class WidgetRowModelTest {
     fun `hide details keeps the sample time so the row can still show its age`() {
         val row = widgetRowModel(host, sample, hideDetails = true)
 
-        assertThat(row.sampledAt).isEqualTo(sample.timestamp)
+        assertThat(row.checkedAt).isEqualTo(sample.timestamp)
+    }
+
+    @Test
+    fun `a check that found the host offline gives the row its time and drops the old reading`() {
+        val offline = host.copy(status = "offline", healthScore = -1)
+        val checkedAt = sample.timestamp + 3 * WIDGET_STALE_AFTER_MS
+        val row = widgetRowModel(offline, sample, hideDetails = false, lastCheckAt = checkedAt)
+
+        assertThat(row.checkedAt).isEqualTo(checkedAt)
+        assertThat(row.metric).isNull()
+        assertThat(widgetRowLook(row.serverStatus, row.checkedAt, checkedAt)).isEqualTo(WidgetRowLook.OFFLINE)
+        assertThat(widgetRowModel(offline, null, hideDetails = false, lastCheckAt = checkedAt).checkedAt)
+            .isEqualTo(checkedAt)
+    }
+
+    @Test
+    fun `a check that read the host keeps its reading`() {
+        val row = widgetRowModel(host, sample, hideDetails = false, lastCheckAt = sample.timestamp + 5)
+
+        assertThat(row.metric).isEqualTo(sample)
     }
 
     @Test
@@ -87,7 +107,7 @@ class WidgetRowModelTest {
 
     @Test
     fun `a row with no sample is never online`() {
-        assertThat(widgetRowLook("online", sampledAtMs = null, nowMs = 1_800_000_000_000L))
+        assertThat(widgetRowLook("online", checkedAtMs = null, nowMs = 1_800_000_000_000L))
             .isEqualTo(WidgetRowLook.NO_DATA)
     }
 }
