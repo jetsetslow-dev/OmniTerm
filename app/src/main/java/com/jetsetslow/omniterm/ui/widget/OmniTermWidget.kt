@@ -8,20 +8,24 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Looper
+import android.text.format.DateUtils
 import android.view.View
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
+import androidx.annotation.StringRes
 import com.jetsetslow.omniterm.CrashGuard
 import com.jetsetslow.omniterm.MainActivity
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.background.HostCheckTimes
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.phoneHasNetwork
 import com.jetsetslow.omniterm.incoming.LaunchProof
 import com.jetsetslow.omniterm.ui.MeasurementSystem
 import com.jetsetslow.omniterm.ui.OperationGeneration
-import com.jetsetslow.omniterm.ui.formatAge
 import com.jetsetslow.omniterm.ui.formatTemperature
+import java.util.Calendar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -69,14 +73,26 @@ internal suspend fun runWidgetRender(block: suspend () -> Unit): Throwable? =
 /** The "Hide details on widgets" setting; off unless stored as "true". */
 internal const val HIDE_WIDGET_DETAILS_KEY = "hide_widget_details"
 
-/** One widget row: the host plus its freshest persisted telemetry (may be null/stale). */
+/** The hosts chosen for widget [appWidgetId]; null shows every host. */
+internal fun widgetHostIds(context: Context, appWidgetId: Int): Set<Int>? =
+    context.getSharedPreferences("widget_prefs", Context.MODE_PRIVATE)
+        .getStringSet("widget_$appWidgetId", null)
+        ?.mapNotNull { it.toIntOrNull() }
+        ?.toSet()
+        ?.takeIf { it.isNotEmpty() }
+
+/** When a host's state was last seen: its last check, or its last reading when that is newer. */
+internal fun widgetCheckedAt(metric: MetricHistoryEntity?, lastCheckAt: Long?): Long? =
+    listOfNotNull(metric?.timestamp, lastCheckAt).maxOrNull()
+
+/** One widget row: the host plus when its state was last seen (null if never). */
 internal data class WidgetServerRow(
     val server: ServerEntity,
-    val metric: MetricHistoryEntity?,
+    val checkedAt: Long?,
 )
 
 /**
- * How old a widget sample may be and still count as live: two 30-minute widget update periods.
+ * How old a host's last check may be and still count as live: two 30-minute widget update periods.
  * Past it, at least one scheduled refresh saw nothing newer, so the row is stale, not live.
  */
 internal const val WIDGET_STALE_AFTER_MS = 2 * 30 * 60 * 1000L
@@ -85,7 +101,10 @@ internal const val WIDGET_STALE_AFTER_MS = 2 * 30 * 60 * 1000L
  * One launcher-visible row. It never carries an address, so "Hide sensitive info", which replaces
  * addresses with host names, changes nothing here. With "Hide details on widgets" on
  * ([HIDE_WIDGET_DETAILS_KEY]), the host name, health and metric values are dropped here so they
- * never reach RemoteViews; only the click id, status and sample time remain.
+ * never reach RemoteViews; only the click id, status and check time remain.
+ *
+ * [metric] is also dropped when a newer check got no reading (the host is offline, say): beside
+ * that check's time, the old values would pass for current ones.
  */
 internal data class WidgetRowModel(
     val serverId: Int,
@@ -93,7 +112,7 @@ internal data class WidgetRowModel(
     val name: String?,
     val healthScore: Int?,
     val metric: MetricHistoryEntity?,
-    val sampledAt: Long?,
+    val checkedAt: Long?,
     val masked: Boolean,
 )
 
@@ -101,13 +120,14 @@ internal fun widgetRowModel(
     server: ServerEntity,
     metric: MetricHistoryEntity?,
     hideDetails: Boolean,
+    lastCheckAt: Long? = null,
 ): WidgetRowModel = WidgetRowModel(
     serverId = server.id,
     serverStatus = server.status,
     name = if (hideDetails) null else server.name,
     healthScore = if (hideDetails) null else server.healthScore,
-    metric = if (hideDetails) null else metric,
-    sampledAt = metric?.timestamp,
+    metric = metric?.takeUnless { hideDetails || (server.healthScore < 0 && lastCheckAt != null && lastCheckAt > it.timestamp) },
+    checkedAt = widgetCheckedAt(metric, lastCheckAt),
     masked = hideDetails,
 )
 
@@ -116,11 +136,11 @@ internal enum class WidgetRowLook { ONLINE, CONNECTING, OFFLINE, STALE, NO_DATA 
 
 internal fun widgetRowLook(
     serverStatus: String,
-    sampledAtMs: Long?,
+    checkedAtMs: Long?,
     nowMs: Long,
 ): WidgetRowLook = when {
-    sampledAtMs == null -> WidgetRowLook.NO_DATA
-    nowMs - sampledAtMs > WIDGET_STALE_AFTER_MS -> WidgetRowLook.STALE
+    checkedAtMs == null -> WidgetRowLook.NO_DATA
+    nowMs - checkedAtMs > WIDGET_STALE_AFTER_MS -> WidgetRowLook.STALE
     serverStatus == "online" -> WidgetRowLook.ONLINE
     serverStatus == "connecting" -> WidgetRowLook.CONNECTING
     else -> WidgetRowLook.OFFLINE
@@ -143,9 +163,17 @@ object OmniTermWidgetUpdater {
         if (ids.isNotEmpty()) update(context, ids)
     }
 
+    /** [updateAll] for a caller with nobody to tell: a failed render is logged. */
+    suspend fun updateAllLogged(context: Context) {
+        runWidgetRender { updateAll(context) }
+            ?.let { android.util.Log.w("OmniTermWidget", "Widget refresh failed", it) }
+    }
+
+    /** Renders [appWidgetIds] from what is stored; [notice] takes the title's place in this render. */
     suspend fun update(
         context: Context,
         appWidgetIds: IntArray,
+        @StringRes notice: Int? = null,
         publishIfCurrent: (Int, () -> Unit) -> Unit = { _, publish -> publish() },
     ) {
         if (appWidgetIds.isEmpty()) return
@@ -159,7 +187,7 @@ object OmniTermWidgetUpdater {
                 publishIfCurrent(appWidgetId) {
                     manager.updateAppWidget(
                         appWidgetId,
-                        createRemoteViews(appContext, appWidgetId, rows),
+                        createRemoteViews(appContext, appWidgetId, rows, notice),
                     )
                     // Keep this off the main thread: the launcher may answer it by re-entering our
                     // RemoteViewsFactory.onDataSetChanged() synchronously, which blocks on a DB read.
@@ -202,33 +230,32 @@ object OmniTermWidgetUpdater {
         val latestByServer = db.metricHistoryDao()
             .getLatestMetricsForAllServers()
             .associateBy { it.serverId }
-        return allServers.map { server -> WidgetServerRow(server, latestByServer[server.id]) }
+        val checks = HostCheckTimes.all(context)
+        return allServers.map { WidgetServerRow(it, widgetCheckedAt(latestByServer[it.id], checks[it.id])) }
     }
 
     private fun createRemoteViews(
         context: Context,
         appWidgetId: Int,
         allRows: List<WidgetServerRow>,
+        @StringRes notice: Int?,
     ): RemoteViews {
-        val selectedIds = context.getSharedPreferences("widget_prefs", Context.MODE_PRIVATE)
-            .getStringSet("widget_$appWidgetId", null)
-            ?.mapNotNull { it.toIntOrNull() }
-            ?.toSet()
-        val rows = if (selectedIds.isNullOrEmpty()) {
-            allRows
-        } else {
-            allRows.filter { it.server.id in selectedIds }
-        }
+        val chosen = widgetHostIds(context, appWidgetId)
+        val rows = allRows.filter { chosen == null || it.server.id in chosen }
 
         val now = System.currentTimeMillis()
         return RemoteViews(context.packageName, R.layout.omniterm_widget).apply {
             setTextViewText(
                 R.id.widget_title,
-                context.getString(
-                    R.string.widget_fleet_summary,
-                    rows.count { widgetRowLook(it.server.status, it.metric?.timestamp, now) == WidgetRowLook.ONLINE },
-                    rows.size,
-                ),
+                when {
+                    notice != null -> context.getString(notice)
+                    rows.isNotEmpty() && WidgetHostCheck.isChecking(appWidgetId) -> context.getString(R.string.widget_checking)
+                    else -> context.getString(
+                        R.string.widget_fleet_summary,
+                        rows.count { widgetRowLook(it.server.status, it.checkedAt, now) == WidgetRowLook.ONLINE },
+                        rows.size,
+                    )
+                },
             )
             setOnClickPendingIntent(R.id.widget_title, openAppPendingIntent(context, appWidgetId))
             setOnClickPendingIntent(R.id.widget_refresh, refreshPendingIntent(context, appWidgetId))
@@ -340,7 +367,7 @@ internal fun bindWidgetRow(
     now: Long,
     measurementSystem: MeasurementSystem,
 ): RemoteViews {
-    val look = widgetRowLook(row.serverStatus, row.sampledAt, now)
+    val look = widgetRowLook(row.serverStatus, row.checkedAt, now)
     val stale = look == WidgetRowLook.STALE || look == WidgetRowLook.NO_DATA
     return RemoteViews(context.packageName, R.layout.omniterm_widget_row).apply {
         setImageViewResource(
@@ -385,14 +412,13 @@ internal fun bindWidgetRow(
         }
         setTextColor(R.id.widget_server_health, if (stale) WIDGET_STALE_GREY else WIDGET_HEALTH_COLOR)
         setTextColor(R.id.widget_server_metrics, if (stale) WIDGET_STALE_GREY else WIDGET_METRICS_COLOR)
-        val age = row.sampledAt?.let { formatAge(it, now) }
+        val checked = row.checkedAt?.let { widgetCheckTime(context, it, now) }
         setTextViewText(
             R.id.widget_server_age,
             when {
-                row.sampledAt == null -> context.getString(R.string.widget_no_data)
-                age == null -> context.getString(R.string.widget_data_just_now)
-                stale -> context.getString(R.string.widget_data_age_stale, age)
-                else -> context.getString(R.string.widget_data_age, age)
+                checked == null -> context.getString(R.string.widget_no_data)
+                stale -> context.getString(R.string.widget_checked_at_stale, checked)
+                else -> context.getString(R.string.widget_checked_at, checked)
             },
         )
         setOnClickFillInIntent(
@@ -402,6 +428,19 @@ internal fun bindWidgetRow(
                 .putExtra("shortcut_server_id", row.serverId),
         )
     }
+}
+
+/**
+ * When a host was checked, as a clock time in the phone's own format, with the date when that was not today.
+ * Not an age: a widget is only drawn now and then, and a "1m ago" drawn once goes on saying so.
+ */
+internal fun widgetCheckTime(context: Context, checkedAtMs: Long, nowMs: Long): String {
+    fun day(ms: Long) = Calendar.getInstance().run {
+        timeInMillis = ms
+        get(Calendar.YEAR) to get(Calendar.DAY_OF_YEAR)
+    }
+    val date = if (day(checkedAtMs) == day(nowMs)) 0 else DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH
+    return DateUtils.formatDateTime(context, checkedAtMs, DateUtils.FORMAT_SHOW_TIME or date)
 }
 
 private fun widgetMetricsText(
@@ -471,11 +510,8 @@ private class OmniTermWidgetRowFactory(
         runCatching {
             withTimeout(WIDGET_LOAD_TIMEOUT_MS) {
                 val db = AppDatabase.getDatabase(context)
-                val selectedIds = context
-                    .getSharedPreferences("widget_prefs", Context.MODE_PRIVATE)
-                    .getStringSet("widget_$appWidgetId", null)
-                    ?.mapNotNull { it.toIntOrNull() }
-                    ?.toSet()
+                val chosen = widgetHostIds(context, appWidgetId)
+                val checks = HostCheckTimes.all(context)
                 val metrics = db.metricHistoryDao()
                     .getLatestMetricsForAllServers()
                     .associateBy { it.serverId }
@@ -483,8 +519,8 @@ private class OmniTermWidgetRowFactory(
                     .getSetting(HIDE_WIDGET_DETAILS_KEY)?.value
                     ?.toBooleanStrictOrNull() ?: false
                 val loaded = db.serverDao().getAllServers()
-                    .filter { selectedIds.isNullOrEmpty() || it.id in selectedIds }
-                    .map { widgetRowModel(it, metrics[it.id], hideDetails) }
+                    .filter { chosen == null || it.id in chosen }
+                    .map { widgetRowModel(it, metrics[it.id], hideDetails, checks[it.id]) }
                 val system = MeasurementSystem.fromSetting(
                     db.appSettingDao().getSetting("measurement_system")?.value
                 )
@@ -553,7 +589,31 @@ class OmniTermWidgetReceiver : AppWidgetProvider() {
                 AppWidgetManager.INVALID_APPWIDGET_ID,
             )
             if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                renderAsync(context, intArrayOf(appWidgetId))
+                checkHosts(context, appWidgetId)
+            }
+        }
+    }
+
+    /**
+     * The refresh button: starts a check of the widget's hosts, with the title saying so while the
+     * rows stay readable. [WidgetHostCheck] then shows each result as it comes.
+     */
+    private fun checkHosts(context: Context, appWidgetId: Int) {
+        render(context, intArrayOf(appWidgetId)) { publishIfCurrent ->
+            suspend fun show(@StringRes notice: Int? = null) =
+                OmniTermWidgetUpdater.update(context, intArrayOf(appWidgetId), notice, publishIfCurrent)
+            when {
+                // Without a network every host would look offline, which says nothing about them.
+                !phoneHasNetwork(context) -> show(R.string.widget_no_network)
+                !WidgetHostCheck.begin(context, appWidgetId) -> show()
+                else -> {
+                    // Shown before the job starts, so it can never land on top of the job's result.
+                    try {
+                        show()
+                    } finally {
+                        if (!WidgetHostCheck.schedule(context, appWidgetId)) show(R.string.widget_check_failed)
+                    }
+                }
             }
         }
     }
@@ -567,27 +627,29 @@ class OmniTermWidgetReceiver : AppWidgetProvider() {
     }
 
     private fun renderAsync(context: Context, appWidgetIds: IntArray) {
-        // RemoteViews has no implicit busy state. Publish this before starting I/O so even a manual
-        // refresh of an already-populated widget gives immediate, accessible feedback.
-        val generations = refreshGenerations.begin(appWidgetIds.toList())
+        // RemoteViews has no implicit busy state: this is what shows until the rows are read.
         OmniTermWidgetUpdater.showLoading(context, appWidgetIds)
+        render(context, appWidgetIds) { publishIfCurrent ->
+            OmniTermWidgetUpdater.update(context, appWidgetIds, publishIfCurrent = publishIfCurrent)
+        }
+    }
+
+    /** Runs [update] off the main thread; a newer render of the same widget wins, and a failure shows the error card. */
+    private fun render(
+        context: Context,
+        appWidgetIds: IntArray,
+        update: suspend (publishIfCurrent: (Int, () -> Unit) -> Unit) -> Unit,
+    ) {
+        val generations = refreshGenerations.begin(appWidgetIds.toList())
+        val publishIfCurrent: (Int, () -> Unit) -> Unit = { id, publish ->
+            refreshGenerations.publishIfCurrent(id, generations.getValue(id), publish)
+        }
         val pendingResult = goAsync()
         CrashGuard.scope("Widget refresh", Dispatchers.IO).launch {
             try {
-                OmniTermWidgetUpdater.update(context, appWidgetIds) { id, publish ->
-                    refreshGenerations.publishIfCurrent(id, generations.getValue(id), publish)
-                }
-            } catch (timeout: TimeoutCancellationException) {
-                android.util.Log.w("OmniTermWidget", "Widget data load timed out", timeout)
-                OmniTermWidgetUpdater.showError(context, appWidgetIds) { id, publish ->
-                    refreshGenerations.publishIfCurrent(id, generations.getValue(id), publish)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Throwable) {
-                android.util.Log.w("OmniTermWidget", "Widget refresh failed", failure)
-                OmniTermWidgetUpdater.showError(context, appWidgetIds) { id, publish ->
-                    refreshGenerations.publishIfCurrent(id, generations.getValue(id), publish)
+                runWidgetRender { update(publishIfCurrent) }?.let { failure ->
+                    android.util.Log.w("OmniTermWidget", "Widget refresh failed", failure)
+                    OmniTermWidgetUpdater.showError(context, appWidgetIds, publishIfCurrent)
                 }
             } finally {
                 pendingResult.finish()

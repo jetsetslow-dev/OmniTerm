@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
@@ -27,6 +28,7 @@ import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.HostDisplay
 import com.jetsetslow.omniterm.ui.OverflowLazyColumn
 import com.jetsetslow.omniterm.ui.SafeLaunchedEffect
+import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -38,6 +40,8 @@ class OmniTermWidgetConfigActivity : ComponentActivity() {
 
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
+        // The bars' icons follow light or dark, as the theme below does.
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         setResult(RESULT_CANCELED)
@@ -95,7 +99,7 @@ class OmniTermWidgetConfigActivity : ComponentActivity() {
                 loading = false
             }
 
-            MaterialTheme {
+            MyApplicationTheme {
                 Scaffold(
                     topBar = {
                         TopAppBar(
