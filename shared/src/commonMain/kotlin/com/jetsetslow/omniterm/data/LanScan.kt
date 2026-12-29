@@ -5,7 +5,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Host Scan's sweep of the phone's own network ([LanNetwork]): each address probed at most
@@ -98,10 +97,14 @@ object LanScan {
         probe: suspend (String) -> T?,
     ): List<T> = coroutineScope {
         val limiter = Semaphore(concurrency)
-        val done = AtomicInteger()
+        val lock = SyncLock()
+        var done = 0
         addresses.map { address ->
             async {
-                limiter.withPermit { probe(address) }.also { onProgress(done.incrementAndGet(), addresses.size) }
+                limiter.withPermit { probe(address) }.also {
+                    val n = lock.withLock { ++done }
+                    onProgress(n, addresses.size)
+                }
             }
         }.awaitAll().filterNotNull()
     }
