@@ -1,7 +1,9 @@
 package com.jetsetslow.omniterm.data.tunnel
 
 import com.jetsetslow.omniterm.data.EndpointChecks
-import org.json.JSONObject
+import com.jetsetslow.omniterm.data.orgJsonString
+import com.jetsetslow.omniterm.data.orgJsonText
+import com.jetsetslow.omniterm.data.readJsonTree
 
 /**
  * A Tailscale tunnel's settings, stored as its configuration (TunnelEntity.config, encrypted) in
@@ -14,11 +16,8 @@ data class TailscaleSettings(
     val authKey: String = "",
     val hostname: String = "",
 ) {
-    fun toConfig(): String = JSONObject()
-        .put("controlUrl", controlUrl.trim())
-        .put("authKey", authKey.trim())
-        .put("hostname", hostname.trim())
-        .toString()
+    fun toConfig(): String =
+        orgJsonText("controlUrl" to controlUrl.trim(), "authKey" to authKey.trim(), "hostname" to hostname.trim())
 
     /**
      * Whether the control server is reached over plain HTTP across a network: the tunnel then
@@ -38,8 +37,8 @@ data class TailscaleSettings(
     companion object {
         /** The settings in [config], or null when it is not a Tailscale tunnel's. */
         fun parse(config: String): TailscaleSettings? = runCatching {
-            val o = JSONObject(config)
-            TailscaleSettings(o.optString("controlUrl"), o.optString("authKey"), o.optString("hostname"))
+            val o = readJsonTree(config) as? Map<*, *> ?: return@runCatching null
+            TailscaleSettings(o.orgJsonString("controlUrl").orEmpty(), o.orgJsonString("authKey").orEmpty(), o.orgJsonString("hostname").orEmpty())
         }.getOrNull()
 
         /** A device name the tailnet takes from a phone's model: letters, digits and hyphens. */

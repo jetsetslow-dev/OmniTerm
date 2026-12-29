@@ -143,6 +143,31 @@ class KubeTest {
     }
 
     @Test
+    fun parseTimeMatchesCalendarForEveryDayFrom1970To2100() {
+        val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+        var days = 0L
+        for (year in 1970..2100) {
+            for (month in 1..12) {
+                val maxDay = when (month) {
+                    1, 3, 5, 7, 8, 10, 12 -> 31
+                    4, 6, 9, 11 -> 30
+                    2 -> if ((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)) 29 else 28
+                    else -> 0
+                }
+                for (day in 1..maxDay) {
+                    cal.clear()
+                    cal.set(year, month - 1, day, 0, 0, 0)
+                    val expected = cal.timeInMillis
+                    val text = "%04d-%02d-%02dT00:00:00Z".format(year, month, day)
+                    assertThat(Kube.parseTime(text)).isEqualTo(expected)
+                    days++
+                }
+            }
+        }
+        assertThat(days).isEqualTo(47847L)
+    }
+
+    @Test
     fun timesAgesAndErrors() {
         val t = Kube.parseTime("2026-11-02T10:00:00Z")!!
         assertThat(Kube.parseTime("2026-11-02T12:00:00.123456+02:00")).isEqualTo(t)

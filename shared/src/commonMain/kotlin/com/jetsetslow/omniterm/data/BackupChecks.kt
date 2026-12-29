@@ -1,7 +1,5 @@
 package com.jetsetslow.omniterm.data
 
-import com.squareup.moshi.Moshi
-import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
@@ -38,7 +36,7 @@ object BackupChecks {
         VZDUMP("vzdump", "Proxmox vzdump files", "");
 
         companion object {
-            fun of(key: String): Tool? = entries.find { it.key == key.trim().lowercase(Locale.ROOT) }
+            fun of(key: String): Tool? = entries.find { it.key == key.trim().lowercase() }
         }
     }
 
@@ -213,7 +211,7 @@ object BackupChecks {
 
     private fun restic(rc: Int, json: String, err: String, now: Long): Outcome {
         // restic 0.17+: 10 no repository, 11 locked, 12 wrong password; older ones exit 1 with the reason.
-        val e = err.lowercase(Locale.ROOT)
+        val e = err.lowercase()
         return when {
             rc == 10 || (rc != 0 && ("repository does not exist" in e || "unable to open config file" in e || "is there a repository" in e)) ->
                 Outcome(REPO_MISSING, err)
@@ -236,7 +234,7 @@ object BackupChecks {
     private fun borg(rc: Int, json: String, err: String, now: Long): Outcome {
         // Borg 1.4 with BORG_EXIT_CODES=modern: 13 no repository, 15 not a repository, 52 wrong
         // passphrase; 1.2 exits 2 with the reason. 1 is a warning with a listing.
-        val e = err.lowercase(Locale.ROOT)
+        val e = err.lowercase()
         return when {
             rc == 13 || rc == 15 || (rc >= 2 && ("does not exist" in e || "is not a valid repository" in e)) -> Outcome(REPO_MISSING, err)
             rc == 52 || (rc >= 2 && "passphrase" in e) -> Outcome(AUTH_FAILED, err)
@@ -261,7 +259,7 @@ object BackupChecks {
     }
 
     private fun pbs(rc: Int, json: String, err: String, now: Long): Outcome {
-        val e = err.lowercase(Locale.ROOT)
+        val e = err.lowercase()
         return when {
             rc != 0 && ("authentication failed" in e || "permission check failed" in e || "401" in e || "no password" in e || "password is required" in e) ->
                 Outcome(AUTH_FAILED, err)
@@ -304,9 +302,7 @@ object BackupChecks {
 
     private fun clip(s: String) = if (s.length > 160) s.take(159) + "…" else s
 
-    private val json = Moshi.Builder().build().adapter(Any::class.java).lenient()
-
-    private fun parseJson(text: String): Any? = if (text.isBlank()) null else runCatching { json.fromJson(text) }.getOrNull()
+    private fun parseJson(text: String): Any? = if (text.isBlank()) null else runCatching { readJsonTree(text, lenient = true) }.getOrNull()
 
     private fun list(text: String): List<*>? = parseJson(text) as? List<*>
 
@@ -314,7 +310,7 @@ object BackupChecks {
      * An RFC 3339 time (restic's, with its offset), or one without an offset (Borg's), taken as
      * UTC when [assumeUtc]. Parsed by hand: java.time needs Android 8.0.
      */
-    internal fun epochOf(text: String, assumeUtc: Boolean = false): Long? {
+    fun epochOf(text: String, assumeUtc: Boolean = false): Long? {
         val m = ISO_TIME.matchEntire(text.trim()) ?: return null
         val (y, mo, d, h, mi, s) = m.destructured
         val zone = m.groupValues[8]
@@ -332,16 +328,6 @@ object BackupChecks {
     }
 
     private val ISO_TIME = Regex("""^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|z|[+-]\d{2}:?\d{2})?$""")
-
-    /** Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's days_from_civil). */
-    private fun daysFromCivil(year: Int, month: Int, day: Int): Long {
-        val y = (if (month <= 2) year - 1 else year).toLong()
-        val era = (if (y >= 0) y else y - 399) / 400
-        val yoe = y - era * 400
-        val doy = (153 * (if (month > 2) month - 3 else month + 9) + 2) / 5 + day - 1
-        val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
-        return era * 146_097 + doe - 719_468
-    }
 
     fun breached(value: Float, thresholdHours: Float): Boolean = value < 0f || value > thresholdHours
 
@@ -364,8 +350,8 @@ object BackupChecks {
     /** The last reading as the rule list shows it: the age and which backup, or the error. */
     fun summary(value: Float, detail: String): String = when {
         value >= 0f -> "Newest backup ${age(value)} old" + if (detail.isNotBlank()) " ($detail)" else ""
-        detail.isNotBlank() -> describe(value).replaceFirstChar { it.uppercase(Locale.ROOT) } + ": $detail"
-        else -> describe(value).replaceFirstChar { it.uppercase(Locale.ROOT) }
+        detail.isNotBlank() -> describe(value).replaceFirstChar { it.uppercase() } + ": $detail"
+        else -> describe(value).replaceFirstChar { it.uppercase() }
     }
 
     /** The notification line for an alert. */
@@ -382,4 +368,14 @@ object BackupChecks {
             else -> "$tool check failed" + if (detail.isNotBlank()) ": $detail" else ""
         }
     }
+}
+
+/** Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's days_from_civil). */
+fun daysFromCivil(year: Int, month: Int, day: Int): Long {
+    val y = (if (month <= 2) year - 1 else year).toLong()
+    val era = (if (y >= 0) y else y - 399) / 400
+    val yoe = y - era * 400
+    val doy = (153 * (if (month > 2) month - 3 else month + 9) + 2) / 5 + day - 1
+    val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146_097 + doe - 719_468
 }

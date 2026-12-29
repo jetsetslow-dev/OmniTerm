@@ -4,7 +4,6 @@ import com.jetsetslow.omniterm.data.HostMetrics
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
-import java.util.Locale
 
 val quickScriptOsOptions = listOf("Any", "Linux", "FreeBSD", "Darwin", "Windows")
 /** Systems a script can target; each matches the platform key the metrics probe reports ([systemPlatformKey]). */
@@ -94,7 +93,7 @@ fun scriptTargetsHost(script: QuickScriptEntity, metrics: HostMetrics?): Boolean
     val osMatches = script.targetOs.equals("Any", ignoreCase = true) ||
         script.targetOs.isBlank() ||
         os.equals(script.targetOs, ignoreCase = true) ||
-        platforms.contains(script.targetOs.lowercase(Locale.ROOT))
+        platforms.contains(script.targetOs.lowercase())
     val systemMatches = script.targetSystem.equals("Any", ignoreCase = true) ||
         script.targetSystem.isBlank() ||
         platforms.contains(systemPlatformKey(script.targetSystem))
@@ -117,5 +116,5 @@ fun legacyCategoryPlatformKey(category: String): String? = when (category) {
 fun systemPlatformKey(system: String): String = when (system) {
     "Home Assistant" -> "homeassistant"
     "Raspberry Pi" -> "raspberry"
-    else -> system.lowercase(Locale.ROOT).replace(" ", "")
+    else -> system.lowercase().replace(" ", "")
 }

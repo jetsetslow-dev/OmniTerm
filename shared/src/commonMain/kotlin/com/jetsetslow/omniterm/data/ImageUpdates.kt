@@ -1,8 +1,5 @@
 package com.jetsetslow.omniterm.data
 
-import com.squareup.moshi.Moshi
-import java.util.Locale
-
 /**
  * Whether the images a host's containers run have a newer build in their registry: the digest the
  * registry gives for the image's tag, asked with a manifest HEAD request on the host itself (so a
@@ -67,7 +64,7 @@ object ImageUpdates {
         val parts = name.split('/')
         val first = parts.first()
         val hasRegistry = parts.size > 1 && ('.' in first || ':' in first || first == "localhost")
-        val registry = if (hasRegistry) first.lowercase(Locale.ROOT) else DOCKER_HUB
+        val registry = if (hasRegistry) first.lowercase() else DOCKER_HUB
         if (hasRegistry && !HOST.matches(registry)) return null
         var path = (if (hasRegistry) parts.drop(1) else parts)
         if (path.isEmpty() || path.any { !COMPONENT.matches(it) }) return null
@@ -103,14 +100,12 @@ object ImageUpdates {
         val partial: String? = null,
     )
 
-    private val json = Moshi.Builder().build().adapter(Any::class.java).lenient()
-
     fun parseListing(raw: String): Listing {
         val images = raw.lineSequence().mapNotNull { line ->
             val cells = line.trimEnd('\r').split('\t')
             if (cells.size < 3 || cells[0] !in setOf("docker", "podman")) return@mapNotNull null
             val missing = cells[2].trim() == "!MISSING"
-            val digests = if (missing) null else runCatching { json.fromJson(cells[2].trim()) as? List<*> }.getOrNull()
+            val digests = if (missing) null else runCatching { readJsonTree(cells[2].trim(), lenient = true) as? List<*> }.getOrNull()
                 ?.mapNotNull { (it as? String)?.substringAfter('@', "")?.takeIf { d -> d.startsWith("sha256:") } }?.toSet()
             Local(cells[0], cells[1].trim(), digests, missing)
         }.toList()

@@ -76,8 +76,8 @@ expect("mcp" in suites([APP + "data/mcp/McpHttpServer.kt"]), True, "data/mcp sel
 expect("mcp" in suites([APP + "ui/McpScreen.kt"]), True, "McpScreen selects mcp")
 expect("incoming" in suites([APP + "incoming/IncomingActivity.kt"]), True, "IncomingActivity selects incoming")
 expect("key-install" in suites([SHARED + "KeyInstall.kt"]), True, "KeyInstall selects key-install")
-expect("backup-checks" in suites([APP + "data/BackupChecks.kt"]), True, "BackupChecks selects backup-checks")
-expect("host-checks" in suites([APP + "data/HostChecks.kt"]), True, "HostChecks selects host-checks")
+expect("backup-checks" in suites([SHARED + "BackupChecks.kt"]), True, "BackupChecks selects backup-checks")
+expect("host-checks" in suites([SHARED + "HostChecks.kt"]), True, "HostChecks selects host-checks")
 expect("script-check" in suites([SHARED + "ScriptChecks.kt"]), True, "ScriptChecks selects script-check")
 for path in (SHARED + "PartialReads.kt", APP + "ui/PartialNote.kt", SHARED + "data/SystemSpecs.kt", SHARED + "RemoteParsers.kt"):
     expect("partial-reads" in suites([path]), True, f"{path} selects partial-reads")

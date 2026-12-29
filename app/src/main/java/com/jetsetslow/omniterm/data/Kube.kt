@@ -1,8 +1,6 @@
 package com.jetsetslow.omniterm.data
 
 import com.jetsetslow.omniterm.data.RemoteCommands.shellQuote
-import java.util.Calendar
-import java.util.TimeZone
 
 /** What a pod, deployment or node's state means at a glance, for its colour. */
 enum class KubeHealth { Ok, Progressing, Failed, Idle }
@@ -461,16 +459,14 @@ object Kube {
     fun parseTime(text: String): Long? {
         val m = TIME.matchEntire(text.trim()) ?: return null
         val g = m.groupValues
-        val calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-            clear()
-            set(g[1].toInt(), g[2].toInt() - 1, g[3].toInt(), g[4].toInt(), g[5].toInt(), g[6].toInt())
-        }
+        val days = daysFromCivil(g[1].toInt(), g[2].toInt(), g[3].toInt())
+        val utc = days * 86_400_000L + g[4].toInt() * 3_600_000L + g[5].toInt() * 60_000L + g[6].toInt() * 1_000L
         val zone = g[7]
         val offsetMinutes = if (zone == "Z") 0 else {
             val sign = if (zone[0] == '-') -1 else 1
             sign * (zone.substring(1, 3).toInt() * 60 + zone.substring(4, 6).toInt())
         }
-        return calendar.timeInMillis - offsetMinutes * 60_000L
+        return utc - offsetMinutes * 60_000L
     }
 
     /** An age as kubectl prints it: 45s, 12m, 30h, 9d. */

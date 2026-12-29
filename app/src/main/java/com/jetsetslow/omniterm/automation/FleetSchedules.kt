@@ -28,6 +28,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import java.util.TimeZone
 
 /**
  * Fleet's schedules: a saved script run on its targets at set times. Each schedule waits as one
@@ -52,6 +53,9 @@ object FleetSchedules {
     // What changes the jobs takes turns: the app start's [reconcile] reads the schedules, then drops
     // the jobs it did not see, so a schedule saved or switched on in between lost its job.
     private val jobs = Mutex()
+
+    private fun nextRunAt(schedule: FleetScheduleEntity, after: Long): Long =
+        FleetScheduleTiming.nextRun(schedule, after, TimeZone.getDefault()::getOffset)
 
     private fun scheduleJobId(scheduleId: Int, now: Boolean): Int {
         var h = (scheduleId.toLong() * 0x9E3779B1L) xor ((if (now) 0x4F4F_0001L else 0x4F4E_0002L) * 0x85EBCA6BL)
@@ -131,7 +135,7 @@ object FleetSchedules {
             cancel(context, scheduleId)
             return
         }
-        val next = if (schedule.enabled) FleetScheduleTiming.nextRun(schedule, now) else null
+        val next = if (schedule.enabled) nextRunAt(schedule, now) else null
         repository.setFleetScheduleNextRun(scheduleId, next)
         if (isRunning(scheduleId)) return
         if (next == null) runCatching { scheduler(context)?.cancel(timerJobId(scheduleId)) } else arm(context, scheduleId, next, now)
@@ -148,7 +152,7 @@ object FleetSchedules {
             runCatching { scheduler(context)?.cancel(timerJobId(scheduleId)) }
             return
         }
-        val next = FleetScheduleTiming.nextRun(schedule, startedAt).let { if (it <= now) FleetScheduleTiming.nextRun(schedule, now) else it }
+        val next = nextRunAt(schedule, startedAt).let { if (it <= now) nextRunAt(schedule, now) else it }
         repository.setFleetScheduleNextRun(scheduleId, next)
         arm(context, scheduleId, next, now)
     }
@@ -224,7 +228,7 @@ object FleetSchedules {
             if (isRunning(schedule.id)) continue
             val pending = runCatching { scheduler.getPendingJob(timerJobId(schedule.id)) }.getOrNull()
             if (pending != null && schedule.nextRunAt != null) continue
-            val next = schedule.nextRunAt ?: FleetScheduleTiming.nextRun(schedule, now).also { repository.setFleetScheduleNextRun(schedule.id, it) }
+            val next = schedule.nextRunAt ?: nextRunAt(schedule, now).also { repository.setFleetScheduleNextRun(schedule.id, it) }
             arm(context, schedule.id, next, now)
         }
     }

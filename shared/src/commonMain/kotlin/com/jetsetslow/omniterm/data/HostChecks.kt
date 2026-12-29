@@ -1,7 +1,5 @@
 package com.jetsetslow.omniterm.data
 
-import java.util.Locale
-
 /**
  * Alert rules about a host's state rather than a usage figure: whether it answers at all, failed
  * services, containers in trouble, storage health, the last ZFS scrub, a UPS on battery, a
@@ -148,7 +146,7 @@ object HostChecks {
         val zfs = known("ZFS")?.map { it.split('\t') }
         val pools = zfs?.mapNotNull { cells -> cells.getOrNull(0)?.takeIf { it.isNotBlank() }?.let { it to cells } }
         val poolProblems = pools?.filter { (_, cells) -> !cells.getOrElse(1) { "" }.equals("ONLINE", ignoreCase = true) }
-            ?.map { (name, cells) -> "$name (${cells.getOrElse(1) { "unknown" }.trim().lowercase(Locale.ROOT)})" }
+            ?.map { (name, cells) -> "$name (${cells.getOrElse(1) { "unknown" }.trim().lowercase()})" }
         val mdProblems = known("MDSTAT")?.let(::mdArrayProblems)
         return Reading(
             failedServices = known("FAILED")?.map { it.trim() },
@@ -157,7 +155,7 @@ object HostChecks {
             scrubbedAt = pools?.mapNotNull { (name, cells) -> cells.getOrNull(2)?.trim()?.toLongOrNull()?.let { name to it } }?.toMap(),
             upsOnBattery = known("UPS")?.mapNotNull { line ->
                 val name = line.substringBefore('\t').trim()
-                val status = line.substringAfter('\t', "").split(' ').map { it.trim().uppercase(Locale.ROOT) }
+                val status = line.substringAfter('\t', "").split(' ').map { it.trim().uppercase() }
                 name.takeIf { it.isNotEmpty() && ("OB" in status || "LB" in status) }
             },
             rebootRequired = known("REBOOT")?.any { it.trim() == "yes" },

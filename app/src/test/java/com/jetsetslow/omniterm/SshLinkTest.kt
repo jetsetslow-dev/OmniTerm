@@ -71,6 +71,27 @@ class SshLinkTest {
         ).forEach { assertNull(it, SshLink.parse(it)) }
     }
 
+    @Test
+    fun percentDecodingMatchesCurrentInputs() {
+        val cases = linkedMapOf(
+            "ssh://jo%20doe@h" to "jo doe",
+            "ssh://ana%40corp@h" to "ana@corp",
+            "ssh://zo%C3%AB@h" to "zoë",
+            "ssh://a%2Fb%3Ac%3Bd%3Fe%23f%25g@h" to "a/b:c;d?e#f%g",
+            "ssh://%41@h" to "A",
+        )
+        cases.forEach { (input, user) -> assertEquals(input, user, SshLink.parse(input)?.user) }
+        listOf(
+            "ssh://us%ZZer@h",
+            "ssh://us%+1er@h",
+            "ssh://us%4@h",
+            "ssh://%C3@h",
+            "ssh://%80@h",
+            "ssh://%C0%AE@h",
+            "ssh://%ED%A0%80@h",
+        ).forEach { assertNull(it, SshLink.parse(it)) }
+    }
+
     @Test fun theLabelShowsOnlyWhatIsKept() {
         assertEquals("nas.lan", SshLink("nas.lan", 22, null).label)
         assertEquals("root@[2001:db8::1]:2200", SshLink("2001:db8::1", 2200, "root").label)

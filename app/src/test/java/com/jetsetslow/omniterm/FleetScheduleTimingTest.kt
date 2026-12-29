@@ -73,10 +73,10 @@ class FleetScheduleTimingTest {
         val constant = Regex("""const val (\w+) = "daily"""").find(defaults)?.groupValues?.get(1)
         assertNotNull("AutomationDefaults declares the daily repeat", constant)
         assertTrue("the fleet schedule default uses it", File(root, "$data/Entities.kt").readText().contains("val repeat: String = AutomationDefaults.$constant"))
-        assertTrue("the daily repeat uses it", File(root, "app/src/main/java/com/jetsetslow/omniterm/data/FleetScheduleTiming.kt").readText().contains("const val DAILY = AutomationDefaults.$constant"))
+        assertTrue("the daily repeat uses it", File(root, "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/FleetScheduleTiming.kt").readText().contains("const val DAILY = AutomationDefaults.$constant"))
     }
 
-    private fun next(schedule: FleetScheduleEntity, after: Long) = FleetScheduleTiming.nextRun(schedule, after, TimeZone.getTimeZone(london))
+    private fun next(schedule: FleetScheduleEntity, after: Long) = FleetScheduleTiming.nextRun(schedule, after, TimeZone.getTimeZone(london)::getOffset)
 
     private fun at(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long =
         ZonedDateTime.of(LocalDateTime.of(year, month, day, hour, minute), london).toInstant().toEpochMilli()
