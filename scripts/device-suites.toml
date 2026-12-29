@@ -1132,7 +1132,7 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreens.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/AutomationGen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/ComposeBuilder.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/ImageUpdates.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/ImageUpdates.kt",
   "app/src/androidTest/java/com/jetsetslow/omniterm/ComposeBuilderBackNavigationTest.kt",
   "app/src/androidTest/java/com/jetsetslow/omniterm/ComposeBuilderStateSyncTest.kt",
 ]
@@ -1158,7 +1158,7 @@ areas = ["kubernetes"]
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/BackupHistory.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/BackupChecks.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/BackupChecks.kt",
 ]
 areas = ["backup"]
 

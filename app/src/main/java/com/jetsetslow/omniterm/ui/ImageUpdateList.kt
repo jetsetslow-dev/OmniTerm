@@ -116,11 +116,12 @@ internal fun UpdateBadge(modifier: Modifier = Modifier) {
 @Composable
 private fun checkSummary(report: ImageUpdates.Report?, checking: Boolean, unreachable: Boolean): String {
     val updates = report?.let(ImageUpdates::count)?.toInt() ?: 0
+    val problem = report?.problem
     return when {
         checking -> stringResource(R.string.image_updates_checking)
         unreachable -> stringResource(R.string.image_updates_unreachable)
         report == null -> stringResource(R.string.image_updates_not_checked_yet)
-        report.problem != null -> stringResource(R.string.image_not_checked, report.problem)
+        problem != null -> stringResource(R.string.image_not_checked, problem)
         else -> pluralStringResource(R.plurals.image_updates_found, updates, updates)
     }
 }
