@@ -1,6 +1,8 @@
 package com.jetsetslow.omniterm.data
 
 import com.jetsetslow.omniterm.data.RemoteCommands.shellQuote
+import kotlin.math.floor
+import kotlin.math.roundToLong
 
 /** What a pod, deployment or node's state means at a glance, for its colour. */
 enum class KubeHealth { Ok, Progressing, Failed, Idle }
@@ -449,8 +451,9 @@ object Kube {
     }
 
     private fun trimNumber(value: Double): String {
-        val rounded = kotlin.math.round(value * 10) / 10.0
-        return if (rounded == kotlin.math.floor(rounded)) rounded.toLong().toString() else rounded.toString()
+        // Halves go up, as with Java's Math.round (kotlin.math.round takes the even one: 1.25 GiB would read 1.2).
+        val rounded = (value * 10).takeUnless { it.isNaN() }?.roundToLong()?.div(10.0) ?: 0.0
+        return if (rounded == floor(rounded)) rounded.toLong().toString() else rounded.toString()
     }
 
     private val TIME = Regex("(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})")

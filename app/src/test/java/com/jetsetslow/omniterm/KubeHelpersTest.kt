@@ -39,6 +39,9 @@ class KubeHelpersTest {
         assertEquals("", Kube.formatCpu(""))
         assertEquals("junk", Kube.formatCpu("junk"))
         assertEquals("-1 CPU", Kube.formatCpu("-1"))
+        // A half goes up, and what a host sends instead of a number does not crash.
+        assertEquals("0.3 CPU", Kube.formatCpu("250m"))
+        assertEquals("0 CPU", Kube.formatCpu("NaN"))
     }
 
     @Test
@@ -47,6 +50,8 @@ class KubeHelpersTest {
             "1Ki" to "0 MiB",
             "1Mi" to "1 MiB",
             "1Gi" to "1 GiB",
+            "1280Mi" to "1.3 GiB",
+            "2304Mi" to "2.3 GiB",
             "128974848" to "123 MiB",
             "129e6" to "123 MiB",
             "12Ei" to "12884901888 GiB",
