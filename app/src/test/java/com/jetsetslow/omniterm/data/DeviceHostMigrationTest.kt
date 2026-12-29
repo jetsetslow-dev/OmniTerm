@@ -16,10 +16,9 @@ class DeviceHostMigrationTest {
             assertThat(now["hostId"]).isEqualTo(false to "INTEGER")
             assertThat(now - "hostId").isEqualTo(columns(40, table))
         }
-        assertThat(statementsOf(AppDatabase.MIGRATION_40_41)).containsExactly(
+        assertThat(statementsOf(from = 40)).containsExactly(
             "ALTER TABLE `snmp_devices` ADD COLUMN `hostId` INTEGER",
             "ALTER TABLE `proxmox_servers` ADD COLUMN `hostId` INTEGER",
         )
-        assertThat(AppDatabase.ALL_MIGRATIONS.toList()).contains(AppDatabase.MIGRATION_40_41)
     }
 }
