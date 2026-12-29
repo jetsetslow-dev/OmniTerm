@@ -160,13 +160,13 @@ object Proxmox {
      * A guest that started and neither finished nor failed (the job was stopped) failed with
      * [jobStatus], or "did not finish" when the job itself says OK.
      */
-    internal fun backupLog(lines: List<String>, jobStatus: String): Map<Int, String?> {
+    fun backupLog(lines: List<String>, jobStatus: String): Map<Int, String?> {
         val result = LinkedHashMap<Int, String?>()
         val open = LinkedHashSet<Int>()
         for (line in lines) {
             val l = line.trim()
             // A guest ID too long for a number is no guest of this job: the line is skipped.
-            STARTED.find(l)?.let { val vmid = it.groupValues[1].toIntOrNull() ?: continue; open += vmid; result.putIfAbsent(vmid, null) }
+            STARTED.find(l)?.let { val vmid = it.groupValues[1].toIntOrNull() ?: continue; open += vmid; if (vmid !in result) result[vmid] = null }
             FINISHED.find(l)?.let { val vmid = it.groupValues[1].toIntOrNull() ?: continue; open -= vmid; result[vmid] = null }
             FAILED.find(l)?.let { val vmid = it.groupValues[1].toIntOrNull() ?: continue; open -= vmid; result[vmid] = it.groupValues[2].trim().ifEmpty { "failed" } }
         }
@@ -178,7 +178,7 @@ object Proxmox {
      * What finished [task] did for each guest: a task of one guest from its status; a whole job from
      * its [log] (null when it was not read: then only its status is known, for no guest).
      */
-    internal fun run(task: Task, log: Map<Int, String?>?): BackupRun? {
+    fun run(task: Task, log: Map<Int, String?>?): BackupRun? {
         if (!ended(task)) return null
         val vmid = task.id.toIntOrNull()
         val guests = when {
@@ -229,7 +229,7 @@ object Proxmox {
      * check failed (/vms/100, VM.PowerMgmt)"), and parameter errors in the body's "errors" ([body],
      * the answer's JSON as maps and lists).
      */
-    internal fun refusal(code: Int, reason: String, body: Any?): String {
+    fun refusal(code: Int, reason: String, body: Any?): String {
         val errors = body.at("errors") as? Map<*, *>
         val detail = errors?.entries?.joinToString("; ") { (k, v) -> "$k: ${v.toString().trim()}" }.orEmpty()
         return when (code) {
@@ -307,7 +307,7 @@ class ProxmoxApi(private val transport: ProxmoxTransport, private val taskWaitMs
 
     /** Each guest's result in finished backup job [task]'s log, read once; null when it cannot be read. */
     private suspend fun backupLog(task: Proxmox.Task): Map<Int, String?>? {
-        synchronized(logs) { logs[task.upid] }?.let { return it }
+        logsLock.withLock { logs[task.upid] }?.let { return it }
         val lines = mutableListOf<String>()
         try {
             while (lines.size < LOG_LINES_MAX) {
@@ -321,7 +321,7 @@ class ProxmoxApi(private val transport: ProxmoxTransport, private val taskWaitMs
             return null
         }
         return Proxmox.backupLog(lines, task.status).also { log ->
-            synchronized(logs) {
+            logsLock.withLock {
                 logs[task.upid] = log
                 while (logs.size > LOGS_KEPT) logs.remove(logs.keys.first())
             }
@@ -367,7 +367,7 @@ class ProxmoxApi(private val transport: ProxmoxTransport, private val taskWaitMs
         throw ProxmoxException("still running on the server")
     }
 
-    internal companion object {
+    companion object {
         private const val TASK_WAIT_MS = 120_000L
         private const val TASK_POLL_MS = 1_000L
         private const val LOG_PAGE = 500
@@ -375,6 +375,10 @@ class ProxmoxApi(private val transport: ProxmoxTransport, private val taskWaitMs
         private const val LOGS_KEPT = 200
 
         /** Backup job logs already read, by task UPID (unique to its cluster and time), oldest first. */
-        internal val logs = LinkedHashMap<String, Map<Int, String?>>()
+        private val logs = LinkedHashMap<String, Map<Int, String?>>()
+        private val logsLock = SyncLock()
+
+        /** For tests: no log read yet. */
+        fun forgetLogs() = logsLock.withLock { logs.clear() }
     }
 }

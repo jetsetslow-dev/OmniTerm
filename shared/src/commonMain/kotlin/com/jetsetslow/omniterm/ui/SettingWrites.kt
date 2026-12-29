@@ -15,7 +15,7 @@ import com.jetsetslow.omniterm.data.AppSettingEntity
  *
  * Used on the main thread only.
  */
-internal class SettingWrites {
+class SettingWrites {
     private val pending = LinkedHashMap<String, String>()
 
     /**

@@ -41,7 +41,7 @@ class ProxmoxApiTest {
 
     @Before
     fun startServer() {
-        synchronized(ProxmoxApi.logs) { ProxmoxApi.logs.clear() }
+        ProxmoxApi.forgetLogs()
         https = HttpsServer.create(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0)
         https.httpsConfigurator = HttpsConfigurator(certificate.serverContext)
         https.createContext("/") { exchange -> exchange.use { answer(it) } }

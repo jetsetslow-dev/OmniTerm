@@ -61,14 +61,15 @@ fun AttachTmuxDialog(viewModel: AppViewModel) {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.tmux_sessions_on, srv.name), style = MaterialTheme.typography.titleLarge)
                 val sessions = listing.sessions
+                val error = listing.error
                 when {
                     listing.loading -> Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.listing_tmux_sessions), fontSize = OmniTextSize.Dense)
                     }
-                    listing.error != null -> Text(
-                        listing.error,
+                    error != null -> Text(
+                        error,
                         color = OmniTheme.status.error,
                         fontSize = OmniTextSize.Dense,
                         modifier = Modifier.testTag("tmux.attach.error"),

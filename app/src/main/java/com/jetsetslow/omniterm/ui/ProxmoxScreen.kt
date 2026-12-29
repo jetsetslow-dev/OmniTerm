@@ -176,10 +176,12 @@ private fun ProxmoxServerCard(
 private fun ProxmoxOverviewView(id: Int, overview: Proxmox.Overview, onGuest: (Proxmox.Guest) -> Unit) {
     Text(stringResource(R.string.proxmox_version, overview.version), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("proxmox.version.$id"))
     for (n in overview.nodes) {
+        val memUsed = n.memUsed
+        val memTotal = n.memTotal
         val parts = listOfNotNull(
             stringResource(if (n.online) R.string.proxmox_online else R.string.proxmox_offline),
             n.cpu?.let { stringResource(R.string.proxmox_cpu, UsageShare.fraction(it).toInt()) },
-            if (n.memUsed != null && n.memTotal != null) stringResource(R.string.proxmox_mem, formatBytes(n.memUsed), formatBytes(n.memTotal)) else null,
+            if (memUsed != null && memTotal != null) stringResource(R.string.proxmox_mem, formatBytes(memUsed), formatBytes(memTotal)) else null,
             n.uptime?.takeIf { it > 0 }?.let { stringResource(R.string.proxmox_up, formatUptime(it)) },
         )
         Text(
@@ -226,11 +228,13 @@ private fun ProxmoxOverviewView(id: Int, overview: Proxmox.Overview, onGuest: (P
 
 @Composable
 private fun guestLine(g: Proxmox.Guest): String {
+    val memUsed = g.memUsed
+    val memTotal = g.memTotal
     val parts = listOfNotNull(
         g.label,
         if (g.template) stringResource(R.string.proxmox_template) else g.status,
         g.cpu?.takeIf { g.running }?.let { stringResource(R.string.proxmox_cpu, UsageShare.fraction(it).toInt()) },
-        if (g.running && g.memUsed != null && g.memTotal != null) stringResource(R.string.proxmox_mem, formatBytes(g.memUsed), formatBytes(g.memTotal)) else null,
+        if (g.running && memUsed != null && memTotal != null) stringResource(R.string.proxmox_mem, formatBytes(memUsed), formatBytes(memTotal)) else null,
         g.uptime?.takeIf { g.running && it > 0 }?.let { stringResource(R.string.proxmox_up, formatUptime(it)) },
         g.node,
     )

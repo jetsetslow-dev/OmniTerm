@@ -1,5 +1,7 @@
 package com.jetsetslow.omniterm.ui
 
+import com.jetsetslow.omniterm.data.SyncLock
+
 /**
  * Platform-neutral latest-operation-wins coordination.
  *
@@ -8,30 +10,30 @@ package com.jetsetslow.omniterm.ui
  * request.  Keeping this free of Android and Compose types makes the policy directly portable to
  * a shared Kotlin/iOS presentation layer.
  */
-internal class OperationGeneration<Key> {
+class OperationGeneration<Key> {
     private val generations = mutableMapOf<Key, Long>()
+    private val lock = SyncLock()
 
-    @Synchronized
     fun begin(keys: Collection<Key>): Map<Key, Long> =
-        keys.associateWith { key ->
-            val next = (generations[key] ?: 0L) + 1L
-            generations[key] = next
-            next
+        lock.withLock {
+            keys.associateWith { key ->
+                val next = (generations[key] ?: 0L) + 1L
+                generations[key] = next
+                next
+            }
         }
 
-    @Synchronized
-    fun isCurrent(key: Key, generation: Long): Boolean = generations[key] == generation
+    fun isCurrent(key: Key, generation: Long): Boolean = lock.withLock { generations[key] == generation }
 
     /** Runs publication atomically with respect to [begin], closing the check-then-publish race. */
     fun publishIfCurrent(key: Key, generation: Long, publish: () -> Unit): Boolean =
-        synchronized(this) {
-            if (generations[key] != generation) return@synchronized false
+        lock.withLock {
+            if (generations[key] != generation) return@withLock false
             publish()
             true
         }
 
-    @Synchronized
     fun forget(keys: Collection<Key>) {
-        keys.forEach(generations::remove)
+        lock.withLock { keys.forEach(generations::remove) }
     }
 }

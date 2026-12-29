@@ -19,7 +19,7 @@ class LatestRun(
     private val scope: CoroutineScope,
     private val context: CoroutineContext = EmptyCoroutineContext,
 ) {
-    private val lock = Any()
+    private val lock = SyncLock()
     private var running = false
     private var next: (suspend () -> Unit)? = null
     private val _busy = MutableStateFlow(false)
@@ -28,25 +28,28 @@ class LatestRun(
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
     fun request(block: suspend () -> Unit) {
-        synchronized(lock) {
+        val shouldStart = lock.withLock {
             if (running) {
                 next = block
-                return
+                false
+            } else {
+                running = true
+                _busy.value = true
+                true
             }
-            running = true
-            _busy.value = true
         }
+        if (!shouldStart) return
         scope.launch(context) {
             var current: (suspend () -> Unit)? = block
             while (current != null) {
                 current()
-                current = synchronized(lock) {
+                current = lock.withLock {
                     next.also { next = null; if (it == null) { running = false; _busy.value = false } }
                 }
             }
         }.invokeOnCompletion { cause ->
             // Cancelled or failed, possibly before it started: the next request starts afresh.
-            if (cause != null) synchronized(lock) { running = false; next = null; _busy.value = false }
+            if (cause != null) lock.withLock { running = false; next = null; _busy.value = false }
         }
     }
 }
