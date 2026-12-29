@@ -151,9 +151,11 @@ class E2eAutomationTest {
             val taskerRun = requireNotNull(taskerUse.runKey) { "the use links its run" }
             composeRule.waitUntil(5_000) { TestNotifications.posted(RunNotifications.idFor(taskerRun)) == null }
 
-            // On the token's card: keep the result however it ends.
-            composeRule.onNodeWithTag("automation.grant.${grant.id}.notify").performScrollTo().performClick()
-            composeRule.onNodeWithTag("automation.grant.${grant.id}.notify.${RunNotify.ALWAYS}").performClick()
+            // In the token's Edit: keep the result however it ends.
+            composeRule.onNodeWithTag("automation.grant.${grant.id}.edit").performScrollTo().performClick()
+            composeRule.waitUntil(5_000) { composeRule.showsNode(hasTestTag("automation.edit.notify.${RunNotify.ALWAYS}")) }
+            composeRule.onNodeWithTag("automation.edit.notify.${RunNotify.ALWAYS}").performScrollTo().performClick()
+            composeRule.onNodeWithTag("automation.edit.save").performClick()
             composeRule.waitUntil(5_000) { runBlocking { repository.automationGrantById(grant.id) }?.notify == RunNotify.ALWAYS }
 
             // A plain broadcast and its reply.

@@ -90,14 +90,10 @@ class E2eMcpTest {
 
         try {
             // What the user picks: this host shared, reached through, any command allowed.
-            // Each widening stages for re-authentication (U3-3); confirm it as the dialog would.
-            composeRule.runOnUiThread { vm.saveMcpHosts(listOf(host.id)) }
-            composeRule.waitUntil(10_000) { vm.pendingMcpScope != null }
-            composeRule.runOnUiThread { vm.confirmPendingMcpScope() }
-            composeRule.runOnUiThread { vm.saveMcpTunnel(host.id, port) }
-            composeRule.waitUntil(10_000) { vm.pendingMcpScope != null }
-            composeRule.runOnUiThread { vm.confirmPendingMcpScope() }
-            composeRule.runOnUiThread { vm.saveMcpAnyCommand(true) }
+            // It widens what assistants may do, so it stages for re-authentication (U3-3); confirm it as the dialog would.
+            composeRule.runOnUiThread {
+                vm.changeMcpOptions { it.copy(hostIds = setOf(host.id), tunnelHostId = host.id, tunnelPort = port, anyCommand = true) }
+            }
             composeRule.waitUntil(10_000) { vm.pendingMcpScope != null }
             composeRule.runOnUiThread { vm.confirmPendingMcpScope() }
             composeRule.waitUntil(10_000) {
@@ -120,7 +116,10 @@ class E2eMcpTest {
             // The assistant's runs keep their result notification however they end.
             assertEquals(RunNotify.FAILURES, vm.mcpConfig.value.notify)
             composeRule.onNodeWithTag("mcp.notify.${RunNotify.ALWAYS}").performScrollTo().performClick()
-            composeRule.waitUntil(5_000) { vm.mcpConfig.value.notify == RunNotify.ALWAYS }
+            composeRule.waitUntil(5_000) { vm.settingsDirty }
+            assertEquals("nothing is stored before Save", RunNotify.FAILURES, vm.mcpConfig.value.notify)
+            composeRule.onNodeWithTag("settings.save").performClick()
+            composeRule.waitUntil(5_000) { vm.mcpConfig.value.notify == RunNotify.ALWAYS && !vm.settingsDirty }
 
             // PL-5: the host's own menu stops assistants seeing it at once, and lets them again only after the check.
             composeRule.runOnUiThread { vm.navigateTo(Screen.Servers) }

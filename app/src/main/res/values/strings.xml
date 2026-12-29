@@ -2516,6 +2516,7 @@
     <string name="fleet_run_interrupted">"OmniTerm was closed before this host finished. A tmux session and output files may still be on this host; nothing was cleaned up remotely."</string>
     <string name="automation_grant_missing_script">"a deleted script"</string>
     <string name="automation_revoke">"Revoke"</string>
+    <string name="automation_grant_notify">"Notifications: %1$s"</string>
     <string name="automation_edit_token">"Edit token"</string>
     <string name="automation_edit_script_note">"The script this token runs doesn\'t change. Revoke it and make a new token to run a different script."</string>
     <string name="automation_revoke_title">"Revoke this token?"</string>
@@ -2631,8 +2632,8 @@
     <string name="mcp_widen_question_any_command">"Let assistants ask to run any command?"</string>
     <string name="mcp_widen_question_reach">"Let a computer reach the assistant through %1$s?"</string>
     <string name="mcp_widen_no_screen_lock">"This phone has no screen lock, so OmniTerm cannot check it is you. Anyone holding the phone could widen what assistants may do."</string>
-    <string name="mcp_widen_cancelled">"Assistant scope was not widened because authentication was cancelled or failed."</string>
-    <string name="mcp_scope_changed">"The assistant\'s scope changed since authentication, so it was not widened. Try again."</string>
+    <string name="mcp_widen_cancelled">"Nothing was saved, because authentication was cancelled or failed."</string>
+    <string name="mcp_scope_changed">"The assistant\'s settings changed since authentication, so nothing was saved. Try again."</string>
     <string name="mcp_widen_already_pending">"Another assistant scope change is already waiting for authentication, so this one was not made."</string>
     <string name="mcp_revoke_title">"Revoke the token?"</string>
     <string name="mcp_revoke_text">"Every assistant using it is refused from now on. Make a new token to connect again."</string>

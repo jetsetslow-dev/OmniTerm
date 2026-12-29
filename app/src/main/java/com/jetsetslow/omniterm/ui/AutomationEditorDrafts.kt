@@ -248,7 +248,11 @@ class AutomationEditTokenDraft(val initialGrant: AutomationGrantEntity) {
     val errorTextState = mutableStateOf<String?>(null)
     var errorText by errorTextState
 
-    /** Whether the label (trimmed) or the host set differs from what the dialog opened from. */
+    /** Whether runs with the token show a notification ([RunNotify]). */
+    var notify by mutableStateOf(RunNotify.of(initialGrant.notify))
+
+    /** Whether the label (trimmed), the host set or the notifications differ from what the dialog opened from. */
     val changed: Boolean
-        get() = label.trim() != initialLabel || hostIds.toSet() != initialIds.toSet()
+        get() = label.trim() != initialLabel || hostIds.toSet() != initialIds.toSet() ||
+            notify != RunNotify.of(initialGrant.notify)
 }

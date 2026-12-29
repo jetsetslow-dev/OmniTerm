@@ -4,6 +4,7 @@ import com.jetsetslow.omniterm.data.AlertForwarding
 import com.jetsetslow.omniterm.data.AnsiblePlaybookEntity
 import com.jetsetslow.omniterm.data.AnsibleTask
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
+import com.jetsetslow.omniterm.data.RunNotify
 import com.jetsetslow.omniterm.data.FleetScheduleEntity
 import com.jetsetslow.omniterm.data.PlaybookForm
 import com.jetsetslow.omniterm.data.TerraformConfigEntity
@@ -191,6 +192,11 @@ class AutomationEditorDraftsTest {
 
         withId.hostIds.add(3)
         assertTrue(withId.changed)
+        withId.hostIds.remove(3)
+        assertFalse(withId.changed)
+
+        withId.notify = RunNotify.ALWAYS
+        assertTrue("another notification choice is a change", withId.changed)
     }
 
     @Test

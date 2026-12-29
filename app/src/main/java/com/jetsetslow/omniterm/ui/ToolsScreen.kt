@@ -3921,6 +3921,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
     // Staged drafts for all settings; applied to the ViewModel only on Save.
     var draftDark by rememberSaveable { mutableStateOf(viewModel.isDarkModeEnabled) }
     var draftAmoled by rememberSaveable { mutableStateOf(viewModel.isAmoledEnabled) }
+    var draftHostDensity by rememberSaveable { mutableStateOf(viewModel.hostDensity) }
     var draftHighlightLimit by rememberSaveable { mutableStateOf(viewModel.editorHighlightLimit) }
     var draftAccessibility by rememberSaveable { mutableStateOf(viewModel.isAccessibilityEnabled) }
     var draftTextScale by rememberSaveable { mutableStateOf(viewModel.textScale) }
@@ -3931,6 +3932,8 @@ fun SettingsToolView(viewModel: AppViewModel) {
     var draftKeepOn by rememberSaveable { mutableStateOf(viewModel.defaultKeepScreenOn) }
     var draftBgKeepAlive by rememberSaveable { mutableStateOf(viewModel.isBackgroundKeepAlive) }
     var draftKeepAwake by rememberSaveable { mutableStateOf(viewModel.isKeepAwakeEnabled) }
+    // On only once its warning was accepted (see the switch).
+    var draftBackgroundChecks by rememberSaveable { mutableStateOf(viewModel.backgroundChecksEnabled) }
     var draftBatterySaver by rememberSaveable { mutableStateOf(viewModel.batterySaverEnabled) }
     var draftBatterySaverPct by rememberSaveable { mutableStateOf(viewModel.batterySaverThresholdPct) }
     var draftRetention by rememberSaveable { mutableStateOf(viewModel.metricsRetentionDays) }
@@ -3977,6 +3980,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
 
     val dirty = draftDark != viewModel.isDarkModeEnabled ||
         draftAmoled != viewModel.isAmoledEnabled ||
+        draftHostDensity != viewModel.hostDensity ||
         draftHighlightLimit != viewModel.editorHighlightLimit ||
         draftAccessibility != viewModel.isAccessibilityEnabled ||
         draftTextScale != viewModel.textScale ||
@@ -3985,6 +3989,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         draftKeepOn != viewModel.defaultKeepScreenOn ||
         draftBgKeepAlive != viewModel.isBackgroundKeepAlive ||
         draftKeepAwake != viewModel.isKeepAwakeEnabled ||
+        draftBackgroundChecks != viewModel.backgroundChecksEnabled ||
         draftBatterySaver != viewModel.batterySaverEnabled ||
         draftBatterySaverPct != viewModel.batterySaverThresholdPct ||
         draftRetention != viewModel.metricsRetentionDays ||
@@ -4016,6 +4021,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
     fun resetDrafts() {
         draftDark = viewModel.isDarkModeEnabled
         draftAmoled = viewModel.isAmoledEnabled
+        draftHostDensity = viewModel.hostDensity
         draftHighlightLimit = viewModel.editorHighlightLimit
         draftAccessibility = viewModel.isAccessibilityEnabled
         draftTextScale = viewModel.textScale
@@ -4024,6 +4030,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         draftKeepOn = viewModel.defaultKeepScreenOn
         draftBgKeepAlive = viewModel.isBackgroundKeepAlive
         draftKeepAwake = viewModel.isKeepAwakeEnabled
+        draftBackgroundChecks = viewModel.backgroundChecksEnabled
         draftBatterySaver = viewModel.batterySaverEnabled
         draftBatterySaverPct = viewModel.batterySaverThresholdPct
         draftRetention = viewModel.metricsRetentionDays
@@ -4055,6 +4062,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
     fun applyDrafts() {
         if (draftDark != viewModel.isDarkModeEnabled) viewModel.saveDarkModeToggle(draftDark)
         if (draftAmoled != viewModel.isAmoledEnabled) viewModel.saveAmoledToggle(draftAmoled)
+        if (draftHostDensity != viewModel.hostDensity) viewModel.updateHostDensity(draftHostDensity)
         if (draftHighlightLimit != viewModel.editorHighlightLimit) viewModel.saveEditorHighlightLimit(draftHighlightLimit)
         if (draftAccessibility != viewModel.isAccessibilityEnabled) viewModel.saveAccessibilityToggle(draftAccessibility)
         if (draftTextScale != viewModel.textScale) viewModel.saveTextScale(draftTextScale)
@@ -4067,6 +4075,9 @@ fun SettingsToolView(viewModel: AppViewModel) {
         if (draftKeepOn != viewModel.defaultKeepScreenOn) viewModel.saveKeepScreenOnToggle(draftKeepOn)
         if (draftBgKeepAlive != viewModel.isBackgroundKeepAlive) viewModel.saveBackgroundKeepAliveToggle(draftBgKeepAlive)
         if (draftKeepAwake != viewModel.isKeepAwakeEnabled) viewModel.saveKeepAwakeToggle(draftKeepAwake)
+        if (draftBackgroundChecks != viewModel.backgroundChecksEnabled) {
+            viewModel.setBackgroundChecks(draftBackgroundChecks, warningConfirmed = draftBackgroundChecks)
+        }
         if (draftBatterySaver != viewModel.batterySaverEnabled) viewModel.saveBatterySaverEnabled(draftBatterySaver)
         if (draftBatterySaverPct != viewModel.batterySaverThresholdPct) viewModel.saveBatterySaverThreshold(draftBatterySaverPct)
         if (draftRetention != viewModel.metricsRetentionDays) viewModel.saveRetentionSetting(draftRetention)
@@ -4391,18 +4402,17 @@ fun SettingsToolView(viewModel: AppViewModel) {
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        // Applies at once, like the Hosts sort: it is a view choice, not a setting to save.
                         ChoiceRow(
                             label = stringResource(R.string.host_density_title),
                             detail = stringResource(R.string.host_density_detail),
-                            current = stringResource(viewModel.hostDensity.label),
+                            current = stringResource(draftHostDensity.label),
                             testTag = "settings.hostDensity",
                             groups = listOf(MenuGroup(null, HostListDensity.entries.map { density ->
                                 MenuAction(
                                     label = stringResource(density.label),
                                     testTag = "settings.hostDensity.${density.settingValue}",
-                                        selected = density == viewModel.hostDensity,
-                                ) { viewModel.updateHostDensity(density) }
+                                    selected = density == draftHostDensity,
+                                ) { draftHostDensity = density }
                             })),
                         )
                         Spacer(modifier = Modifier.height(10.dp))
@@ -4555,22 +4565,22 @@ fun SettingsToolView(viewModel: AppViewModel) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            // Immediate, like the app-lock switch: the warning is the confirmation,
-                            // so an unconfirmed turn-on must leave it off (the ViewModel refuses it).
+                            // The warning comes with the switch: declined, the draft stays off.
                             Switch(
-                                checked = viewModel.backgroundChecksEnabled,
+                                checked = draftBackgroundChecks,
                                 onCheckedChange = { on ->
                                     if (!on) {
-                                        viewModel.setBackgroundChecks(false)
+                                        draftBackgroundChecks = false
                                     } else {
                                         confirm.ask(
                                             confirm.str(R.string.background_checks_warning_title),
                                             confirm.str(R.string.background_checks_warning),
                                             confirmLabel = confirm.str(R.string.background_checks_turn_on),
                                             destructive = false,
-                                        ) { viewModel.setBackgroundChecks(true, warningConfirmed = true) }
+                                        ) { draftBackgroundChecks = true }
                                     }
                                 },
+                                modifier = Modifier.testTag("settings.backgroundChecks"),
                             )
                         }
                     }
@@ -4742,72 +4752,44 @@ fun SettingsToolView(viewModel: AppViewModel) {
                 }
             }
 
-            // Sticky Save / Cancel bar — always visible; disabled when there are no changes.
-            HorizontalDivider()
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { resetDrafts() },
-                    enabled = dirty,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    // As Save beside it: a half row at large text broke the word.
-                    FitNavLabel(
-                        stringResource(R.string.cancel),
-                        color = LocalContentColor.current,
-                        fontFamily = OmniFonts.ui,
-                        fontWeight = FontWeight.Medium,
-                        maxSize = 14.sp,
-                    )
-                }
-                Button(
-                    onClick = {
-                        // Turning App Lock off deletes the stored PIN outright. Re-auth already
-                        // guards the save, but say plainly what is about to be destroyed.
-                        val disablingAppLock = !draftAppLock && viewModel.isAppLockEnabled
-                        // An unreadable stored PIN can never verify (and must not count
-                        // throttle failures): saving goes through the device credential.
-                        val save = {
-                            when {
-                                viewModel.pinStorageUnreadable -> showSaveAuthDevice = true
-                                viewModel.savedPin == null -> applyDrafts()
-                                else -> showSaveAuth = true
-                            }
+            SaveCancelBar(
+                dirty = dirty,
+                canSave = appLockTimeoutValid,
+                onCancel = { resetDrafts() },
+                onSave = {
+                    // Turning App Lock off deletes the stored PIN outright. Re-auth already
+                    // guards the save, but say plainly what is about to be destroyed.
+                    val disablingAppLock = !draftAppLock && viewModel.isAppLockEnabled
+                    // An unreadable stored PIN can never verify (and must not count
+                    // throttle failures): saving goes through the device credential.
+                    val save = {
+                        when {
+                            viewModel.pinStorageUnreadable -> showSaveAuthDevice = true
+                            viewModel.savedPin == null -> applyDrafts()
+                            else -> showSaveAuth = true
                         }
-                        // A shorter history window or alert limit deletes stored history, so
-                        // the warning comes before anything is saved; cancelling keeps every draft.
-                        val saveWithHistoryCheck = {
-                            confirm.askHistoryLimitShrink(
-                                viewModel.metricsRetentionDays,
-                                draftRetention,
-                                viewModel.alertHistoryLimit,
-                                draftAlertHistoryLimit,
-                            ) { save() }
-                        }
-                        if (disablingAppLock) {
-                            confirm.ask(
-                                confirm.str(R.string.turn_off_app_lock),
-                                confirm.str(R.string.this_deletes_your_saved_pin_and),
-                                confirmLabel = confirm.str(R.string.turn_off),
-                            ) { saveWithHistoryCheck() }
-                        } else {
-                            saveWithHistoryCheck()
-                        }
-                    },
-                    enabled = dirty && appLockTimeoutValid,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    FitNavLabel(
-                        stringResource(R.string.save_changes_2),
-                        color = LocalContentColor.current,
-                        fontFamily = OmniFonts.ui,
-                        fontWeight = FontWeight.Medium,
-                        maxSize = 14.sp,
-                    )
-                }
-            }
+                    }
+                    // A shorter history window or alert limit deletes stored history, so
+                    // the warning comes before anything is saved; cancelling keeps every draft.
+                    val saveWithHistoryCheck = {
+                        confirm.askHistoryLimitShrink(
+                            viewModel.metricsRetentionDays,
+                            draftRetention,
+                            viewModel.alertHistoryLimit,
+                            draftAlertHistoryLimit,
+                        ) { save() }
+                    }
+                    if (disablingAppLock) {
+                        confirm.ask(
+                            confirm.str(R.string.turn_off_app_lock),
+                            confirm.str(R.string.this_deletes_your_saved_pin_and),
+                            confirmLabel = confirm.str(R.string.turn_off),
+                        ) { saveWithHistoryCheck() }
+                    } else {
+                        saveWithHistoryCheck()
+                    }
+                },
+            )
         }
     }
 
@@ -5001,22 +4983,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         )
     }
 
-    // Discard-changes prompt raised by the navigation guard when leaving with unsaved edits.
-    if (viewModel.showSettingsDiscardDialog) {
-        AlertDialog(
-            onDismissRequest = { viewModel.cancelSettingsDiscard() },
-            title = { Text(stringResource(R.string.discard_changes)) },
-            text = { Text(stringResource(R.string.you_have_unsaved_settings_changes_leave), Modifier.verticalScrollWithIndicators(rememberScrollState())) },
-            confirmButton = {
-                TextButton(onClick = { resetDrafts(); viewModel.discardSettingsAndLeave() }) {
-                    Text(stringResource(R.string.discard), color = OmniTheme.status.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.cancelSettingsDiscard() }) { Text(stringResource(R.string.keep_editing)) }
-            },
-        )
-    }
+    UnsavedChangesDialog(viewModel, onDiscard = { resetDrafts() })
 }
 
 /** The metrics pruning card, shared by Settings and a host's history popup: one slider, bound to whatever holds the value. */

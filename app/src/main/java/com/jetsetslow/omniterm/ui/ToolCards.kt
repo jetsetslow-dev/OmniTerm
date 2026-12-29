@@ -22,9 +22,9 @@ import com.jetsetslow.omniterm.ui.theme.OmniTheme
 
 /** A tool screen's scrolling column of cards, as Automation and AI assistants lay them out. */
 @Composable
-internal fun ToolCardColumn(content: @Composable ColumnScope.() -> Unit) {
+internal fun ToolCardColumn(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp).verticalScrollWithIndicators(rememberScrollState()),
+        modifier = modifier.fillMaxSize().padding(horizontal = 12.dp).verticalScrollWithIndicators(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         content = content,
     )

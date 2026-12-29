@@ -44,6 +44,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Rule
@@ -167,9 +168,8 @@ class ButtonAuditRobolectricTest {
 
     // ── BT-48: an automation token's card ──
 
-    @Test
-    @Config(qualifiers = "w411dp-h891dp")
-    fun aGrantShowsItsUsesAndNotificationsAndKeepsEditAndRevokeInItsMenu() = withModel { model, repository, main ->
+    /** Shows the Automation screen with one token on it. */
+    private fun showGrant(model: AppViewModel, repository: AppRepository): Int {
         val hostId = seedHost(repository)
         val grantId = runBlocking {
             withContext(Dispatchers.IO) {
@@ -188,6 +188,13 @@ class ButtonAuditRobolectricTest {
         compose.waitUntil(10_000) {
             compose.onAllNodesWithTag("automation.grant.$grantId").fetchSemanticsNodes().isNotEmpty()
         }
+        return grantId
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun aGrantShowsItsUsesAndNotificationsAndKeepsEditAndRevokeInItsMenu() = withModel { model, repository, main ->
+        val grantId = showGrant(model, repository)
 
         compose.onNodeWithTag("automation.grant.$grantId.uses").assertExists()
         compose.onNodeWithTag("automation.grant.$grantId.edit").assertExists()
@@ -195,22 +202,33 @@ class ButtonAuditRobolectricTest {
         compose.onNodeWithTag("automation.grant.$grantId.more").assertDoesNotExist()
         RunNotify.ALL.forEach { choice -> compose.onNodeWithTag("automation.grant.$grantId.notify.$choice").assertDoesNotExist() }
 
-        compose.onNodeWithTag("automation.grant.$grantId.notify").assert(hasText("Running and failures")).performClick()
-        compose.onNodeWithTag("automation.grant.$grantId.notify.${RunNotify.FAILURES}").assertIsSelected()
-        compose.onNodeWithTag("automation.grant.$grantId.notify.${RunNotify.OFF}").assertIsNotSelected()
-
-        compose.onNodeWithTag("automation.grant.$grantId.notify.${RunNotify.ALWAYS}").performClick()
-        runBlocking {
-            withTimeout(5_000) {
-                while (repository.automationGrantById(grantId)?.notify != RunNotify.ALWAYS) delay(20)
-            }
-        }
+        compose.onNodeWithTag("automation.grant.$grantId.notify").assert(hasText("Notifications: Running and failures"))
 
         compose.onNodeWithTag("automation.grant.$grantId.revoke").performScrollTo().performClick()
         compose.onNodeWithTag("automation.revoke.confirm").assertExists()
         compose.onNodeWithTag("automation.revoke.confirm").performClick()
         compose.waitUntil(10_000) {
             compose.onAllNodesWithTag("automation.grant.$grantId").fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    /** A dialog with a text field as wide as itself never idles here on a wider screen, so this one is narrow. */
+    @Test
+    @Config(qualifiers = "w320dp-h891dp")
+    fun aTokensNotificationsChangeInItsEditAndOnlyOnSave() = withModel { model, repository, _ ->
+        val grantId = showGrant(model, repository)
+
+        compose.onNodeWithTag("automation.grant.$grantId.edit").performScrollTo().performClick()
+        awaitTag("automation.edit.notify.${RunNotify.ALWAYS}")
+        compose.onNodeWithTag("automation.edit.notify.${RunNotify.FAILURES}").assertIsSelected()
+        compose.onNodeWithTag("automation.edit.notify.${RunNotify.OFF}").assertIsNotSelected()
+        compose.onNodeWithTag("automation.edit.notify.${RunNotify.ALWAYS}").performScrollTo().performClick().assertIsSelected()
+        runBlocking { assertEquals(RunNotify.FAILURES, repository.automationGrantById(grantId)?.notify) }
+        compose.onNodeWithTag("automation.edit.save").performClick()
+        runBlocking {
+            withTimeout(5_000) {
+                while (repository.automationGrantById(grantId)?.notify != RunNotify.ALWAYS) delay(20)
+            }
         }
     }
 

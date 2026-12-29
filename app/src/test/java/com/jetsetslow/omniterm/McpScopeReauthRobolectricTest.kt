@@ -7,7 +7,9 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.RunNotify
 import com.jetsetslow.omniterm.data.mcp.McpSettings
+import com.jetsetslow.omniterm.mcp.McpOptions
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import kotlinx.coroutines.Dispatchers
@@ -98,7 +100,7 @@ class McpScopeReauthRobolectricTest {
     @Test
     fun addingAHostDoesNotWriteUntilReauthenticated() = withFixture { f ->
         f.repository.insertSetting(McpSettings.HOSTS, Automation.joinServerIds(listOf(f.a)))
-        onMain { f.model.saveMcpHosts(listOf(f.a, f.b)) }
+        onMain { f.model.changeMcpOptions { it.copy(hostIds = setOf(f.a, f.b)) } }
         awaitPending(f)
         assertEquals(
             "a widening must not be stored before re-authentication",
@@ -111,7 +113,7 @@ class McpScopeReauthRobolectricTest {
     @Test
     fun wideningAppliesOnceReauthenticated() = withFixture { f ->
         f.repository.insertSetting(McpSettings.HOSTS, Automation.joinServerIds(listOf(f.a)))
-        onMain { f.model.saveMcpHosts(listOf(f.a, f.b)) }
+        onMain { f.model.changeMcpOptions { it.copy(hostIds = setOf(f.a, f.b)) } }
         awaitPending(f)
         onMain { f.model.confirmPendingMcpScope() }
         awaitStored(f, McpSettings.HOSTS, Automation.joinServerIds(listOf(f.a, f.b)))
@@ -122,7 +124,7 @@ class McpScopeReauthRobolectricTest {
     @Test
     fun narrowingAppliesWithNoReauthentication() = withFixture { f ->
         f.repository.insertSetting(McpSettings.HOSTS, Automation.joinServerIds(listOf(f.a, f.b)))
-        onMain { f.model.saveMcpHosts(listOf(f.a)) }
+        onMain { f.model.changeMcpOptions { it.copy(hostIds = setOf(f.a)) } }
         awaitStored(f, McpSettings.HOSTS, Automation.joinServerIds(listOf(f.a)))
         assertNull("no re-authentication prompt for a narrowing", f.model.pendingMcpScope)
         assertNull(f.model.mcpScopeNotice)
@@ -145,7 +147,7 @@ class McpScopeReauthRobolectricTest {
 
     @Test
     fun turningAnyCommandOnStagesAndCancellingLeavesItOff() = withFixture { f ->
-        onMain { f.model.saveMcpAnyCommand(true) }
+        onMain { f.model.changeMcpOptions { it.copy(anyCommand = true) } }
         awaitPending(f)
         assertNotNull(f.model.pendingMcpScope)
         assertTrue("no widening is stored before re-authentication", f.repository.getSetting(McpSettings.ANY_COMMAND) != "true")
@@ -155,7 +157,7 @@ class McpScopeReauthRobolectricTest {
         assertEquals(appString(R.string.mcp_widen_cancelled), f.model.mcpScopeNotice)
         assertTrue(f.repository.getSetting(McpSettings.ANY_COMMAND) != "true")
 
-        onMain { f.model.saveMcpAnyCommand(true) }
+        onMain { f.model.changeMcpOptions { it.copy(anyCommand = true) } }
         awaitPending(f)
         onMain { f.model.confirmPendingMcpScope() }
         awaitStored(f, McpSettings.ANY_COMMAND, "true")
@@ -163,7 +165,7 @@ class McpScopeReauthRobolectricTest {
 
     @Test
     fun settingAReachHostStagesAndAppliesOnceReauthenticated() = withFixture { f ->
-        onMain { f.model.saveMcpTunnel(f.b, 47823) }
+        onMain { f.model.changeMcpOptions { it.copy(tunnelHostId = f.b, tunnelPort = 47823) } }
         awaitPending(f)
         assertNotNull(f.model.pendingMcpScope)
         assertTrue(f.repository.getSetting(McpSettings.TUNNEL_HOST) != f.b.toString())
@@ -173,26 +175,56 @@ class McpScopeReauthRobolectricTest {
         awaitStored(f, McpSettings.TUNNEL_PORT, "47823")
     }
 
+    /** The screen saves everything it changed as one: one check for all of it, and nothing of it without the check. */
+    @Test
+    fun aSaveOfSeveralChangesAsksOnceAndStoresAllOrNothing() = withFixture { f ->
+        f.repository.insertSetting(McpSettings.HOSTS, Automation.joinServerIds(listOf(f.a)))
+        val save = { options: McpOptions ->
+            options.copy(hostIds = setOf(f.b), anyCommand = true, port = 47822, tunnelHostId = f.b, tunnelPort = 47823, notify = RunNotify.ALWAYS)
+        }
+        onMain { f.model.changeMcpOptions(save) }
+        awaitPending(f)
+        val pending = checkNotNull(f.model.pendingMcpScope)
+        assertEquals(setOf(f.b), pending.options.newHosts(pending.stored))
+        assertTrue(pending.options.allowsAnyCommand(pending.stored))
+        assertEquals(f.b, pending.options.newReachHost(pending.stored))
+        onMain { f.model.cancelPendingMcpScope() }
+        assertEquals("cancelled, so also the port and the host taken away stay", Automation.joinServerIds(listOf(f.a)), f.repository.getSetting(McpSettings.HOSTS))
+        assertNull(f.repository.getSetting(McpSettings.PORT))
+        assertNull(f.repository.getSetting(McpSettings.NOTIFY))
+
+        onMain { f.model.changeMcpOptions(save) }
+        awaitPending(f)
+        onMain { f.model.confirmPendingMcpScope() }
+        awaitStored(f, McpSettings.HOSTS, f.b.toString())
+        awaitStored(f, McpSettings.ANY_COMMAND, "true")
+        awaitStored(f, McpSettings.PORT, "47822")
+        awaitStored(f, McpSettings.TUNNEL_HOST, f.b.toString())
+        awaitStored(f, McpSettings.TUNNEL_PORT, "47823")
+        awaitStored(f, McpSettings.NOTIFY, RunNotify.ALWAYS)
+        assertNull("asked once", f.model.pendingMcpScope)
+    }
+
     @Test
     fun aSecondWideningWhileOneIsPendingDoesNotOverwriteIt() = withFixture { f ->
         f.repository.insertSetting(McpSettings.HOSTS, Automation.joinServerIds(listOf(f.a)))
-        onMain { f.model.saveMcpHosts(listOf(f.a, f.b)) }
+        onMain { f.model.changeMcpOptions { it.copy(hostIds = setOf(f.a, f.b)) } }
         awaitPending(f)
         val first = checkNotNull(f.model.pendingMcpScope)
 
-        onMain { f.model.saveMcpAnyCommand(true) }
+        onMain { f.model.changeMcpOptions { it.copy(anyCommand = true) } }
         waitWhileOnMain(main, 10_000) { f.model.mcpScopeNotice == null }
         assertEquals(appString(R.string.mcp_widen_already_pending), f.model.mcpScopeNotice)
         val pending = checkNotNull(f.model.pendingMcpScope) { "the first staging must survive" }
         assertEquals(first.generation, pending.generation)
-        assertEquals(setOf(f.a, f.b), pending.hosts?.toSet())
+        assertEquals(setOf(f.a, f.b), pending.options.hostIds)
         assertEquals(Automation.joinServerIds(listOf(f.a)), f.repository.getSetting(McpSettings.HOSTS))
     }
 
     @Test
     fun aScopeChangedDuringReauthenticationIsRefusedNotApplied() = withFixture { f ->
         f.repository.insertSetting(McpSettings.HOSTS, Automation.joinServerIds(listOf(f.a)))
-        onMain { f.model.saveMcpHosts(listOf(f.a, f.b)) }
+        onMain { f.model.changeMcpOptions { it.copy(hostIds = setOf(f.a, f.b)) } }
         awaitPending(f)
 
         val c = f.repository.insertServer(

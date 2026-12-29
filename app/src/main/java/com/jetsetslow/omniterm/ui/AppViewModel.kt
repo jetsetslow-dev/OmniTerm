@@ -68,6 +68,7 @@ import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import com.jetsetslow.omniterm.mcp.McpApprovals
 import com.jetsetslow.omniterm.mcp.McpConfig
+import com.jetsetslow.omniterm.mcp.McpOptions
 import com.jetsetslow.omniterm.mcp.McpServerState
 import com.jetsetslow.omniterm.mcp.McpService
 import com.jetsetslow.omniterm.data.serial.SerialParity
@@ -5629,6 +5630,7 @@ class AppViewModel @JvmOverloads constructor(
     /** Day bucket (epoch days) of the last metrics prune; pruning runs once per day, not per cycle. */
     private var lastMetricsPruneDay = -1L
 
+    /** The screen being shown ([SCREENS_THAT_SAVE]) holds setting changes that are not saved. */
     var settingsDirty by mutableStateOf(false)
     var showSettingsDiscardDialog by mutableStateOf(false)
     var isRefreshing by mutableStateOf(false)
@@ -8657,8 +8659,8 @@ class AppViewModel @JvmOverloads constructor(
             activeAlertsTab = 3
             return navigateTo(Screen.Alerts)
         }
-        // Unsaved Settings changes must be saved or explicitly discarded before leaving.
-        if (currentScreen == Screen.Settings && settingsDirty && screen != Screen.Settings) {
+        // Unsaved setting changes must be saved or explicitly discarded before leaving.
+        if (hasUnsavedSettings && screen != currentScreen) {
             askToDiscardSettings { navigateTo(screen) }
             return
         }
@@ -8864,12 +8866,14 @@ class AppViewModel @JvmOverloads constructor(
     // ── Settings staged-save / unsaved-changes guard ──
     private var pendingSettingsLeave: (() -> Unit)? = null
 
+    private val hasUnsavedSettings get() = settingsDirty && currentScreen in SCREENS_THAT_SAVE
+
     private fun askToDiscardSettings(leave: () -> Unit) {
         pendingSettingsLeave = leave
         showSettingsDiscardDialog = true
     }
 
-    /** Discard unsaved Settings changes and continue the navigation that was intercepted. */
+    /** Discard the screen's unsaved setting changes and continue the navigation that was intercepted. */
     fun discardSettingsAndLeave() {
         settingsDirty = false
         showSettingsDiscardDialog = false
@@ -8948,7 +8952,7 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun navigateBack(): Boolean {
         noteLocation() // a sub-tab change the history has not seen yet is one step back too
-        if (currentScreen == Screen.Settings && settingsDirty) {
+        if (hasUnsavedSettings) {
             askToDiscardSettings { navigateBack() }
             return true
         }
@@ -8965,7 +8969,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** A tool's own back arrow: closes the tool and shows Tools, also when it was opened from elsewhere. */
     fun closeTool() {
-        if (currentScreen == Screen.Settings && settingsDirty) {
+        if (hasUnsavedSettings) {
             askToDiscardSettings { closeTool() }
             return
         }
@@ -28274,6 +28278,7 @@ class AppViewModel @JvmOverloads constructor(
         val grantId: Int,
         val serverIds: List<Int>,
         val label: String,
+        val notify: String?,
         val storedServerIds: List<Int>,
         val generation: Int,
     )
@@ -28300,11 +28305,14 @@ class AppViewModel @JvmOverloads constructor(
      * apply at once; a widening (a host the stored grant does not already have, judged against
      * the grant re-read inside the save, never the edit dialog's copy) waits in
      * [pendingAutomationGrantScope] for re-authentication and is not written until it succeeds.
+     * [notify], when given, is saved with the scope: whether runs with the token show a
+     * notification ([RunNotify]).
      */
     fun updateAutomationGrantScope(
         id: Int,
         serverIds: List<Int>,
         label: String,
+        notify: String? = null,
         onOutcome: ((AutomationGrantScopeOutcome) -> Unit)? = null,
         saveGrantScope: suspend (Int, List<Int>, String, Collection<Int>?) -> AutomationGrantScopeSave =
             { saveId, saveIds, saveLabel, authenticatedFor ->
@@ -28323,6 +28331,7 @@ class AppViewModel @JvmOverloads constructor(
           try {
             when (val result = saveGrantScope(id, serverIds, label, null)) {
                 AutomationGrantScopeSave.Applied -> {
+                    notify?.let { repository.setAutomationGrantNotify(id, it) }
                     automationGrantScopeNotice = null
                     draft?.saving = false
                     draft?.let { automationEditTokenDrafts.close(it) }
@@ -28335,6 +28344,7 @@ class AppViewModel @JvmOverloads constructor(
                             grantId = id,
                             serverIds = serverIds.distinct(),
                             label = label.trim(),
+                            notify = notify,
                             storedServerIds = result.storedServerIds,
                             generation = ++automationGrantScopeGeneration,
                         )
@@ -28399,6 +28409,7 @@ class AppViewModel @JvmOverloads constructor(
                 pending.grantId, pending.serverIds, pending.label, pending.storedServerIds,
             )) {
                 AutomationGrantScopeSave.Applied -> {
+                    pending.notify?.let { repository.setAutomationGrantNotify(pending.grantId, it) }
                     automationGrantScopeNotice = null
                     draft?.saving = false
                     draft?.let { automationEditTokenDrafts.close(it) }
@@ -28450,11 +28461,6 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Grant [grantId]'s uses, newest first. */
     fun automationUses(grantId: Int): Flow<List<AutomationUseEntity>> = repository.automationUsesFlow(grantId)
-
-    /** Whether runs with grant [id]'s token show a notification ([RunNotify]). */
-    fun saveAutomationNotify(id: Int, notify: String) {
-        safeScope.launch { repository.setAutomationGrantNotify(id, notify) }
-    }
 
     // ── AI ASSISTANTS (MCP) ──
     /**
@@ -28512,23 +28518,12 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * A widening assistant-scope save waiting on re-authentication: the hosts ([hosts]), the
-     * any-command flag ([anyCommand]) or the reach host ([tunnelHostId] with [tunnelPort]) it
-     * would move the assistant's scope to, and the stored values it was judged widening
-     * against. Null fields were not part of the change. Staging mirrors
-     * [pendingAutomationGrantScope]: the AI assistants screen's SensitiveActionDialog is what
-     * confirms or cancels it, and nothing is written while a widening waits here.
+     * A save of the assistant's [options] that widens what assistants may see or do, waiting on
+     * re-authentication, and the [stored] options it was judged widening against. All of the save
+     * waits, also its parts that widen nothing: the user made it as one. [McpScopeDialog] confirms
+     * or cancels it, and nothing is written while it waits here.
      */
-    class PendingMcpScope(
-        val hosts: List<Int>?,
-        val anyCommand: Boolean?,
-        val tunnelHostId: Int?,
-        val tunnelPort: Int?,
-        val storedHosts: List<Int>,
-        val storedAnyCommand: Boolean,
-        val storedTunnelHostId: Int?,
-        val generation: Int,
-    )
+    class PendingMcpScope(val options: McpOptions, val stored: McpOptions, val generation: Int)
 
     var pendingMcpScope by mutableStateOf<PendingMcpScope?>(null); private set
     private var mcpScopeGeneration = 0
@@ -28540,25 +28535,34 @@ class AppViewModel @JvmOverloads constructor(
         mcpScopeNotice = null
     }
 
-    private data class StoredMcpScope(
-        val hosts: List<Int>,
-        val anyCommand: Boolean,
-        val tunnelHostId: Int?,
-    )
+    /** Read from the table, not from [mcpConfig]: a check must be made against what is stored now. */
+    private suspend fun storedMcpOptions(): McpOptions =
+        McpConfig.from(McpConfig().options.toSettings().keys.associateWith { repository.getSetting(it).orEmpty() }).options
 
-    private suspend fun storedMcpScope(): StoredMcpScope = StoredMcpScope(
-        hosts = Automation.parseServerIds(repository.getSetting(McpSettings.HOSTS).orEmpty()),
-        anyCommand = repository.getSetting(McpSettings.ANY_COMMAND) == "true",
-        tunnelHostId = repository.getSetting(McpSettings.TUNNEL_HOST)?.toIntOrNull(),
-    )
-
-    private fun stageMcpScope(pending: PendingMcpScope) {
-        if (pendingMcpScope != null) {
-            mcpScopeNotice = getApplication<Application>().getString(R.string.mcp_widen_already_pending)
-            return
-        }
+    private fun writeMcpOptions(stored: McpOptions, options: McpOptions) {
         mcpScopeNotice = null
-        pendingMcpScope = pending
+        val before = stored.toSettings()
+        options.toSettings().forEach { (key, value) -> if (before[key] != value) saveSetting(key, value) }
+    }
+
+    /**
+     * Saves [change] to the assistant's options. One that widens them ([McpOptions.widens]) waits in
+     * [pendingMcpScope] for re-authentication; anything else is written at once.
+     */
+    fun changeMcpOptions(change: (McpOptions) -> McpOptions) {
+        safeScope.launch {
+            val stored = storedMcpOptions()
+            val options = change(stored)
+            when {
+                !options.widens(stored) -> writeMcpOptions(stored, options)
+                pendingMcpScope != null ->
+                    mcpScopeNotice = getApplication<Application>().getString(R.string.mcp_widen_already_pending)
+                else -> {
+                    mcpScopeNotice = null
+                    pendingMcpScope = PendingMcpScope(options, stored, ++mcpScopeGeneration)
+                }
+            }
+        }
     }
 
     /** Apply the staged widening (called by the UI after successful re-authentication). */
@@ -28566,25 +28570,15 @@ class AppViewModel @JvmOverloads constructor(
         val pending = pendingMcpScope ?: return
         pendingMcpScope = null
         safeScope.launch {
-            val stored = storedMcpScope()
-            val unchanged = (pending.hosts == null || stored.hosts.toSet() == pending.storedHosts.toSet()) &&
-                (pending.anyCommand == null || stored.anyCommand == pending.storedAnyCommand) &&
-                (pending.tunnelHostId == null || stored.tunnelHostId == pending.storedTunnelHostId)
-            if (!unchanged) {
+            if (storedMcpOptions() != pending.stored) {
                 mcpScopeNotice = getApplication<Application>().getString(R.string.mcp_scope_changed)
                 return@launch
             }
-            mcpScopeNotice = null
-            pending.hosts?.let { saveSetting(McpSettings.HOSTS, Automation.joinServerIds(it)) }
-            pending.anyCommand?.let { saveSetting(McpSettings.ANY_COMMAND, it.toString()) }
-            if (pending.tunnelHostId != null) {
-                saveSetting(McpSettings.TUNNEL_HOST, pending.tunnelHostId.toString())
-                pending.tunnelPort?.let { saveSetting(McpSettings.TUNNEL_PORT, it.toString()) }
-            }
+            writeMcpOptions(pending.stored, pending.options)
         }
     }
 
-    /** Abandon the staged widening, leaving the stored scope untouched, and say so on the AI assistants screen. */
+    /** Abandon the staged widening, leaving the stored options untouched, and say so on the AI assistants screen. */
     fun cancelPendingMcpScope() {
         if (pendingMcpScope == null) return
         pendingMcpScope = null
@@ -28592,79 +28586,12 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Lets assistants see one host, after the check, or stops them seeing it at once. */
-    fun setMcpHostAccess(serverId: Int, on: Boolean) =
-        changeMcpHosts { shared -> if (on) shared + serverId else shared - serverId }
-
-    fun saveMcpHosts(ids: Collection<Int>) = changeMcpHosts { ids }
-
-    private fun changeMcpHosts(change: (List<Int>) -> Collection<Int>) {
-        safeScope.launch {
-            val stored = storedMcpScope()
-            val newIds = change(stored.hosts).distinct()
-            if (automationGrantScopeWidens(stored.hosts, newIds)) {
-                stageMcpScope(
-                    PendingMcpScope(
-                        hosts = newIds, anyCommand = null, tunnelHostId = null, tunnelPort = null,
-                        storedHosts = stored.hosts, storedAnyCommand = stored.anyCommand,
-                        storedTunnelHostId = stored.tunnelHostId, generation = ++mcpScopeGeneration,
-                    ),
-                )
-            } else {
-                mcpScopeNotice = null
-                saveSetting(McpSettings.HOSTS, Automation.joinServerIds(newIds))
-            }
-        }
-    }
-
-    fun saveMcpAnyCommand(allowed: Boolean) {
-        safeScope.launch {
-            val stored = storedMcpScope()
-            if (allowed && !stored.anyCommand) {
-                stageMcpScope(
-                    PendingMcpScope(
-                        hosts = null, anyCommand = allowed, tunnelHostId = null, tunnelPort = null,
-                        storedHosts = stored.hosts, storedAnyCommand = stored.anyCommand,
-                        storedTunnelHostId = stored.tunnelHostId, generation = ++mcpScopeGeneration,
-                    ),
-                )
-            } else {
-                mcpScopeNotice = null
-                saveSetting(McpSettings.ANY_COMMAND, allowed.toString())
-            }
-        }
-    }
-
-    fun saveMcpPort(port: Int) {
-        saveSetting(McpSettings.PORT, port.toString())
-    }
-
-    /** The host a computer reaches the server through, and the port on it; null for this phone only. */
-    fun saveMcpTunnel(hostId: Int?, port: Int) {
-        safeScope.launch {
-            val stored = storedMcpScope()
-            if (hostId != null && hostId != stored.tunnelHostId) {
-                stageMcpScope(
-                    PendingMcpScope(
-                        hosts = null, anyCommand = null, tunnelHostId = hostId, tunnelPort = port,
-                        storedHosts = stored.hosts, storedAnyCommand = stored.anyCommand,
-                        storedTunnelHostId = stored.tunnelHostId, generation = ++mcpScopeGeneration,
-                    ),
-                )
-            } else {
-                mcpScopeNotice = null
-                saveSetting(McpSettings.TUNNEL_HOST, hostId?.toString().orEmpty())
-                saveSetting(McpSettings.TUNNEL_PORT, port.toString())
-            }
-        }
+    fun setMcpHostAccess(serverId: Int, on: Boolean) = changeMcpOptions { stored ->
+        stored.copy(hostIds = if (on) stored.hostIds + serverId else stored.hostIds - serverId)
     }
 
     fun clearMcpCalls() {
         safeScope.launch { repository.clearMcpCalls() }
-    }
-
-    /** Whether runs an AI assistant starts show a notification ([RunNotify]). */
-    fun saveMcpNotify(notify: String) {
-        saveSetting(McpSettings.NOTIFY, RunNotify.of(notify))
     }
 
     /** The user's answer to an assistant's request; the dialog asks for the lock before approving. */
