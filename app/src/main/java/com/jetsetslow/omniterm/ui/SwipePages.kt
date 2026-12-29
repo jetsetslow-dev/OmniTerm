@@ -41,12 +41,14 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -364,16 +366,17 @@ class SubtabPages internal constructor(internal val pager: PagerState) {
 
 /**
  * The subtabs of a screen: [selected] is the view model's, which [onSelect] changes. The screen
- * area's swipe ([swipeTabs]) moves these pages while the screen is shown.
+ * area's swipe ([swipeTabs]) moves these pages while the screen is shown, unless they are not [swiped]:
+ * an editor's tabs, which move on a tap only and leave the swipe to the screen beneath.
  */
 @Composable
-fun rememberSubtabPages(selected: Int, pageCount: Int, onSelect: (Int) -> Unit): SubtabPages {
+fun rememberSubtabPages(selected: Int, pageCount: Int, swiped: Boolean = true, onSelect: (Int) -> Unit): SubtabPages {
     val pager = rememberPagerState(initialPage = selected.coerceIn(0, max(pageCount - 1, 0))) { pageCount }
     val pages = remember(pager) { SubtabPages(pager) }
     pages.onSelect = onSelect
     if (pages.selected != selected) pages.selected = selected
     SafeLaunchedEffect(pages, selected) { pages.follow(selected) }
-    val motion = LocalSwipeMotion.current
+    val motion = LocalSwipeMotion.current.takeIf { swiped }
     DisposableEffect(motion, pages) {
         motion?.pages = pages
         onDispose { if (motion?.pages === pages) motion.pages = null }
@@ -389,7 +392,13 @@ fun SubtabPager(pages: SubtabPages, modifier: Modifier = Modifier, page: @Compos
         modifier = modifier.graphicsLayer { alpha = pages.alpha },
         userScrollEnabled = false,
         verticalAlignment = Alignment.Top,
-    ) { index -> page(index) }
+    ) { index ->
+        // The pager keeps a page whose field has the focus, so the keyboard would go on typing out of sight.
+        val focusManager = LocalFocusManager.current
+        var focused by remember { mutableStateOf(false) }
+        if (focused && pages.selected != index) SafeLaunchedEffect(Unit) { if (focused) focusManager.clearFocus() }
+        Box(Modifier.onFocusChanged { focused = it.hasFocus }, propagateMinConstraints = true) { page(index) }
+    }
 }
 
 /** Space beside a tab's label: none while the tabs share the row's width, some once each is only as wide as its label. */
