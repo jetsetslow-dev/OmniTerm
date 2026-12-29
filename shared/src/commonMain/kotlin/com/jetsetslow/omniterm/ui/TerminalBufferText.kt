@@ -1,5 +1,8 @@
 package com.jetsetslow.omniterm.ui
 
+import com.jetsetslow.omniterm.data.term.charCount
+import com.jetsetslow.omniterm.data.term.codePointAt
+
 /**
  * Pure helpers for turning a terminal snapshot into copyable text. Kept free of Android/JSch deps so
  * the de-duplication logic is unit-testable in plain JVM tests.
@@ -166,7 +169,7 @@ data class TerminalBufferCapture(
  * [android.content.ClipData] past it fails with TransactionTooLarge. Keeping one capture (and
  * one clipboard write) under a round 900 KB leaves headroom for the rest of the transaction.
  */
-internal const val TERMINAL_FULL_CAPTURE_MAX_BYTES = 900_000
+const val TERMINAL_FULL_CAPTURE_MAX_BYTES = 900_000
 
 /** Rows per emulator-lock acquisition while capturing: the lock is released between chunks. */
 internal const val TERMINAL_CAPTURE_CHUNK_ROWS = 256
@@ -177,7 +180,7 @@ internal fun takeUtf8Prefix(text: String, maxBytes: Int): String {
     var bytes = 0
     var end = 0
     while (end < text.length) {
-        val cp = text.codePointAt(end)
+        val cp = codePointAt(text, end)
         bytes += when {
             cp < 0x80 -> 1
             cp < 0x800 -> 2
@@ -185,7 +188,7 @@ internal fun takeUtf8Prefix(text: String, maxBytes: Int): String {
             else -> 4
         }
         if (bytes > maxBytes) break
-        end += Character.charCount(cp)
+        end += charCount(cp)
     }
     return text.substring(0, end)
 }
@@ -195,11 +198,11 @@ internal fun takeUtf8Prefix(text: String, maxBytes: Int): String {
  * naming its exact byte size and the limit. Callers must refuse the write (keeping the dialog
  * open) rather than letting the clipboard transaction fail with a bare exception.
  */
-internal fun terminalClipboardTooLargeMessage(
+fun terminalClipboardTooLargeMessage(
     text: String,
     maxBytes: Int = TERMINAL_FULL_CAPTURE_MAX_BYTES,
 ): String? {
-    val bytes = text.toByteArray(Charsets.UTF_8).size
+    val bytes = text.encodeToByteArray().size
     return if (bytes > maxBytes) {
         "That text is $bytes bytes, over the $maxBytes-byte limit Android allows in one clipboard " +
             "write. Copy a smaller range, for example the visible screen."
@@ -219,7 +222,7 @@ internal fun terminalClipboardTooLargeMessage(
  * the new head (bounded by [maxRestarts], then a truncated prefix), never appending a stale
  * chunk that would skip or duplicate ranges (piecemeal N7).
  */
-internal fun captureFullTerminalBuffer(
+fun captureFullTerminalBuffer(
     scrollbackRowsAtStart: Int,
     maxBytes: Int = TERMINAL_FULL_CAPTURE_MAX_BYTES,
     chunkRows: Int = TERMINAL_CAPTURE_CHUNK_ROWS,
@@ -256,7 +259,7 @@ internal fun captureFullTerminalBuffer(
             if (snap.rows.isEmpty()) break@attempt
             var stop = false
             for (row in snap.rows) {
-                val rowBytes = row.spans.sumOf { it.text.toByteArray(Charsets.UTF_8).size } + 1
+                val rowBytes = row.spans.sumOf { it.text.encodeToByteArray().size } + 1
                 if (capturedBytes + rowBytes > maxBytes && rows.isNotEmpty()) {
                     truncated = true
                     stop = true
@@ -276,7 +279,7 @@ internal fun captureFullTerminalBuffer(
         }
     }
     var text = joinRowsRespectingWraps(rows)
-    if (text.toByteArray(Charsets.UTF_8).size > maxBytes) {
+    if (text.encodeToByteArray().size > maxBytes) {
         text = takeUtf8Prefix(text, maxBytes)
     }
     return TerminalBufferCapture(
@@ -284,7 +287,7 @@ internal fun captureFullTerminalBuffer(
         truncated = truncated,
         totalRows = totalRows,
         capturedRows = rows.size,
-        capturedBytes = text.toByteArray(Charsets.UTF_8).size,
+        capturedBytes = text.encodeToByteArray().size,
     )
 }
 
