@@ -4,7 +4,6 @@ import com.jetsetslow.omniterm.data.term.ByteStreamTerminalSession
 import com.jetsetslow.omniterm.data.tunnel.HostRoute
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.net.Socket
 
 /**
@@ -36,7 +35,7 @@ class TelnetSession private constructor(
     override fun closeTransport() = socket.close()
 
     override fun decode(buffer: ByteArray, count: Int): ByteArray {
-        val replies = ByteArrayOutputStream()
+        val replies = TelnetBuffer()
         val data = codec.decode(buffer, count, replies)
         if (replies.size() > 0) sendFromReader(replies.toByteArray())
         return data

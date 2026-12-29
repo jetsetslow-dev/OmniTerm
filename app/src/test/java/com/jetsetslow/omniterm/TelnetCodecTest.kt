@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.data.telnet.TelnetBuffer
 import com.jetsetslow.omniterm.data.telnet.TelnetCodec
 import com.jetsetslow.omniterm.data.telnet.TelnetCodec.Companion.DO
 import com.jetsetslow.omniterm.data.telnet.TelnetCodec.Companion.DONT
@@ -14,13 +15,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.ByteArrayOutputStream
 
 class TelnetCodecTest {
     private fun bytes(vararg values: Int) = ByteArray(values.size) { values[it].toByte() }
 
     private fun TelnetCodec.feed(input: ByteArray): Pair<String, ByteArray> {
-        val replies = ByteArrayOutputStream()
+        val replies = TelnetBuffer()
         val data = decode(input, input.size, replies)
         return String(data, Charsets.ISO_8859_1) to replies.toByteArray()
     }
@@ -84,12 +84,12 @@ class TelnetCodecTest {
     @Test
     fun aSubnegotiationThatNeverEndsHoldsLittleMemory() {
         val codec = TelnetCodec(80, 24)
-        codec.decode(byteArrayOf(-1, -6, 24), 3, java.io.ByteArrayOutputStream())
+        codec.decode(byteArrayOf(-1, -6, 24), 3, TelnetBuffer())
         val junk = ByteArray(64 * 1024) { 65 }
-        repeat(16) { codec.decode(junk, junk.size, java.io.ByteArrayOutputStream()) }
+        repeat(16) { codec.decode(junk, junk.size, TelnetBuffer()) }
         assertTrue("held ${codec.heldSubBytes} bytes", codec.heldSubBytes <= TelnetCodec.MAX_SUB_BYTES)
         // The end is still recognised, and the text after it is shown.
-        val after = codec.decode(byteArrayOf(-1, -16, 'o'.code.toByte(), 'k'.code.toByte()), 4, java.io.ByteArrayOutputStream())
+        val after = codec.decode(byteArrayOf(-1, -16, 'o'.code.toByte(), 'k'.code.toByte()), 4, TelnetBuffer())
         assertEquals("ok", String(after))
     }
 }
