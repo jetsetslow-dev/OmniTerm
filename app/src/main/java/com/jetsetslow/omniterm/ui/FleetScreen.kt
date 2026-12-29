@@ -57,6 +57,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
@@ -507,9 +508,9 @@ fun FleetBroadcastView(
     }
 
     // Retries [ids] of the cards' run (one card's hosts, or every host that did not succeed) after
-    // the confirmation, as the run ran.
+    // the confirmation, as the run ran. The run's other hosts may still be going.
     fun confirmRetryFailed(ids: List<Int> = viewModel.broadcastRetryableIds) {
-        if (viewModel.isBroadcastExecuting) return
+        if (!viewModel.canRetryBroadcastHosts) return
         // Every host named, offline now or not: a retry is asked for by host, and shows what it met.
         val byId = allHosts.associateBy { it.id }
         val targets = ids.mapNotNull(byId::get)
@@ -524,11 +525,11 @@ fun FleetBroadcastView(
     // as there; otherwise the run takes the cards. A saved script's hosts of another system are
     // left out and named, as a run leaves them out.
     fun confirmHistoryRetry(run: FleetRunEntity, ids: List<Int>) {
-        if (viewModel.isBroadcastExecuting) return
         if (viewModel.isOnBroadcastCards(run.runKey)) {
             confirmRetryFailed(ids)
             return
         }
+        if (viewModel.isBroadcastExecuting) return
         val byId = allHosts.associateBy { it.id }
         val picked = ids.mapNotNull(byId::get)
         val script = run.scriptName?.let { name -> quickScripts.firstOrNull { it.name == name && it.command.trim() == run.command } }
@@ -766,15 +767,16 @@ fun FleetBroadcastView(
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 FleetTextLink(stringResource(R.string.fleet_history), "fleet.history") { viewModel.openFleetRunHistory() }
+                // A host that failed is retried without waiting for the ones still running.
+                val retryable = viewModel.broadcastRetryableIds.size
+                if (retryable > 0 && viewModel.canRetryBroadcastHosts) {
+                    FleetTextLink(
+                        stringResource(R.string.broadcast_retry_failed, retryable),
+                        "fleet.broadcast.retry",
+                        color = OmniTheme.status.warn,
+                    ) { confirmRetryFailed() }
+                }
                 if (viewModel.broadcastResults.isNotEmpty() && !viewModel.isBroadcastExecuting) {
-                    val retryable = viewModel.broadcastRetryableIds.size
-                    if (retryable > 0) {
-                        FleetTextLink(
-                            stringResource(R.string.broadcast_retry_failed, retryable),
-                            "fleet.broadcast.retry",
-                            color = OmniTheme.status.warn,
-                        ) { confirmRetryFailed() }
-                    }
                     FleetTextLink(stringResource(R.string.broadcast_share_output), "fleet.broadcast.share") {
                         shareFailure = shareFleetReport(context, viewModel.broadcastReport())
                     }
@@ -1758,10 +1760,12 @@ fun MetricLineChart(
         }
         Row(
             Modifier.fillMaxWidth().padding(start = axisWidth),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(endpointLabels.first, fontSize = 10.sp, color = axisColor, fontFamily = OmniFonts.mono)
-            Text(endpointLabels.second, fontSize = 10.sp, color = axisColor, fontFamily = OmniFonts.mono)
+            // Half the width each: with large text on a narrow screen the time goes under the date
+            // instead of the end's label running into the start's.
+            Text(endpointLabels.first, style = axisStyle, color = axisColor, modifier = Modifier.weight(1f))
+            Text(endpointLabels.second, style = axisStyle, color = axisColor, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
         }
     }
 }
@@ -1804,7 +1808,7 @@ private fun BroadcastHostFooter(
             BroadcastStatus.Success, BroadcastStatus.Failure, BroadcastStatus.Waiting, BroadcastStatus.NotRun -> Unit
         }
     }
-    val retry = onRetry.takeIf { !viewModel.isBroadcastExecuting && item.didNotSucceed }
+    val retry = onRetry.takeIf { viewModel.canRetryBroadcastHosts && item.didNotSucceed }
     if (actions.isNotEmpty() || retry != null) {
         androidx.compose.foundation.layout.FlowRow(
             Modifier.padding(top = 6.dp),

@@ -3360,7 +3360,8 @@ class AppViewModel @JvmOverloads constructor(
     var broadcastPreset by mutableStateOf<QuickScriptEntity?>(null)
     var isBroadcastExecuting by mutableStateOf(false)
     val broadcastResults = mutableStateListOf<BroadcastResultItem>()
-    private var broadcastJob: Job? = null
+    /** The broadcast, and each retry started beside it while its other hosts still ran. */
+    private val broadcastJobs = mutableSetOf<Job>()
 
     // SFTP SCREEN FILE BROWSER
     var activeSftpTab by mutableStateOf(0) // 0: Bookmarks, 1: SFTP files, 2: Shares, 3: Transfers
@@ -26230,15 +26231,22 @@ class AppViewModel @JvmOverloads constructor(
         get() = broadcastResults.filter { it.didNotSucceed }.map { it.serverId }
 
     /**
+     * Whether a host that did not succeed can be retried now: also while the run's other hosts
+     * still go (owner, 2026-12-29), but not while Stop is ending them.
+     */
+    val canRetryBroadcastHosts: Boolean
+        get() = !(isBroadcastExecuting && broadcastStopRequested)
+
+    /**
      * Runs the cards' run again on [ids] (hosts that did not succeed, as the confirmation listed
      * them: one card's, or every one that failed) as the run's next attempt on each: the same
      * command with the same values, or the same file, and as the run ran ([FleetRunOptions]),
      * whatever Broadcast's switches say now (owner, 2026-12-04). A run with sudo asks again. It
      * stays the same run in the history, which keeps each host's earlier attempts; the other cards
-     * keep their results.
+     * keep their results, and hosts the run still goes on keep going.
      */
     fun retryFailedBroadcastHosts(ids: List<Int> = broadcastRetryableIds) {
-        if (ids.isEmpty() || isBroadcastExecuting || lastBroadcastCommand.isBlank()) return
+        if (ids.isEmpty() || !canRetryBroadcastHosts || lastBroadcastCommand.isBlank()) return
         val cards = broadcastResults.filter { it.serverId in ids && it.didNotSucceed }
         val run = cards.firstNotNullOfOrNull { card -> broadcastCardRun[card.serverId]?.let(historyRuns::get) } ?: return
         // Hosts are named by id: one with auto refresh off, or offline now, is tried as the user asked.
@@ -26259,12 +26267,13 @@ class AppViewModel @JvmOverloads constructor(
      * ([FleetRetry.problem]) is not.
      */
     fun retryFleetRunHosts(run: FleetRunEntity, serverIds: List<Int>) {
-        if (isBroadcastExecuting || serverIds.isEmpty()) return
+        if (serverIds.isEmpty()) return
         // On the cards still: the run's own values and file are known.
         if (isOnBroadcastCards(run.runKey)) {
             retryFailedBroadcastHosts(serverIds)
             return
         }
+        if (isBroadcastExecuting) return
         if (FleetRetry.problem(run) != null) return
         safeScope.launch {
             val results = FleetRetry.latest(fleetRunResults(run.id))
@@ -26304,22 +26313,60 @@ class AppViewModel @JvmOverloads constructor(
         )
     }
 
-    /** [run]'s next attempt on each host in [attempts] (by id, the attempt it is), as [run] ran. */
+    /**
+     * [run]'s next attempt on each host in [attempts] (by id, the attempt it is), as [run] ran. It
+     * goes beside whatever of the run is still going. The cards are taken over at once, so a second
+     * tap finds nothing left to retry, and each earlier attempt is saved with the start of the new
+     * one: its card is gone by the time the run ends.
+     */
     private fun startFleetRetry(run: PendingFleetRun, attempts: Map<Int, Int>) {
-        if (isBroadcastExecuting || historyRuns[run.runKey] !== run) return
+        if (!canRetryBroadcastHosts || historyRuns[run.runKey] !== run) return
+        flushBroadcastOutputs()
+        // In the cards' order, which a rolling retry's batches follow.
+        val cards = broadcastResults.filter {
+            it.didNotSucceed && attempts[it.serverId] == it.attempt + 1 && broadcastCardRun[it.serverId] == run.runKey
+        }
+        if (cards.isEmpty()) return
+        val ids = cards.map { it.serverId }
+        val earlier = cards.map(::savedFleetHost)
         broadcastStopRequested = false
-        isBroadcastExecuting = true
         run.dirty = true
         val push = lastBroadcastPush
-        broadcastJob = safeScope.launch {
-            val byId = repository.getAllServers().associateBy { it.id }
-            // In the cards' order, which a rolling retry's batches follow.
-            val selected = broadcastResults.map { it.serverId }.filter { it in attempts }.mapNotNull(byId::get)
-            if (selected.isEmpty()) {
-                isBroadcastExecuting = false
-                return@launch
+        cards.forEach { card ->
+            broadcastCardOperation.remove(card.serverId)
+            resetBroadcastBuilder(card.serverId)
+            updateBroadcastResult(card.serverId) {
+                BroadcastResultItem(card.serverId, card.serverName, status = BroadcastStatus.Running, attempt = card.attempt + 1)
             }
-            runFleetHosts(run, selected, push, attempts)
+        }
+        launchFleetJob {
+            val byId = try {
+                repository.getAllServers().associateBy { it.id }
+            } catch (e: CancellationException) {
+                markRunningBroadcastsFailed(getApplication<Application>().getString(R.string.broadcast_stopped), ids)
+                throw e
+            }
+            // One deleted since the confirmation says so on its card.
+            val missing = cards.filter { it.serverId !in byId }.map { it.serverId to it.serverName }
+            runFleetHosts(run, ids.mapNotNull(byId::get), push, attempts, missing, earlier)
+        }
+    }
+
+    /**
+     * Runs [block], a broadcast or a retry, as one of [broadcastJobs]. It is one of them before it
+     * can end or be stopped, and whichever ends last saves the history.
+     */
+    private fun launchFleetJob(block: suspend () -> Unit) {
+        isBroadcastExecuting = true
+        safeScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val job = coroutineContext.job
+            broadcastJobs += job
+            try {
+                block()
+            } finally {
+                broadcastJobs -= job
+                updateBroadcastExecuting()
+            }
         }
     }
 
@@ -26710,13 +26757,18 @@ class AppViewModel @JvmOverloads constructor(
     /** Hosts the app runs or follows again on their own, after the broadcast itself ended. */
     private val broadcastHostJobs = mutableMapOf<Int, Job>()
     /** Set by Stop, so cancelling ends the tmux runs on the hosts; leaving the app does not. */
-    private var broadcastStopRequested = false
+    private var broadcastStopRequested by mutableStateOf(false)
+    /**
+     * The broadcast or retry each card is part of. One that is stopped, times out or stops on a
+     * failure marks its own cards only, never a host retried beside it.
+     */
+    private val broadcastCardOperation = mutableMapOf<Int, String>()
     /** "Reconnect now" for a host waiting between automatic reconnects. */
     private val broadcastReconnectNow = java.util.concurrent.ConcurrentHashMap<Int, CompletableDeferred<Unit>>()
 
     private fun updateBroadcastExecuting() {
         val was = isBroadcastExecuting
-        isBroadcastExecuting = broadcastJob?.isActive == true || broadcastHostJobs.values.any { it.isActive }
+        isBroadcastExecuting = broadcastJobs.isNotEmpty() || broadcastHostJobs.values.any { it.isActive }
         if (was && !isBroadcastExecuting) saveFleetRunHistory()
     }
 
@@ -26733,9 +26785,7 @@ class AppViewModel @JvmOverloads constructor(
         val saves = historyRuns.values.filter { it.dirty }.map { run ->
             run.dirty = false
             // Each card is its host's last attempt; the earlier ones are saved already, and stay.
-            val hosts = broadcastResults.filter { broadcastCardRun[it.serverId] == run.runKey }.map { item ->
-                FleetRunHistory.host(item.serverId, item.serverName, item.status.name, item.note, item.output, item.truncated, item.attempt)
-            }
+            val hosts = broadcastResults.filter { broadcastCardRun[it.serverId] == run.runKey }.map(::savedFleetHost)
             pendingFleetRunEntity(run, now) to hosts
         }
         // A run a retry took every card from is saved already and is done with.
@@ -26753,6 +26803,10 @@ class AppViewModel @JvmOverloads constructor(
             }
         }
     }
+
+    /** [item], a host's attempt, as its history row. */
+    private fun savedFleetHost(item: BroadcastResultItem): FleetRunHostEntity =
+        FleetRunHistory.host(item.serverId, item.serverName, item.status.name, item.note, item.output, item.truncated, item.attempt)
 
     /** [run] as its history row, finished at [finishedAt] (its start while still running). */
     private fun pendingFleetRunEntity(run: PendingFleetRun, finishedAt: Long) = FleetRunEntity(
@@ -26773,7 +26827,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /**
      * Saves [run] in the history as it starts, its hosts running (its [missing] hosts not run,
-     * with why), as automation's runs are saved: if this process dies mid-run, the history
+     * with why) and, for a retry, each host's [earlier] attempt, as automation's runs are saved: if this process dies mid-run, the history
      * still shows the run, and [reconcileInterruptedFleetRuns] ends its hosts at the next
      * start. A failed save never ends the run itself.
      */
@@ -26782,6 +26836,7 @@ class AppViewModel @JvmOverloads constructor(
         selected: List<ServerEntity>,
         attempts: Map<Int, Int>,
         missing: List<Pair<Int, String>>,
+        earlier: List<FleetRunHostEntity>,
     ) {
         val removed = getApplication<Application>().getString(R.string.broadcast_host_removed)
         val hosts = selected.map { srv ->
@@ -26790,7 +26845,7 @@ class AppViewModel @JvmOverloads constructor(
             FleetRunHistory.host(id, name, BroadcastStatus.NotRun.name, removed, "", truncated = false, attempt = attempts[id] ?: 1)
         }
         try {
-            repository.recordFleetRun(pendingFleetRunEntity(run, run.startedAt), hosts)
+            repository.recordFleetRun(pendingFleetRunEntity(run, run.startedAt), earlier + hosts)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             android.util.Log.w("OmniTermFleet", "Saving a started run to the history failed", e)
@@ -26861,13 +26916,12 @@ class AppViewModel @JvmOverloads constructor(
         lastBroadcastPush = push
         lastBroadcastOptions = options
         broadcastStopRequested = false
-        isBroadcastExecuting = true
         broadcastResults.clear()
         clearBroadcastBuilders()
         broadcastCardRun.clear()
         historyRuns.clear()
 
-        broadcastJob = safeScope.launch {
+        launchFleetJob {
             val allServers = repository.getAllServers()
             val selected = when {
                 // The confirmation dialog already resolved the exact target set. Cached reachability
@@ -26888,10 +26942,7 @@ class AppViewModel @JvmOverloads constructor(
             val missing = resolvedIds?.distinct().orEmpty()
                 .filter { it !in selectedIds }
                 .mapNotNull { id -> frozenNames[id]?.let { id to it } }
-            if (selected.isEmpty() && missing.isEmpty()) {
-                isBroadcastExecuting = false
-                return@launch
-            }
+            if (selected.isEmpty() && missing.isEmpty()) return@launchFleetJob
             val run = PendingFleetRun(runId, System.currentTimeMillis(), cmd, scriptName, source, pushedFile = push?.fileName, options = options)
             historyRuns[runId] = run
             runFleetHosts(run, selected, push, attempts = emptyMap(), missing = missing)
@@ -26902,7 +26953,8 @@ class AppViewModel @JvmOverloads constructor(
      * Runs [run]'s command, or pushes [push], on [selected] as [run]'s options say, each host's
      * card becoming its attempt in [attempts] (1 for a host not in it; a retry's are the next):
      * every host at once, or a rolling run's batches, stopping as its failure limit says, each
-     * batch within the run's time limit unless it runs in tmux. Runs in the Broadcast job.
+     * batch within the run's time limit unless it runs in tmux. Runs in a job of its own
+     * ([launchFleetJob]). [earlier] is what a retry's hosts did before, for the history.
      */
     private suspend fun runFleetHosts(
         run: PendingFleetRun,
@@ -26912,11 +26964,14 @@ class AppViewModel @JvmOverloads constructor(
         // Confirmed hosts gone by execution time (id to the name the confirmation listed):
         // each gets a not-run card with why, never a silent drop.
         missing: List<Pair<Int, String>> = emptyList(),
+        earlier: List<FleetRunHostEntity> = emptyList(),
     ) {
         val options = run.options
         val cmd = run.command
         selected.forEach { broadcastCardRun[it.id] = run.runKey }
         val operationId = "fleet-broadcast-${UUID.randomUUID()}"
+        selected.forEach { broadcastCardOperation[it.id] = operationId }
+        fun ownCards() = selected.map { it.id }.filter { broadcastCardOperation[it] == operationId }
         LongOperationNotifications.start(
             getApplication(),
             operationId,
@@ -26972,7 +27027,7 @@ class AppViewModel @JvmOverloads constructor(
         try {
             // In the history from the start, running: a died process leaves this row behind
             // for the next start's reconcile instead of nothing at all.
-            persistFleetRunStart(run, selected, attempts, missing)
+            persistFleetRunStart(run, selected, attempts, missing, earlier)
             var failedSoFar = 0
             for ((index, batch) in batches.withIndex()) {
                 // A tmux run outlives a dropped connection, so it is not cut off at the plain
@@ -26988,22 +27043,21 @@ class AppViewModel @JvmOverloads constructor(
                         } else {
                             app.getString(R.string.broadcast_not_run_over_threshold, failedSoFar, selected.size, options.failurePercent)
                         },
+                        ownCards(),
                     )
                     break
                 }
             }
             succeeded = missing.isEmpty() && selected.all { host -> broadcastResults.firstOrNull { it.serverId == host.id }?.status == BroadcastStatus.Success }
         } catch (e: TimeoutCancellationException) {
-            markRunningBroadcastsFailed(app.getString(R.string.broadcast_timed_out, (timeoutMs / 60_000).coerceAtLeast(1L)))
-            markWaitingBroadcastsNotRun(app.getString(R.string.broadcast_not_run_timed_out))
+            markRunningBroadcastsFailed(app.getString(R.string.broadcast_timed_out, (timeoutMs / 60_000).coerceAtLeast(1L)), ownCards())
+            markWaitingBroadcastsNotRun(app.getString(R.string.broadcast_not_run_timed_out), ownCards())
         } catch (e: CancellationException) {
             cancelled = true
-            if (options.inTmux && broadcastStopRequested) stopBroadcastTmuxRuns(selected.map { it.id })
-            markRunningBroadcastsFailed(app.getString(R.string.broadcast_stopped))
-            markWaitingBroadcastsNotRun(app.getString(R.string.broadcast_not_run_stopped))
+            if (options.inTmux && broadcastStopRequested) stopBroadcastTmuxRuns(ownCards())
+            markRunningBroadcastsFailed(app.getString(R.string.broadcast_stopped), ownCards())
+            markWaitingBroadcastsNotRun(app.getString(R.string.broadcast_not_run_stopped), ownCards())
         } finally {
-            broadcastJob = null
-            updateBroadcastExecuting()
             LongOperationNotifications.finish(
                 getApplication(),
                 operationId,
@@ -27015,7 +27069,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun stopFleetBroadcast() {
         broadcastStopRequested = true
-        broadcastJob?.cancel()
+        broadcastJobs.toList().forEach { it.cancel() }
         broadcastHostJobs.values.toList().forEach { it.cancel() }
     }
 
@@ -27313,6 +27367,7 @@ class AppViewModel @JvmOverloads constructor(
         if (broadcastHostJobs[serverId]?.isActive == true) return
         if (broadcastResults.none { it.serverId == serverId }) return
         broadcastStopRequested = false
+        broadcastCardOperation.remove(serverId)
         broadcastCardRun[serverId]?.let { historyRuns[it]?.dirty = true }
         resetBroadcastBuilder(serverId)
         updateBroadcastResult(serverId) { it.copy(output = "", truncated = false, status = BroadcastStatus.Running, note = null) }
@@ -27469,22 +27524,22 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Hosts of a rolling run still waiting for their batch: they will not run now. */
-    private fun markWaitingBroadcastsNotRun(message: String) {
+    private fun markWaitingBroadcastsNotRun(message: String, serverIds: List<Int>) {
         for (i in broadcastResults.indices) {
             val current = broadcastResults[i]
-            if (current.status == BroadcastStatus.Waiting) broadcastResults[i] = current.copy(status = BroadcastStatus.NotRun, note = message)
+            if (current.serverId in serverIds && current.status == BroadcastStatus.Waiting) broadcastResults[i] = current.copy(status = BroadcastStatus.NotRun, note = message)
         }
     }
 
-    private fun markRunningBroadcastsFailed(message: String, serverIds: List<Int>? = null) {
+    private fun markRunningBroadcastsFailed(message: String, serverIds: List<Int>) {
         // A stopped or timed-out host keeps what it streamed, buffered chunks included.
         broadcastResults.filter { current ->
-            (serverIds == null || current.serverId in serverIds) &&
+            current.serverId in serverIds &&
                 current.status in listOf(BroadcastStatus.Running, BroadcastStatus.Reconnecting, BroadcastStatus.Detached)
         }.forEach { flushBroadcastOutput(it.serverId) }
         for (i in broadcastResults.indices) {
             val current = broadcastResults[i]
-            if (serverIds != null && current.serverId !in serverIds) continue
+            if (current.serverId !in serverIds) continue
             if (current.status in listOf(BroadcastStatus.Running, BroadcastStatus.Reconnecting, BroadcastStatus.Detached)) {
                 broadcastResults[i] = current.copy(status = BroadcastStatus.Failure, note = message)
             }

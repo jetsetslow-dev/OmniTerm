@@ -13,6 +13,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.FleetRunHostEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
@@ -21,15 +22,21 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.BroadcastStatus
 import com.jetsetslow.omniterm.ui.FleetScreen
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeFalse
 import org.junit.Before
@@ -39,8 +46,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 
 /**
  * Owner, 2026-12-04: "in fleet mode when a command execution fails add an option to retry
@@ -98,6 +103,74 @@ class FleetRetryRobolectricTest {
         assertEquals("one run: each host's failure, then its retry", 4, hosts.size)
     }
 
+    /** Owner, 2026-12-29: a failed host's Retry waited for the run's other hosts to finish. */
+    @Test
+    fun aFailedHostIsRetriedWhileAnotherStillRuns() = withFleetScreen { model, main ->
+        replies[NAS] = "SSH Error: command failed (1): busy\n"
+        replies[PI] = "ok\n"
+        val pi = hold(PI)
+        runBlocking { withContext(main) { model.runFleetBroadcast(COMMAND, listOf(nasId, piId)) } }
+        awaitTag("fleet.output.$nasId.retry", model, main)
+        awaitText("Retry all failed (1)", model, main)
+        assertEquals("pi still runs", BroadcastStatus.Running, status(model, main, piId))
+
+        replies[NAS] = "ok\n"
+        compose.onNodeWithTag("fleet.output.$nasId.retry").performScrollTo().performClick()
+        compose.onNodeWithTag("confirm.ok").performClick()
+        awaitText("Attempt 2", model, main)
+        await("nas's success", model, main) { status(model, main, nasId) == BroadcastStatus.Success }
+        assertEquals("pi goes on as it was", BroadcastStatus.Running, status(model, main, piId))
+        assertEquals("the run is not over", true, readOnMain(main) { model.isBroadcastExecuting })
+
+        pi.complete(Unit)
+        await("the run's end", model, main) { readOnMain(main) { !model.isBroadcastExecuting } }
+        assertEquals("pi ran once", 1, ran.count { it == PI })
+        assertEquals(
+            "the history keeps nas's failure beside its retry",
+            setOf(Triple(nasId, "Failure", 1), Triple(nasId, "Success", 2), Triple(piId, "Success", 1)),
+            savedAttempts(),
+        )
+    }
+
+    @Test
+    fun stopEndsARetryAndTheHostsStillRunningAndASecondTapRetriesOnce() = withFleetScreen { model, main ->
+        replies[NAS] = "SSH Error: command failed (1): busy\n"
+        replies[PI] = "ok\n"
+        hold(PI)
+        runBlocking { withContext(main) { model.runFleetBroadcast(COMMAND, listOf(nasId, piId)) } }
+        await("nas's failure", model, main) { status(model, main, nasId) == BroadcastStatus.Failure }
+        hold(NAS)
+        runBlocking { withContext(main) { repeat(2) { model.retryFailedBroadcastHosts(listOf(nasId)) } } }
+        await("nas's retry", model, main) { ran.count { it == NAS } == 2 }
+
+        runBlocking { withContext(main) { model.stopFleetBroadcast() } }
+        await("the run's end", model, main) { readOnMain(main) { !model.isBroadcastExecuting } }
+        assertEquals("nas ran for the run and for one retry", 2, ran.count { it == NAS })
+        assertEquals(
+            setOf(Triple(nasId, "Failure", 1), Triple(nasId, "Failure", 2), Triple(piId, "Failure", 1)),
+            savedAttempts(),
+        )
+        awaitText("Retry all failed (2)", model, main)
+    }
+
+    /** Every host's attempts in the one saved run, once none is saved as running. */
+    private fun savedAttempts(): Set<Triple<Int, String, Int>> = runBlocking {
+        withTimeout(10_000) {
+            var rows = emptyList<FleetRunHostEntity>()
+            while (rows.isEmpty() || rows.any { it.status == BroadcastStatus.Running.name }) {
+                delay(20)
+                rows = repository.fleetRunHosts(repository.fleetRunsFlow.first().single().run.id)
+            }
+            rows.mapTo(HashSet()) { Triple(it.serverId, it.status, it.attempt) }
+        }
+    }
+
+    /** Makes [host]'s next commands wait until the returned gate opens. */
+    private fun hold(host: String) = CompletableDeferred<Unit>().also { held[host] = it }
+
+    private val held = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    /** Each host the run's command went to, in order. */
+    private val ran = CopyOnWriteArrayList<String>()
     private var nasId = 0
     private var piId = 0
     private lateinit var repository: AppRepository
@@ -173,6 +246,8 @@ class FleetRetryRobolectricTest {
             onChunk: suspend (String) -> Unit,
         ): String {
             if (command != COMMAND) return ""
+            ran.add(creds.host)
+            held[creds.host]?.await()
             val reply = replies[creds.host] ?: return ""
             if (!reply.startsWith("SSH Error")) onChunk(reply)
             return reply

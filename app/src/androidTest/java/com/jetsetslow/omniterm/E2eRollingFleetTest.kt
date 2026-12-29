@@ -45,7 +45,8 @@ import java.util.UUID
  * same way, share one card, in Broadcast and in History, and one section of the report that Share
  * hands to the share sheet as a file. A run saved as Tasker saves one is retried from History.
  * Allowing half the hosts to fail, the second runs after the first fails, and the cards can be
- * narrowed to the failed host or to a text.
+ * narrowed to the failed host or to a text. With both at once, the host that fails is retried while
+ * the other still runs (owner, 2026-12-29): the other ends only once that retry has run.
  */
 class E2eRollingFleetTest {
     @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
@@ -285,6 +286,31 @@ class E2eRollingFleetTest {
             composeRule.waitForIdle()
             composeRule.onAllNodesWithTag(failedCard).assertCountEquals(1)
             composeRule.onAllNodesWithTag(doneCard).assertCountEquals(1)
+
+            // Both at once: the first to run fails, the second waits for a third run, the retry.
+            val beside = "d=$marker-beside; mkdir -p \"\$d\"; if mkdir \"\$d/1\" 2>/dev/null; then echo first; exit 3; " +
+                "elif mkdir \"\$d/2\" 2>/dev/null; then i=0; while [ ! -d \"\$d/3\" ] && [ \$i -lt 60 ]; do sleep 1; i=\$((i+1)); done; " +
+                "[ -d \"\$d/3\" ] && echo waited; else mkdir \"\$d/3\"; echo retried; fi"
+            composeRule.runOnUiThread {
+                vm.updateBroadcastBatchSize(0)
+                vm.runFleetBroadcast(beside, listOf(host.id, copyId))
+            }
+            withTimeout(30_000) { while (vm.broadcastResults.none { it.status == BroadcastStatus.Failure }) delay(50) }
+            val failedId = vm.broadcastResults.single { it.status == BroadcastStatus.Failure }.serverId
+            assertEquals("the other host still runs", BroadcastStatus.Running, vm.broadcastResults.single { it.serverId != failedId }.status)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("fleet.output.$failedId.retry").performScrollTo().assertIsDisplayed()
+            composeRule.saveScreen("fleet-retry-9-while-another-runs")
+            composeRule.onNodeWithTag("fleet.output.$failedId.retry").performClick()
+            composeRule.onNodeWithText("Run again on 1 host?").assertIsDisplayed()
+            composeRule.onNodeWithText("Run").performClick()
+            withTimeout(90_000) { while (vm.isBroadcastExecuting) delay(50) }
+            val besides = vm.broadcastResults.associateBy { it.serverId }
+            assertEquals(besides.toString(), listOf(BroadcastStatus.Success, BroadcastStatus.Success), besides.values.map { it.status })
+            assertEquals("the failed host's second attempt", 2, besides.getValue(failedId).attempt)
+            assertTrue(besides.toString(), besides.getValue(failedId).output.contains("retried"))
+            assertTrue(besides.toString(), besides.values.single { it.serverId != failedId }.output.contains("waited"))
+            composeRule.saveScreen("fleet-retry-10-both-done")
         } finally {
             // Android's monitor list is null until one is added: removing first would hide the failure.
             if (monitoring) instrumentation.removeMonitor(chooser)
@@ -295,7 +321,7 @@ class E2eRollingFleetTest {
             // Removes the marker from the fixture with one more plain run on the original host.
             composeRule.runOnUiThread {
                 vm.updateBroadcastBatchSize(0)
-                vm.runFleetBroadcast("rm -f $marker $marker-share", listOf(host.id))
+                vm.runFleetBroadcast("rm -rf $marker $marker-share $marker-beside", listOf(host.id))
             }
             withTimeout(60_000) { while (vm.isBroadcastExecuting) delay(50) }
             composeRule.runOnUiThread {
