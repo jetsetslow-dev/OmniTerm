@@ -1052,7 +1052,7 @@ areas = ["fleet", "alerts"]
 [[rule]]
 paths = [
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/OpenAlerts.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/AlertForwarding.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/AlertForwarding.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/Alert*.kt",
 ]
 areas = ["alerts"]
