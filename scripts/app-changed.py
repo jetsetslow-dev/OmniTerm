@@ -6,7 +6,8 @@
       GH_REPO=owner/name and the full Git history with its tags.
 
 android-release.yml asks this before it builds main's automatic prerelease: when only documents,
-tests or checks changed, the prerelease would be the same app under a new number (2026-12-29).
+tests, checks or the steps that check and publish a release changed, the prerelease would be the
+same app under a new number (2026-12-29). Changed release steps first run with the next app change.
 COMMIT is compared with the commit of the newest published release, not with the commit before it,
 so an app change whose own release failed is still published by the next merge. A draft is not
 published. Every file counts except those NOT_IN_APP lists, and any doubt means app=true.
@@ -24,22 +25,17 @@ spec = importlib.util.spec_from_file_location("change_scope", HERE / "change-sco
 scope = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scope)
 
-# Files that are neither built into the app nor used to build, check or publish it ("!" puts files
-# back in). scripts/test-app-changed.py fails when the release run uses one of them.
+# Files that are neither built into the app nor used to build it ("!" puts files back in).
+# scripts/test-app-changed.py fails when the build uses one of them.
 NOT_IN_APP = [
     "docs/**", "assets/**", "*.md", "LICENSE", ".gitignore",
     "iosApp/**", "shared/src/iosMain/**", "shared/src/commonTest/**",
     "app/src/test/**", "app/src/testOpenSource/**", "app/src/testPlayStore/**", "app/src/androidTest/**",
     "app/src/debug/**", "app/lint.xml", "tunnel/**/*_test.go",
-    ".github/**", "!.github/workflows/android-release.yml", "!.github/actions/**",
-    "!.github/cyclonedx.init.gradle.kts", "!.github/vulnerability-exceptions.toml",
-    "scripts/**",
+    ".github/**", "scripts/**",
     "!scripts/build-tunnel.sh", "!scripts/check-tunnel-seam.py", "!scripts/ensure-ndk.sh",
     "!scripts/go-toolchain.sh", "!scripts/retry-network.sh", "!scripts/gradle-with-offline-fallback.sh",
-    "!scripts/release-version.sh", "!scripts/collect-release-apks.sh", "!scripts/generate-release-sboms.sh",
-    "!scripts/verify-native-sbom-baselines.py", "!scripts/verify-release-apks.py", "!scripts/wait-for-rekor.sh",
-    "!scripts/check-dependency-advisories.py", "!scripts/check-go-vulnerabilities.py",
-    "!scripts/vulnerability_checks.py",
+    "!scripts/release-version.sh",
 ]
 BUILD_FILE = "app/build.gradle.kts"
 # The parts of BUILD_FILE that only set up lint and the unit tests, and its comments.

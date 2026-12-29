@@ -29,6 +29,7 @@ import com.jetsetslow.omniterm.ui.EditorTabRow
 import com.jetsetslow.omniterm.ui.OverflowDialogBody
 import com.jetsetslow.omniterm.ui.OverflowLazyRow
 import com.jetsetslow.omniterm.ui.horizontalScrollWithIndicators
+import com.jetsetslow.omniterm.ui.rememberEditorPages
 import com.jetsetslow.omniterm.ui.verticalScrollWithIndicators
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import org.junit.Assert.assertTrue
@@ -85,10 +86,9 @@ class LargeTextScrollRobolectricTest {
         compose.setContent {
             MyApplicationTheme {
                 EditorTabRow(
+                    rememberEditorPages(selected = 0, pageCount = 4) {},
                     labels = listOf("Connection", "Credentials", "Terminal", "Advanced"),
-                    selected = 0,
                     flagged = emptySet(),
-                    onSelect = {},
                     tags = listOf("editor.tab.0", "editor.tab.1", "editor.tab.2", "editor.tab.3"),
                 )
             }

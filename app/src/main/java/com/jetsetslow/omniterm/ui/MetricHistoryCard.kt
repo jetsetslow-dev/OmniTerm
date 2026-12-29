@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
@@ -22,7 +23,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -55,7 +59,11 @@ fun MetricHistoryCard(
     var pruningOpen by rememberSaveable(srv.id) { mutableStateOf(false) }
     // A range Settings no longer keeps falls back to the default.
     val days = if (ranges.any { it.days == picked && it.enabled }) picked else defaultHistoryDays(retention)
+    // The last range's charts stay, faded, until the picked one has loaded.
     var loaded by remember(srv.id) { mutableStateOf<MetricHistoryWindow?>(null) }
+    // The card never gets shorter while it is open: it is Monitor's last, so the page would jump up
+    // when a range with fewer charts, or none, replaced a longer one.
+    var tallest by remember(srv.id) { mutableIntStateOf(0) }
     // Reload only while resumed. Gating the whole effect (not just the throttle delay) still
     // reloads promptly on return — the loop loads before it waits — and the revision wait below
     // still reloads as soon as a new sample lands while resumed. A revision that lands while
@@ -67,7 +75,6 @@ fun MetricHistoryCard(
     }
     SafeLaunchedEffect(srv.id, days, resumed) {
         if (!resumed) return@SafeLaunchedEffect
-        if (loaded?.let { it.end - it.start != days * DAY_MS } == true) loaded = null
         while (true) {
             val revision = viewModel.metricHistoryRevision(srv.id)
             loaded = viewModel.loadMetricHistory(srv.id, days)
@@ -108,15 +115,22 @@ fun MetricHistoryCard(
             Text(pluralStringResource(R.plurals.history_keeping_days, retention, retention))
         }
         val window = loaded
-        when {
-            window == null -> Text(stringResource(R.string.history_loading), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            window.rows.isEmpty() -> Text(
-                stringResource(R.string.history_none),
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.testTag("history.none"),
-            )
-            else -> HistoryCharts(window, accent, viewModel.measurementSystem)
+        Column(
+            Modifier
+                .heightIn(min = with(LocalDensity.current) { tallest.toDp() })
+                .onSizeChanged { tallest = maxOf(tallest, it.height) }
+                .alpha(if (window != null && window.end - window.start != days * DAY_MS) 0.5f else 1f),
+        ) {
+            when {
+                window == null -> Text(stringResource(R.string.history_loading), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                window.rows.isEmpty() -> Text(
+                    stringResource(R.string.history_none),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("history.none"),
+                )
+                else -> HistoryCharts(window, accent, viewModel.measurementSystem)
+            }
         }
         if (pruningOpen) {
             var draftRetention by rememberSaveable(srv.id) { mutableIntStateOf(retention) }

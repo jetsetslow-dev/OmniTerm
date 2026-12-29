@@ -57,7 +57,8 @@ step 5 out (say so in the PR).
 - A unit test that reads a file outside the app's sources goes into its `READERS`; `scripts/test-already-passed.py` fails otherwise.
 - Always run: secret scan, CodeQL, dependency review, the release SBOM check, and the tooling job on any build-affecting change.
   Everything runs in full weekly on main (`codeql.yml`, schedule).
-- After the merge, main publishes no prerelease when the app is the same as in the newest release (`scripts/app-changed.py`). A new
+- After the merge, main publishes no prerelease when the app is the same as in the newest release (`scripts/app-changed.py`).
+  Changed release steps alone publish nothing either; they first run with the next app change, so test them well before. A new
   file counts as part of the app until its `NOT_IN_APP` lists it.
 
 ## Mac jobs that got no machine

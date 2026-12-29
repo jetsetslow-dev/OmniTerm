@@ -7,7 +7,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import android.graphics.Paint
-import android.graphics.Typeface
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -2533,15 +2532,9 @@ private fun PaneTerminalContent(
 
     // Font size is user-adjustable (UI buttons + volume keys); re-measure when it changes.
     val density = LocalDensity.current
+    val context = LocalContext.current
     val fontSizePx = with(density) { viewModel.terminalFontSize.sp.toPx() }
-    val cellMetrics = remember(fontSizePx) {
-        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = android.graphics.Typeface.MONOSPACE
-            textSize = fontSizePx
-        }
-        val fm = p.fontMetrics
-        Pair(p.measureText("M"), fm.descent - fm.ascent)
-    }
+    val cellMetrics = remember(fontSizePx, context) { OmniFonts.terminalCellPx(context, fontSizePx) }
 
     Box(Modifier.fillMaxSize().background(palette.background)) {
         BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 4.dp)) {
@@ -4023,7 +4016,10 @@ private fun PaneTerminalContent(
                                     isFillViewport = true
                                     val textView = android.widget.TextView(ctx).apply {
                                         tag = "terminal_copy_text"
-                                        typeface = android.graphics.Typeface.MONOSPACE
+                                        typeface = OmniFonts.terminalTypeface(ctx)
+                                        // The font joins "->" or "!=" into one sign; the terminal, which
+                                        // draws cell by cell, never does.
+                                        fontFeatureSettings = "'calt' 0, 'liga' 0"
                                         textSize = 11f
                                         setLineSpacing(0f, 1.05f)
                                         setTextColor(textColor)
@@ -4207,17 +4203,20 @@ internal fun TerminalCanvas(
     // Hoisted out of the draw loop: allocating five Paints (and a Typeface) on every frame of a
     // streaming terminal is pure GC churn. Per-span attributes (color/skew/underline/strike/
     // alpha) are reset for every span below before use, and the rest are fixed per remember key.
-    val regularPaint = remember(fontSizePx, foregroundArgb) {
+    val context = LocalContext.current
+    val terminalTypeface = remember(context) { OmniFonts.terminalTypeface(context) }
+    val terminalBoldTypeface = remember(context) { OmniFonts.terminalBoldTypeface(context) }
+    val regularPaint = remember(fontSizePx, foregroundArgb, terminalTypeface) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.MONOSPACE
+            typeface = terminalTypeface
             textSize = fontSizePx
             color = foregroundArgb
             textAlign = Paint.Align.CENTER
         }
     }
-    val boldPaint = remember(fontSizePx, foregroundArgb) {
+    val boldPaint = remember(fontSizePx, foregroundArgb, terminalBoldTypeface) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            typeface = terminalBoldTypeface
             textSize = fontSizePx
             color = foregroundArgb
             textAlign = Paint.Align.CENTER

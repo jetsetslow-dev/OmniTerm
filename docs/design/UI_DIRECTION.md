@@ -363,6 +363,11 @@ needs no colour of its own; the terminal has no selection colour (text is copied
 | Light | any | `#FFFFFF` | 17.7 | 6.0 | 4.56 (bright cyan) | 9.6 |
 | Solarized | any | `#002B36` | 12.3 | 4.7 | 1.00 (bright black) | 5.3 |
 | Matrix | any | `#050805` | 16.2 | 14.7 | 5.63 (red) | 6.6 |
+| Solarized Light | any | `#FDF6E3` | 12.1 | 5.0 | 1.00 (bright white) | 6.0 |
+| Gruvbox | any | `#282828` | 13.0 | 13.0 | 4.50 (bright red) | 4.8 |
+| Nord | any | `#2E3440` | 11.2 | 6.2 | 4.50 (red) | 4.5 |
+| Dracula | any | `#282A36` | 13.4 | 13.4 | 4.50 (bright black) | 5.1 |
+| Catppuccin | any | `#1E1E2E` | 12.4 | 13.0 | 4.54 (bright black) | 4.5 |
 | *Before: xterm on the old Dark* | Dark | `#0A0E15` | 12.9 | 12.6 | 2.29 (bright black) | 5.2 |
 
 - **Dark terminals** (the app theme's Dark and AMOLED, Omni Dark, Matrix) keep xterm's colours except
@@ -383,13 +388,22 @@ needs no colour of its own; the terminal has no selection colour (text is copied
   keys are one tone up with a hairline edge, labels in mono Medium, and a latched Ctrl, Alt or Shift
   takes the accent's container with an accent edge. FN, NAV and SYM switch layers and are drawn as
   quiet keys like the rest (they were permanent amber and magenta fills).
+- **Solarized Light** keeps Solarized's canonical sixteen (MIT, Ethan Schoonover) on the light base
+  tones (`#FDF6E3`/base3 background, `#073642`/base02 foreground, `#586E75`/base01 cursor): the same
+  low-glare, low-contrast trade as Solarized Dark.
+- **Gruvbox, Nord, Dracula, Catppuccin** use their published palettes (Gruvbox: morhetz, MIT;
+  Nord: Arctic Ice Studio / Sven Greb, MIT; Dracula: Zeno Rocha / Dracula Theme, MIT;
+  Catppuccin Mocha: Catppuccin, MIT). Colours lifted for contrast: Gruvbox red `#CC241D` → `#DD6C67`,
+  blue `#458588` → `#61989A`, purple `#B16286` → `#BD7B99`, bright black `#928374` → `#9A8C7E`,
+  bright red `#FB4934` → `#FB533F`, foreground `#EBDBB2` → `#FBF1C7`; Nord red `#BF616A` → `#CF888F`,
+  purple `#B48EAD` → `#B590AF`, bright black `#4C566A` → `#969CA7`, foreground `#D8DEE9` → `#F1F3F7`;
+  Dracula bright black `#6272A4` → `#8390B7`; Catppuccin bright black `#585B70` → `#838695`,
+  foreground `#CDD6F4` → `#D8DFF7`. Coloured backgrounds keep the published colours.
 - **Sources and licences**: xterm's colours (MIT/X11 licence, Thomas Dickey's xterm); Solarized (MIT,
-  Ethan Schoonover); Omni Dark, Matrix and the light, Console and High Contrast sets are OmniTerm's
-  own, tuned from xterm's hues. The terminal draws with Android's monospace face, not JetBrains Mono
-  (a backlog row).
-- More schemes are proposed in the backlog rather than added here (Solarized Light, Gruvbox, Nord,
-  Dracula, Catppuccin, each MIT): each would need the same audit, and a scheme choice is a setting
-  that backups already carry.
+  Ethan Schoonover); Gruvbox (MIT, morhetz); Nord (MIT, Arctic Ice Studio); Dracula (MIT, Dracula
+  Theme); Catppuccin (MIT, Catppuccin); Omni Dark, Matrix and the light, Console and High Contrast
+  sets are OmniTerm's own, tuned from xterm's hues. The terminal draws with the bundled JetBrains
+  Mono (SIL Open Font License 1.1), the same face the rest of the app uses for code and values.
 
 ### 4.7 As built: shared components, screens, states (phases 2–4)
 

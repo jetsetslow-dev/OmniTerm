@@ -1880,6 +1880,7 @@
         <item quantity="other">"Delete %1$d items?"</item>
     </plurals>
     <string name="delete_the_selected_items_from_the">"Delete the selected items from the share? This cannot be undone."</string>
+    <string name="files_same_name_refused">Two entries here are named \"%1$s\". The server can\u2019t tell them apart, so nothing was changed.</string>
     <string name="close_search">"Close search"</string>
     <string name="could_not_remove_bookmark">"Could not remove the bookmark. %1$s"</string>
     <string name="could_not_save_bookmark">"Could not save the bookmark. %1$s"</string>
@@ -2083,7 +2084,6 @@
     <string name="server_auto_refresh">"Auto refresh"</string>
     <string name="server_auto_refresh_detail">"Off, OmniTerm checks this host, reconnects it and raises its alerts only when you ask."</string>
     <string name="alert_runbook_title">"Runbook on %1$s"</string>
-    <string name="fleet_history_retry_in_fleet">"To retry the hosts that failed, open this run in Fleet's run history."</string>
     <string name="server_in_fleet_detail">"Off, Fleet's lists, counts, picks, runs and schedules leave this host out, and so do Tasker's and AI assistants' runs. You can still use it on its own."</string>
     <string name="ping">"Ping"</string>
     <string name="traceroute">"Traceroute"</string>
