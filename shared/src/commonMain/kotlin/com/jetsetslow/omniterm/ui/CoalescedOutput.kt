@@ -23,7 +23,8 @@ class CoalescedOutputBuffer(
     private val lock = SyncLock()
     private val builder = StringBuilder()
     private var dirty = false
-    private var lastPublishAt = 0L
+    /** Null until the first publish: a clock may start at 0, and the first chunk never waits. */
+    private var lastPublishAt: Long? = null
 
     /** True once a publish had to drop the head of the buffer to fit [maxChars]. */
     var truncated = false
@@ -38,7 +39,7 @@ class CoalescedOutputBuffer(
         if (chunk.isEmpty()) return@withLock false
         builder.append(chunk)
         dirty = true
-        nowMs() - lastPublishAt >= minPublishMs
+        lastPublishAt?.let { nowMs() - it >= minPublishMs } ?: true
     }
 
     /** Append without the publish decision (a note added at the end, published by the caller). */
@@ -86,7 +87,7 @@ class CoalescedOutputBuffer(
         builder.clear()
         dirty = false
         truncated = false
-        lastPublishAt = 0L
+        lastPublishAt = null
     }
 
     private fun currentTextLocked(): String {

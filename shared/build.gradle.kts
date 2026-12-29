@@ -40,6 +40,8 @@ kotlin {
       implementation(project.dependencies.platform(libs.kotlinx.serialization.bom))
       implementation(libs.kotlinx.serialization.json)
       implementation(libs.androidx.room.common)
+      // The file editor's Markdown preview parses with JetBrains' Kotlin Multiplatform parser
+      // (Apache-2.0, depends on kotlin-stdlib only) and draws with the app's own renderer.
       implementation(libs.markdown)
     }
     // Compose Multiplatform is the iOS app's UI for now. Android keeps its Jetpack Compose BOM

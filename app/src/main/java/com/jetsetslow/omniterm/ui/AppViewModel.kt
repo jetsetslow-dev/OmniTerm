@@ -1669,7 +1669,6 @@ data class NestedOverwriteCount(val count: Int, val truncated: Boolean = false)
 /** How Broadcast picks its hosts: one by one, by group, or by tag ([FleetTargets]). */
 enum class FleetTargetMode { Servers, Groups, Tags }
 
-
 data class BackupSelection(
     val servers: Boolean = true,
     val sshKeys: Boolean = true,

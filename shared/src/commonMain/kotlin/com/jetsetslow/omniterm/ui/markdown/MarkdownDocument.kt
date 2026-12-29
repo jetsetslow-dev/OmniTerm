@@ -190,7 +190,8 @@ fun buildMarkdownPreview(
     } catch (e: RuntimeException) {
         MarkdownPreviewResult.Unreadable
     } catch (e: Error) {
-        // Every walk here keeps its own stack; this is for one inside the parser, should it have one.
+        // Every walk here keeps its own stack; this is for one inside the parser, should it have one
+        // (a stack overflow on Android; iOS cannot catch one), or a file the memory is too small for.
         MarkdownPreviewResult.Unreadable
     }
 }

@@ -1,26 +1,33 @@
 package com.jetsetslow.omniterm.data.telnet
 
 /**
- * A growable byte buffer: bytes are appended with [write], and [toByteArray] reads them all
- * out. The telnet codec's collected output and the replies to send back are this, instead of the
- * JVM's ByteArrayOutputStream.
+ * A growing row of bytes, as the JVM's ByteArrayOutputStream, which shared code does not have: the
+ * telnet codec's output and the replies to send back.
  */
 class TelnetBuffer {
-    private val bytes = ArrayList<Byte>()
+    private var bytes = ByteArray(64)
+    private var count = 0
 
     fun write(value: Int) {
-        bytes.add(value.toByte())
+        makeRoom(1)
+        bytes[count++] = value.toByte()
     }
 
     fun write(values: ByteArray) {
-        for (b in values) bytes.add(b)
+        makeRoom(values.size)
+        values.copyInto(bytes, count)
+        count += values.size
     }
 
     fun reset() {
-        bytes.clear()
+        count = 0
     }
 
-    fun size(): Int = bytes.size
+    fun size(): Int = count
 
-    fun toByteArray(): ByteArray = bytes.toByteArray()
+    fun toByteArray(): ByteArray = bytes.copyOf(count)
+
+    private fun makeRoom(more: Int) {
+        if (count + more > bytes.size) bytes = bytes.copyOf(maxOf(bytes.size * 2, count + more))
+    }
 }

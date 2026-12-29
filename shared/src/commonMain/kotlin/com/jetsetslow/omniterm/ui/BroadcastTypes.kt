@@ -1,7 +1,7 @@
 package com.jetsetslow.omniterm.ui
 
 /**
- * A broadcast host's state, with the word its card shows. Reconnecting and Detached are tmux runs
+ * A broadcast host's state. Reconnecting and Detached are tmux runs
  * whose connection dropped (still trying, and stopped trying); NeedsTmux is a host without tmux,
  * waiting for the user. Waiting is a rolling run's host whose batch has not started; NotRun is one
  * that never started because an earlier host failed, or the run was stopped or timed out.
