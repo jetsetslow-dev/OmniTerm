@@ -16,6 +16,7 @@ import com.jetsetslow.omniterm.data.tunnel.TunnelLink
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
 import com.jetsetslow.omniterm.data.tunnel.TunnelNode
 import com.jetsetslow.omniterm.data.tunnel.TunnelOwner
+import com.jetsetslow.omniterm.data.tunnel.TunnelTiming
 import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -355,7 +356,7 @@ class ShareTunnelSocketsTest {
         val through = ShareRoute(TUNNEL, "10.77.0.9")
         assertThat(through.dialHost("nas.lan")).isEqualTo("10.77.0.9")
         assertThat(ShareRoute(TUNNEL).dialHost("nas.lan")).isEqualTo("nas.lan")
-        assertThat(through.connectTimeoutMs).isEqualTo(ShareRoute.TUNNEL_CONNECT_MS)
+        assertThat(through.connectTimeoutMs).isEqualTo(TunnelTiming.TUNNEL_CONNECT_MS)
 
         val login = SshCredentials("nas.lan", 22, "lab", password = "pw")
         assertThat(through.ssh(login).tunnelId).isEqualTo(TUNNEL)

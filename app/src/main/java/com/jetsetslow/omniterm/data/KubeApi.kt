@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm.data
 
 import com.jetsetslow.omniterm.data.term.ByteStreamTerminalSession
 import com.jetsetslow.omniterm.data.tunnel.HostRoute
+import com.jetsetslow.omniterm.data.tunnel.TunnelTiming
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -108,7 +109,7 @@ class KubeApi(private val cluster: KubeClusterEntity, tunnelId: Int?, baseClient
         val trust = trustManager()
         val context = SSLContext.getInstance("TLS")
         context.init(keyManagers(), arrayOf(trust), null)
-        val connectMs = if (tunnelId != null) HostRoute.TUNNEL_CONNECT_MS else DIRECT_CONNECT_MS
+        val connectMs = if (tunnelId != null) TunnelTiming.TUNNEL_CONNECT_MS else DIRECT_CONNECT_MS
         baseClient.newBuilder()
             .sslSocketFactory(context.socketFactory, trust)
             .connectTimeout(connectMs.toLong(), TimeUnit.MILLISECONDS)

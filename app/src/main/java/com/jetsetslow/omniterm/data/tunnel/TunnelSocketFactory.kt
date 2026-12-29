@@ -20,13 +20,6 @@ import okhttp3.OkHttpClient
  * names, the hosts of every tunnel dial their own address. [tunnelNow] decides it for every kind of tunnel.
  */
 object HostRoute {
-    /**
-     * How long a connection through a tunnel may take to open: the first may wait for the tunnel
-     * to start, and a Tailscale one to sign in and find its peer (15 s on the device suite's
-     * Headscale fixture).
-     */
-    const val TUNNEL_CONNECT_MS = 30_000
-
     /** The name of the Wi-Fi the phone is on, or null: the phone's, unless a test sets its own. */
     @Volatile internal var wifiName: suspend () -> String? = { CurrentWifi.name() }
 

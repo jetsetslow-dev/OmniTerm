@@ -13,6 +13,7 @@ import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.shares.ShareRoute
 import com.jetsetslow.omniterm.data.shares.ShareTunnelSockets
+import com.jetsetslow.omniterm.data.tunnel.TunnelTiming
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.socketFactoryFor
 import com.jetsetslow.omniterm.data.telnet.TelnetSession
@@ -569,7 +570,7 @@ class TunnelRoutingTest {
         Echo().use { direct ->
             val session = TelnetSession.open("telnet.lan", direct.port, cols = 80, rows = 24, tunnelId = 1)
             session.close()
-            assertThat(engine.dials).containsExactly("telnet.lan:${direct.port}/${HostRoute.TUNNEL_CONNECT_MS}")
+            assertThat(engine.dials).containsExactly("telnet.lan:${direct.port}/${TunnelTiming.TUNNEL_CONNECT_MS}")
             assertWithMessage("nothing reached the direct address").that(direct.acceptedSoFar()).isEqualTo(0)
 
             TelnetSession.open("127.0.0.1", direct.port, cols = 80, rows = 24).close()

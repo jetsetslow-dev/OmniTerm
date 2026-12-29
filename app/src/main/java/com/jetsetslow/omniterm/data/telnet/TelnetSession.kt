@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm.data.telnet
 
 import com.jetsetslow.omniterm.data.term.ByteStreamTerminalSession
 import com.jetsetslow.omniterm.data.tunnel.HostRoute
+import com.jetsetslow.omniterm.data.tunnel.TunnelTiming
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.Socket
@@ -61,7 +62,7 @@ class TelnetSession private constructor(
          * through that tunnel only, never directly, even when the tunnel is down.
          */
         suspend fun open(host: String, port: Int, cols: Int, rows: Int, tunnelId: Int? = null): TelnetSession = withContext(Dispatchers.IO) {
-            val timeout = if (tunnelId != null) HostRoute.TUNNEL_CONNECT_MS else CONNECT_TIMEOUT_MS
+            val timeout = if (tunnelId != null) TunnelTiming.TUNNEL_CONNECT_MS else CONNECT_TIMEOUT_MS
             val socket = HostRoute.connect(tunnelId, host, port, timeout)
             try {
                 socket.tcpNoDelay = true

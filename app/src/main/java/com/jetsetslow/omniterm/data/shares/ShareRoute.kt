@@ -8,6 +8,7 @@ import com.jetsetslow.omniterm.data.tunnel.TunnelManager
 import com.jetsetslow.omniterm.data.tunnel.TunnelAddress
 import com.jetsetslow.omniterm.data.tunnel.TunnelOwner
 import com.jetsetslow.omniterm.data.tunnel.TunnelRules
+import com.jetsetslow.omniterm.data.tunnel.TunnelTiming
 import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import java.util.Locale
 
@@ -23,7 +24,7 @@ import java.util.Locale
  */
 data class ShareRoute(val tunnelId: Int?, val tunnelHost: String = "", val owner: TunnelOwner = TunnelOwner.share("")) {
     /** How long a connection may take to open: longer through a tunnel, which may be starting. */
-    val connectTimeoutMs: Int get() = if (tunnelId != null) TUNNEL_CONNECT_MS else DIRECT_CONNECT_MS
+    val connectTimeoutMs: Int get() = if (tunnelId != null) TunnelTiming.TUNNEL_CONNECT_MS else DIRECT_CONNECT_MS
 
     /** The address dialled for a share whose own address is [address]: its tunnel address through a tunnel, when it has one. */
     fun dialHost(address: String): String =
@@ -41,9 +42,6 @@ data class ShareRoute(val tunnelId: Int?, val tunnelHost: String = "", val owner
 
         /** FTP's and WebDAV's connect timeout as before; SMB's is smbj's own. */
         const val DIRECT_CONNECT_MS = 10_000
-
-        /** As Proxmox VE's through a tunnel: the first connection may wait for the tunnel to start. */
-        const val TUNNEL_CONNECT_MS = HostRoute.TUNNEL_CONNECT_MS
 
         /** How long an availability check through a tunnel waits; a direct one keeps its 1.2 s. */
         const val TUNNEL_CHECK_MS = 15_000
