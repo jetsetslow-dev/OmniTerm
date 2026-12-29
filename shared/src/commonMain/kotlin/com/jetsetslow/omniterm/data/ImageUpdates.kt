@@ -1,6 +1,5 @@
 package com.jetsetslow.omniterm.data
 
-
 /**
  * Whether the images a host's containers run have a newer build in their registry: the digest the
  * registry gives for the image's tag, asked with a manifest HEAD request on the host itself (so a

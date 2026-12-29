@@ -1077,6 +1077,7 @@ paths = [
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/BackupChecks.kt",
 ]
 areas = ["backup"]
+
 [[rule]]
 paths = ["shared/**"]
 areas = ["monitor", "terminal", "containers", "shares"]
@@ -1160,7 +1161,6 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/KubeApi.kt",
 ]
 areas = ["kubernetes"]
-
 
 [[rule]]
 paths = [

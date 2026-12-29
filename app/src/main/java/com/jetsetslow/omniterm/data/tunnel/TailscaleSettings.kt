@@ -1,7 +1,8 @@
 package com.jetsetslow.omniterm.data.tunnel
 
 import com.jetsetslow.omniterm.data.EndpointChecks
-import com.jetsetslow.omniterm.data.encodeJsonString
+import com.jetsetslow.omniterm.data.orgJsonString
+import com.jetsetslow.omniterm.data.orgJsonText
 import com.jetsetslow.omniterm.data.readJsonTree
 
 /**
@@ -15,13 +16,8 @@ data class TailscaleSettings(
     val authKey: String = "",
     val hostname: String = "",
 ) {
-    fun toConfig(): String = buildString {
-        append('{')
-        append(encodeJsonString("controlUrl")); append(':'); append(encodeJsonString(controlUrl.trim()))
-        append(','); append(encodeJsonString("authKey")); append(':'); append(encodeJsonString(authKey.trim()))
-        append(','); append(encodeJsonString("hostname")); append(':'); append(encodeJsonString(hostname.trim()))
-        append('}')
-    }
+    fun toConfig(): String =
+        orgJsonText("controlUrl" to controlUrl.trim(), "authKey" to authKey.trim(), "hostname" to hostname.trim())
 
     /**
      * Whether the control server is reached over plain HTTP across a network: the tunnel then
@@ -42,7 +38,7 @@ data class TailscaleSettings(
         /** The settings in [config], or null when it is not a Tailscale tunnel's. */
         fun parse(config: String): TailscaleSettings? = runCatching {
             val o = readJsonTree(config) as? Map<*, *> ?: return@runCatching null
-            TailscaleSettings(optString(o, "controlUrl"), optString(o, "authKey"), optString(o, "hostname"))
+            TailscaleSettings(o.orgJsonString("controlUrl").orEmpty(), o.orgJsonString("authKey").orEmpty(), o.orgJsonString("hostname").orEmpty())
         }.getOrNull()
 
         /** A device name the tailnet takes from a phone's model: letters, digits and hyphens. */
@@ -52,16 +48,5 @@ data class TailscaleSettings(
         }
 
         private fun server(url: String) = url.trim().trimEnd('/').lowercase()
-
-        private fun optString(o: Map<*, *>, key: String): String = when (val v = o[key]) {
-            null -> ""
-            is String -> v
-            is Number -> {
-                val d = v.toDouble()
-                if (d % 1.0 == 0.0) d.toLong().toString() else d.toString()
-            }
-            is Boolean -> v.toString()
-            else -> v.toString()
-        }
     }
 }

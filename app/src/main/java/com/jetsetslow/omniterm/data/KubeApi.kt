@@ -484,7 +484,6 @@ class KubeApi(private val cluster: KubeClusterEntity, tunnelId: Int?, baseClient
     }
 }
 
-
 /**
  * A shell in a pod over the API's exec WebSocket. Each message starts with its channel: 0 is what
  * is typed, 1 and 2 what the shell prints, 3 how it ended, 4 the window size.
