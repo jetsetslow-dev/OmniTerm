@@ -65,12 +65,12 @@ class ServerSecretDecryptCache(
 
     private fun decryptCached(ciphertext: String?): String? {
         if (ciphertext.isNullOrEmpty()) return decrypt(ciphertext)
-        lock.withLock {
-            if (byCiphertext.containsKey(ciphertext)) return byCiphertext[ciphertext]
+        return lock.withLock {
+            if (byCiphertext.containsKey(ciphertext)) return@withLock byCiphertext[ciphertext]
             val plain = decrypt(ciphertext)
             if (byCiphertext.size >= maxEntries) byCiphertext.clear()
             byCiphertext[ciphertext] = plain
-            return plain
+            plain
         }
     }
 
