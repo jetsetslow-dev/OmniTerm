@@ -1135,7 +1135,7 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/ImageUpdateList.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/StackActions.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/StackCards.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/ui/StackModel.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/StackModel.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreens.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/AutomationGen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/ComposeBuilder.kt",

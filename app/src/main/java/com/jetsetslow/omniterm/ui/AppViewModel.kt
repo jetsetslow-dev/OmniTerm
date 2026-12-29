@@ -4052,9 +4052,6 @@ class AppViewModel @JvmOverloads constructor(
         )
     }
 
-    /** One published port row of [PendingStackPorts]: its service, its container and its ports text. */
-    data class PendingStackPortRow(val service: String, val container: String, val ports: String)
-
     data class PendingStackPorts(val project: String, val serverId: Int?, val rows: List<PendingStackPortRow>)
 
     var pendingStackPorts by mutableStateOf<PendingStackPorts?>(null); private set
