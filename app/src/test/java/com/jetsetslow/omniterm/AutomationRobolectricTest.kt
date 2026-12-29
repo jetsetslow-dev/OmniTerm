@@ -13,6 +13,7 @@ import com.jetsetslow.omniterm.automation.scheduleAutomationRequest
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
+import com.jetsetslow.omniterm.data.AutomationTokens
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import kotlinx.coroutines.Dispatchers
@@ -42,13 +43,13 @@ class AutomationRobolectricTest {
         try {
             repository.insertScript(QuickScriptEntity(emoji = "", name = "gated", command = "uptime", color = "cyan"))
             val scriptId = repository.getAllScripts().single().id
-            val token = Automation.newToken()
+            val token = AutomationTokens.newToken()
             val grantId = repository.insertAutomationGrant(
-                AutomationGrantEntity(scriptId = scriptId, serverIds = "1", tokenHash = Automation.hash(token), label = "test", createdAt = 1L),
+                AutomationGrantEntity(scriptId = scriptId, serverIds = "1", tokenHash = AutomationTokens.hash(token), label = "test", createdAt = 1L),
             )
             val scheduler = application.getSystemService(JobScheduler::class.java)
             scheduler.cancelAll()
-            val request = AutomationRequest(grantId, Automation.hash(token))
+            val request = AutomationRequest(grantId, AutomationTokens.hash(token))
 
             // Off, and nobody to hear why on a completion intent: not scheduled, so the
             // synchronous answer is a failure (Tasker's RESULT_FAILED), never a false OK.
@@ -77,15 +78,15 @@ class AutomationRobolectricTest {
 
     @Test
     fun tokensAreRandomUrlSafeAndOnlyTheirHashIsKept() {
-        val a = Automation.newToken()
-        val b = Automation.newToken()
+        val a = AutomationTokens.newToken()
+        val b = AutomationTokens.newToken()
         assertNotEquals(a, b)
         assertTrue(a, Automation.looksLikeToken(a))
         assertTrue(a, a.startsWith("omt_") && a.length == 26)
         assertTrue(a, a.drop(4).all { it.isLetterOrDigit() || it == '-' || it == '_' })
         // SHA-256 of "abc", the standard test vector.
-        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", Automation.hash("abc"))
-        assertEquals(64, Automation.hash(a).length)
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", AutomationTokens.hash("abc"))
+        assertEquals(64, AutomationTokens.hash(a).length)
     }
 
     @Test
@@ -171,7 +172,7 @@ class AutomationRobolectricTest {
 
     @Test
     fun thePluginBundleCarriesOnlyOurTokenInPlatformTypes() {
-        val token = Automation.newToken()
+        val token = AutomationTokens.newToken()
         val bundle = Automation.Plugin.bundleFor(token)
         assertEquals(token, Automation.Plugin.tokenFrom(bundle))
         assertEquals(setOf(Automation.Plugin.BUNDLE_TOKEN, Automation.Plugin.BUNDLE_VERSION), bundle.keySet())

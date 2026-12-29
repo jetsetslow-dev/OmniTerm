@@ -10,6 +10,7 @@ import com.jetsetslow.omniterm.automation.FleetSchedules
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
+import com.jetsetslow.omniterm.data.AutomationTokens
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.FleetScheduleEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
@@ -148,7 +149,7 @@ class FleetSudoRobolectricTest {
         )
         val preset = repository.getAllScripts().single { it.presetKey == "fleet.cpu" }
         val grantId = repository.insertAutomationGrant(
-            AutomationGrantEntity(scriptId = preset.id, serverIds = ids[0].toString(), tokenHash = Automation.hash(Automation.newToken()), label = "preset token", createdAt = 1L),
+            AutomationGrantEntity(scriptId = preset.id, serverIds = ids[0].toString(), tokenHash = AutomationTokens.hash(AutomationTokens.newToken()), label = "preset token", createdAt = 1L),
         ).toInt()
         val picks = FleetTargets(FleetTargetMode.Servers, serverIds = setOf(ids[0])).toSet("Preset nightly")
         val scheduleId = repository.saveFleetSchedule(

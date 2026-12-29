@@ -1,10 +1,6 @@
 package com.jetsetslow.omniterm.data
 
 import android.os.Bundle
-import android.util.Base64
-import java.security.MessageDigest
-import java.security.SecureRandom
-import java.util.Locale
 
 /**
  * Automation: other apps (Tasker, Locale-style plug-in hosts, anything that can send a broadcast)
@@ -58,24 +54,12 @@ object Automation {
     /** The longest [AutomationUseEntity.detail] and [McpCallEntity.detail]. */
     const val USE_DETAIL_CHARS = 160
 
-    private const val TOKEN_PREFIX = "omt_"
-    private const val TOKEN_BYTES = 16
-
-    /** A new token: [TOKEN_PREFIX] and 128 random bits, URL-safe so it survives being typed into another app. */
-    fun newToken(random: SecureRandom = SecureRandom()): String {
-        val bytes = ByteArray(TOKEN_BYTES).also(random::nextBytes)
-        return TOKEN_PREFIX + Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
-    }
+    internal const val TOKEN_PREFIX = "omt_"
 
     /** Whether [text] has a token's shape; anything else is refused before a database read. */
     fun looksLikeToken(text: String?): Boolean =
         text != null && text.length == TOKEN_PREFIX.length + 22 && text.startsWith(TOKEN_PREFIX) &&
             text.drop(TOKEN_PREFIX.length).all { it.isLetterOrDigit() && it.code < 128 || it == '-' || it == '_' }
-
-    /** What is stored for [token]: its SHA-256, lower-case hex. */
-    fun hash(token: String): String =
-        MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(Locale.ROOT, it) }
 
     fun joinServerIds(ids: Collection<Int>): String = ids.distinct().sorted().joinToString(",")
 

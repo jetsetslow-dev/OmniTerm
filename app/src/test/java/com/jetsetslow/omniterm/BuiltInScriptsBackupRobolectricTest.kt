@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
+import com.jetsetslow.omniterm.data.AutomationTokens
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.FleetScheduleEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
@@ -146,7 +147,7 @@ class BuiltInScriptsBackupRobolectricTest {
         // A token needs a host.
         val host = repo.insertServer(ServerEntity(name = "web", host = "web.lan", port = 22, username = "admin", authType = "password", authPassword = "pw"))
         repo.insertAutomationGrant(
-            AutomationGrantEntity(scriptId = scriptId, serverIds = host.toString(), tokenHash = Automation.hash(Automation.newToken()), label = "Tasker", createdAt = 1L),
+            AutomationGrantEntity(scriptId = scriptId, serverIds = host.toString(), tokenHash = AutomationTokens.hash(AutomationTokens.newToken()), label = "Tasker", createdAt = 1L),
         )
         repo.saveFleetSchedule(FleetScheduleEntity(name = "Nightly", scriptId = scriptId, mode = "Tags", tags = "[\"prod\"]"))
     }

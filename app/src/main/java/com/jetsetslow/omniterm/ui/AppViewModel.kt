@@ -28138,7 +28138,7 @@ class AppViewModel @JvmOverloads constructor(
         onCreated: (String) -> Unit = {},
         insertGrant: suspend (AutomationGrantEntity) -> Int = { repository.insertAutomationGrant(it) },
     ) {
-        val token = Automation.newToken()
+        val token = AutomationTokens.newToken()
         // The draft this token is made from, captured at staging: only that draft is
         // identity-closed on success, so a draft opened since is never dropped by this
         // save landing late. A failed insert retains the draft and says why in it.
@@ -28150,7 +28150,7 @@ class AppViewModel @JvmOverloads constructor(
                     AutomationGrantEntity(
                         scriptId = scriptId,
                         serverIds = Automation.joinServerIds(serverIds),
-                        tokenHash = Automation.hash(token),
+                        tokenHash = AutomationTokens.hash(token),
                         label = label.trim(),
                         createdAt = System.currentTimeMillis(),
                     ),
@@ -28404,9 +28404,9 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Makes the server's token and puts it in [mcpShownOnceToken] for its one showing: only its hash is kept. */
     fun makeMcpToken(onCreated: () -> Unit = {}) {
-        val token = Automation.newToken()
+        val token = AutomationTokens.newToken()
         safeScope.launch {
-            persistSettingNow(McpSettings.TOKEN_HASH, Automation.hash(token))
+            persistSettingNow(McpSettings.TOKEN_HASH, AutomationTokens.hash(token))
             withContext(Dispatchers.Main) {
                 mcpShownOnceToken = token
                 onCreated()
