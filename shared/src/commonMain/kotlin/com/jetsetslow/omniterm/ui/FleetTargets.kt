@@ -35,6 +35,8 @@ fun fleetTagChoices(hostTags: List<String>, pickedTags: List<String>): List<Stri
  * What a Fleet run is for: picked hosts, every host in the picked groups, or the hosts with the
  * picked tags (all of them when [allTags], any otherwise). Whether a host is online is decided
  * where the targets are used; [matches] only says whether it is one of them.
+ *
+ * Idea credit: Termix Fleets' tag rules and Termius' saved targets.
  */
 data class FleetTargets(
     val mode: FleetTargetMode,
