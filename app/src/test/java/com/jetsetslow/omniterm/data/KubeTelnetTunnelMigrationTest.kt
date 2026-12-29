@@ -21,12 +21,11 @@ class KubeTelnetTunnelMigrationTest {
 
     @Test
     fun theMigrationAddsOnlyThoseColumnsWithNoDefault() {
-        val run = statementsOf(AppDatabase.MIGRATION_38_39)
+        val run = statementsOf(from = 38)
 
         assertThat(run).containsExactly(
             "ALTER TABLE `kube_clusters` ADD COLUMN `tunnelId` INTEGER",
             "ALTER TABLE `telnet_hosts` ADD COLUMN `tunnelId` INTEGER",
         )
-        assertThat(AppDatabase.ALL_MIGRATIONS.toList()).contains(AppDatabase.MIGRATION_38_39)
     }
 }

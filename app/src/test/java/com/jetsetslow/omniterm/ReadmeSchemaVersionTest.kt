@@ -9,13 +9,13 @@ class ReadmeSchemaVersionTest {
     private val root: File = generateSequence(File("").absoluteFile) { it.parentFile }
         .firstOrNull {
             File(it, "README.md").isFile &&
-                File(it, "app/src/main/java/com/jetsetslow/omniterm/data/AppDatabase.kt").isFile
+                File(it, "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/AppDatabase.kt").isFile
         }
         ?: error("the repository root was not found")
 
     @Test
     fun theReadmeNamesTheCurrentSchemaVersion() {
-        val database = File(root, "app/src/main/java/com/jetsetslow/omniterm/data/AppDatabase.kt").readText()
+        val database = File(root, "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/AppDatabase.kt").readText()
         val version = Regex("""\bversion\s*=\s*(\d+)""").find(database)?.groupValues?.get(1)?.toInt()
             ?: error("AppDatabase's version was not found")
         val readme = File(root, "README.md").readText()
