@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.data.PhoneEndpointChecks
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.SftpFile
 import com.jetsetslow.omniterm.data.shares.CommitBackupDispositionKind
@@ -245,8 +246,8 @@ class Round2FilesFixesTest {
         }
         server.createContext("/b") { ex -> ex.sendResponseHeaders(200, -1); ex.close() }
         server.start()
-        val originalLookup = com.jetsetslow.omniterm.data.EndpointChecks.addressLookup
-        com.jetsetslow.omniterm.data.EndpointChecks.addressLookup = { host ->
+        val originalLookup = com.jetsetslow.omniterm.data.PhoneEndpointChecks.addressLookup
+        com.jetsetslow.omniterm.data.PhoneEndpointChecks.addressLookup = { host ->
             if (host == "blackhole.invalid") {
                 Thread.sleep(30_000)
                 java.net.InetAddress.getByName("127.0.0.1")
@@ -278,7 +279,7 @@ class Round2FilesFixesTest {
                 conn.disconnect()
             }
         } finally {
-            com.jetsetslow.omniterm.data.EndpointChecks.addressLookup = originalLookup
+            com.jetsetslow.omniterm.data.PhoneEndpointChecks.addressLookup = originalLookup
             server.stop(0)
         }
     }
@@ -286,8 +287,8 @@ class Round2FilesFixesTest {
     @Test
     fun speedTestLocationResolvesAnUnderscoreHostInsideTheDeadline() {
         val lookedUp = java.util.concurrent.CopyOnWriteArrayList<String>()
-        val originalLookup = com.jetsetslow.omniterm.data.EndpointChecks.addressLookup
-        com.jetsetslow.omniterm.data.EndpointChecks.addressLookup = { host -> lookedUp.add(host); null }
+        val originalLookup = com.jetsetslow.omniterm.data.PhoneEndpointChecks.addressLookup
+        com.jetsetslow.omniterm.data.PhoneEndpointChecks.addressLookup = { host -> lookedUp.add(host); null }
         try {
             val failure = runCatching {
                 com.jetsetslow.omniterm.ui.openSpeedTestLocation(
@@ -299,7 +300,7 @@ class Round2FilesFixesTest {
             assertEquals("Could not resolve my_server.example.com", failure?.message)
             assertEquals(listOf("my_server.example.com"), lookedUp.toList())
         } finally {
-            com.jetsetslow.omniterm.data.EndpointChecks.addressLookup = originalLookup
+            com.jetsetslow.omniterm.data.PhoneEndpointChecks.addressLookup = originalLookup
         }
     }
 

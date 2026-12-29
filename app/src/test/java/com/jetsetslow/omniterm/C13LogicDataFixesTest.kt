@@ -4,6 +4,7 @@ import com.jetsetslow.omniterm.automation.AlertRunbooks
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.carryUnreadableFlagFrom
 import com.jetsetslow.omniterm.data.EndpointChecks
+import com.jetsetslow.omniterm.data.PhoneEndpointChecks
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.SftpFile
 import com.jetsetslow.omniterm.data.ServerEntity
@@ -147,12 +148,12 @@ class C13LogicDataFixesTest {
     // ── P2-14: endpoint budgets ─────────────────────────────────────────────────────────────
 
     private fun withLookup(lookup: (String) -> InetAddress?, block: () -> Unit) {
-        val original = EndpointChecks.addressLookup
-        EndpointChecks.addressLookup = lookup
+        val original = PhoneEndpointChecks.addressLookup
+        PhoneEndpointChecks.addressLookup = lookup
         try {
             block()
         } finally {
-            EndpointChecks.addressLookup = original
+            PhoneEndpointChecks.addressLookup = original
         }
     }
 
@@ -162,11 +163,11 @@ class C13LogicDataFixesTest {
         // the resolver. Now only a syntactically valid IPv6 literal does; anything else is
         // resolved through the (seamed, here) bounded lookup.
         withLookup({ InetAddress.getByName("127.0.0.1") }) {
-            assertEquals("127.0.0.1", EndpointChecks.resolveBounded("not:a:valid:::ip", 5_000)?.hostAddress)
-            assertEquals("127.0.0.1", EndpointChecks.resolveBounded("example.com:443", 5_000)?.hostAddress)
+            assertEquals("127.0.0.1", PhoneEndpointChecks.resolveBounded("not:a:valid:::ip", 5_000)?.hostAddress)
+            assertEquals("127.0.0.1", PhoneEndpointChecks.resolveBounded("example.com:443", 5_000)?.hostAddress)
             // Genuine literals still resolve locally, even with a 1 ms budget.
-            assertTrue(EndpointChecks.resolveBounded("::1", 1)?.isLoopbackAddress == true)
-            assertEquals("127.0.0.1", EndpointChecks.resolveBounded("127.0.0.1", 1)?.hostAddress)
+            assertTrue(PhoneEndpointChecks.resolveBounded("::1", 1)?.isLoopbackAddress == true)
+            assertEquals("127.0.0.1", PhoneEndpointChecks.resolveBounded("127.0.0.1", 1)?.hostAddress)
         }
     }
 
@@ -179,7 +180,7 @@ class C13LogicDataFixesTest {
             InetAddress.getByName("10.255.255.1")
         }) {
             val started = System.nanoTime()
-            EndpointChecks.connect("slow.example", 65000, timeoutMs = 400)
+            PhoneEndpointChecks.connect("slow.example", 65000, timeoutMs = 400)
             val elapsedMs = (System.nanoTime() - started) / 1_000_000
             assertTrue("resolve+connect took ${elapsedMs}ms for a 400ms budget", elapsedMs < 700)
         }
@@ -202,19 +203,19 @@ class C13LogicDataFixesTest {
             try {
                 // Far more stuck lookups than the pool has workers: excess fails fast (null
                 // within its own timeout) instead of growing threads without limit.
-                repeat(EndpointChecks.MAX_LOOKUP_THREADS * 3) {
-                    assertNull(EndpointChecks.resolveBounded("blackhole.invalid", 60))
+                repeat(PhoneEndpointChecks.MAX_LOOKUP_THREADS * 3) {
+                    assertNull(PhoneEndpointChecks.resolveBounded("blackhole.invalid", 60))
                 }
                 // Count THIS pool instance only: a full-suite JVM also hosts the copies other
                 // Robolectric sandbox classloaders loaded, each with its own bounded pool whose
                 // threads carry that copy's prefix. The bare shared name summed them all (18
                 // against a cap of 8) although no single pool — the production bound — exceeded it.
                 val resolverThreads = Thread.getAllStackTraces().keys.count {
-                    it.name.startsWith(EndpointChecks.resolverThreadNamePrefix)
+                    it.name.startsWith(PhoneEndpointChecks.resolverThreadNamePrefix)
                 }
                 assertTrue(
-                    "resolver threads $resolverThreads exceed the cap ${EndpointChecks.MAX_LOOKUP_THREADS}",
-                    resolverThreads <= EndpointChecks.MAX_LOOKUP_THREADS,
+                    "resolver threads $resolverThreads exceed the cap ${PhoneEndpointChecks.MAX_LOOKUP_THREADS}",
+                    resolverThreads <= PhoneEndpointChecks.MAX_LOOKUP_THREADS,
                 )
             } finally {
                 release.countDown()

@@ -6132,7 +6132,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** TCP reachability probe; returns round-trip ms, or -1 if the host:port is unreachable. */
     private fun tcpReachable(host: String, port: Int, timeoutMs: Int = 4000): Int =
-        EndpointChecks.connect(host, port, timeoutMs).first.let { if (it < 0f) -1 else it.toInt() }
+        PhoneEndpointChecks.connect(host, port, timeoutMs).first.let { if (it < 0f) -1 else it.toInt() }
 
     /** Trim JSch/exec noise into a short, user-facing auth error. */
     /**
@@ -7203,7 +7203,7 @@ class AppViewModel @JvmOverloads constructor(
                     launch {
                         limit.withPermit {
                             val tunnelNow = HostRoute.tunnelNow(repository, srv.tunnelId)
-                            val result = EndpointChecks.run(
+                            val result = PhoneEndpointChecks.run(
                                 rule, srv.host,
                                 tunnel = tunnelNow?.let { id -> { com.jetsetslow.omniterm.data.tunnel.TunnelSocketFactory.javaSocket(id, com.jetsetslow.omniterm.data.tunnel.TunnelUse.OTHER) } },
                                 tunnelHost = srv.tunnelHost.takeIf { tunnelNow != null }.orEmpty(),
@@ -32438,7 +32438,7 @@ private val SPEED_TEST_REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
 /**
  * Opens and connects the speed-test GET for [startUrl], following redirects MANUALLY (at most
  * [MAX_SPEED_TEST_REDIRECTS] hops): every hop's host is resolved through
- * [EndpointChecks.resolveBounded] against the one overall [deadlineNanos] (the automatic
+ * [PhoneEndpointChecks.resolveBounded] against the one overall [deadlineNanos] (the automatic
  * follower's per-hop lookup had no deadline, so a redirect into a blackhole name held the test
  * far past its connect budget). Intermediate connections are disconnected; [trackConnection]
  * receives each hop's connection so a cancel can disconnect the live one. Returns the connected
@@ -32456,7 +32456,7 @@ internal fun openSpeedTestLocation(
         val remainingMs = ((deadlineNanos - System.nanoTime()) / 1_000_000L)
         if (remainingMs <= 0L) throw java.net.SocketTimeoutException("Speed test timed out connecting")
         val host = EndpointChecks.schemeHostPort(current.toString()).second
-        if (host.isNullOrBlank() || EndpointChecks.resolveBounded(host, remainingMs) == null) {
+        if (host.isNullOrBlank() || PhoneEndpointChecks.resolveBounded(host, remainingMs) == null) {
             throw java.io.IOException("Could not resolve ${host ?: current}")
         }
         val conn = (current.toURL().openConnection() as java.net.HttpURLConnection).apply {
@@ -32509,9 +32509,9 @@ internal fun queryWhoisServer(
     try {
         val connectMs = minOf(connectTimeoutMs, msUntil(deadline).toInt().coerceAtLeast(1))
         // Resolve inside the connect budget (a referral hostname can blackhole DNS past it):
-        // the abandoned-thread bound is EndpointChecks', shared with the endpoint checks.
+        // the abandoned-thread bound is PhoneEndpointChecks', shared with the endpoint checks.
         val hostName = cleanWhoisServerUri(server)
-        val address = EndpointChecks.resolveBounded(hostName, connectMs.toLong())
+        val address = PhoneEndpointChecks.resolveBounded(hostName, connectMs.toLong())
             ?: throw java.io.IOException("Could not resolve WHOIS server $hostName")
         socket.connect(java.net.InetSocketAddress(address, port), connectMs)
         val out = socket.getOutputStream()

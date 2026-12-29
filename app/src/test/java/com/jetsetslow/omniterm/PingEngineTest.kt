@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.EndpointChecks
+import com.jetsetslow.omniterm.data.PhoneEndpointChecks
 import com.jetsetslow.omniterm.data.PingEvent
 import com.jetsetslow.omniterm.data.PingTally
 import com.jetsetslow.omniterm.data.SystemPingEngine
@@ -114,15 +115,15 @@ class PingEngineTest {
             if (seq == 2) PingEvent.Lost(seq) else PingEvent.Reply(seq, "192.0.2.5", seq * 10f)
         }
         val rule = AlertRuleEntity(serverId = 1, metricName = EndpointChecks.PING, thresholdValue = 200f, severity = "WARNING", target = "192.0.2.5", pingCount = 3)
-        val three = EndpointChecks.run(rule, "nas.lan", pings = engine)
+        val three = PhoneEndpointChecks.run(rule, "nas.lan", pings = engine)
         assertEquals(listOf("192.0.2.5" to 3), engine.asked)
         assertEquals("the average of the replies", 20f, three.value)
         assertEquals("20 ms average, 33% lost (2 of 3 replied)", three.summary)
 
-        val one = EndpointChecks.run(rule.copy(pingCount = 1), "nas.lan", pings = engine)
+        val one = PhoneEndpointChecks.run(rule.copy(pingCount = 1), "nas.lan", pings = engine)
         assertEquals("one ping, as before: no loss line", "10 ms", one.summary)
 
-        val lost = EndpointChecks.run(rule.copy(pingCount = 2), "nas.lan", pings = FakePingEngine(intervalMs = 1) { PingEvent.Lost(it) })
+        val lost = PhoneEndpointChecks.run(rule.copy(pingCount = 2), "nas.lan", pings = FakePingEngine(intervalMs = 1) { PingEvent.Lost(it) })
         assertEquals(EndpointChecks.URL_NO_RESPONSE, lost.value)
         assertEquals("no reply, 100% lost (0 of 2 replied)", lost.summary)
     }
@@ -132,10 +133,10 @@ class PingEngineTest {
     fun aPingCheckRefusesACountItCannotUse() {
         val engine = FakePingEngine(intervalMs = 1)
         val rule = AlertRuleEntity(serverId = 1, metricName = EndpointChecks.PING, thresholdValue = 200f, severity = "WARNING", target = "192.0.2.5")
-        val forever = EndpointChecks.run(rule.copy(pingCount = 0), "nas.lan", pings = engine)
+        val forever = PhoneEndpointChecks.run(rule.copy(pingCount = 0), "nas.lan", pings = engine)
         assertNull(forever.value)
         assertEquals("Not checked: A check runs by itself, so it cannot ping until stopped: pick 1 to 10.", forever.summary)
-        val many = EndpointChecks.run(rule.copy(pingCount = 11), "nas.lan", pings = engine)
+        val many = PhoneEndpointChecks.run(rule.copy(pingCount = 11), "nas.lan", pings = engine)
         assertNull(many.value)
         assertEquals("Not checked: Pick 1 to 10 pings.", many.summary)
         assertTrue("nothing was pinged", engine.asked.isEmpty())
@@ -148,7 +149,7 @@ class PingEngineTest {
     fun aHungPingCheckEndsNearItsLimit() {
         val hung = FakePingEngine(intervalMs = 60_000)
         val started = System.nanoTime()
-        val seen = EndpointChecks.ping("192.0.2.5", 500, count = 2, engine = hung)
+        val seen = PhoneEndpointChecks.ping("192.0.2.5", 500, count = 2, engine = hung)
         assertEquals(EndpointChecks.URL_NO_RESPONSE, seen.value)
         assertEquals("timed out", seen.problem)
         assertTrue("stopped near its limit", (System.nanoTime() - started) / 1_000_000 < 10_000)
