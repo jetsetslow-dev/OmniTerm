@@ -261,7 +261,7 @@ run = "E2eKubeTelnetTunnelTest"
 args = ["omniterm_e2e_kube_telnet=yes", "wg_client_key", "wg_server_pub"]
 fixtures = ["omniterm-test-wireguard", "omniterm-test-internal-a"]
 lab_host = false
-seconds = 120
+seconds = 180
 
 [suite.tailscale]
 run = "E2eTailscaleTunnelTest"

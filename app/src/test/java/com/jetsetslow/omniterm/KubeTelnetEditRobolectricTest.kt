@@ -1,6 +1,12 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -13,13 +19,19 @@ import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.KubeContextConfig
 import com.jetsetslow.omniterm.data.KubeView
+import com.jetsetslow.omniterm.data.ProxmoxServerEntity
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.SnmpDeviceEntity
 import com.jetsetslow.omniterm.data.TelnetHostEntity
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.KubeClusterEditDialog
 import com.jetsetslow.omniterm.ui.KubeImportDialog
+import com.jetsetslow.omniterm.ui.ProxmoxServerDialog
+import com.jetsetslow.omniterm.ui.ProxmoxServerDraft
+import com.jetsetslow.omniterm.ui.SnmpDeviceDialog
+import com.jetsetslow.omniterm.ui.SnmpDeviceDraft
 import com.jetsetslow.omniterm.ui.TelnetConnectDialog
 import com.jetsetslow.omniterm.ui.TelnetHostEditDialog
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
@@ -275,6 +287,38 @@ class KubeTelnetEditRobolectricTest {
         }
     }
 
+    /** Every form that offers a tunnel opens the tunnels beside it, and still holds what was typed. */
+    @Test
+    fun everyFormWithATunnelChoiceOpensTheTunnelsAndKeepsWhatWasTyped() = withModel { model, main, repo ->
+        val (wg, _) = tunnels(repo)
+        waitWhileOnMain(main, 10_000) { model.tunnels.value.size < 2 }
+        val context = KubeContextConfig("lab", "https://k8s.lan:6443", caPem = null, clientCertPem = null, clientKeyPem = null, token = "t", namespace = null, unsupported = null)
+        val snmp = SnmpDeviceDraft(SnmpDeviceEntity(name = "", host = "192.0.2.10"))
+        val proxmox = ProxmoxServerDraft(ProxmoxServerEntity(name = "", host = "192.0.2.11"))
+        // Each form's tag prefix, a field of it and the form itself.
+        val forms = listOf<Triple<String, String, @Composable () -> Unit>>(
+            Triple("telnet.new", "telnet.host") { TelnetConnectDialog(model) },
+            Triple("telnet.edit", "telnet.edit.field.name") { TelnetHostEditDialog(model, TelnetHostEntity(id = 1, name = "switch", host = "switch.lan")) {} },
+            Triple("kube.edit", "kube.edit.field.name") { KubeClusterEditDialog(model, KubeClusterEntity(id = 1, name = "lab", server = "https://k8s.lan:6443")) {} },
+            Triple("kube.import", "kube.import.address.lab") { KubeImportDialog(model, listOf(context), onDismiss = {}) { _, _ -> } },
+            Triple("snmp", "snmp.field.name") { SnmpDeviceDialog(model, snmp) {} },
+            Triple("proxmox", "proxmox.field.name") { ProxmoxServerDialog(model, proxmox) {} },
+        )
+        var form by mutableStateOf(forms.first())
+        show(model) { key(form.first) { form.third() } }
+        forms.forEach { next ->
+            val (prefix, field) = next
+            compose.runOnUiThread { form = next }
+            node(field).performScrollTo().performTextReplacement("typed-$prefix")
+            node("$prefix.tunnel.$wg")
+            node("$prefix.tunnel.manage").performScrollTo().performClick()
+            compose.waitForIdle()
+            assertTrue("$prefix opens the tunnels", readOnMain(main) { model.tunnelsPopupOpen })
+            withContext(main) { model.tunnelsPopupOpen = false }
+            node(field).assertTextContains("typed-$prefix")
+        }
+    }
+
     /** With no tunnel that can carry them, neither form shows a picker. */
     @Test
     fun theFormsShowNoPickerWithoutAUsableTunnel() = withModel { model, main, repo ->
@@ -309,7 +353,7 @@ class KubeTelnetEditRobolectricTest {
         repo.insertTunnel(TunnelEntity(name = "home-wg", kind = TunnelKinds.WIREGUARD, config = "conf-home")) to
             repo.insertTunnel(TunnelEntity(name = "edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = "{}"))
 
-    private fun show(model: AppViewModel, content: @androidx.compose.runtime.Composable () -> Unit) {
+    private fun show(model: AppViewModel, content: @Composable () -> Unit) {
         compose.setContent {
             MyApplicationTheme(darkTheme = false) {
                 OnAnyThreadLifecycle(content)
