@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.data.PhoneEndpointChecks
 import android.app.Application
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
@@ -284,8 +285,8 @@ class NetworkToolsHandoffRobolectricTest {
      */
     @Test
     fun speedTestFailsFastWhenTheEndpointCannotResolveInBudget() = withModel { _, model, main, _ ->
-        val originalLookup = com.jetsetslow.omniterm.data.EndpointChecks.addressLookup
-        com.jetsetslow.omniterm.data.EndpointChecks.addressLookup = {
+        val originalLookup = com.jetsetslow.omniterm.data.PhoneEndpointChecks.addressLookup
+        com.jetsetslow.omniterm.data.PhoneEndpointChecks.addressLookup = {
             Thread.sleep(30_000)
             java.net.InetAddress.getByName("127.0.0.1")
         }
@@ -307,7 +308,7 @@ class NetworkToolsHandoffRobolectricTest {
                 assertTrue("failed inside the resolve budget (${elapsedMs}ms)", elapsedMs < 5_000)
             }
         } finally {
-            com.jetsetslow.omniterm.data.EndpointChecks.addressLookup = originalLookup
+            com.jetsetslow.omniterm.data.PhoneEndpointChecks.addressLookup = originalLookup
         }
     }
 

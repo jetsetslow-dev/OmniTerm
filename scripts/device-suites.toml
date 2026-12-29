@@ -880,6 +880,7 @@ areas = ["tunnels"]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/tunnel/**",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/tunnel/TunnelRules.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/tunnel/TailscaleSettings.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/tunnel/TunnelOwner.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/VpnTunnelsScreen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/NebulaConfigTest.kt",

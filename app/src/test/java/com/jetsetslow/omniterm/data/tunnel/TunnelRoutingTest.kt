@@ -5,6 +5,7 @@ import com.google.common.truth.Truth.assertWithMessage
 import com.jcraft.jsch.JSchException
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.EndpointChecks
+import com.jetsetslow.omniterm.data.PhoneEndpointChecks
 import com.jetsetslow.omniterm.data.KubeApi
 import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.PingEngine
@@ -504,13 +505,13 @@ class TunnelRoutingTest {
                 AlertRuleEntity(serverId = 1, metricName = metric, thresholdValue = 1f, severity = "WARNING", target = target)
 
             // The host's own port: through the tunnel, at the host's address inside it.
-            val own = EndpointChecks.run(rule(EndpointChecks.TCP_PORT, "22"), "nas.lan", tunnel = tunnel, tunnelHost = "10.9.0.7")
+            val own = PhoneEndpointChecks.run(rule(EndpointChecks.TCP_PORT, "22"), "nas.lan", tunnel = tunnel, tunnelHost = "10.9.0.7")
             assertWithMessage(own.summary).that(own.value!!).isAtLeast(0f)
             assertThat(asked).containsExactly("10.9.0.7:22")
 
             // Ping cannot go through it yet, so the host is not pinged directly instead, and the
             // reason names the tunnel. Nothing is pinged: the engine would fail the test.
-            val ping = EndpointChecks.run(
+            val ping = PhoneEndpointChecks.run(
                 rule(EndpointChecks.PING, ""), "nas.lan", tunnel = tunnel, tunnelHost = "10.9.0.7", tunnelName = "home-wg",
                 pings = object : PingEngine {
                     override fun echo(target: String, count: Int, timeoutMs: Int, ttl: Int?) = error("pinged $target directly")
@@ -523,7 +524,7 @@ class TunnelRoutingTest {
             )
 
             // Another address the rule names is checked as before, directly.
-            val other = EndpointChecks.run(rule(EndpointChecks.TCP_PORT, "127.0.0.1:${direct.port}"), "nas.lan", tunnel = tunnel, tunnelHost = "10.9.0.7")
+            val other = PhoneEndpointChecks.run(rule(EndpointChecks.TCP_PORT, "127.0.0.1:${direct.port}"), "nas.lan", tunnel = tunnel, tunnelHost = "10.9.0.7")
             assertWithMessage(other.summary).that(other.value!!).isAtLeast(0f)
             assertThat(asked).hasSize(1)
             assertThat(direct.acceptedOnce(1)).isEqualTo(1)
@@ -544,7 +545,7 @@ class TunnelRoutingTest {
         // A port check must not find the port open because the WebSocket opened: it is not run,
         // and says why, so no alert fires either way.
         for (check in listOf(rule(EndpointChecks.TCP_PORT, "8080"), rule(EndpointChecks.TCP_PORT, "22"), rule(EndpointChecks.TLS_EXPIRY, ""))) {
-            val result = EndpointChecks.run(check, "nas.lan", tunnel = viaTunnel, tunnelHost = "ssh.example.com")
+            val result = PhoneEndpointChecks.run(check, "nas.lan", tunnel = viaTunnel, tunnelHost = "ssh.example.com")
             assertWithMessage(check.metricName).that(result.value).isNull()
             assertThat(result.summary).isEqualTo(
                 "Not checked: \"Edge\" is a Cloudflare Access tunnel: it carries SSH only, so this connection cannot go through it. " +
@@ -557,7 +558,7 @@ class TunnelRoutingTest {
 
         // Another kind carries them, so the refusal is Access's alone.
         tunnels[1] = tunnels.getValue(1).copy(kind = TunnelKinds.WIREGUARD)
-        val open = EndpointChecks.run(rule(EndpointChecks.TCP_PORT, "8080"), "nas.lan", tunnel = viaTunnel, tunnelHost = "10.9.0.7")
+        val open = PhoneEndpointChecks.run(rule(EndpointChecks.TCP_PORT, "8080"), "nas.lan", tunnel = viaTunnel, tunnelHost = "10.9.0.7")
         assertWithMessage(open.summary).that(open.value!!).isAtLeast(0f)
     }
 

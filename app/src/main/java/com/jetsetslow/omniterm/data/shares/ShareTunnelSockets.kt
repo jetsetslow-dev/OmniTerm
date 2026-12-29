@@ -1,7 +1,7 @@
 package com.jetsetslow.omniterm.data.shares
 
 import com.hierynomus.smbj.SmbConfig
-import com.jetsetslow.omniterm.data.EndpointChecks
+import com.jetsetslow.omniterm.data.PhoneEndpointChecks
 import com.jetsetslow.omniterm.data.tunnel.HostRoute
 import com.jetsetslow.omniterm.data.tunnel.TunnelHttpSocketFactory
 import com.jetsetslow.omniterm.data.tunnel.TunnelSocketFactory
@@ -71,7 +71,7 @@ internal object ShareTunnelSockets {
         val tunnelId = route.tunnelId ?: error("reach is for a share with a tunnel")
         val use = ShareRoute.use(protocol)
         val own = host.trim()
-        val (_, why) = EndpointChecks.connect(own, port, timeoutMs) { TunnelSocketFactory.javaSocket(tunnelId, use, route.owner, route.address(own)) }
+        val (_, why) = PhoneEndpointChecks.connect(own, port, timeoutMs) { TunnelSocketFactory.javaSocket(tunnelId, use, route.owner, route.address(own)) }
         return why
     }
 

@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.EndpointChecks
+import com.jetsetslow.omniterm.data.PhoneEndpointChecks
 import com.jetsetslow.omniterm.data.PingEngine
 import com.jetsetslow.omniterm.data.PingEvent
 import kotlinx.coroutines.flow.Flow
@@ -59,6 +60,7 @@ class EndpointChecksTest {
         )
         assertEquals("https://[2001:db8::1]:9443/up", EndpointChecks.checkUrl("[2001:db8::1]:9443/up"))
         assertEquals("https://example.com", EndpointChecks.checkUrl("example.com"))
+        assertEquals("https://example.com/up", EndpointChecks.checkUrl("//example.com/up"))
         assertNull(EndpointChecks.checkUrl("two words"))
         assertNull(EndpointChecks.checkUrl("/health"))
     }
@@ -190,7 +192,7 @@ class EndpointChecksTest {
             serverId = 1, metricName = EndpointChecks.URL_CHECK, thresholdValue = 1f, severity = "WARNING", target = target,
         )
         // The tunnel opener is never called: the own-address refusal happens before any fetch.
-        val result = EndpointChecks.run(
+        val result = PhoneEndpointChecks.run(
             rule("http://my_server.example.com/health"), "nas.lan",
             tunnel = { Socket() }, tunnelHost = "my_server.example.com",
         )
@@ -201,31 +203,31 @@ class EndpointChecksTest {
     @Test
     fun aFetchResolvesAnUnderscoreHostInsideItsDeadline() {
         val lookedUp = java.util.concurrent.CopyOnWriteArrayList<String>()
-        val original = EndpointChecks.addressLookup
-        EndpointChecks.addressLookup = { host -> lookedUp.add(host); null }
+        val original = PhoneEndpointChecks.addressLookup
+        PhoneEndpointChecks.addressLookup = { host -> lookedUp.add(host); null }
         try {
-            val (value, problem) = EndpointChecks.fetch("http://my_server.example.com:8080/ok", 2_000)
+            val (value, problem) = PhoneEndpointChecks.fetch("http://my_server.example.com:8080/ok", 2_000)
             assertEquals(EndpointChecks.URL_NO_RESPONSE, value)
             assertEquals("could not resolve my_server.example.com", problem)
             assertEquals(listOf("my_server.example.com"), lookedUp.toList())
         } finally {
-            EndpointChecks.addressLookup = original
+            PhoneEndpointChecks.addressLookup = original
         }
     }
 
     @Test
     fun aConnectCheckDialsAnUnderscoreHostThroughItsResolvedAddress() {
         ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { loopback ->
-            val original = EndpointChecks.addressLookup
-            EndpointChecks.addressLookup = { host ->
+            val original = PhoneEndpointChecks.addressLookup
+            PhoneEndpointChecks.addressLookup = { host ->
                 if (host == "my_server.example.com") InetAddress.getByName("127.0.0.1") else InetAddress.getByName(host)
             }
             try {
-                val (value, problem) = EndpointChecks.connect("my_server.example.com", loopback.localPort, 5_000)
+                val (value, problem) = PhoneEndpointChecks.connect("my_server.example.com", loopback.localPort, 5_000)
                 assertNull(problem)
                 assertTrue("connected: $value", value >= 0f)
             } finally {
-                EndpointChecks.addressLookup = original
+                PhoneEndpointChecks.addressLookup = original
             }
         }
     }
@@ -238,15 +240,15 @@ class EndpointChecksTest {
             val accepting = thread {
                 serverSide = runCatching { (server.accept() as SSLSocket).use { it.startHandshake() } }
             }
-            val original = EndpointChecks.addressLookup
-            EndpointChecks.addressLookup = { host ->
+            val original = PhoneEndpointChecks.addressLookup
+            PhoneEndpointChecks.addressLookup = { host ->
                 if (host == "my_server.example.com") InetAddress.getByName("127.0.0.1") else InetAddress.getByName(host)
             }
             try {
-                val cert = EndpointChecks.serverCertificate("my_server.example.com", server.localPort, 5_000)
+                val cert = PhoneEndpointChecks.serverCertificate("my_server.example.com", server.localPort, 5_000)
                 assertEquals("CN=pve1.omniterm.invalid", cert.subjectX500Principal.name)
             } finally {
-                EndpointChecks.addressLookup = original
+                PhoneEndpointChecks.addressLookup = original
             }
             accepting.join(5_000)
             assertTrue("the handshake was refused: $serverSide", serverSide?.isFailure == true)
@@ -278,7 +280,7 @@ class EndpointChecksTest {
                 val accepting = thread {
                     serverSide = runCatching { (server.accept() as SSLSocket).use { it.startHandshake() } }
                 }
-                val cert = EndpointChecks.serverCertificate("127.0.0.1", server.localPort, 5_000)
+                val cert = PhoneEndpointChecks.serverCertificate("127.0.0.1", server.localPort, 5_000)
                 accepting.join(5_000)
 
                 assertEquals("CN=omniterm-tls-check", cert.subjectX500Principal.name)
@@ -328,17 +330,17 @@ class EndpointChecksTest {
         server.start()
         try {
             val base = "http://127.0.0.1:${server.address.port}"
-            val (ok, okProblem) = EndpointChecks.fetch("$base/ok", 5_000)
+            val (ok, okProblem) = PhoneEndpointChecks.fetch("$base/ok", 5_000)
             assertTrue("a response time, not a failure: $ok", ok >= 0f)
             assertNull(okProblem)
-            assertTrue(EndpointChecks.fetch("$base/moved", 5_000).first >= 0f)
-            assertEquals(-503f, EndpointChecks.fetch("$base/down", 5_000).first)
+            assertTrue(PhoneEndpointChecks.fetch("$base/moved", 5_000).first >= 0f)
+            assertEquals(-503f, PhoneEndpointChecks.fetch("$base/down", 5_000).first)
         } finally {
             server.stop(0)
         }
         // A port nothing listens on: free one, then close it.
         val closedPort = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
-        assertEquals(EndpointChecks.URL_NO_RESPONSE, EndpointChecks.fetch("http://127.0.0.1:$closedPort/", 5_000).first)
+        assertEquals(EndpointChecks.URL_NO_RESPONSE, PhoneEndpointChecks.fetch("http://127.0.0.1:$closedPort/", 5_000).first)
     }
 
     @Test
@@ -361,11 +363,11 @@ class EndpointChecksTest {
         server.start()
         try {
             val base = "http://127.0.0.1:${server.address.port}"
-            val (loopValue, loopProblem) = EndpointChecks.fetch("$base/loop", 5_000)
+            val (loopValue, loopProblem) = PhoneEndpointChecks.fetch("$base/loop", 5_000)
             assertEquals(EndpointChecks.URL_NO_RESPONSE, loopValue)
             assertTrue("loop problem: $loopProblem", loopProblem!!.contains("redirect"))
             // A short chain inside the cap still lands.
-            assertTrue(EndpointChecks.fetch("$base/chain0", 5_000).first >= 0f)
+            assertTrue(PhoneEndpointChecks.fetch("$base/chain0", 5_000).first >= 0f)
         } finally {
             server.stop(0)
         }
@@ -393,7 +395,7 @@ class EndpointChecksTest {
         }
         try {
             val started = System.nanoTime()
-            val (value, _) = EndpointChecks.dnsLookup("example.com", "127.0.0.1", server.localPort, 900)
+            val (value, _) = PhoneEndpointChecks.dnsLookup("example.com", "127.0.0.1", server.localPort, 900)
             val elapsedMs = (System.nanoTime() - started) / 1_000_000
             assertEquals(EndpointChecks.URL_NO_RESPONSE, value)
             assertTrue("ended at the 900ms deadline, took ${elapsedMs}ms", elapsedMs < 2_500)
@@ -426,7 +428,7 @@ class EndpointChecksTest {
             }
         }
         try {
-            val (value, problem) = EndpointChecks.dnsLookup("example.com", "127.0.0.1", server.localPort, 1_200)
+            val (value, problem) = PhoneEndpointChecks.dnsLookup("example.com", "127.0.0.1", server.localPort, 1_200)
             assertNull(problem)
             assertTrue("a lookup with an AAAA answer succeeds: $value", value >= 0f)
             assertEquals(listOf(1, 28), asked.toList())
@@ -460,30 +462,31 @@ class EndpointChecksTest {
 
         // TCP to the tunnel address goes through the tunnel, at that address — never direct.
         ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { loopback ->
-            val tcp = EndpointChecks.run(
+            val tcp = PhoneEndpointChecks.run(
                 rule(EndpointChecks.TCP_PORT, "127.0.0.1:${loopback.localPort}"), "nas.lan",
                 tunnel = openTunnel, tunnelHost = "127.0.0.1",
             )
-            assertTrue("connected through the tunnel: ${tcp.summary}", tcp.value != null && tcp.value >= 0f)
+            val tcpValue = tcp.value
+            assertTrue("connected through the tunnel: ${tcp.summary}", tcpValue != null && tcpValue >= 0f)
             assertEquals("the tunnel opener carried it", 1, tunnel.get())
         }
 
         // Ping, web and DNS naming the tunnel address are refused, not run against it directly.
-        val ping = EndpointChecks.run(
+        val ping = PhoneEndpointChecks.run(
             rule(EndpointChecks.PING, "127.0.0.1"), "nas.lan",
             tunnel = openTunnel, tunnelHost = "127.0.0.1", tunnelName = "home-wg", pings = noPing,
         )
         assertNull(ping.value)
         assertEquals(EndpointChecks.pingNotThroughTunnel("home-wg"), ping.summary)
 
-        val web = EndpointChecks.run(
+        val web = PhoneEndpointChecks.run(
             rule(EndpointChecks.URL_CHECK, "http://127.0.0.1/health"), "nas.lan",
             tunnel = openTunnel, tunnelHost = "127.0.0.1",
         )
         assertNull(web.value)
         assertEquals(EndpointChecks.NOT_THROUGH_TUNNEL, web.summary)
 
-        val dns = EndpointChecks.run(
+        val dns = PhoneEndpointChecks.run(
             rule(EndpointChecks.DNS_CHECK, "example.com@127.0.0.1"), "nas.lan",
             tunnel = openTunnel, tunnelHost = "127.0.0.1",
         )
@@ -498,22 +501,22 @@ class EndpointChecksTest {
      * the JDK resolver's unbounded wait. The sleeping lookups are left on daemon threads.
      */
     private fun withBlockingResolver(block: () -> Unit) {
-        val original = EndpointChecks.addressLookup
-        EndpointChecks.addressLookup = {
+        val original = PhoneEndpointChecks.addressLookup
+        PhoneEndpointChecks.addressLookup = {
             Thread.sleep(60_000)
             InetAddress.getByName("127.0.0.1")
         }
         try {
             block()
         } finally {
-            EndpointChecks.addressLookup = original
+            PhoneEndpointChecks.addressLookup = original
         }
     }
 
     @Test
     fun aConnectCheckGivesUpOnResolutionInsideItsTimeout() = withBlockingResolver {
         val started = System.nanoTime()
-        val (value, problem) = EndpointChecks.connect("blackhole.invalid", 443, timeoutMs = 300)
+        val (value, problem) = PhoneEndpointChecks.connect("blackhole.invalid", 443, timeoutMs = 300)
         val elapsedMs = (System.nanoTime() - started) / 1_000_000
         assertEquals(EndpointChecks.URL_NO_RESPONSE, value)
         assertTrue("$problem", problem!!.contains("could not resolve"))
@@ -523,7 +526,7 @@ class EndpointChecksTest {
     @Test
     fun aDnsLookupGivesUpOnResolutionInsideItsTimeout() = withBlockingResolver {
         val started = System.nanoTime()
-        val (value, problem) = EndpointChecks.dnsLookup("example.com", "blackhole.invalid", 53, timeoutMs = 300)
+        val (value, problem) = PhoneEndpointChecks.dnsLookup("example.com", "blackhole.invalid", 53, timeoutMs = 300)
         val elapsedMs = (System.nanoTime() - started) / 1_000_000
         assertEquals(EndpointChecks.URL_NO_RESPONSE, value)
         assertTrue("$problem", problem!!.contains("could not resolve"))
@@ -533,7 +536,7 @@ class EndpointChecksTest {
     @Test
     fun aCertificateCheckGivesUpOnResolutionInsideItsTimeout() = withBlockingResolver {
         val started = System.nanoTime()
-        val failure = runCatching { EndpointChecks.serverCertificate("blackhole.invalid", 443, timeoutMs = 300) }
+        val failure = runCatching { PhoneEndpointChecks.serverCertificate("blackhole.invalid", 443, timeoutMs = 300) }
             .exceptionOrNull()
         val elapsedMs = (System.nanoTime() - started) / 1_000_000
         assertTrue("$failure", failure is java.io.IOException && failure.message!!.contains("could not resolve"))
@@ -542,7 +545,7 @@ class EndpointChecksTest {
 
     @Test
     fun anIpLiteralNeedsNoResolverEvenWhenItWouldBlock() = withBlockingResolver {
-        assertEquals("127.0.0.1", EndpointChecks.resolveBounded("127.0.0.1", timeoutMs = 1)!!.hostAddress)
-        assertTrue(EndpointChecks.resolveBounded("::1", timeoutMs = 1)!!.isLoopbackAddress)
+        assertEquals("127.0.0.1", PhoneEndpointChecks.resolveBounded("127.0.0.1", timeoutMs = 1)!!.hostAddress)
+        assertTrue(PhoneEndpointChecks.resolveBounded("::1", timeoutMs = 1)!!.isLoopbackAddress)
     }
 }

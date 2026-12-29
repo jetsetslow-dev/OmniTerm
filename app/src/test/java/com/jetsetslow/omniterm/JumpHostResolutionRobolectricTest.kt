@@ -12,7 +12,6 @@ import com.jetsetslow.omniterm.data.build
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.tunnel.TunnelCannotCarry
 import com.jetsetslow.omniterm.data.tunnel.TunnelRules
-import com.jetsetslow.omniterm.data.tunnel.dialHost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext

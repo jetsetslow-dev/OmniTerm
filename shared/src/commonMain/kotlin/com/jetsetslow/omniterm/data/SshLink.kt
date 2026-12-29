@@ -55,7 +55,7 @@ data class SshLink(val host: String, val port: Int, val user: String?) {
 
         /** [s] with everything but unreserved characters written as `%XX` UTF-8 escapes. */
         private fun percentEncoded(s: String): String = buildString {
-            for (b in s.toByteArray(Charsets.UTF_8)) {
+            for (b in s.encodeToByteArray()) {
                 val v = b.toInt() and 0xFF
                 val c = v.toChar()
                 if (v < 0x80 && (c.isLetterOrDigit() || c in "-._~")) append(c)

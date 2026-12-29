@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.ANDROID_PING_BINARY
 import com.jetsetslow.omniterm.data.EndpointChecks
+import com.jetsetslow.omniterm.data.PhoneEndpointChecks
 import com.jetsetslow.omniterm.data.SystemPingEngine
 import com.jetsetslow.omniterm.data.tracerouteHop
 import com.jetsetslow.omniterm.data.serializeDnsQuery
@@ -616,8 +617,8 @@ class NetworkToolsTest {
 
     @Test
     fun aWhoisQueryGivesUpOnResolutionInsideItsConnectBudget() {
-        val original = EndpointChecks.addressLookup
-        EndpointChecks.addressLookup = {
+        val original = PhoneEndpointChecks.addressLookup
+        PhoneEndpointChecks.addressLookup = {
             Thread.sleep(60_000)
             java.net.InetAddress.getByName("127.0.0.1")
         }
@@ -630,7 +631,7 @@ class NetworkToolsTest {
             assertTrue("$failure", failure is java.io.IOException && failure.message!!.contains("Could not resolve WHOIS server"))
             assertTrue("took ${elapsedMs}ms", elapsedMs < 5_000)
         } finally {
-            EndpointChecks.addressLookup = original
+            PhoneEndpointChecks.addressLookup = original
         }
     }
 

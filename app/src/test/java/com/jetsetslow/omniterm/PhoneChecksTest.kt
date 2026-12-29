@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.normalizePingHost
 import com.jetsetslow.omniterm.data.EndpointChecks
+import com.jetsetslow.omniterm.data.PhoneEndpointChecks
 import com.jetsetslow.omniterm.data.SystemPingEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -56,11 +57,11 @@ class PhoneChecksTest {
         val open = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
         val closedPort = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
         open.use {
-            val (ms, problem) = EndpointChecks.connect("127.0.0.1", open.localPort, 3_000)
+            val (ms, problem) = PhoneEndpointChecks.connect("127.0.0.1", open.localPort, 3_000)
             assertTrue(ms >= 0f)
             assertNull(problem)
         }
-        val (failed, why) = EndpointChecks.connect("127.0.0.1", closedPort, 3_000)
+        val (failed, why) = PhoneEndpointChecks.connect("127.0.0.1", closedPort, 3_000)
         assertEquals(EndpointChecks.URL_NO_RESPONSE, failed)
         assertTrue(why.orEmpty().isNotBlank())
         assertEquals("not accepting connections", EndpointChecks.describe(EndpointChecks.TCP_PORT, failed))
@@ -99,14 +100,14 @@ class PhoneChecksTest {
         }
         try {
             val port = server.localPort
-            val (ok, okWhy) = EndpointChecks.dnsLookup("up.test", "127.0.0.1", port, 2_000)
+            val (ok, okWhy) = PhoneEndpointChecks.dnsLookup("up.test", "127.0.0.1", port, 2_000)
             assertTrue("answered in ms", ok >= 0f); assertNull(okWhy)
-            val (gone, _) = EndpointChecks.dnsLookup("gone.test", "127.0.0.1", port, 2_000)
+            val (gone, _) = PhoneEndpointChecks.dnsLookup("gone.test", "127.0.0.1", port, 2_000)
             assertEquals(-103f, gone)
             assertEquals("no such name (NXDOMAIN)", EndpointChecks.describe(EndpointChecks.DNS_CHECK, gone))
-            assertEquals(EndpointChecks.DNS_NO_ADDRESS, EndpointChecks.dnsLookup("empty.test", "127.0.0.1", port, 2_000).first)
-            assertEquals(EndpointChecks.URL_NO_RESPONSE, EndpointChecks.dnsLookup("lost.test", "127.0.0.1", port, 500).first)
-            val (real, _) = EndpointChecks.dnsLookup("spoof.test", "127.0.0.1", port, 2_000)
+            assertEquals(EndpointChecks.DNS_NO_ADDRESS, PhoneEndpointChecks.dnsLookup("empty.test", "127.0.0.1", port, 2_000).first)
+            assertEquals(EndpointChecks.URL_NO_RESPONSE, PhoneEndpointChecks.dnsLookup("lost.test", "127.0.0.1", port, 500).first)
+            val (real, _) = PhoneEndpointChecks.dnsLookup("spoof.test", "127.0.0.1", port, 2_000)
             assertTrue("the reply to this query, not the forged one", real >= 0f)
         } finally {
             server.close()
@@ -126,7 +127,7 @@ class PhoneChecksTest {
         val args = stub("ping-args", "echo \"\$@\" > \"${tmp.root}/args\"; exit 1")
 
         fun ping(host: String, timeoutMs: Int, binary: File, count: Int = 1) =
-            EndpointChecks.ping(host, timeoutMs, count, SystemPingEngine(binary.path)).let { it.value to it.problem }
+            PhoneEndpointChecks.ping(host, timeoutMs, count, SystemPingEngine(binary.path)).let { it.value to it.problem }
         assertEquals(0.42f to null, ping("nas", 3_000, replying))
         assertEquals(EndpointChecks.URL_NO_RESPONSE to null, ping("nas", 3_000, silent))
         assertEquals(EndpointChecks.URL_NO_RESPONSE to "nas.invalid: Name or service not known", ping("nas.invalid", 3_000, unknown))
