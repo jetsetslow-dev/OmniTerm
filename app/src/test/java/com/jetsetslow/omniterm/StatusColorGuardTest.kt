@@ -35,7 +35,7 @@ class StatusColorGuardTest {
 
     /** A raw colour literal is a colour defined outside the theme. The code editor's syntax palette is its own theme. */
     private val rawLiteral = Regex("""\bColor\(0x[0-9A-Fa-f]{6,8}""")
-    private val ownPalettes = setOf("ui/CodeHighlighter.kt")
+    private val ownPalettes = setOf("ui/HighlightPaletteTheme.kt")
 
     private fun hits(pattern: Regex, skip: Set<String> = emptySet()): List<String> = sources
         .filterKeys { it !in skip }
