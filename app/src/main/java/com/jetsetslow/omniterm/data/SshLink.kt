@@ -1,7 +1,5 @@
 package com.jetsetslow.omniterm.data
 
-import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
 
 /**
  * An `ssh://` link, as a web page, a chat or another app hands it over:
@@ -69,7 +67,7 @@ data class SshLink(val host: String, val port: Int, val user: String?) {
         /** [s] with its `%XX` escapes read as UTF-8; null when an escape is malformed. */
         private fun percentDecoded(s: String): String? {
             if ('%' !in s) return s
-            val out = ByteArrayOutputStream()
+            val out = ArrayList<Byte>()
             var i = 0
             while (i < s.length) {
                 val c = s[i]
@@ -77,14 +75,14 @@ data class SshLink(val host: String, val port: Int, val user: String?) {
                     val hex = s.substring(i + 1, minOf(i + 3, s.length))
                     // toIntOrNull(16) alone would take a sign, as in "%+1".
                     if (hex.length != 2 || !hex.all { it in "0123456789abcdefABCDEF" }) return null
-                    out.write(hex.toInt(16))
+                    out.add(hex.toInt(16).toByte())
                     i += 3
                 } else {
-                    out.write(c.toString().toByteArray(Charsets.UTF_8))
+                    for (b in c.toString().encodeToByteArray()) out.add(b)
                     i++
                 }
             }
-            return runCatching { Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(out.toByteArray())).toString() }.getOrNull()
+            return runCatching { out.toByteArray().decodeToString(throwOnInvalidSequence = true) }.getOrNull()
         }
     }
 }
