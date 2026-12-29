@@ -1,10 +1,10 @@
 package com.jetsetslow.omniterm.data
 
-import platform.Foundation.NSLock
+import platform.Foundation.NSRecursiveLock
 import kotlin.time.TimeSource
 
 internal actual class SyncLock {
-    private val lock = NSLock()
+    private val lock = NSRecursiveLock()
     actual fun <T> withLock(block: () -> T): T {
         lock.lock()
         try {

@@ -375,7 +375,10 @@ class ProxmoxApi(private val transport: ProxmoxTransport, private val taskWaitMs
         private const val LOGS_KEPT = 200
 
         /** Backup job logs already read, by task UPID (unique to its cluster and time), oldest first. */
-        val logs = LinkedHashMap<String, Map<Int, String?>>()
-        internal val logsLock = SyncLock()
+        private val logs = LinkedHashMap<String, Map<Int, String?>>()
+        private val logsLock = SyncLock()
+
+        /** For tests: no log read yet. */
+        fun forgetLogs() = logsLock.withLock { logs.clear() }
     }
 }

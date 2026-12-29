@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import com.jetsetslow.omniterm.data.monotonicNowMs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -56,7 +57,5 @@ class TerminalSnapshotPublisher(
 
     companion object {
         const val DEFAULT_INTERVAL_MS = 16L
-
-        private fun monotonicNowMs(): Long = com.jetsetslow.omniterm.data.monotonicNowMs()
     }
 }
