@@ -97,7 +97,7 @@ class RemoteParserFuzzTest {
         add(KubeApiRows::class.java.name, setOf("pod", "deployment", "service", "node"))
         add("$data.KubeExecSession\$Companion", setOf("exitReason"))
         add("$data.EndpointChecks", setOf("tlsEndpoint", "tcpEndpoint", "dnsTarget", "hostAndPort", "checkUrl"))
-        add("$data.EndpointAddresses", setOf("pingHost"))
+        add("$data.PingEngineKt", setOf("normalizePingHost"))
         add("$data.FleetScheduleTiming", setOf("parseTime"))
         add("$data.Automation", setOf("parseServerIds"))
         add("com.jetsetslow.omniterm.ui.SessionNotificationPayloadKt", setOf("decodeSessionNotificationPayload"))

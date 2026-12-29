@@ -1,6 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
-import com.jetsetslow.omniterm.data.EndpointAddresses
+import com.jetsetslow.omniterm.data.normalizePingHost
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Route
@@ -197,7 +197,7 @@ internal fun alertTargetError(metricName: String, target: String, hostIds: Colle
             false
         }
         EndpointChecks.PING -> {
-            if (trimmed.isNotEmpty() && EndpointAddresses.pingHost(trimmed) == null) return "Enter one host name or address"
+            if (trimmed.isNotEmpty() && normalizePingHost(trimmed) == null) return "Enter one host name or address"
             trimmed.isEmpty()
         }
         EndpointChecks.TCP_PORT -> {

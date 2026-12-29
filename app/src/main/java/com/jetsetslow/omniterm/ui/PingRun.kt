@@ -22,8 +22,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
-import com.jetsetslow.omniterm.data.EndpointAddresses
-import com.jetsetslow.omniterm.data.EndpointChecks
+import com.jetsetslow.omniterm.data.normalizePingHost
 import com.jetsetslow.omniterm.data.PingEngine
 import com.jetsetslow.omniterm.data.PingEvent
 import com.jetsetslow.omniterm.data.PingTally
@@ -96,7 +95,7 @@ class PingRun(private val scope: CoroutineScope, private val engine: () -> PingE
      */
     fun start(host: String, count: Int, refusal: suspend (target: String) -> String? = { null }) {
         if (running) return
-        val target = EndpointAddresses.pingHost(host)
+        val target = normalizePingHost(host)
         if (target == null) {
             lines = listOf(INVALID_TARGET)
             tally = null

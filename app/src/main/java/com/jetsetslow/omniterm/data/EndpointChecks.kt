@@ -217,7 +217,6 @@ object EndpointChecks {
         return Triple(ascii, server, port)
     }
 
-
     /**
      * The scheme, host and port of [url]: what [URI] reads, except that a host with an
      * underscore — which URI leaves null, though DNS and certificates carry such names — is
@@ -429,7 +428,7 @@ object EndpointChecks {
             }
         }
         PING -> {
-            val host = EndpointAddresses.pingHost(rule.target.ifBlank { hostAddress })
+            val host = normalizePingHost(rule.target.ifBlank { hostAddress })
             if (host == null) {
                 Result(null, "Not a host or address: ${rule.target}", rule.target)
             } else if (own(host)) {
@@ -562,11 +561,11 @@ object EndpointChecks {
     /**
      * [count] pings from the phone through [engine], one a second, each waiting up to [timeoutMs].
      * Blocks until the last is answered, or a little past its time when one hangs (a slow name
-     * lookup, say). [host] must pass [EndpointAddresses.pingHost].
+     * lookup, say). [host] must pass [normalizePingHost].
      */
     fun ping(host: String, timeoutMs: Int, count: Int = 1, engine: PingEngine = phonePingEngine()): PingSeen {
         var tally = PingTally(count)
-        val target = EndpointAddresses.pingHost(host) ?: return PingSeen(URL_NO_RESPONSE, "not a host or address", tally)
+        val target = normalizePingHost(host) ?: return PingSeen(URL_NO_RESPONSE, "not a host or address", tally)
         var failure: String? = null
         var lossReason: String? = null
         val done = runBlocking {

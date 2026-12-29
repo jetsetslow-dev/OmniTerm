@@ -1,6 +1,5 @@
 package com.jetsetslow.omniterm.ui
 
-import com.jetsetslow.omniterm.data.EndpointAddresses
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -94,6 +93,7 @@ import com.jetsetslow.omniterm.data.SudoFailure
 import com.jetsetslow.omniterm.data.hostPowerOutcome
 import com.jetsetslow.omniterm.data.sudoFailure
 import com.jetsetslow.omniterm.data.sudoPasswordOf
+import com.jetsetslow.omniterm.data.normalizePingHost
 import com.jetsetslow.omniterm.data.shares.CommitBackupDispositionKind
 import com.jetsetslow.omniterm.data.shares.SUDO_SAVE_B64_BEGIN
 import com.jetsetslow.omniterm.data.shares.SUDO_SAVE_B64_END
@@ -20573,7 +20573,7 @@ class AppViewModel @JvmOverloads constructor(
     fun startTraceroute(host: String, saved: ServerEntity? = null) {
         if (tracerouteRunning) return
         // The same rule as ping: one name or address, never an option.
-        val target = EndpointAddresses.pingHost(host)
+        val target = normalizePingHost(host)
         if (target == null) {
             tracerouteLines = listOf("Enter a valid hostname or IP address.")
             return
