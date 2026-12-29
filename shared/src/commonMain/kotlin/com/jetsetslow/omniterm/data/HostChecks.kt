@@ -1,6 +1,5 @@
 package com.jetsetslow.omniterm.data
 
-
 /**
  * Alert rules about a host's state rather than a usage figure: whether it answers at all, failed
  * services, containers in trouble, storage health, the last ZFS scrub, a UPS on battery, a

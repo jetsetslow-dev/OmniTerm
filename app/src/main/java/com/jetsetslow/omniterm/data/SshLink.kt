@@ -1,6 +1,5 @@
 package com.jetsetslow.omniterm.data
 
-
 /**
  * An `ssh://` link, as a web page, a chat or another app hands it over:
  * `ssh://[user[;parameters][:password]@]host[:port][/…]`, as the IETF draft for SSH URIs writes it.
