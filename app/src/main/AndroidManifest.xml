@@ -238,6 +238,12 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!-- The home-screen widget's refresh button: one check of the hosts that widget shows. -->
+        <service
+            android:name=".ui.widget.WidgetHostCheckJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- yubikit-android declares two prompt activities OmniTerm never starts. -->
         <activity android:name="com.yubico.yubikit.android.ui.OtpActivity" tools:node="remove" />
         <activity android:name="com.yubico.yubikit.android.ui.YubiKeyPromptActivity" tools:node="remove" />
