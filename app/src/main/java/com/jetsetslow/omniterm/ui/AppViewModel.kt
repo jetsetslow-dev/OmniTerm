@@ -390,9 +390,6 @@ internal fun heldMouseButtonCode(
 /** Cap per host for Fleet Broadcast output; long-running commands keep the latest tail only. */
 internal const val BROADCAST_OUTPUT_MAX_CHARS = 120_000
 
-/** How often a broadcast host's buffered output is published to its card at most. */
-internal const val BROADCAST_PUBLISH_MS = 250L
-
 /**
  * What keeping only host [keepId] for the free build's limit deletes: the other [hosts] (id to
  * name) and [counts], what is stored for them.
@@ -1669,39 +1666,8 @@ internal fun remoteRefDestPath(ref: RemoteFileRef, destDir: String, destSegments
  */
 data class NestedOverwriteCount(val count: Int, val truncated: Boolean = false)
 
-/**
- * A broadcast host's state, with the word its card shows. Reconnecting and Detached are tmux runs
- * whose connection dropped (still trying, and stopped trying); NeedsTmux is a host without tmux,
- * waiting for the user. Waiting is a rolling run's host whose batch has not started; NotRun is one
- * that never started because an earlier host failed, or the run was stopped or timed out.
- */
-enum class BroadcastStatus(@StringRes val label: Int) {
-    Running(R.string.broadcast_status_running),
-    Success(R.string.broadcast_status_success),
-    Failure(R.string.broadcast_status_failure),
-    Reconnecting(R.string.broadcast_status_reconnecting),
-    Detached(R.string.broadcast_status_detached),
-    NeedsTmux(R.string.broadcast_status_needs_tmux),
-    Waiting(R.string.broadcast_status_waiting),
-    NotRun(R.string.broadcast_status_not_run),
-}
-
 /** How Broadcast picks its hosts: one by one, by group, or by tag ([FleetTargets]). */
 enum class FleetTargetMode { Servers, Groups, Tags }
-
-data class BroadcastResultItem(
-    val serverId: Int,
-    val serverName: String,
-    val output: String = "",
-    val status: BroadcastStatus = BroadcastStatus.Running,
-    val truncated: Boolean = false,
-    /** Why the host ended as it did, or what it is waiting for, shown under its output. */
-    val note: String? = null,
-    /** The tmux run this host's command is in, when Broadcast ran it in tmux. */
-    val tmuxRunId: String? = null,
-    /** Which of the run's attempts on this host this is: a retry is the next one ([FleetRetry]). */
-    val attempt: Int = 1,
-)
 
 data class BackupSelection(
     val servers: Boolean = true,

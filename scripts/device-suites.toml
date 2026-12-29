@@ -1166,6 +1166,7 @@ areas = ["backup"]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/CodeEditor.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/markdown/**",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/markdown/**",
 ]
 areas = ["editor"]
 

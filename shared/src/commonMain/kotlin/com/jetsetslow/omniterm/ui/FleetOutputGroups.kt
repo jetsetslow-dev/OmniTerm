@@ -13,7 +13,7 @@ package com.jetsetslow.omniterm.ui
  * Idea credit: ClusterShell's `clush -b` and pdsh's `dshbak -c`, which gather hosts with identical
  * output.
  */
-internal object FleetOutputGroups {
+object FleetOutputGroups {
     /** The statuses whose card has no actions for one host alone ([BroadcastHostFooter]). */
     private val GROUPED = setOf(BroadcastStatus.Success, BroadcastStatus.Failure, BroadcastStatus.Waiting, BroadcastStatus.NotRun)
 

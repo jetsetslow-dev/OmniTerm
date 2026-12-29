@@ -5,7 +5,7 @@ package com.jetsetslow.omniterm.ui
  * ([failedOnly]), and only those with [query] in their name, output or note, in any case. What is
  * left groups as before ([FleetOutputGroups]). The shared report always has every host.
  */
-internal data class FleetOutputFilter(val failedOnly: Boolean = false, val query: String = "") {
+data class FleetOutputFilter(val failedOnly: Boolean = false, val query: String = "") {
     val isOn: Boolean get() = failedOnly || query.isNotBlank()
 
     fun shows(item: BroadcastResultItem): Boolean {
@@ -21,5 +21,5 @@ internal data class FleetOutputFilter(val failedOnly: Boolean = false, val query
 }
 
 /** A host that failed, or was not run after a failure or a stop: what Retry runs again. */
-internal val BroadcastResultItem.didNotSucceed: Boolean
+val BroadcastResultItem.didNotSucceed: Boolean
     get() = status == BroadcastStatus.Failure || status == BroadcastStatus.NotRun

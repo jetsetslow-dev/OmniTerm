@@ -1,6 +1,6 @@
 package com.jetsetslow.omniterm.data.telnet
 
-import java.io.ByteArrayOutputStream
+import com.jetsetslow.omniterm.data.SyncLock
 
 /**
  * Telnet's in-band commands (RFC 854) and the options a terminal needs: binary (RFC 856), echo
@@ -16,7 +16,8 @@ class TelnetCodec(cols: Int, rows: Int, private val terminalType: String = "XTER
 
     private var state = State.Data
     private var verb = 0
-    private val sub = ByteArrayOutputStream()
+    private val sub = TelnetBuffer()
+    private val lock = SyncLock()
 
     // Options this side has agreed to perform (WILL), and those the host performs (its WILL).
     private val localEnabled = mutableSetOf<Int>()
@@ -29,24 +30,23 @@ class TelnetCodec(cols: Int, rows: Int, private val terminalType: String = "XTER
     private var rows = rows.coerceIn(1, 0xFFFF)
 
     /** True once the host echoes what is typed, so it is no longer echoed here. */
-    @get:Synchronized val hostEchoes: Boolean get() = ECHO in remoteEnabled
+    val hostEchoes: Boolean
+        get() = lock.withLock { ECHO in remoteEnabled }
 
     /**
      * What to offer when connecting to a Telnet server (port 23): window size, terminal type and
      * character-at-a-time input. Services on other ports often speak no Telnet at all, so nothing
      * is offered to them unless they ask.
      */
-    @Synchronized
-    fun opening(): ByteArray {
+    fun opening(): ByteArray = lock.withLock {
         localAsked += listOf(NAWS, TTYPE)
         remoteAsked += SGA
-        return byteArrayOf(IAC, WILL, NAWS.toByte(), IAC, WILL, TTYPE.toByte(), IAC, DO, SGA.toByte())
+        byteArrayOf(IAC, WILL, NAWS.toByte(), IAC, WILL, TTYPE.toByte(), IAC, DO, SGA.toByte())
     }
 
     /** The terminal bytes in [input]'s first [count] bytes; replies for the host go to [replies]. */
-    @Synchronized
-    fun decode(input: ByteArray, count: Int, replies: ByteArrayOutputStream): ByteArray {
-        val out = ByteArrayOutputStream(count)
+    fun decode(input: ByteArray, count: Int, replies: TelnetBuffer): ByteArray = lock.withLock {
+        val out = TelnetBuffer()
         for (i in 0 until count) {
             val b = input[i].toInt() and 0xFF
             when (state) {
@@ -82,13 +82,12 @@ class TelnetCodec(cols: Int, rows: Int, private val terminalType: String = "XTER
                 }
             }
         }
-        return out.toByteArray()
+        out.toByteArray()
     }
 
     /** Typed [bytes] as sent: the command byte doubled, and CR followed by NUL outside binary mode. */
-    @Synchronized
-    fun encode(bytes: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream(bytes.size + 4)
+    fun encode(bytes: ByteArray): ByteArray = lock.withLock {
+        val out = TelnetBuffer()
         bytes.forEachIndexed { i, byte ->
             val b = byte.toInt() and 0xFF
             out.write(b)
@@ -97,36 +96,36 @@ class TelnetCodec(cols: Int, rows: Int, private val terminalType: String = "XTER
                 b == CR && BINARY !in localEnabled && bytes.getOrNull(i + 1)?.toInt() != LF -> out.write(0)
             }
         }
-        return out.toByteArray()
+        out.toByteArray()
     }
 
     /** What to show for [typed] while the host does not echo: Enter as a new line, erase as erase. */
-    @Synchronized
-    fun localEcho(typed: ByteArray): ByteArray? {
-        if (ECHO in remoteEnabled) return null
-        val out = ByteArrayOutputStream(typed.size + 2)
-        for (byte in typed) {
-            when (val b = byte.toInt() and 0xFF) {
-                CR -> { out.write(CR); out.write(LF) }
-                LF -> Unit
-                0x7F, 0x08 -> out.write(byteArrayOf(0x08, 0x20, 0x08))
-                // Escape sequences (arrow keys) would move the cursor here, not on the host.
-                0x1B -> return out.toByteArray()
-                else -> out.write(b)
+    fun localEcho(typed: ByteArray): ByteArray? = lock.withLock {
+        if (ECHO in remoteEnabled) null
+        else {
+            val out = TelnetBuffer()
+            for (byte in typed) {
+                when (val b = byte.toInt() and 0xFF) {
+                    CR -> { out.write(CR); out.write(LF) }
+                    LF -> Unit
+                    0x7F, 0x08 -> out.write(byteArrayOf(0x08, 0x20, 0x08))
+                    // Escape sequences (arrow keys) would move the cursor here, not on the host.
+                    0x1B -> break
+                    else -> out.write(b)
+                }
             }
+            out.toByteArray()
         }
-        return out.toByteArray()
     }
 
     /** The window size report for the new size, or null when the host never asked for one. */
-    @Synchronized
-    fun resize(cols: Int, rows: Int): ByteArray? {
+    fun resize(cols: Int, rows: Int): ByteArray? = lock.withLock {
         this.cols = cols.coerceIn(1, 0xFFFF)
         this.rows = rows.coerceIn(1, 0xFFFF)
-        return if (NAWS in localEnabled) windowSize() else null
+        if (NAWS in localEnabled) windowSize() else null
     }
 
-    private fun negotiate(verb: Int, option: Int, replies: ByteArrayOutputStream) {
+    private fun negotiate(verb: Int, option: Int, replies: TelnetBuffer) {
         when (verb) {
             DO_INT -> if (option in LOCAL_OPTIONS) {
                 val asked = localAsked.remove(option)
@@ -160,19 +159,20 @@ class TelnetCodec(cols: Int, rows: Int, private val terminalType: String = "XTER
     }
 
     /** How much of an unfinished subnegotiation is held. */
-    internal val heldSubBytes: Int @Synchronized get() = sub.size()
+    val heldSubBytes: Int
+        get() = lock.withLock { sub.size() }
 
-    private fun subnegotiation(body: ByteArray, replies: ByteArrayOutputStream) {
+    private fun subnegotiation(body: ByteArray, replies: TelnetBuffer) {
         // TTYPE SEND: answer with the terminal type.
         if (body.size >= 2 && body[0].toInt() == TTYPE && body[1].toInt() == 1 && TTYPE in localEnabled) {
             replies.write(byteArrayOf(IAC, SB, TTYPE.toByte(), 0))
-            replies.write(terminalType.toByteArray(Charsets.US_ASCII))
+            replies.write(terminalType.encodeToByteArray())
             replies.write(byteArrayOf(IAC, SE))
         }
     }
 
     private fun windowSize(): ByteArray {
-        val out = ByteArrayOutputStream(9)
+        val out = TelnetBuffer()
         out.write(byteArrayOf(IAC, SB, NAWS.toByte()))
         // Each 16-bit value is sent high byte first, and a 255 in it is doubled like any data.
         for (value in intArrayOf(cols, rows)) {
@@ -187,7 +187,7 @@ class TelnetCodec(cols: Int, rows: Int, private val terminalType: String = "XTER
 
     companion object {
         /** The one subnegotiation answered here (terminal type, SEND) is two bytes long. */
-        internal const val MAX_SUB_BYTES = 256
+        const val MAX_SUB_BYTES = 256
         private const val IAC_INT = 255
         private const val DONT_INT = 254
         private const val DO_INT = 253
