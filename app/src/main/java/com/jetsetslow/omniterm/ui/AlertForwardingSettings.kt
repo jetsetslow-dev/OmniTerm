@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AlertForwarding
+import com.jetsetslow.omniterm.data.AlertForwardingDelivery
 import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import java.text.DateFormat
@@ -82,7 +83,7 @@ internal fun AlertForwardingRow(viewModel: AppViewModel) {
 @Composable
 private fun AlertForwardingDialog(viewModel: AppViewModel, draft: AlertForwardingDraft, onDismiss: () -> Unit) {
     val config = draft.config
-    val error = AlertForwarding.configError(config)
+    val error = AlertForwardingDelivery.configError(config)
 
     AlertDialog(
         onDismissRequest = onDismiss,

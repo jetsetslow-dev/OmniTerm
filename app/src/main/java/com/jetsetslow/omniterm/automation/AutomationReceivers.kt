@@ -7,6 +7,7 @@ import android.util.Log
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
+import com.jetsetslow.omniterm.data.TaskerPlugin
 import com.jetsetslow.omniterm.data.AutomationUseEntity
 import com.jetsetslow.omniterm.data.UseOutcome
 import kotlinx.coroutines.launch
@@ -112,10 +113,10 @@ class AutomationReceiver : BroadcastReceiver() {
  */
 class TaskerFireReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Automation.Plugin.ACTION_FIRE_SETTING) return
-        val bundle = runCatching { intent.getBundleExtra(Automation.Plugin.EXTRA_BUNDLE) }.getOrNull()
-        val token = Automation.Plugin.tokenFrom(bundle)
-        val completion = intent.stringExtra(Automation.Plugin.EXTRA_COMPLETION_INTENT)
+        if (intent.action != TaskerPlugin.ACTION_FIRE_SETTING) return
+        val bundle = runCatching { intent.getBundleExtra(TaskerPlugin.EXTRA_BUNDLE) }.getOrNull()
+        val token = TaskerPlugin.tokenFrom(bundle)
+        val completion = intent.stringExtra(TaskerPlugin.EXTRA_COMPLETION_INTENT)
             ?.takeIf { AutomationReplies.completionIntent(it) != null }
         val ordered = isOrderedBroadcast
         checkThenRun(
@@ -124,10 +125,10 @@ class TaskerFireReceiver : BroadcastReceiver() {
             resultCode = { started ->
                 when {
                     !ordered -> null
-                    started != true -> Automation.Plugin.RESULT_FAILED
+                    started != true -> TaskerPlugin.RESULT_FAILED
                     // The result follows on the completion intent.
-                    completion != null -> Automation.Plugin.RESULT_PENDING
-                    else -> Automation.Plugin.RESULT_OK
+                    completion != null -> TaskerPlugin.RESULT_PENDING
+                    else -> TaskerPlugin.RESULT_OK
                 }
             },
         )

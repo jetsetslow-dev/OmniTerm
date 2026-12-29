@@ -9,6 +9,7 @@ import androidx.core.content.ContextCompat
 import com.jetsetslow.omniterm.automation.AutomationReceiver
 import com.jetsetslow.omniterm.automation.TaskerFireReceiver
 import com.jetsetslow.omniterm.data.Automation
+import com.jetsetslow.omniterm.data.TaskerPlugin
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -28,10 +29,10 @@ class AutomationProbe(private val context: Context) {
 
     /** Sends Tasker's ordered fire broadcast for [token] and returns its result code. */
     fun fire(token: String, timeoutMs: Long = ANSWER_MS): Int? {
-        val intent = Intent(Automation.Plugin.ACTION_FIRE_SETTING)
+        val intent = Intent(TaskerPlugin.ACTION_FIRE_SETTING)
             .setClassName(context, TaskerFireReceiver::class.java.name)
-            .putExtra(Automation.Plugin.EXTRA_BUNDLE, Automation.Plugin.bundleFor(token))
-            .putExtra(Automation.Plugin.EXTRA_COMPLETION_INTENT, Intent(COMPLETE).setPackage(context.packageName).toUri(Intent.URI_INTENT_SCHEME))
+            .putExtra(TaskerPlugin.EXTRA_BUNDLE, TaskerPlugin.bundleFor(token))
+            .putExtra(TaskerPlugin.EXTRA_COMPLETION_INTENT, Intent(COMPLETE).setPackage(context.packageName).toUri(Intent.URI_INTENT_SCHEME))
         val code = CompletableDeferred<Int>()
         context.sendOrderedBroadcast(
             intent, null,

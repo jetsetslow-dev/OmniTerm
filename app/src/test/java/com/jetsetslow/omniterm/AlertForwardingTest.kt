@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.AlertForwarding
+import com.jetsetslow.omniterm.data.AlertForwardingDelivery
 import com.jetsetslow.omniterm.data.AlertForwarding.Config
 import com.sun.net.httpserver.HttpServer
 import org.junit.Assert.assertEquals
@@ -25,15 +26,15 @@ class AlertForwardingTest {
 
     @Test
     fun aConfigNeedsWhatItsServiceNeeds() {
-        assertNull("off needs nothing", AlertForwarding.configError(Config()))
-        assertNull(AlertForwarding.configError(Config(AlertForwarding.KIND_NTFY, topic = "homelab-alerts_7")))
-        assertNotNull("a topic is required", AlertForwarding.configError(Config(AlertForwarding.KIND_NTFY)))
-        assertNotNull("no spaces or slashes", AlertForwarding.configError(Config(AlertForwarding.KIND_NTFY, topic = "my/alerts")))
-        assertNotNull(AlertForwarding.configError(Config(AlertForwarding.KIND_GOTIFY, url = "https://gotify.lan")))
-        assertNull(AlertForwarding.configError(Config(AlertForwarding.KIND_GOTIFY, url = "https://gotify.lan", token = "Axyz")))
-        assertNotNull(AlertForwarding.configError(Config(AlertForwarding.KIND_WEBHOOK)))
-        assertNotNull(AlertForwarding.configError(Config(AlertForwarding.KIND_WEBHOOK, url = "ftp://example.com/x")))
-        assertNull(AlertForwarding.configError(Config(AlertForwarding.KIND_WEBHOOK, url = "http://192.168.1.5:8080/hook")))
+        assertNull("off needs nothing", AlertForwardingDelivery.configError(Config()))
+        assertNull(AlertForwardingDelivery.configError(Config(AlertForwarding.KIND_NTFY, topic = "homelab-alerts_7")))
+        assertNotNull("a topic is required", AlertForwardingDelivery.configError(Config(AlertForwarding.KIND_NTFY)))
+        assertNotNull("no spaces or slashes", AlertForwardingDelivery.configError(Config(AlertForwarding.KIND_NTFY, topic = "my/alerts")))
+        assertNotNull(AlertForwardingDelivery.configError(Config(AlertForwarding.KIND_GOTIFY, url = "https://gotify.lan")))
+        assertNull(AlertForwardingDelivery.configError(Config(AlertForwarding.KIND_GOTIFY, url = "https://gotify.lan", token = "Axyz")))
+        assertNotNull(AlertForwardingDelivery.configError(Config(AlertForwarding.KIND_WEBHOOK)))
+        assertNotNull(AlertForwardingDelivery.configError(Config(AlertForwarding.KIND_WEBHOOK, url = "ftp://example.com/x")))
+        assertNull(AlertForwardingDelivery.configError(Config(AlertForwarding.KIND_WEBHOOK, url = "http://192.168.1.5:8080/hook")))
         assertTrue(AlertForwarding.isCleartext(Config(AlertForwarding.KIND_WEBHOOK, url = "http://192.168.1.5:8080/hook")))
         assertFalse(AlertForwarding.isCleartext(Config(AlertForwarding.KIND_NTFY, topic = "t")))
     }
@@ -41,47 +42,47 @@ class AlertForwardingTest {
     @Test
     fun aServerAddressWithAnUnderscoreHostIsUsableAndBadOnesStayRefused() {
         // Accepted today without an underscore, and now with one: same host, same message when refused.
-        assertNull(AlertForwarding.configError(Config(AlertForwarding.KIND_WEBHOOK, url = "https://my_server.example.com/hook")))
-        assertNull(AlertForwarding.configError(Config(AlertForwarding.KIND_GOTIFY, url = "https://my_server.example.com/", token = "Axyz")))
-        assertNull(AlertForwarding.configError(Config(AlertForwarding.KIND_NTFY, url = "https://my_server.example.com", topic = "t")))
-        assertNull(AlertForwarding.configError(Config(AlertForwarding.KIND_WEBHOOK, url = "https://user@example.com/hook")))
-        assertNull(AlertForwarding.configError(Config(AlertForwarding.KIND_WEBHOOK, url = "https://user@my_server.example.com/hook")))
-        assertNull(AlertForwarding.configError(Config(AlertForwarding.KIND_WEBHOOK, url = "https://example.com:99999/hook")))
+        assertNull(AlertForwardingDelivery.configError(Config(AlertForwarding.KIND_WEBHOOK, url = "https://my_server.example.com/hook")))
+        assertNull(AlertForwardingDelivery.configError(Config(AlertForwarding.KIND_GOTIFY, url = "https://my_server.example.com/", token = "Axyz")))
+        assertNull(AlertForwardingDelivery.configError(Config(AlertForwarding.KIND_NTFY, url = "https://my_server.example.com", topic = "t")))
+        assertNull(AlertForwardingDelivery.configError(Config(AlertForwarding.KIND_WEBHOOK, url = "https://user@example.com/hook")))
+        assertNull(AlertForwardingDelivery.configError(Config(AlertForwarding.KIND_WEBHOOK, url = "https://user@my_server.example.com/hook")))
+        assertNull(AlertForwardingDelivery.configError(Config(AlertForwarding.KIND_WEBHOOK, url = "https://example.com:99999/hook")))
         for (url in listOf(
             "ftp://my_server.example.com/hook",
             "https://my_server.example.com:abc/hook",
             "https://my_server.example.com/ho ok",
             "https://exam ple.com/hook",
         )) {
-            assertEquals(url, "Enter an http:// or https:// address", AlertForwarding.configError(Config(AlertForwarding.KIND_WEBHOOK, url = url)))
+            assertEquals(url, "Enter an http:// or https:// address", AlertForwardingDelivery.configError(Config(AlertForwarding.KIND_WEBHOOK, url = url)))
         }
         // The request goes to the address as typed, with each service's own path added.
         assertEquals(
             "https://my_server.example.com/hook",
-            AlertForwarding.request(Config(AlertForwarding.KIND_WEBHOOK, url = "https://my_server.example.com/hook"), event)!!.url,
+            AlertForwardingDelivery.request(Config(AlertForwarding.KIND_WEBHOOK, url = "https://my_server.example.com/hook"), event)!!.url,
         )
         assertEquals(
             "https://my_server.example.com/message",
-            AlertForwarding.request(
+            AlertForwardingDelivery.request(
                 Config(AlertForwarding.KIND_GOTIFY, url = "https://my_server.example.com/", token = "Axyz"), event,
             )!!.url,
         )
         assertEquals(
             "https://my_server.example.com/",
-            AlertForwarding.request(Config(AlertForwarding.KIND_NTFY, url = "https://my_server.example.com", topic = "t"), event)!!.url,
+            AlertForwardingDelivery.request(Config(AlertForwarding.KIND_NTFY, url = "https://my_server.example.com", topic = "t"), event)!!.url,
         )
     }
 
     @Test
     fun ntfyGetsAJsonPublishToTheServerRoot() {
-        val r = AlertForwarding.request(Config(AlertForwarding.KIND_NTFY, topic = "homelab", token = "tk_1"), event)!!
+        val r = AlertForwardingDelivery.request(Config(AlertForwarding.KIND_NTFY, topic = "homelab", token = "tk_1"), event)!!
         assertEquals("https://ntfy.sh/", r.url)
         assertEquals(mapOf("Authorization" to "Bearer tk_1"), r.headers)
         assertEquals(
             """{"topic":"homelab","title":"CRITICAL: nas","message":"Disk Usage on /tank at 97% (threshold 90%)","priority":5,"tags":["rotating_light"]}""",
             r.body,
         )
-        val own = AlertForwarding.request(Config(AlertForwarding.KIND_NTFY, url = "https://ntfy.lan/", topic = "t"), event.copy(severity = "WARNING"))!!
+        val own = AlertForwardingDelivery.request(Config(AlertForwarding.KIND_NTFY, url = "https://ntfy.lan/", topic = "t"), event.copy(severity = "WARNING"))!!
         assertEquals("https://ntfy.lan/", own.url)
         assertTrue("no token, no header", own.headers.isEmpty())
         assertTrue(own.body, own.body.contains(""""priority":4,"tags":["warning"]"""))
@@ -89,12 +90,12 @@ class AlertForwardingTest {
 
     @Test
     fun gotifyAndAWebhookGetTheirOwnShapes() {
-        val g = AlertForwarding.request(Config(AlertForwarding.KIND_GOTIFY, url = "https://gotify.lan/", token = "Axyz"), event)!!
+        val g = AlertForwardingDelivery.request(Config(AlertForwarding.KIND_GOTIFY, url = "https://gotify.lan/", token = "Axyz"), event)!!
         assertEquals("https://gotify.lan/message", g.url)
         assertEquals(mapOf("X-Gotify-Key" to "Axyz"), g.headers)
         assertEquals("""{"title":"CRITICAL: nas","message":"Disk Usage on /tank at 97% (threshold 90%)","priority":8}""", g.body)
 
-        val w = AlertForwarding.request(Config(AlertForwarding.KIND_WEBHOOK, url = "https://example.com/hook?x=1"), event.copy(resolved = true, title = "Resolved: nas"))!!
+        val w = AlertForwardingDelivery.request(Config(AlertForwarding.KIND_WEBHOOK, url = "https://example.com/hook?x=1"), event.copy(resolved = true, title = "Resolved: nas"))!!
         assertEquals("https://example.com/hook?x=1", w.url)
         assertEquals(
             """{"source":"OmniTerm","event":"resolved","severity":"CRITICAL","host":"nas","rule":"Disk Usage","title":"Resolved: nas",""" +
@@ -103,9 +104,9 @@ class AlertForwardingTest {
         )
         assertNull(
             "resolved alerts are skipped when the user turned them off",
-            AlertForwarding.request(Config(AlertForwarding.KIND_WEBHOOK, url = "https://example.com/hook", includeResolved = false), event.copy(resolved = true)),
+            AlertForwardingDelivery.request(Config(AlertForwarding.KIND_WEBHOOK, url = "https://example.com/hook", includeResolved = false), event.copy(resolved = true)),
         )
-        assertNull("off sends nothing", AlertForwarding.request(Config(), event))
+        assertNull("off sends nothing", AlertForwardingDelivery.request(Config(), event))
     }
 
     @Test
@@ -137,8 +138,8 @@ class AlertForwardingTest {
         server.start(); other.start()
         try {
             val base = "http://127.0.0.1:${server.address.port}"
-            fun deliver(path: String) = AlertForwarding.send(
-                AlertForwarding.request(Config(AlertForwarding.KIND_WEBHOOK, url = base + path, token = "secret"), event)!!,
+            fun deliver(path: String) = AlertForwardingDelivery.send(
+                AlertForwardingDelivery.request(Config(AlertForwarding.KIND_WEBHOOK, url = base + path, token = "secret"), event)!!,
                 timeoutMs = 3_000,
             )
 
@@ -162,8 +163,8 @@ class AlertForwardingTest {
             assertNull("the token never went to the other address", elsewhere.poll(500, TimeUnit.MILLISECONDS))
 
             val closedPort = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
-            val nobody = AlertForwarding.send(
-                AlertForwarding.request(Config(AlertForwarding.KIND_WEBHOOK, url = "http://127.0.0.1:$closedPort/x"), event)!!,
+            val nobody = AlertForwardingDelivery.send(
+                AlertForwardingDelivery.request(Config(AlertForwarding.KIND_WEBHOOK, url = "http://127.0.0.1:$closedPort/x"), event)!!,
                 timeoutMs = 3_000,
             )
             assertFalse(nobody.ok)

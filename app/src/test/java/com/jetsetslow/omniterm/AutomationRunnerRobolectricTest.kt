@@ -11,6 +11,7 @@ import com.jetsetslow.omniterm.automation.RunNotifications
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
+import com.jetsetslow.omniterm.data.AutomationTokens
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.AutomationUseEntity
 import com.jetsetslow.omniterm.data.FleetRunEntity
@@ -105,7 +106,7 @@ class AutomationRunnerRobolectricTest {
         val (grant, hash) = grant(script("uptime"), listOf(nasId))
         assertEquals(
             "OmniTerm does not know this token. It may have been revoked.",
-            runner(transport).run(grant, Automation.hash("omt_" + "b".repeat(22))).error,
+            runner(transport).run(grant, AutomationTokens.hash("omt_" + "b".repeat(22))).error,
         )
         repository.deleteAutomationGrant(grant)
         assertNotNull(runner(transport).run(grant, hash).error)
@@ -371,8 +372,8 @@ class AutomationRunnerRobolectricTest {
 
     /** A grant for [scriptId] on [hosts], and its token's hash. */
     private suspend fun grant(scriptId: Int, hosts: List<Int>, notify: String = RunNotify.FAILURES): Pair<Int, String> {
-        lastToken = Automation.newToken()
-        val hash = Automation.hash(lastToken)
+        lastToken = AutomationTokens.newToken()
+        val hash = AutomationTokens.hash(lastToken)
         val id = repository.insertAutomationGrant(
             AutomationGrantEntity(
                 scriptId = scriptId, serverIds = Automation.joinServerIds(hosts), tokenHash = hash, label = "Tasker", createdAt = 1L,

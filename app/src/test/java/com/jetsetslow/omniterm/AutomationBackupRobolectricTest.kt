@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
+import com.jetsetslow.omniterm.data.AutomationTokens
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.AutomationUseEntity
 import com.jetsetslow.omniterm.data.FleetScheduleEntity
@@ -63,7 +64,7 @@ class AutomationBackupRobolectricTest {
         val host = repo.insertServer(ServerEntity(name = "web", host = "web.lan", port = 22, username = "admin", authType = "password", authPassword = "pw")).toInt()
         repo.insertScript(QuickScriptEntity(emoji = "", name = "Uptime", command = "uptime", color = "cyan"))
         val script = repo.getAllScripts().single { it.name == "Uptime" }
-        val token = Automation.hash(Automation.newToken())
+        val token = AutomationTokens.hash(AutomationTokens.newToken())
         val grant = repo.insertAutomationGrant(
             AutomationGrantEntity(
                 scriptId = script.id, serverIds = host.toString(), tokenHash = token, label = "Tasker", createdAt = 1L,

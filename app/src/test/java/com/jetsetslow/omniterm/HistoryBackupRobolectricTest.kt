@@ -15,6 +15,7 @@ import com.jetsetslow.omniterm.data.AlertForwarding
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
+import com.jetsetslow.omniterm.data.AutomationTokens
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.CrashLog
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
@@ -253,12 +254,12 @@ class HistoryBackupRobolectricTest {
         val nas = repo.insertServer(host("nas")).toInt()
         repo.insertScript(QuickScriptEntity(emoji = "", name = "Restart media", command = "systemctl restart jellyfin", color = "cyan", category = "Media"))
         val script = repo.getAllScripts().single { it.name == "Restart media" }.id
-        val token = Automation.hash("omt_tasker-token-for-the-test")
+        val token = AutomationTokens.hash("omt_tasker-token-for-the-test")
         repo.insertAutomationGrant(
             AutomationGrantEntity(scriptId = script, serverIds = Automation.joinServerIds(listOf(web, nas)), tokenHash = token, label = "Tasker", createdAt = 1_000L),
         )
         repo.insertSetting(Automation.SETTING_ENABLED, "true")
-        val assistantToken = Automation.hash("omt_assistant-token-for-the-test")
+        val assistantToken = AutomationTokens.hash("omt_assistant-token-for-the-test")
         repo.insertSetting(McpSettings.ENABLED, "true")
         repo.insertSetting(McpSettings.TOKEN_HASH, assistantToken)
         repo.insertSetting(McpSettings.HOSTS, web.toString())
@@ -277,7 +278,7 @@ class HistoryBackupRobolectricTest {
         repo.insertServer(host("spare"))
         repo.insertSetting(Automation.SETTING_ENABLED, "true")
         repo.insertSetting(McpSettings.ENABLED, "true")
-        repo.insertSetting(McpSettings.TOKEN_HASH, Automation.hash("omt_this-phones-own-token-x"))
+        repo.insertSetting(McpSettings.TOKEN_HASH, AutomationTokens.hash("omt_this-phones-own-token-x"))
 
         val message = restore(model, main, backup, BackupSelection())
         assertTrue(message, "Automation and the AI assistant are off until you turn them on in Tools." in message)
@@ -659,11 +660,11 @@ class HistoryBackupRobolectricTest {
             QuickScriptEntity(emoji = "", name = "Restart", command = "uptime", color = "cyan", category = "General"),
         )
         val scriptId = repo.getAllScripts().single { it.name == "Restart" }.id
-        val tokenA = Automation.hash("omt_alpha-token-for-the-test")
-        val tokenB = Automation.hash("omt_beta-token-for-the-test")
-        val tokenC = Automation.hash("omt_gamma-token-for-the-test")
-        val tokenD = Automation.hash("omt_delta-token-for-the-test")
-        val assistantToken = Automation.hash("omt_assistant-token-for-the-test")
+        val tokenA = AutomationTokens.hash("omt_alpha-token-for-the-test")
+        val tokenB = AutomationTokens.hash("omt_beta-token-for-the-test")
+        val tokenC = AutomationTokens.hash("omt_gamma-token-for-the-test")
+        val tokenD = AutomationTokens.hash("omt_delta-token-for-the-test")
+        val assistantToken = AutomationTokens.hash("omt_assistant-token-for-the-test")
         repo.insertAutomationGrant(
             AutomationGrantEntity(
                 scriptId = scriptId, serverIds = web.toString(), tokenHash = tokenA, label = "Alpha",
