@@ -66,7 +66,7 @@ internal object SecurityKeySignatures {
                 val sequence = ASN1Sequence.getInstance(assertion.signature)
                 val r: BigInteger = ASN1Integer.getInstance(sequence.getObjectAt(0)).value
                 val s: BigInteger = ASN1Integer.getInstance(sequence.getObjectAt(1)).value
-                SshWriter().mpint(r).mpint(s).toByteArray()
+                SshWriter().mpint(r.toByteArray()).mpint(s.toByteArray()).toByteArray()
             }
         }
         return SshWriter().string(type.sshName).bytes(signature).byte(flags).uint32(counter).toByteArray()

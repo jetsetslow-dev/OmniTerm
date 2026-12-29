@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm.data
 
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -50,8 +51,9 @@ class LanScanTest {
         val switch = LanScan.probe("192.0.2.2", options, pings, ports, snmp)
         assertThat(switch.answered).isTrue()
         assertThat(switch.pinged).isFalse()
-        assertThat(switch.snmp!!.system).isEqualTo(SnmpSystem("core-switch", "Linux 6.1"))
-        assertThat(switch.snmp.engineId!!.madeBy).isEqualTo("Net-SNMP (enterprise 8072)")
+        val snmpFinding = switch.snmp!!
+        assertThat(snmpFinding.system).isEqualTo(SnmpSystem("core-switch", "Linux 6.1"))
+        assertThat(snmpFinding.engineId!!.madeBy).isEqualTo("Net-SNMP (enterprise 8072)")
         assertThat(snmp.asked).containsAtLeast("v2c 192.0.2.2:1161", "v3 192.0.2.2:1161")
 
         val ssh = LanScan.probe("192.0.2.3", options, pings, ports, snmp)
@@ -99,5 +101,20 @@ class LanScanTest {
         assertThat(most.get()).isGreaterThan(1)
         assertThat(progress.sorted()).isEqualTo((1..50).toList())
         assertThat(found).containsExactly("192.0.2.7", "192.0.2.17", "192.0.2.27", "192.0.2.37", "192.0.2.47").inOrder()
+    }
+
+    @Test
+    fun aSweepOnSeveralThreadsReportsEveryDoneCountOnce() = runBlocking(Dispatchers.Default) {
+        val progress = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val addresses = (1..80).map { "192.0.2.$it" }
+        val found = LanScan.sweep(addresses, concurrency = 16, onProgress = { done, total ->
+            assertThat(total).isEqualTo(80)
+            progress += done
+        }) { ip ->
+            delay(5)
+            ip.takeIf { it.endsWith("9") }
+        }
+        assertThat(progress.sorted()).isEqualTo((1..80).toList())
+        assertThat(found).containsExactly("192.0.2.9", "192.0.2.19", "192.0.2.29", "192.0.2.39", "192.0.2.49", "192.0.2.59", "192.0.2.69", "192.0.2.79").inOrder()
     }
 }

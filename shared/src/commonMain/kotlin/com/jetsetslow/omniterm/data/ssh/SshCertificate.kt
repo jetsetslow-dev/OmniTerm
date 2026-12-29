@@ -1,7 +1,5 @@
 package com.jetsetslow.omniterm.data.ssh
 
-import org.bouncycastle.util.encoders.Base64
-
 /**
  * An OpenSSH certificate (PROTOCOL.certkeys): a public key a certificate authority signed, naming
  * who may sign in with it and until when. Servers that trust the authority accept it without the
@@ -60,7 +58,7 @@ class SshCertificate private constructor(
                     "That is not an SSH certificate. Paste the -cert.pub file ssh-keygen -s made, starting with a type ending in $SUFFIX.",
                 )
             }
-            val blob = parts.getOrNull(1)?.let { runCatching { Base64.decode(it) }.getOrNull() }
+            val blob = parts.getOrNull(1)?.let { runCatching { SshWire.decodeBase64(it) }.getOrNull() }
                 ?: throw IllegalArgumentException("This certificate is damaged: its data is not valid base64.")
             return try {
                 read(type, blob)
