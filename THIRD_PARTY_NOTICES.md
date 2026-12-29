@@ -40,7 +40,11 @@ OmniTerm uses open-source libraries and assets. Third-party copyrights remain wi
   domain (CC0 1.0), and the combined font is used under the OFL. The copyright notice and full
   license are packaged in the app as `res/raw/font_licenses.txt`.
 - Terminal colour schemes: xterm's 16 ANSI colours (MIT/X11 licence, https://invisible-island.net/xterm/)
-  and Solarized (MIT licence, Ethan Schoonover, https://ethanschoonover.com/solarized/); the
+  Solarized (MIT licence, Ethan Schoonover, https://ethanschoonover.com/solarized/), Gruvbox
+  (MIT licence, Pavel Pertsev, https://github.com/morhetz/gruvbox), Nord (MIT licence, Arctic Ice
+  Studio and Sven Greb, https://www.nordtheme.com), Dracula (MIT licence, Dracula Theme,
+  https://draculatheme.com) and Catppuccin (MIT licence, Catppuccin,
+  https://github.com/catppuccin/catppuccin), some of them lifted for contrast in text; the
   Console, light and High Contrast sets are OmniTerm's own, tuned from xterm's hues.
 - Launcher icons and app artwork in this repository are project assets unless noted otherwise.
 
@@ -65,3 +69,7 @@ OmniTerm uses open-source libraries and assets. Third-party copyrights remain wi
 - JetBrains Mono: https://www.jetbrains.com/lp/mono/
 - Public Sans: https://github.com/uswds/public-sans (fork of Libre Franklin, https://github.com/impallari/Libre-Franklin)
 - Solarized: https://ethanschoonover.com/solarized/
+- Gruvbox: https://github.com/morhetz/gruvbox
+- Nord: https://www.nordtheme.com
+- Dracula: https://draculatheme.com
+- Catppuccin: https://github.com/catppuccin/catppuccin
