@@ -11,12 +11,14 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import platform.Foundation.NSData
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSProcessInfo
 import platform.Foundation.NSString
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSUTF8StringEncoding
 import platform.Foundation.NSUUID
+import platform.Foundation.dataWithContentsOfFile
 import platform.Foundation.stringWithContentsOfFile
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -45,6 +47,56 @@ class AppDatabaseIosTest {
         val saved = opened { it.serverDao().getAllServersFlow().first() }.single()
 
         assertEquals(listOf("Büro", "10.0.0.5", 2222, "ops"), listOf(saved.name, saved.host, saved.port, saved.username))
+    }
+
+    @Test
+    fun aTransactionThatFailsSavesNothing() = opened { db ->
+        val failed = runCatching {
+            db.transaction {
+                db.save("outer")
+                db.transaction { db.save("inner") }
+                assertEquals(2, db.serverDao().getAllServers().size, "its own writes are visible inside")
+                error("stop")
+            }
+        }
+
+        assertEquals("stop", failed.exceptionOrNull()?.message)
+        assertEquals(emptyList(), db.serverDao().getAllServers())
+    }
+
+    @Test
+    fun aTransactionInsideAnotherIsSavedWithIt() {
+        val given = opened { db ->
+            db.transaction {
+                db.save("outer")
+                db.transaction { db.save("inner") }
+                "done"
+            }
+        }
+
+        assertEquals("done", given)
+        assertEquals(listOf("inner", "outer"), opened { db -> db.serverDao().getAllServers().map { it.name }.sorted() })
+    }
+
+    @Test
+    fun anAddressSavedAsPlainTextIsReplacedInTheFileItself() = opened { db ->
+        db.appSettingDao().insertSetting(AppSettingEntity(AlertForwarding.SETTING_URL, "https://alerts.example/plain"))
+        val repository = AppRepository(db, SecretText(Reversing))
+
+        repository.encryptSavedAlertAddress()
+
+        assertEquals("https://alerts.example/plain", repository.getSetting(AlertForwarding.SETTING_URL))
+        assertEquals(true, db.appSettingDao().getSetting(AlertForwarding.SETTING_URL)?.value?.startsWith("enc:v1:"))
+        assertEquals(0uL, NSData.dataWithContentsOfFile("$file-wal")?.length ?: 0uL, "SQLite's log still holds the old text")
+    }
+
+    private suspend fun AppDatabase.save(name: String) =
+        serverDao().insertServer(ServerEntity(name = name, host = "10.0.0.5", port = 22, username = "ops"))
+
+    /** Stands in for the phone's key. */
+    private object Reversing : SecretCipher {
+        override fun seal(plain: ByteArray) = plain.reversedArray()
+        override fun unseal(sealed: ByteArray) = sealed.reversedArray()
     }
 
     /** Room compares every table with the newest schema after the last migration, and refuses to open on a difference. */

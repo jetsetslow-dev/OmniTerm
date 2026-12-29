@@ -9,7 +9,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-internal object SecretStore {
+internal object SecretStore : SavedSecrets {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val KEY_ALIAS = "omniterm_local_secret_key"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
@@ -17,9 +17,9 @@ internal object SecretStore {
     private const val GCM_TAG_BITS = 128
     private const val IV_BYTES = 12
 
-    fun isEncrypted(value: String?): Boolean = value?.startsWith(PREFIX) == true
+    override fun isEncrypted(value: String?): Boolean = value?.startsWith(PREFIX) == true
 
-    fun encrypt(value: String?): String? {
+    override fun encrypt(value: String?): String? {
         if (value == null || value.isEmpty() || isEncrypted(value)) return value
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
@@ -32,7 +32,7 @@ internal object SecretStore {
         return PREFIX + Base64.encodeToString(payload, Base64.NO_WRAP)
     }
 
-    fun decrypt(value: String?): String? {
+    override fun decrypt(value: String?): String? {
         if (value == null || value.isEmpty()) return value
         if (!isEncrypted(value)) return null
         val payload = runCatching { Base64.decode(value.removePrefix(PREFIX), Base64.NO_WRAP) }.getOrNull()
