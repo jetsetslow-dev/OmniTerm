@@ -176,6 +176,37 @@ class LanHostnameWireTest {
         assertEquals("tar-server.lan", LanHostnameWire.normalizeHostname("tar-server.lan", "192.168.1.5"))
     }
 
+    @Test
+    fun asciiDecodingMatchesJvmForAllByteValuesAndRandomPackets() {
+        val rnd = java.util.Random(12345L)
+        for (b in 0..255) {
+            val raw = ByteArray(15) { 0x20 }
+            raw[0] = b.toByte()
+            for (i in 1 until 15) raw[i] = rnd.nextInt(256).toByte()
+            val expected = String(raw, Charsets.US_ASCII).trim().trimEnd('\u0000')
+            val packet = netbiosResponseRawName(raw, suffix = 0x00, group = false)
+            val actual = LanHostnameWire.parseNetbiosNodeStatus(packet, packet.size)
+            if (expected.isBlank()) {
+                assertNull("byte=$b", actual)
+            } else {
+                assertEquals("byte=$b", expected, actual)
+            }
+        }
+
+        val rnd2 = java.util.Random(67890L)
+        repeat(200) {
+            val raw = ByteArray(15) { rnd2.nextInt(256).toByte() }
+            val expected = String(raw, Charsets.US_ASCII).trim().trimEnd('\u0000')
+            val packet = netbiosResponseRawName(raw, suffix = 0x00, group = false)
+            val actual = LanHostnameWire.parseNetbiosNodeStatus(packet, packet.size)
+            if (expected.isBlank()) {
+                assertNull(actual)
+            } else {
+                assertEquals(expected, actual)
+            }
+        }
+    }
+
     // ── helpers ──
 
     private fun readShort(buf: ByteArray, at: Int): Int =
@@ -243,6 +274,31 @@ class LanHostnameWireTest {
             out.writeShort(rdata.size)
             out.write(rdata)
         }
+
+    private fun netbiosResponseRawName(raw: ByteArray, suffix: Int, group: Boolean): ByteArray {
+        val encodedName = ByteArray(34).also {
+            it[0] = 32
+            for (i in 0 until 32) it[1 + i] = 'A'.code.toByte()
+            it[33] = 0
+        }
+        val rdata = ByteArrayOutputStream().apply {
+            write(1)
+            write(raw, 0, 15)
+            write(suffix)
+            writeShort(if (group) 0x8000 else 0x0400)
+        }.toByteArray()
+        return buildPacket(questions = 1, answers = 1) { out ->
+            out.write(encodedName)
+            out.writeShort(LanHostnameWire.TYPE_NBSTAT)
+            out.writeShort(LanHostnameWire.CLASS_IN)
+            out.write(encodedName)
+            out.writeShort(LanHostnameWire.TYPE_NBSTAT)
+            out.writeShort(LanHostnameWire.CLASS_IN)
+            out.writeInt(0)
+            out.writeShort(rdata.size)
+            out.write(rdata)
+        }
+    }
 
     /** [names] is (name, suffix byte, isGroup). */
     private fun netbiosResponse(names: List<Triple<String, Int, Boolean>>): ByteArray {

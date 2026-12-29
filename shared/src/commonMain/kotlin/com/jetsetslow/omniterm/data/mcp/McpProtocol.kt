@@ -137,6 +137,7 @@ class McpHandler(
     private val serverVersion: String,
     private val instructions: String,
     private val tools: suspend () -> List<McpTool>,
+    private val bearerTokenHash: (String?) -> String?,
     private val onCall: suspend (caller: McpCaller, tool: String, result: McpToolResult) -> Unit = { _, _, _ -> },
 ) {
     suspend fun handle(body: String, headers: Map<String, String>): McpReply {
@@ -286,7 +287,7 @@ class McpHandler(
             (it["title"] as? JsonPrimitive)?.contentOrNull ?: (it["name"] as? JsonPrimitive)?.contentOrNull
         } ?: headers["user-agent"]
         val clean = name.orEmpty().filter { !it.isISOControl() }.trim().take(Mcp.CLIENT_NAME_CHARS)
-        return McpCaller(clean.ifEmpty { "Unnamed client" }, McpHttpServer.bearerTokenHash(headers["authorization"]))
+        return McpCaller(clean.ifEmpty { "Unnamed client" }, bearerTokenHash(headers["authorization"]))
     }
 
     private fun ok(id: JsonElement, result: JsonObject) = McpReply(

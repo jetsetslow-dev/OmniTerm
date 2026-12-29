@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm.data
 
 import com.jetsetslow.omniterm.data.tunnel.HostRoute
+import com.jetsetslow.omniterm.data.tunnel.TunnelTiming
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -79,7 +80,7 @@ class OkHttpProxmoxTransport(private val server: ProxmoxServerEntity, tunnelId: 
 
     private companion object {
         const val DIRECT_CONNECT_SECONDS = 10L
-        const val TUNNEL_CONNECT_SECONDS = HostRoute.TUNNEL_CONNECT_MS / 1000L
+        const val TUNNEL_CONNECT_SECONDS = TunnelTiming.TUNNEL_CONNECT_MS / 1000L
         val SHARED = OkHttpClient()
         val JSON = Moshi.Builder().build().adapter(Any::class.java)
     }

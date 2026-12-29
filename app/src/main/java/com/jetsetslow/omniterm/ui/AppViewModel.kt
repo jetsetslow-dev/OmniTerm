@@ -81,6 +81,7 @@ import com.jetsetslow.omniterm.data.shares.RemoteFsClient
 import com.jetsetslow.omniterm.data.shares.ShareClients
 import com.jetsetslow.omniterm.data.shares.ShareHostLinks
 import com.jetsetslow.omniterm.data.shares.ShareRoute
+import com.jetsetslow.omniterm.data.shares.now
 import com.jetsetslow.omniterm.data.shares.ShareTunnelSockets
 import com.jetsetslow.omniterm.data.shares.CappedByteArrayOutputStream
 import com.jetsetslow.omniterm.data.shares.CappedOutputStream
@@ -1667,9 +1668,6 @@ internal fun remoteRefDestPath(ref: RemoteFileRef, destDir: String, destSegments
  * is a floor, not the whole total.
  */
 data class NestedOverwriteCount(val count: Int, val truncated: Boolean = false)
-
-/** How Broadcast picks its hosts: one by one, by group, or by tag ([FleetTargets]). */
-enum class FleetTargetMode { Servers, Groups, Tags }
 
 data class BackupSelection(
     val servers: Boolean = true,

@@ -39,6 +39,7 @@ class McpProtocolTest {
         serverName = "omniterm", serverTitle = "OmniTerm", serverVersion = "9.9",
         instructions = "Be careful",
         tools = { listOf(refuses, echo, crashes) },
+        bearerTokenHash = McpHttpServer::bearerTokenHash,
         onCall = { caller, tool, result ->
             calls += Triple(caller.clientName, tool, result.isError)
             callerTokenHashes += caller.tokenHash
