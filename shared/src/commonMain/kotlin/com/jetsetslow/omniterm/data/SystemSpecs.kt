@@ -494,7 +494,7 @@ object SystemSpecsParser {
     }
 
     /** ifconfig's interface blocks (FreeBSD, OpenBSD, macOS). [titles] names devices, e.g. en0 → Wi-Fi. */
-    fun ifconfig(text: String?, titles: Map<String, String> = emptyMap(), adapters: Map<String, String> = emptyMap()): List<SpecItem> {
+    internal fun ifconfig(text: String?, titles: Map<String, String> = emptyMap(), adapters: Map<String, String> = emptyMap()): List<SpecItem> {
         val items = mutableListOf<SpecItem>()
         var name: String? = null
         var mtu: String? = null

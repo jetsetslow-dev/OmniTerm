@@ -391,6 +391,7 @@ internal fun heldMouseButtonCode(
 internal const val BROADCAST_OUTPUT_MAX_CHARS = 120_000
 
 /** How often a broadcast host's buffered output is published to its card at most. */
+internal const val BROADCAST_PUBLISH_MS = 250L
 
 /**
  * What keeping only host [keepId] for the free build's limit deletes: the other [hosts] (id to
@@ -1408,7 +1409,6 @@ internal fun classifySshConnectionPhase(raw: String, viaJumpHost: Boolean): SshC
     viaJumpHost && raw.contains("handshak", ignoreCase = true) -> SshConnectionPhase.AuthenticatingTarget
     else -> SshConnectionPhase.Connecting
 }
-
 
 /** Input policy shared by terminal UI implementations, including a future iOS presentation. */
 internal fun terminalKeyAllowedInReadOnly(key: TermKey): Boolean =

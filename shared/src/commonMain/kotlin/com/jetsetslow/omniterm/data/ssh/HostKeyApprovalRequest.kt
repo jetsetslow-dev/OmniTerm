@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm.data.ssh
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 data class HostKeyApprovalRequest(
     val host: String,
@@ -10,7 +11,8 @@ data class HostKeyApprovalRequest(
     val deferred: CompletableDeferred<Boolean>,
 ) {
     /** Where the question is; its time limit starts again with each phase but [HostKeyQuestionPhase.WAITING]. */
-    val phase = MutableStateFlow(HostKeyQuestionPhase.ASKED)
+    val phase: StateFlow<HostKeyQuestionPhase> get() = currentPhase
+    internal val currentPhase = MutableStateFlow(HostKeyQuestionPhase.ASKED)
 }
 
 enum class HostKeyQuestionPhase {

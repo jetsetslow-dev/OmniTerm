@@ -23,7 +23,7 @@ class HostKeyApprovalQueue(private val onShown: (HostKeyApprovalRequest?) -> Uni
             request.deferred.isCompleted -> Unit
             shown == null -> show(request)
             else -> {
-                request.phase.value = HostKeyQuestionPhase.WAITING
+                request.currentPhase.value = HostKeyQuestionPhase.WAITING
                 waiting.addLast(request)
             }
         }
@@ -67,6 +67,6 @@ class HostKeyApprovalQueue(private val onShown: (HostKeyApprovalRequest?) -> Uni
     private fun show(request: HostKeyApprovalRequest?) {
         shown = request
         onShown(request)
-        request?.phase?.value = HostKeyQuestionPhase.SHOWN
+        request?.currentPhase?.value = HostKeyQuestionPhase.SHOWN
     }
 }
