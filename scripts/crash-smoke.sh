@@ -30,9 +30,8 @@
 # During each monkey seed a perfetto trace runs on the device (when it has perfetto). If the app
 # has an ANR, the smoke still FAILS, and it also saves what is needed to classify it, into
 # <logs>/anr-<seed>/: the trace, SurfaceFlinger and composer stacks, the whole logcat, the ANR
-# files and the host's load. When the app's main thread is in RenderProxy::destroy and logcat has
-# HWUI's "dequeueBuffer failed, error = -110", it prints a hint that this is the emulator's
-# graphics pipeline stalling (SurfaceFlinger withholding buffer releases), not app code.
+# files and the host's load. When the app's threads show the ViewRootImpl deadlock of Android 15's
+# first builds (docs/agents/device-validation.md), it prints a hint that names it.
 #
 # Negative control: CRASH_SMOKE_PLANT=1 makes Android end the app (`am crash`) part way into the
 # first seed; the smoke must then fail and name that seed.
@@ -345,8 +344,8 @@ host_load() { # $1 the file
 }
 
 # While monkey runs: the first moment the app has an ANR, take the stacks of SurfaceFlinger, the
-# composer and the app. The stall that causes the ANR usually ends within seconds, so this cannot
-# wait for monkey to finish.
+# composer and the app. What blocks the app is often over within seconds, so this cannot wait for
+# monkey to finish.
 anr_watch() { # $1 the directory
   local dir="$1" sf hw ap
   until dev logcat -d -b events 2>/dev/null | grep -qE "am_anr.*[[,]$APP[],]"; do sleep 1; done
@@ -371,10 +370,25 @@ watch_start() { # $1 the seed
   WATCH_PID=$!
 }
 
+# True when an ANR file shows the app in the deadlock of Android 15's first builds: the main thread
+# closes a window while it holds that ViewRootImpl's lock and waits for the render thread, which
+# waits for a buffer whose release sits behind a binder thread that wants the same lock.
+app_start_deadlock() { # $1 the ANR file
+  awk -v app="$APP" '
+    /^----- pid / { mine = 0 }
+    /^Cmd line: / { mine = ($3 == app) }
+    !mine { next }
+    /^"/ { inmain = /^"main" / }
+    inmain && /RenderProxy::destroy/ { closing = 1 }
+    sending && /waiting to lock .*android\.view\.ViewRootImpl\) held by thread 1$/ { blocked = 1 }
+    { sending = /ViewRootImpl\.maybeSendAppStartTimes\(/ }
+    END { exit !(closing && blocked) }' "$1"
+}
+
 # After monkey: stop the trace and the watcher; with an ANR keep the evidence and print the hint.
 # $1 the seed, $2 true when found_crashes saw an ANR.
 anr_finish() {
-  local seed="$1" dir="$LOGS/anr-$1" i f anr_main=false stall=false
+  local seed="$1" dir="$LOGS/anr-$1" i f deadlock=false
   if [[ -n "$WATCH_PID" ]]; then
     for i in $(seq 1 40); do [[ -e "$dir/.stacks-done" || ! -d "$dir" ]] && break; sleep 1; done
     kill "$WATCH_PID" 2>/dev/null; wait "$WATCH_PID" 2>/dev/null
@@ -400,21 +414,14 @@ anr_finish() {
   done
   for f in "$dir"/anr_* "$dir"/temp_anr_*; do
     [[ -f "$f" ]] || continue
-    awk -v app="$APP" '
-      /^----- pid / { mine = 0 }
-      /^Cmd line: / { mine = ($3 == app) }
-      mine && /^"main" / { inmain = 1 }
-      inmain && /^$/ { exit }
-      inmain && /RenderProxy::destroy/ { hit = 1 }
-      END { exit !hit }' "$f" && anr_main=true
+    app_start_deadlock "$f" && deadlock=true
   done
-  grep -q 'dequeueBuffer failed, error = -110' "$dir/logcat-all.txt" 2>/dev/null && stall=true
   echo "crash-smoke: ANR evidence for seed $seed saved in ${dir#"$ROOT"/}"
-  if [[ "$anr_main" == true && "$stall" == true ]]; then
-    echo "crash-smoke: HINT: the app's main thread was in RenderProxy::destroy (a window closing) and HWUI logged"
-    echo "  'dequeueBuffer failed, error = -110': a graphics-pipeline stall on this device (SurfaceFlinger not"
-    echo "  releasing buffers), not app code. See trace.pftrace and sf-stacks.txt there. The smoke still FAILS."
-    echo "  Known on emulators (docs/agents/device-validation.md); never rerun it until it passes."
+  if [[ "$deadlock" == true ]]; then
+    echo "crash-smoke: HINT: this is a deadlock inside Android 15's first builds, not app code: a window closed while"
+    echo "  its first frame was being shown, and ViewRootImpl.maybeSendAppStartTimes waits for the lock that the"
+    echo "  closing main thread holds. Fixed in android-15.0.0_r6 (docs/agents/device-validation.md)."
+    echo "  The smoke still FAILS; never rerun it until it passes."
   fi
 }
 
