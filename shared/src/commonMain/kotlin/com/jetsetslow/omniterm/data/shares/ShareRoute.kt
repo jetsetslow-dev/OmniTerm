@@ -1,16 +1,12 @@
 package com.jetsetslow.omniterm.data.shares
 
-import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
-import com.jetsetslow.omniterm.data.tunnel.HostRoute
-import com.jetsetslow.omniterm.data.tunnel.TunnelManager
 import com.jetsetslow.omniterm.data.tunnel.TunnelAddress
 import com.jetsetslow.omniterm.data.tunnel.TunnelOwner
 import com.jetsetslow.omniterm.data.tunnel.TunnelRules
 import com.jetsetslow.omniterm.data.tunnel.TunnelTiming
 import com.jetsetslow.omniterm.data.tunnel.TunnelUse
-import java.util.Locale
 
 /**
  * Which way a network share is reached now, decided as a host's is ([HostRoute.tunnelNow]): with a
@@ -47,15 +43,6 @@ data class ShareRoute(val tunnelId: Int?, val tunnelHost: String = "", val owner
         const val TUNNEL_CHECK_MS = 15_000
 
         /**
-         * [share]'s route now. Through a tunnel, the tunnel manager is attached to [repository]
-         * first, so the tunnel is found and started, as a host's connection does.
-         */
-        suspend fun now(repository: AppRepository, share: NetworkShareEntity): ShareRoute {
-            val tunnel = HostRoute.routeNow(repository, share.tunnelId) ?: return DIRECT
-            return forTunnel(share, tunnel)
-        }
-
-        /**
          * [share]'s route through tunnel [tunnelId] (or direct when null): the one construction
          * every caller shares. Building a route by hand anywhere else drifts — a trimmed
          * tunnelHost here but not there, an owner of `share("")` instead of the share's — and a
@@ -68,7 +55,7 @@ data class ShareRoute(val tunnelId: Int?, val tunnelHost: String = "", val owner
 
         /** What [protocol]'s connections are to a tunnel: an SFTP share's are SSH, every other share's plain TCP. */
         fun use(protocol: String): TunnelUse =
-            if (protocol.uppercase(Locale.ROOT) == "SFTP") TunnelUse.SSH else TunnelUse.OTHER
+            if (protocol.uppercase() == "SFTP") TunnelUse.SSH else TunnelUse.OTHER
 
         /**
          * Why a [protocol] share cannot go through tunnel [tunnelName] of [kind], or null when it
@@ -77,7 +64,7 @@ data class ShareRoute(val tunnelId: Int?, val tunnelHost: String = "", val owner
          * WebDAV cannot.
          */
         fun cannotCarry(protocol: String, kind: String?, tunnelName: String): String? {
-            val shown = protocol.uppercase(Locale.ROOT).let { if (it == "WEBDAV") "WebDAV" else it }
+            val shown = protocol.uppercase().let { if (it == "WEBDAV") "WebDAV" else it }
             // SMB and FTP are said letter by letter: "an SMB", "an FTP"; "a WebDAV".
             val article = if (shown.firstOrNull()?.let { it in "AEFHILMNORSX" } == true) "an" else "a"
             return TunnelRules.cannotCarry(kind, use(protocol), tunnelName, "$article $shown share")
