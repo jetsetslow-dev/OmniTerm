@@ -4,7 +4,7 @@ package com.jetsetslow.omniterm.data
  * The label selector a workload's pod selector names: its matchLabels entries, then each
  * matchExpressions term (`key in (a,b)`, `key notin (…)`, `key`, `!key`). Empty when it names none.
  */
-internal fun kubeLabelSelector(selector: Any?): String {
+fun kubeLabelSelector(selector: Any?): String {
     val map = selector as? Map<*, *> ?: return ""
     val parts = mutableListOf<String>()
     (map["matchLabels"] as? Map<*, *>)?.entries?.forEach { (key, value) -> if (key != null) parts += "$key=$value" }
