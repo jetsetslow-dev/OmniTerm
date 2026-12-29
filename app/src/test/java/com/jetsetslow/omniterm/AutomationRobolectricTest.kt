@@ -13,6 +13,7 @@ import com.jetsetslow.omniterm.automation.scheduleAutomationRequest
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
+import com.jetsetslow.omniterm.data.TaskerPlugin
 import com.jetsetslow.omniterm.data.AutomationTokens
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
@@ -156,13 +157,13 @@ class AutomationRobolectricTest {
 
     @Test
     fun taskerGetsItsVariablesWithErrmsgOnlyOnFailure() {
-        val ok = Automation.Plugin.variables(Automation.RunResult(listOf(Automation.HostResult(1, "nas", 0, "fine"))))
+        val ok = TaskerPlugin.variables(Automation.RunResult(listOf(Automation.HostResult(1, "nas", 0, "fine"))))
         assertEquals("fine", ok.getString("%output"))
         assertEquals("0", ok.getString("%exit"))
         assertEquals("", ok.getString("%failed_hosts"))
         assertFalse(ok.containsKey("%errmsg"))
 
-        val bad = Automation.Plugin.variables(
+        val bad = TaskerPlugin.variables(
             Automation.RunResult(listOf(Automation.HostResult(1, "nas", 0, ""), Automation.HostResult(3, "pi", 2, "", "Exited with status 2."))),
         )
         assertEquals("2", bad.getString("%exit"))
@@ -173,11 +174,11 @@ class AutomationRobolectricTest {
     @Test
     fun thePluginBundleCarriesOnlyOurTokenInPlatformTypes() {
         val token = AutomationTokens.newToken()
-        val bundle = Automation.Plugin.bundleFor(token)
-        assertEquals(token, Automation.Plugin.tokenFrom(bundle))
-        assertEquals(setOf(Automation.Plugin.BUNDLE_TOKEN, Automation.Plugin.BUNDLE_VERSION), bundle.keySet())
-        assertNull(Automation.Plugin.tokenFrom(null))
-        assertNull(Automation.Plugin.tokenFrom(android.os.Bundle().apply { putString(Automation.Plugin.BUNDLE_TOKEN, "not a token") }))
+        val bundle = TaskerPlugin.bundleFor(token)
+        assertEquals(token, TaskerPlugin.tokenFrom(bundle))
+        assertEquals(setOf(TaskerPlugin.BUNDLE_TOKEN, TaskerPlugin.BUNDLE_VERSION), bundle.keySet())
+        assertNull(TaskerPlugin.tokenFrom(null))
+        assertNull(TaskerPlugin.tokenFrom(android.os.Bundle().apply { putString(TaskerPlugin.BUNDLE_TOKEN, "not a token") }))
     }
 
     @Test

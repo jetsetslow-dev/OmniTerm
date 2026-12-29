@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.Automation
+import com.jetsetslow.omniterm.data.TaskerPlugin
 import com.jetsetslow.omniterm.ui.SafeLaunchedEffect
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import com.jetsetslow.omniterm.ui.verticalScrollWithIndicators
@@ -55,8 +56,8 @@ class TaskerEditActivity : ComponentActivity() {
         // The token is a secret: keep it out of screenshots and the recent-apps preview.
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setResult(RESULT_CANCELED)
-        val saved = Automation.Plugin.tokenFrom(runCatching { intent.getBundleExtra(Automation.Plugin.EXTRA_BUNDLE) }.getOrNull())
-        val capabilities = runCatching { intent.getIntExtra(Automation.Plugin.EXTRA_HOST_CAPABILITIES, 0) }.getOrDefault(0)
+        val saved = TaskerPlugin.tokenFrom(runCatching { intent.getBundleExtra(TaskerPlugin.EXTRA_BUNDLE) }.getOrNull())
+        val capabilities = runCatching { intent.getIntExtra(TaskerPlugin.EXTRA_HOST_CAPABILITIES, 0) }.getOrDefault(0)
         val caller = callingActivity?.packageName
         val callerLabel = caller?.let { pkg ->
             runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrNull() ?: pkg
@@ -74,19 +75,19 @@ class TaskerEditActivity : ComponentActivity() {
     }
 
     private fun resultIntent(token: String, grant: Grant, capabilities: Int): Intent = Intent()
-        .putExtra(Automation.Plugin.EXTRA_BUNDLE, Automation.Plugin.bundleFor(token))
-        .putExtra(Automation.Plugin.EXTRA_BLURB, getString(R.string.automation_blurb, grant.scriptName, grant.hostNames.joinToString(", ")))
+        .putExtra(TaskerPlugin.EXTRA_BUNDLE, TaskerPlugin.bundleFor(token))
+        .putExtra(TaskerPlugin.EXTRA_BLURB, getString(R.string.automation_blurb, grant.scriptName, grant.hostNames.joinToString(", ")))
         .apply {
-            if (capabilities and Automation.Plugin.CAPABILITY_SYNCHRONOUS != 0) {
-                putExtra(Automation.Plugin.EXTRA_REQUESTED_TIMEOUT, Automation.TASKER_TIMEOUT_MS)
+            if (capabilities and TaskerPlugin.CAPABILITY_SYNCHRONOUS != 0) {
+                putExtra(TaskerPlugin.EXTRA_REQUESTED_TIMEOUT, Automation.TASKER_TIMEOUT_MS)
             }
-            if (capabilities and Automation.Plugin.CAPABILITY_RELEVANT_VARIABLES != 0) {
+            if (capabilities and TaskerPlugin.CAPABILITY_RELEVANT_VARIABLES != 0) {
                 putExtra(
-                    Automation.Plugin.EXTRA_RELEVANT_VARIABLES,
+                    TaskerPlugin.EXTRA_RELEVANT_VARIABLES,
                     arrayOf(
-                        "${Automation.Plugin.VAR_OUTPUT}\n${getString(R.string.automation_var_output)}\n${getString(R.string.automation_var_output_help)}",
-                        "${Automation.Plugin.VAR_EXIT}\n${getString(R.string.automation_var_exit)}\n${getString(R.string.automation_var_exit_help)}",
-                        "${Automation.Plugin.VAR_FAILED_HOSTS}\n${getString(R.string.automation_var_failed)}\n${getString(R.string.automation_var_failed_help)}",
+                        "${TaskerPlugin.VAR_OUTPUT}\n${getString(R.string.automation_var_output)}\n${getString(R.string.automation_var_output_help)}",
+                        "${TaskerPlugin.VAR_EXIT}\n${getString(R.string.automation_var_exit)}\n${getString(R.string.automation_var_exit_help)}",
+                        "${TaskerPlugin.VAR_FAILED_HOSTS}\n${getString(R.string.automation_var_failed)}\n${getString(R.string.automation_var_failed_help)}",
                     ),
                 )
             }

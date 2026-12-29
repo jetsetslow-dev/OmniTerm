@@ -15,6 +15,7 @@ import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
+import com.jetsetslow.omniterm.data.TaskerPlugin
 import com.jetsetslow.omniterm.data.ssh.JschSshTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -138,8 +139,8 @@ object AutomationJobs {
 object AutomationReplies {
     fun deliver(context: Context, request: AutomationRequest, result: Automation.RunResult) {
         request.completionIntent?.let(::completionIntent)?.let { intent ->
-            intent.putExtra(Automation.Plugin.EXTRA_RESULT_CODE, if (result.succeeded) Automation.Plugin.RESULT_OK else Automation.Plugin.RESULT_FAILED)
-            intent.putExtra(Automation.Plugin.EXTRA_VARIABLES, Automation.Plugin.variables(result))
+            intent.putExtra(TaskerPlugin.EXTRA_RESULT_CODE, if (result.succeeded) TaskerPlugin.RESULT_OK else TaskerPlugin.RESULT_FAILED)
+            intent.putExtra(TaskerPlugin.EXTRA_VARIABLES, TaskerPlugin.variables(result))
             sendSafely(context, intent)
         }
         replyIntent(request, result)?.let { sendSafely(context, it) }
