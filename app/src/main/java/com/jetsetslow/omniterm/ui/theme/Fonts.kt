@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm.ui.theme
 
 import android.content.Context
+import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -40,6 +41,16 @@ object OmniFonts {
     fun terminalBoldTypeface(context: Context): Typeface =
         ResourcesCompat.getFont(context, R.font.jetbrains_mono_bold)
             ?: Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+
+    /** Width and height in px of one terminal cell at [fontSizePx]. */
+    fun terminalCellPx(context: Context, fontSizePx: Float): Pair<Float, Float> {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = terminalTypeface(context)
+            textSize = fontSizePx
+        }
+        val fm = paint.fontMetrics
+        return paint.measureText("M") to (fm.descent - fm.ascent)
+    }
 
     /** The scale on the bundled faces. */
     val type: OmniTypeScale by lazy { OmniTypeScale(ui, mono) }

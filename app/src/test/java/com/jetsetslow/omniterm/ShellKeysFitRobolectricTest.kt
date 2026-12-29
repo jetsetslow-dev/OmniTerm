@@ -47,6 +47,7 @@ import com.jetsetslow.omniterm.ui.TERMINAL_SYMBOL_KEYS
 import com.jetsetslow.omniterm.ui.TerminalKeyBar
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
+import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import com.jetsetslow.omniterm.ui.theme.OmniSpace
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -393,12 +394,8 @@ class ShellKeysFitRobolectricTest {
             compose.waitForIdle()
 
             fun lineHeightPx(): Float {
-                val density = compose.density
-                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    typeface = android.graphics.Typeface.MONOSPACE
-                    textSize = with(density) { model.terminalFontSize.sp.toPx() }
-                }
-                return paint.fontMetrics.let { it.descent - it.ascent }
+                val fontSizePx = with(compose.density) { model.terminalFontSize.sp.toPx() }
+                return OmniFonts.terminalCellPx(checkNotNull(view).context, fontSizePx).second
             }
             fun outputLines(): Float =
                 compose.onNodeWithTag("terminal.canvas.$sessionId").fetchSemanticsNode().boundsInRoot.height / lineHeightPx()

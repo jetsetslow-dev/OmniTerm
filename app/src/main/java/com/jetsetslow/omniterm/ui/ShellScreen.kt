@@ -2533,16 +2533,8 @@ private fun PaneTerminalContent(
     // Font size is user-adjustable (UI buttons + volume keys); re-measure when it changes.
     val density = LocalDensity.current
     val context = LocalContext.current
-    val terminalTypeface = remember(context) { OmniFonts.terminalTypeface(context) }
     val fontSizePx = with(density) { viewModel.terminalFontSize.sp.toPx() }
-    val cellMetrics = remember(fontSizePx, terminalTypeface) {
-        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = terminalTypeface
-            textSize = fontSizePx
-        }
-        val fm = p.fontMetrics
-        Pair(p.measureText("M"), fm.descent - fm.ascent)
-    }
+    val cellMetrics = remember(fontSizePx, context) { OmniFonts.terminalCellPx(context, fontSizePx) }
 
     Box(Modifier.fillMaxSize().background(palette.background)) {
         BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 4.dp)) {
