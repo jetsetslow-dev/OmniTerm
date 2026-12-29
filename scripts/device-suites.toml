@@ -958,7 +958,7 @@ areas = ["terminal"]
 [[rule]]
 # A saved host's jump host link and the one connect-time credential resolver that follows it.
 paths = [
-  "app/src/main/java/com/jetsetslow/omniterm/data/HostCredentials.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/PhoneHostCredentials.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/HostCredentials.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/JumpHostLinksExisting.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/JumpHostLinks.kt",
@@ -1063,7 +1063,7 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/MetricHistoryCard.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/RefreshOutcome.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/HostChecks.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/SudoPasswordOf.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/SudoPasswordOf.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/PartialReads.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/SystemSpecs.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/PartialNote.kt",

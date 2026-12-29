@@ -90,6 +90,26 @@ class AppDatabaseIosTest {
         assertEquals(0uL, NSData.dataWithContentsOfFile("$file-wal")?.length ?: 0uL, "SQLite's log still holds the old text")
     }
 
+    @Test
+    fun aHostSignsInWithItsSavedPasswordThroughItsJumpHost() = opened { db ->
+        val repository = AppRepository(db, SecretText(Reversing))
+        val jump = repository.insertServer(ServerEntity(name = "Gate", host = "10.0.0.1", port = 2201, username = "hop", authPassword = "gate-pass"))
+        val id = repository.insertServer(
+            ServerEntity(
+                name = "Inner", host = "10.0.0.9", username = "ops", authPassword = "inner-pass",
+                proxyType = "ssh", jumpHostId = jump.toInt(), tunnelId = 7, tunnelHost = "inner.tail",
+            ),
+        )
+        val inner = checkNotNull(repository.getServerById(id.toInt()))
+
+        val through = HostCredentials.build(repository, inner, posixShell = true) { it }
+        val direct = HostCredentials.build(repository, inner, posixShell = true) { null }
+
+        assertEquals(listOf("ops", "inner-pass", "10.0.0.1", 2201, "hop", "gate-pass"), with(through) { listOf(username, password, proxyHost, proxyPort, proxyUser, proxyPassword) })
+        assertEquals(listOf(7, "inner.tail"), listOf(through.tunnelId, through.tunnelHost))
+        assertEquals(listOf(null, ""), listOf(direct.tunnelId, direct.tunnelHost))
+    }
+
     private suspend fun AppDatabase.save(name: String) =
         serverDao().insertServer(ServerEntity(name = name, host = "10.0.0.5", port = 22, username = "ops"))
 

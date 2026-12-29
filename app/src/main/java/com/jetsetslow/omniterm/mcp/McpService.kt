@@ -25,6 +25,7 @@ import com.jetsetslow.omniterm.data.HostCredentials
 import com.jetsetslow.omniterm.data.McpCallEntity
 import com.jetsetslow.omniterm.data.RunNotify
 import com.jetsetslow.omniterm.data.UseOutcome
+import com.jetsetslow.omniterm.data.build
 import com.jetsetslow.omniterm.data.mcp.McpHandler
 import com.jetsetslow.omniterm.data.mcp.McpHttpServer
 import com.jetsetslow.omniterm.data.mcp.McpSettings

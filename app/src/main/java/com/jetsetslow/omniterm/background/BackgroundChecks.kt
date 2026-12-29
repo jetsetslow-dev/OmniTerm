@@ -17,6 +17,7 @@ import com.jetsetslow.omniterm.data.HostCredentials
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.RemoteParsers
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.build
 import com.jetsetslow.omniterm.data.historyRow
 import com.jetsetslow.omniterm.data.ssh.JschSshTransport
 import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust

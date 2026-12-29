@@ -22,6 +22,7 @@ import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.HostCredentials
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.SshKeyEntity
+import com.jetsetslow.omniterm.data.build
 import com.jetsetslow.omniterm.data.ssh.JschSshTransport
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.Screen

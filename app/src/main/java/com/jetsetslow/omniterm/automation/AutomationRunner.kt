@@ -19,6 +19,7 @@ import com.jetsetslow.omniterm.data.ScriptParams
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.UnattendedScripts
 import com.jetsetslow.omniterm.data.UseOutcome
+import com.jetsetslow.omniterm.data.build
 import com.jetsetslow.omniterm.data.ssh.SSH_CONNECTION_LOST
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust
