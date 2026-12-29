@@ -1,7 +1,7 @@
 package com.jetsetslow.omniterm.data
 
-import androidx.room.migration.Migration
-import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteStatement
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
@@ -25,14 +25,20 @@ internal fun columns(version: Int, table: String): Map<String, Pair<Boolean, Str
 
 private fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
 
-/** What [migration], which only alters tables, runs. */
-internal fun statementsOf(migration: Migration): List<String> {
+/** What the migration from version [from], which only alters tables, runs. */
+internal fun statementsOf(from: Int): List<String> {
     val run = mutableListOf<String>()
-    val db = Proxy.newProxyInstance(Migration::class.java.classLoader, arrayOf(SupportSQLiteDatabase::class.java)) { _, method, args ->
-        check(method.name == "execSQL") { "the migration only alters tables, it called ${method.name}" }
-        run += args!![0] as String
-        null
-    } as SupportSQLiteDatabase
-    migration.migrate(db)
+    val connection = object : SQLiteConnection {
+        override fun prepare(sql: String): SQLiteStatement {
+            check(sql.startsWith("ALTER TABLE")) { "the migration only alters tables, it ran $sql" }
+            run += sql
+            return Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SQLiteStatement::class.java)) { _, method, _ ->
+                if (method.name == "step") false else null
+            } as SQLiteStatement
+        }
+
+        override fun close() = Unit
+    }
+    AppDatabase.ALL_MIGRATIONS.single { it.startVersion == from }.migrate(connection)
     return run
 }

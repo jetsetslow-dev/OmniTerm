@@ -169,23 +169,6 @@ android {
   packaging { jniLibs { excludes += "lib/x86/**" } }
 }
 
-ksp {
-  // Export Room schemas so migrations can be written/tested against the committed prior shape.
-  arg("room.schemaLocation", "$projectDir/schemas")
-}
-
-// Every variant's KSP exports into that one schema directory, and under the configuration cache
-// tasks of a project can run side by side: one variant then reads a schema file while another is
-// still writing it. This service keeps the ksp tasks running one at a time.
-abstract class RoomSchemaExportService : org.gradle.api.services.BuildService<org.gradle.api.services.BuildServiceParameters.None>
-
-val roomSchemaExport = gradle.sharedServices.registerIfAbsent("roomSchemaExport", RoomSchemaExportService::class) {
-  maxParallelUsages.set(1)
-}
-tasks.matching { it.name.startsWith("ksp") }.configureEach {
-  usesService(roomSchemaExport)
-}
-
 // The Go tunnel library (tunnel/), built for the three ABIs the app ships (arm64-v8a, armeabi-v7a,
 // x86_64) with the repository's pinned Go toolchain and NDK. It is rebuilt only when its sources or the scripts that build it change.
 val goTunnelAar = rootProject.layout.projectDirectory.file("tunnel/build/omnitunnel.aar")
@@ -411,6 +394,5 @@ dependencies {
   androidTestImplementation(libs.androidx.runner)
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
-  "ksp"(libs.androidx.room.compiler)
   "ksp"(libs.moshi.kotlin.codegen)
 }

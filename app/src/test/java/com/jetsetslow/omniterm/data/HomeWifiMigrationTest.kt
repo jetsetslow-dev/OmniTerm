@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
+import androidx.sqlite.driver.SupportSQLiteConnection
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.tunnel.TunnelNetworks
 import org.junit.Assert.assertEquals
@@ -52,7 +53,7 @@ class HomeWifiMigrationTest {
         FrameworkSQLiteOpenHelperFactory().create(memory).use { helper ->
             val db = helper.writableDatabase
             wifi.forEach { db.execSQL("INSERT INTO tunnels (directWifi) VALUES (?)", arrayOf<Any>(it)) }
-            AppDatabase.ALL_MIGRATIONS.single { it.startVersion == 39 }.migrate(db)
+            AppDatabase.ALL_MIGRATIONS.single { it.startVersion == 39 }.migrate(SupportSQLiteConnection(db))
             fun texts(sql: String) = db.query(sql).use { rows -> buildList { while (rows.moveToNext()) add(rows.getString(0)) } }
             check(
                 texts("SELECT value FROM app_settings WHERE `key` = '${TunnelNetworks.HOME_WIFI_SETTING}'").singleOrNull(),

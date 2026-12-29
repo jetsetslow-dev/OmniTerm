@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.OpenDatabase
 import java.util.concurrent.Callable
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
@@ -22,13 +23,13 @@ class OneDatabaseRobolectricTest {
     @Test
     fun everyFirstCallerGetsTheSameDatabase() {
         val application = ApplicationProvider.getApplicationContext<Application>()
-        val field = AppDatabase::class.java.getDeclaredField("INSTANCE").apply { isAccessible = true }
-        val shared = field.get(null)
+        val field = OpenDatabase::class.java.getDeclaredField("instance").apply { isAccessible = true }
+        val shared = field.get(AppDatabase)
         val callers = 8
         val pool = Executors.newFixedThreadPool(callers)
         try {
             repeat(20) {
-                field.set(null, null)
+                field.set(AppDatabase, null)
                 val together = CyclicBarrier(callers)
                 val databases = pool.invokeAll(
                     List(callers) {
@@ -41,7 +42,7 @@ class OneDatabaseRobolectricTest {
                 assertEquals("databases built for one app", 1, databases.distinctBy(System::identityHashCode).size)
             }
         } finally {
-            field.set(null, shared)
+            field.set(AppDatabase, shared)
             pool.shutdownNow()
         }
     }
