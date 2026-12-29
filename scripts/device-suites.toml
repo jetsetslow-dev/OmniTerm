@@ -1035,7 +1035,7 @@ areas = ["fleet"]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/Automation.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/FleetScheduleTiming.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/FleetScheduleTiming.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/ScriptParams.kt",
   "app/src/androidTest/java/com/jetsetslow/omniterm/AutomationBroadcastTest.kt",
   "app/src/androidTest/java/com/jetsetslow/omniterm/AutomationProbe.kt",
