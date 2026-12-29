@@ -12,8 +12,7 @@ class TerminalTypingBoundaryTest {
     @Test fun onlyTerminalUiMaySelectReceiversOrTypeInteractiveInput() {
         val permitted = setOf("AppViewModel.kt", "ShellScreen.kt", "TerminalTypingUi.kt")
         val calls = Regex("""\b(selectTerminalTyping|stopTerminalTyping|typeText|pasteText|sendKey|applyLineEdit)\s*\(""")
-        val offenders = root.walkTopDown().filter { it.extension == "kt" && it.name !in permitted }
-            .filter { calls.containsMatchIn(it.readText()) }.map { it.name }.toList()
+        val offenders = allKotlinSourcesByName().filter { (name, text) -> name !in permitted && calls.containsMatchIn(text) }.keys
         assertTrue("Unattended code must use isolated command channels: $offenders", offenders.isEmpty())
     }
 
@@ -74,9 +73,8 @@ class TerminalTypingBoundaryTest {
 
     @Test fun runtimeReceiverStateCannotEnterStorageOrUnattendedCode() {
         val permitted = setOf("AppViewModel.kt", "ShellScreen.kt", "TerminalSessionManager.kt", "TerminalTyping.kt", "TerminalTypingUi.kt")
-        val offenders = root.walkTopDown().filter { it.extension == "kt" && it.name !in permitted }
-            .filter { it.readText().contains("terminalTyping") || it.readText().contains("TerminalTyping(") }
-            .map { it.name }.toList()
+        val offenders = allKotlinSourcesByName()
+            .filter { (name, text) -> name !in permitted && ("terminalTyping" in text || "TerminalTyping(" in text) }.keys
         assertTrue("Receiver state belongs only to the runtime terminal UI: $offenders", offenders.isEmpty())
         val model = root.walkTopDown().first { it.name == "AppViewModel.kt" }.readText()
         // Settings and backup writers use these APIs. Do not serialize typing state inline there.

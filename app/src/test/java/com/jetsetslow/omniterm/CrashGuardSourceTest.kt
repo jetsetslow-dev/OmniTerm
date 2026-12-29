@@ -21,7 +21,7 @@ class CrashGuardSourceTest {
 
     @Test
     fun everyCoroutineScopeCarriesTheSafetyNet() {
-        val found = unguarded(sourcesUnder(root))
+        val found = unguarded(sources())
         assertTrue("Coroutines without CrashGuard's safety net:\n" + found.joinToString("\n"), found.isEmpty())
     }
 
@@ -58,9 +58,9 @@ class CrashGuardSourceTest {
         assertEquals(listOf("ui/Pick.kt:2: GlobalScope.launch { }"), unguarded(hidden))
     }
 
-    private fun sourcesUnder(dir: File): Map<String, String> = dir.walkTopDown()
-        .filter { it.isFile && it.extension == "kt" && it.name != "CrashGuard.kt" && it.name != "SafeEffects.kt" }
-        .associate { it.relativeTo(dir).path to stripComments(it.readText()) }
+    private fun sources(): Map<String, String> = allKotlinSources()
+        .filterKeys { it.substringAfterLast('/') !in setOf("CrashGuard.kt", "SafeEffects.kt") }
+        .mapValues { stripComments(it.value) }
 
     private fun unguarded(sources: Map<String, String>): List<String> = sources.flatMap { (path, text) ->
         text.lines().mapIndexedNotNull { index, line ->

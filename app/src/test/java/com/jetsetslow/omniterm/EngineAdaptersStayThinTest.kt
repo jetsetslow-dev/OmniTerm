@@ -2,7 +2,6 @@ package com.jetsetslow.omniterm
 
 import com.google.common.truth.Truth.assertWithMessage
 import org.junit.Test
-import java.io.File
 
 /**
  * SNMP, Proxmox, ping and the shares' tunnels reach their libraries through one thin adapter each,
@@ -13,15 +12,7 @@ import java.io.File
  * scan of imports and fully qualified names, so a new use anywhere fails here.
  */
 class EngineAdaptersStayThinTest {
-    private val sources = generateSequence(File("").absoluteFile) { it.parentFile }
-        .map { File(it, "app/src/main/java").takeIf(File::isDirectory) ?: File(it, "src/main/java") }
-        .first { it.isDirectory }
-    private val sharedSources = generateSequence(File("").absoluteFile) { it.parentFile }
-        .map { File(it, "shared/src/commonMain/kotlin").takeIf(File::isDirectory) ?: File(it, "shared/src/commonMain/kotlin") }
-        .first { it.isDirectory }
-
-    private val texts = (sources.walkTopDown() + sharedSources.walkTopDown())
-        .filter { it.extension == "kt" }.associate { it.name to it.readText() }
+    private val texts = allKotlinSourcesByName()
 
     private fun naming(pkg: String) = texts.filterValues { Regex("""\b${Regex.escape(pkg)}\.""").containsMatchIn(it) }.keys
 

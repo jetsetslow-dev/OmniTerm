@@ -14,6 +14,21 @@ internal fun sharedSources(): File = generateSequence(File("").absoluteFile) { i
     ?: error("the shared sources were not found")
 
 /**
+ * Every Kotlin file of the app and of the shared code by its path ("data/Entities.kt"), so that a
+ * rule keeps holding for a file that moves to shared. Where both have a path, shared's starts with "shared/".
+ */
+internal fun allKotlinSources(): Map<String, String> {
+    fun under(root: File) = root.walkTopDown().filter { it.isFile && it.extension == "kt" }
+        .associate { it.relativeTo(root).invariantSeparatorsPath to it.readText() }
+    val app = under(appSources())
+    return app + under(sharedSources()).mapKeys { (path, _) -> if (path in app) "shared/$path" else path }
+}
+
+/** The same by file name alone; two files with one name give their texts together. */
+internal fun allKotlinSourcesByName(): Map<String, String> = allKotlinSources().entries
+    .groupBy({ it.key.substringAfterLast('/') }, { it.value }).mapValues { it.value.joinToString("\n") }
+
+/**
  * Comments go, their line breaks stay, so a hit's line number is the file's. Strings are kept and
  * skipped over, so a wildcard MIME type in quotes or a URL's `//` is not read as a comment.
  */

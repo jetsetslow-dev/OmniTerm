@@ -40,11 +40,9 @@ class SudoPasswordSourceTest {
 
     @Test
     fun nothingElseReadsAStoredSudoPassword() {
-        val root = appSources()
-        val reads = root.walkTopDown().filter { it.extension == "kt" }.flatMap { file ->
-            val name = file.relativeTo(root).invariantSeparatorsPath
-            stripComments(file.readText()).lineSequence().filter { Regex("""\.sudoPassword\b""").containsMatchIn(it) }.map { "$name: ${it.trim()}" }
-        }.filterNot { read -> OWN_VALUE.any { read.startsWith(it) } }.toList()
+        val reads = allKotlinSources().flatMap { (name, text) ->
+            stripComments(text).lineSequence().filter { Regex("""\.sudoPassword\b""").containsMatchIn(it) }.map { "$name: ${it.trim()}" }
+        }.filterNot { read -> OWN_VALUE.any { read.startsWith(it) } }
         assertEquals("read it with AppRepository.sudoPasswordOf:\n${reads.joinToString("\n")}\n", emptyList<String>(), reads)
     }
 

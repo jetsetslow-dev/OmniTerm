@@ -2,7 +2,6 @@ package com.jetsetslow.omniterm
 
 import com.google.common.truth.Truth.assertWithMessage
 import org.junit.Test
-import java.io.File
 
 /**
  * Guest power actions and snapshot changes are for the person holding the phone: they run only from
@@ -10,11 +9,7 @@ import java.io.File
  * assistants. A source scan on purpose, so a new caller anywhere in the app fails here, not in review.
  */
 class ProxmoxActionsStayOnScreenTest {
-    private val sources = generateSequence(File("").absoluteFile) { it.parentFile }
-        .map { File(it, "app/src/main/java").takeIf(File::isDirectory) ?: File(it, "src/main/java") }
-        .first { it.isDirectory }
-
-    private val files = sources.walkTopDown().filter { it.extension == "kt" }.associate { it.name to it.readText() }
+    private val files = allKotlinSourcesByName()
 
     @Test
     fun onlyTheProxmoxScreenAndItsModelUseTheClient() {
