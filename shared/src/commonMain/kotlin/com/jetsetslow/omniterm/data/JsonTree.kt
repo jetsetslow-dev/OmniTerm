@@ -246,6 +246,29 @@ private fun JsonElement.toPlainValue(strict: Boolean): Any? = when (this) {
     }
 }
 
+fun encodeJsonString(value: String): String = buildString {
+    append('"')
+    for (c in value) {
+        when (c) {
+            '"' -> append("\\\"")
+            '\\' -> append("\\\\")
+            '/' -> append("\\/")
+            '\b' -> append("\\b")
+            '\u000C' -> append("\\f")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            else -> if (c < ' ') append(hex4(c.code)) else append(c)
+        }
+    }
+    append('"')
+}
+
+private fun hex4(code: Int): String {
+    val h = "0123456789abcdef"
+    return "\\u${h[(code shr 12) and 0xF]}${h[(code shr 8) and 0xF]}${h[(code shr 4) and 0xF]}${h[code and 0xF]}"
+}
+
 private const val MAX_JSON_NESTING = 64
 
 private val STRICT_JSON = Json
