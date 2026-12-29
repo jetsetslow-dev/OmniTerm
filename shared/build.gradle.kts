@@ -32,8 +32,6 @@ kotlin {
     binaries.framework {
       baseName = "OmniTermShared"
     }
-    // The database uses iOS's own SQLite.
-    binaries.configureEach { linkerOpts("-lsqlite3") }
   }
 
   sourceSets {
@@ -50,7 +48,9 @@ kotlin {
     // Compose Multiplatform is the iOS app's UI for now. Android keeps its Jetpack Compose BOM
     // until screens move to commonMain, so the shipped app's dependencies do not change.
     iosMain.dependencies {
-      implementation(libs.androidx.sqlite.framework)
+      // SQLite built into the app. The driver for iOS's own SQLite does not link: its library calls
+      // sqlite3_load_extension, which Apple leaves out.
+      implementation(libs.androidx.sqlite.bundled)
       implementation(libs.compose.multiplatform.runtime)
       implementation(libs.compose.multiplatform.foundation)
       implementation(libs.compose.multiplatform.ui)

@@ -1,7 +1,7 @@
 package com.jetsetslow.omniterm.data
 
 import androidx.sqlite.SQLiteConnection
-import androidx.sqlite.driver.NativeSQLiteDriver
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.flow.first
@@ -122,7 +122,7 @@ class AppDatabaseIosTest {
     /** Room compares every table with the newest schema after the last migration, and refuses to open on a difference. */
     @Test
     fun theOldestDatabaseWithASchemaIsUpgradedThroughEveryVersion() {
-        val connection = NativeSQLiteDriver().open(file)
+        val connection = BundledSQLiteDriver().open(file)
         try {
             connection.createVersion(8)
         } finally {

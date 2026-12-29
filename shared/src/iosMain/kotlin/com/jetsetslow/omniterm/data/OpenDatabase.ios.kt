@@ -1,7 +1,7 @@
 package com.jetsetslow.omniterm.data
 
 import androidx.room.Room
-import androidx.sqlite.driver.NativeSQLiteDriver
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -19,11 +19,11 @@ actual open class OpenDatabase {
     }
 }
 
-/** The database in the file [path], made there when there is none, with iOS's own SQLite. */
+/** The database in the file [path], made there when there is none, with the SQLite built into the app. */
 internal fun openDatabase(path: String): AppDatabase =
     Room.databaseBuilder<AppDatabase>(name = path)
         .withMigrations()
-        .setDriver(NativeSQLiteDriver())
+        .setDriver(BundledSQLiteDriver())
         .setQueryCoroutineContext(Dispatchers.IO)
         .build()
 
