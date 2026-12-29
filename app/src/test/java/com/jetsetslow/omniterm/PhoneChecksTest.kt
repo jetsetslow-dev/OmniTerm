@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.AlertRuleEntity
+import com.jetsetslow.omniterm.data.EndpointAddresses
 import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.data.SystemPingEngine
 import org.junit.Assert.assertEquals
@@ -37,13 +38,13 @@ class PhoneChecksTest {
         assertNull(EndpointChecks.dnsTarget("two words", "x"))
         assertNull(EndpointChecks.dnsTarget("a..b", "x"))
 
-        assertEquals("192.168.1.10", EndpointChecks.pingHost(" 192.168.1.10 "))
-        assertEquals("fe80::1%wlan0", EndpointChecks.pingHost("fe80::1%wlan0"))
-        assertEquals("brackets are for URLs, not ping", "fd00::5", EndpointChecks.pingHost("[fd00::5]"))
-        assertNull("never an option", EndpointChecks.pingHost("-f"))
-        assertNull("never an option", EndpointChecks.pingHost("[-s65000]"))
-        assertNull(EndpointChecks.pingHost("nas lan"))
-        assertNull(EndpointChecks.pingHost("nas;reboot"))
+        assertEquals("192.168.1.10", EndpointAddresses.pingHost(" 192.168.1.10 "))
+        assertEquals("fe80::1%wlan0", EndpointAddresses.pingHost("fe80::1%wlan0"))
+        assertEquals("brackets are for URLs, not ping", "fd00::5", EndpointAddresses.pingHost("[fd00::5]"))
+        assertNull("never an option", EndpointAddresses.pingHost("-f"))
+        assertNull("never an option", EndpointAddresses.pingHost("[-s65000]"))
+        assertNull(EndpointAddresses.pingHost("nas lan"))
+        assertNull(EndpointAddresses.pingHost("nas;reboot"))
 
         // The TLS target keeps its meaning after the shared parser moved underneath it.
         assertEquals("nas.lan" to 443, EndpointChecks.tlsEndpoint("", "nas.lan"))

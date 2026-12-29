@@ -21,7 +21,7 @@ interface PingEngine {
      * Sends echo requests to [target], one a second: [count] of them, or until the collector stops
      * when it is 0. Each waits up to [timeoutMs] for its reply, and [ttl] limits the hops (null:
      * the phone's default). The flow ends after the last request's reply or loss; cancelling it
-     * stops the pings at once and leaves nothing running. [target] must pass [EndpointChecks.pingHost].
+     * stops the pings at once and leaves nothing running. [target] must pass [EndpointAddresses.pingHost].
      */
     fun echo(target: String, count: Int, timeoutMs: Int, ttl: Int? = null): Flow<PingEvent>
 

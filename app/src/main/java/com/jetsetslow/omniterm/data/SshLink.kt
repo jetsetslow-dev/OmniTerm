@@ -41,7 +41,7 @@ data class SshLink(val host: String, val port: Int, val user: String?) {
             val at = authority.lastIndexOf('@')
             val user = if (at < 0) null else userFrom(authority.substring(0, at)) ?: return null
             val (host, port) = EndpointChecks.hostAndPort(authority.substring(at + 1), DEFAULT_PORT) ?: return null
-            val checked = EndpointChecks.pingHost(host) ?: return null
+            val checked = EndpointAddresses.pingHost(host) ?: return null
             return SshLink(checked, port, user.takeUnless { it.isNullOrEmpty() })
         }
 

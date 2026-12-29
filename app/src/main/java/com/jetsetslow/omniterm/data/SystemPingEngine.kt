@@ -24,7 +24,7 @@ fun phonePingEngine(): PingEngine = SystemPingEngine()
 class SystemPingEngine(private val binary: String = ANDROID_PING_BINARY) : PingEngine {
 
     override fun echo(target: String, count: Int, timeoutMs: Int, ttl: Int?): Flow<PingEvent> = callbackFlow {
-        val host = EndpointChecks.pingHost(target)
+        val host = EndpointAddresses.pingHost(target)
         if (host == null) {
             send(PingEvent.Failed("not a host or address"))
             close()

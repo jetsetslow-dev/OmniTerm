@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import com.jetsetslow.omniterm.data.EndpointAddresses
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -20621,7 +20622,7 @@ class AppViewModel @JvmOverloads constructor(
     fun startTraceroute(host: String, saved: ServerEntity? = null) {
         if (tracerouteRunning) return
         // The same rule as ping: one name or address, never an option.
-        val target = EndpointChecks.pingHost(host)
+        val target = EndpointAddresses.pingHost(host)
         if (target == null) {
             tracerouteLines = listOf("Enter a valid hostname or IP address.")
             return
