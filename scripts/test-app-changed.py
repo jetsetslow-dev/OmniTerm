@@ -37,10 +37,10 @@ def uses(text):
             and re.search(rf"(?<![\w-]){re.escape(p.removeprefix('scripts/'))}(?![\w-])", code)}
 
 
-# Whatever builds, checks or publishes a release counts, and so does what that uses in turn. The
-# question itself and the tests do not.
-start = [p for p in tracked if p == ".github/workflows/android-release.yml" or p.startswith(".github/actions/")
-         or p.endswith(".gradle.kts")]
+# Whatever builds the app counts, and so does what that uses in turn. The steps that only check or
+# publish a release do not, nor does the question itself.
+start = [p for p in tracked if p.endswith(".gradle.kts") and not p.startswith(".github/")]
+start += ["scripts/build-tunnel.sh", "scripts/release-version.sh", "scripts/gradle-with-offline-fallback.sh"]
 seen, waiting = set(), list(start)
 while waiting:
     path = waiting.pop()
@@ -50,11 +50,14 @@ while waiting:
     waiting += [p for p in uses((ROOT / path).read_text())
                 if not p.startswith("scripts/test-") and p != "scripts/app-changed.py"]
 for path in sorted(seen & left_out):
-    check(False, f"the release run uses {path}, which NOT_IN_APP leaves out")
+    check(False, f"the build uses {path}, which NOT_IN_APP leaves out")
 for path in ("app/src/main/AndroidManifest.xml", "app/build.gradle.kts", "app/proguard-rules.pro", "build.gradle.kts",
              "gradle/libs.versions.toml", "gradle.properties", "settings.gradle.kts", "tunnel/go.mod",
-             "shared/build.gradle.kts", ".github/workflows/android-release.yml", "scripts/build-tunnel.sh"):
+             "shared/build.gradle.kts", "scripts/build-tunnel.sh", "scripts/release-version.sh"):
     check(path in tracked and path not in left_out, f"{path} must count as part of the app")
+for path in (".github/workflows/android-release.yml", ".github/actions/setup-android-gradle/action.yml",
+             "scripts/wait-for-rekor.sh", "scripts/verify-release-apks.py"):
+    check(path in left_out, f"{path} only checks or publishes, so it must not publish the same app again")
 check(any(p.startswith("app/src/main/") for p in tracked)
       and not any(p.startswith(("app/src/main/", "app/src/openSource", "app/src/playStore", "shared/src/commonMain/"))
                   for p in left_out), "the app's own sources must count")
@@ -111,8 +114,9 @@ with tempfile.TemporaryDirectory() as folder:
     released((1, "v1.0.0-main.1"))
     expect("false", first, "the released commit itself", "nothing in the app has changed since v1.0.0-main.1")
     checks = commit(**{kt: "two", "README.md": "two", "docs/x.md": "x", ".github/workflows/codeql.yml": "x",
+                       ".github/workflows/android-release.yml": "x",
                        app.BUILD_FILE: build.replace('"A"\n', '"A"\n    // why\n    ignoreTestSources = true\n')})
-    expect("false", checks, "documents, tests, a check's workflow and the lint settings")
+    expect("false", checks, "documents, tests, a check's and the release's workflow and the lint settings")
     changed = commit(**{source: "two"})
     expect("true", changed, "a source file", f"changed since v1.0.0-main.1: {source}")
     after = commit(**{"docs/x.md": "y"})

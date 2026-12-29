@@ -2070,138 +2070,136 @@ fun ComposeBuilder(viewModel: AppViewModel) {
 
             // ── view toggle ──
             val tabs = listOf(stringResource(R.string.compose_visual), stringResource(R.string.compose_raw_yaml))
-            PrimaryTabRow(selectedTabIndex = if (rawMode) 1 else 0, containerColor = Color.Transparent) {
+            val pages = rememberEditorPages(if (rawMode) 1 else 0, tabs.size) { i ->
+                when {
+                    i == 1 && !rawMode -> {
+                        rawText = yamlToDeploy()    // sync visual → raw
+                        rawMode = true
+                        viewModel.rememberComposeRawState(seedKey, rawText, true)
+                    }
+                    i == 0 && rawMode && composeRawEditsDiffer(rawText, draft, parsedBaseline) -> {
+                        confirm.ask(
+                            confirm.str(R.string.leave_raw_yaml),
+                            confirm.str(R.string.raw_yaml_edits_are_not_applied),
+                            confirmLabel = confirm.str(R.string.switch_label),
+                        ) {
+                            rawMode = false
+                            viewModel.rememberComposeRawState(seedKey, rawText, false)
+                        }
+                    }
+                    else -> {
+                        rawMode = i == 1
+                        viewModel.rememberComposeRawState(seedKey, rawText, rawMode)
+                    }
+                }
+            }
+            SubtabRow(pages, containerColor = Color.Transparent) {
                 tabs.forEachIndexed { i, t ->
-                    Tab(
-                            selected = (i == 1) == rawMode,
-                            enabled = !deploying,
-                            onClick = {
-                                when {
-                                    i == 1 && !rawMode -> {
-                                        rawText = yamlToDeploy()    // sync visual → raw
-                                        rawMode = true
-                                        viewModel.rememberComposeRawState(seedKey, rawText, true)
-                                    }
-                                    i == 0 && rawMode && composeRawEditsDiffer(rawText, draft, parsedBaseline) -> {
-                                        confirm.ask(
-                                            confirm.str(R.string.leave_raw_yaml),
-                                            confirm.str(R.string.raw_yaml_edits_are_not_applied),
-                                            confirmLabel = confirm.str(R.string.switch_label),
-                                        ) {
-                                            rawMode = false
-                                            viewModel.rememberComposeRawState(seedKey, rawText, false)
-                                        }
-                                    }
-                                    else -> {
-                                        rawMode = i == 1
-                                        viewModel.rememberComposeRawState(seedKey, rawText, rawMode)
-                                    }
-                                }
-                            },
-                            text = { Text(t) },
-                        )
+                    Tab(selected = (i == 1) == rawMode, enabled = !deploying, onClick = { pages.onSelect(i) }, text = { Text(t) })
                 }
             }
 
-            if (rawMode) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    if (isExisting) {
-                        Text(stringResource(R.string.editing_the_file_directly_nothing_is),
-                            fontSize = 11.sp, color = OmniTheme.status.muted,
-                            modifier = Modifier.weight(1f),
-                        )
-                    } else {
-                        Spacer(Modifier.weight(1f))
-                    }
-                    IconButton(enabled = !deploying, onClick = {
-                        rawFullScreen = true
-                        fullScreenEditorHost.show {
-                            FullScreenCodeEditor(
-                                title = draft.fileName.ifBlank { "docker-compose.yml" },
-                                value = rawText,
-                                onValueChange = { rawText = it },
-                                onClose = {
-                                    rawFullScreen = false
-                                    fullScreenEditorHost.dismiss()
-                                },
-                                onSave = {
-                                    rawFullScreen = false
-                                    fullScreenEditorHost.dismiss()
-                                },
-                                subtitle = stringResource(R.string.lines_chars, rawText.count { it == '\n' } + 1, rawText.length),
-                                dirty = false,
-                                canSave = true,
-                                saveLabel = stringResource(R.string.done),
-                                fontSize = 12.sp,
-                                language = CodeLanguage.YAML,
-                                highlightMaxChars = viewModel.editorHighlightLimit,
+            EditorPager(pages, spacing = 14.dp) { page ->
+                if (page == 1) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (isExisting) {
+                            Text(stringResource(R.string.editing_the_file_directly_nothing_is),
+                                fontSize = 11.sp, color = OmniTheme.status.muted,
+                                modifier = Modifier.weight(1f),
                             )
+                        } else {
+                            Spacer(Modifier.weight(1f))
                         }
-                    }) {
-                        Icon(Icons.Filled.Fullscreen, contentDescription = stringResource(R.string.edit_full_screen), tint = OmniTheme.status.info)
+                        IconButton(enabled = !deploying, onClick = {
+                            rawFullScreen = true
+                            fullScreenEditorHost.show {
+                                FullScreenCodeEditor(
+                                    title = draft.fileName.ifBlank { "docker-compose.yml" },
+                                    value = rawText,
+                                    onValueChange = { rawText = it },
+                                    onClose = {
+                                        rawFullScreen = false
+                                        fullScreenEditorHost.dismiss()
+                                    },
+                                    onSave = {
+                                        rawFullScreen = false
+                                        fullScreenEditorHost.dismiss()
+                                    },
+                                    subtitle = stringResource(R.string.lines_chars, rawText.count { it == '\n' } + 1, rawText.length),
+                                    dirty = false,
+                                    canSave = true,
+                                    saveLabel = stringResource(R.string.done),
+                                    fontSize = 12.sp,
+                                    language = CodeLanguage.YAML,
+                                    highlightMaxChars = viewModel.editorHighlightLimit,
+                                )
+                            }
+                        }) {
+                            Icon(Icons.Filled.Fullscreen, contentDescription = stringResource(R.string.edit_full_screen), tint = OmniTheme.status.info)
+                        }
                     }
-                }
-                CodeEditor(
-                    value = rawText,
-                    onValueChange = { rawText = it },
-                    enabled = !deploying,
-                    fontSize = 12.sp,
-                    language = CodeLanguage.YAML,
-                    highlightMaxChars = viewModel.editorHighlightLimit,
-                    modifier = Modifier.fillMaxWidth().height(420.dp),
-                )
-            } else {
-                // Top-level compose `name:` (project name written into the file). Optional.
-                OutlinedTextField(
-                    value = draft.stackName,
-                    onValueChange = { draft = draft.copy(stackName = it.trim()) },
-                    label = { Text(stringResource(R.string.stack_name_compose_name_key_optional)) },
-                    placeholder = { Text(stringResource(R.string.e_g_example_stack)) },
-                    singleLine = true,
-                    enabled = !deploying,
-                    colors = omniTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                    VisualEditor(draft, confirm) { if (!deploying) draft = it }
-                    if (validationIssues.isNotEmpty()) {
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(OmniTheme.status.error.copy(alpha = 0.12f))
-                                .border(1.dp, OmniTheme.status.error.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(pluralStringResource(R.plurals.issue_s_before_deploy, validationIssues.size, validationIssues.size), fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
-                            validationIssues.take(5).forEach {
-                                Text("• ${it.resolve()}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
+                    CodeEditor(
+                        value = rawText,
+                        onValueChange = { rawText = it },
+                        enabled = !deploying,
+                        fontSize = 12.sp,
+                        language = CodeLanguage.YAML,
+                        highlightMaxChars = viewModel.editorHighlightLimit,
+                        modifier = Modifier.fillMaxWidth().height(420.dp),
+                    )
+                } else {
+                    // Top-level compose `name:` (project name written into the file). Optional.
+                    OutlinedTextField(
+                        value = draft.stackName,
+                        onValueChange = { draft = draft.copy(stackName = it.trim()) },
+                        label = { Text(stringResource(R.string.stack_name_compose_name_key_optional)) },
+                        placeholder = { Text(stringResource(R.string.e_g_example_stack)) },
+                        singleLine = true,
+                        enabled = !deploying,
+                        colors = omniTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                        VisualEditor(draft, confirm) { if (!deploying) draft = it }
+                        if (validationIssues.isNotEmpty()) {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(OmniTheme.status.error.copy(alpha = 0.12f))
+                                    .border(1.dp, OmniTheme.status.error.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(pluralStringResource(R.plurals.issue_s_before_deploy, validationIssues.size, validationIssues.size), fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
+                                validationIssues.take(5).forEach {
+                                    Text("• ${it.resolve()}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
+                                }
                             }
                         }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                var previewExpanded by remember { mutableStateOf(false) }
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { previewExpanded = !previewExpanded },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        if (previewExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                        contentDescription = if (previewExpanded) stringResource(R.string.collapse_preview) else stringResource(R.string.expand_preview),
-                        tint = OmniTheme.status.info,
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.preview), fontWeight = FontWeight.Bold, color = OmniTheme.status.info)
-                }
-                if (previewExpanded) {
-                    Box(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
-                            .padding(10.dp)
-                            .horizontalScrollWithIndicators(rememberScrollState()),
+                        Spacer(Modifier.height(4.dp))
+                    var previewExpanded by remember { mutableStateOf(false) }
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { previewExpanded = !previewExpanded },
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(yamlToDeploy(), fontFamily = OmniFonts.mono, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+                        Icon(
+                            if (previewExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = if (previewExpanded) stringResource(R.string.collapse_preview) else stringResource(R.string.expand_preview),
+                            tint = OmniTheme.status.info,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.preview), fontWeight = FontWeight.Bold, color = OmniTheme.status.info)
+                    }
+                    if (previewExpanded) {
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                                .padding(10.dp)
+                                .horizontalScrollWithIndicators(rememberScrollState()),
+                        ) {
+                            Text(yamlToDeploy(), fontFamily = OmniFonts.mono, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+                        }
                     }
                 }
             }

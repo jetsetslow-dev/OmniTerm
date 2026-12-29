@@ -5,13 +5,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.jetsetslow.omniterm.ui.DAY_MS
 import com.jetsetslow.omniterm.ui.MetricLineChart
+import com.jetsetslow.omniterm.ui.chartEndpointLabels
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Rule
@@ -83,4 +88,35 @@ class MetricLineChartAxisRobolectricTest {
         val height = labels.maxOf { it.boundsInRoot.bottom } - labels.minOf { it.boundsInRoot.top }
         assertEquals(with(compose.density) { 56.dp.toPx() }, height, 1f)
     }
+
+    /** The start and end of a 30-day chart ran into each other ("02:28Dec 29"), and the end one wrapped into three lines. */
+    private fun assertEndpointsApart(scale: Float, lines: Int) {
+        val end = 1_798_000_000_000L
+        val (first, last) = chartEndpointLabels(listOf(end - 30 * DAY_MS, end))
+        compose.setContent {
+            val own = LocalDensity.current
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalDensity provides Density(own.density, fontScale = scale)) {
+                    Box(Modifier.width(250.dp)) {
+                        MetricLineChart(points = listOf(10f, 40f), timestamps = listOf(end - DAY_MS, end), window = end - 30 * DAY_MS to end)
+                    }
+                }
+            }
+        }
+        val (from, to) = listOf(first, last).map { compose.onNodeWithText(it, useUnmergedTree = true).fetchSemanticsNode() }
+        val chart = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        // Where the letters are, not the boxes around them.
+        fun edges(node: SemanticsNode) = node.textLayouts().single().let { text ->
+            val rows = 0 until text.lineCount
+            node.positionInRoot.x + rows.minOf(text::getLineLeft) to node.positionInRoot.x + rows.maxOf(text::getLineRight)
+        }
+        val gap = with(compose.density) { 4.dp.toPx() }
+        assertTrue("the two dates touch: ${edges(from)} and ${edges(to)}", edges(to).first - edges(from).second >= gap)
+        assertEquals("the end date sits at the chart's end", chart.left + with(compose.density) { 250.dp.toPx() }, edges(to).second, 2f)
+        listOf(from, to).forEach { assertEquals("lines at scale $scale", lines, it.textLayouts().single().lineCount) }
+    }
+
+    @Test fun theDatesStayApartAt200Percent() = assertEndpointsApart(2f, lines = 2)
+
+    @Test fun theDatesFitOnOneLineAtNormalText() = assertEndpointsApart(1f, lines = 1)
 }

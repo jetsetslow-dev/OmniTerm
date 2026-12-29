@@ -8,6 +8,7 @@ import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -17,6 +18,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class HostKeyOtherTypeRobolectricTest {
+    @get:Rule val keyStore = TestAndroidKeyStore()
+
     private var asked = 0
     private val trusted = "$HOST|ssh-ed25519" to encoded(HostKeyFixture.ed25519())
 

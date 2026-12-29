@@ -57,6 +57,7 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.INFO_HINT_TAG
 import com.jetsetslow.omniterm.ui.INFO_HINT_TEXT_TAG
 import com.jetsetslow.omniterm.ui.EditorTabRow
+import com.jetsetslow.omniterm.ui.rememberEditorPages
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -217,10 +218,9 @@ class HostEditorActionsRobolectricTest {
         composeTestRule.setContent {
             MyApplicationTheme {
                 EditorTabRow(
+                    rememberEditorPages(selected = 0, pageCount = labels.size) {},
                     labels = labels,
-                    selected = 0,
                     flagged = labels.indices.toSet(),
-                    onSelect = {},
                     tags = labels.map { "tab.$it" },
                     modifier = Modifier.width(272.dp),
                 )
@@ -252,6 +252,23 @@ class HostEditorActionsRobolectricTest {
     private fun placed(matcher: SemanticsMatcher): SemanticsNode =
         composeTestRule.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes()
             .single { it.layoutInfo.isPlaced && it.size.width > 0 && it.size.height > 0 }
+
+    /** A tapped tab slides in beside the one it leaves, and what was typed on that one is there on the way back. */
+    @Test
+    fun theEditorsTabsSlideAndKeepWhatWasTyped() = withEditor { _, _ ->
+        field("Display Name (Unique)").performTextInput("Slide fixture")
+        composeTestRule.mainClock.autoAdvance = false
+        composeTestRule.onNodeWithTag("serverForm.tab.credentials").performClick()
+        composeTestRule.mainClock.advanceTimeBy(120)
+        composeTestRule.onNode(hasText("Display Name (Unique)") and hasSetTextAction()).assertExists("the tab left is gone at once")
+        composeTestRule.onNode(hasText("SSH Username") and hasSetTextAction()).assertExists("the tab tapped is not there yet")
+        composeTestRule.mainClock.autoAdvance = true
+        composeTestRule.waitForIdle()
+        // Gone, with the focus it had: the keyboard must not type into a field out of sight.
+        composeTestRule.onNode(hasText("Display Name (Unique)") and hasSetTextAction()).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("serverForm.tab.connection").performClick()
+        field("Display Name (Unique)").assertTextContains("Slide fixture")
+    }
 
     /** A password typed under password sign-in must not be stored when the host switches to a key. */
     @Test

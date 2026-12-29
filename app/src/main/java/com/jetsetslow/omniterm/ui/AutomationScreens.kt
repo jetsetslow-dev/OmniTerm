@@ -709,136 +709,138 @@ private fun AnsiblePlaybookEditorDialog(
                         },
                     )
                 } else {
+                    val pages = rememberEditorPages(activeTab, 2) { activeTab = it }
                     EditorTabRow(
+                        pages,
                         labels = listOf(
                             stringResource(R.string.automation_setup),
                             stringResource(R.string.automation_tasks),
                         ),
-                        selected = activeTab,
                         flagged = flaggedTabs,
-                        onSelect = { activeTab = it },
                         tags = listOf(
                             "automation.playbook.tab.setup",
                             "automation.playbook.tab.tasks",
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    if (activeTab == 0) {
-                        AutomationNameAndControlFields(
-                            name = name, onNameChange = { name = it }, nameEnabled = true,
-                            controlHostId = controlHostId, onControlPick = { controlHostId = it.id },
-                            hosts = hosts, profiles = profiles, testTagPrefix = "automation.playbook",
-                            saveAttempted = saveAttempted,
-                            nameRequiredText = nameRequiredText, controlRequiredText = controlRequiredText,
-                        )
-                        Text(stringResource(R.string.automation_target_group), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Box {
-                            OutlinedTextField(
-                                value = group,
-                                onValueChange = { group = it },
-                                placeholder = { Text(stringResource(R.string.automation_all_fleet_hosts)) },
-                                singleLine = true,
-                                trailingIcon = {
-                                    IconButton(onClick = { pickingGroup = true }) {
-                                        Icon(
-                                            Icons.Filled.ArrowDropDown,
-                                            contentDescription = stringResource(R.string.pick_existing_group),
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth().testTag("automation.playbook.group"),
+                    EditorPager(pages, spacing = 10.dp) { tab ->
+                        if (tab == 0) {
+                            AutomationNameAndControlFields(
+                                name = name, onNameChange = { name = it }, nameEnabled = true,
+                                controlHostId = controlHostId, onControlPick = { controlHostId = it.id },
+                                hosts = hosts, profiles = profiles, testTagPrefix = "automation.playbook",
+                                saveAttempted = saveAttempted,
+                                nameRequiredText = nameRequiredText, controlRequiredText = controlRequiredText,
                             )
-                            OverflowDropdownMenu(expanded = pickingGroup, onDismissRequest = { pickingGroup = false }) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.automation_all_fleet_hosts)) },
-                                    onClick = {
-                                        group = ""
-                                        pickingGroup = false
+                            Text(stringResource(R.string.automation_target_group), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Box {
+                                OutlinedTextField(
+                                    value = group,
+                                    onValueChange = { group = it },
+                                    placeholder = { Text(stringResource(R.string.automation_all_fleet_hosts)) },
+                                    singleLine = true,
+                                    trailingIcon = {
+                                        IconButton(onClick = { pickingGroup = true }) {
+                                            Icon(
+                                                Icons.Filled.ArrowDropDown,
+                                                contentDescription = stringResource(R.string.pick_existing_group),
+                                            )
+                                        }
                                     },
+                                    modifier = Modifier.fillMaxWidth().testTag("automation.playbook.group"),
                                 )
-                                val targetGroups = (
-                                    hosts.mapNotNull { it.groupName?.takeIf { candidate -> candidate.isNotBlank() } } +
-                                        listOfNotNull(group.takeIf { it.isNotBlank() })
-                                    ).distinct().sorted()
-                                targetGroups.forEach { candidate ->
+                                OverflowDropdownMenu(expanded = pickingGroup, onDismissRequest = { pickingGroup = false }) {
                                     DropdownMenuItem(
-                                        text = { Text(candidate) },
+                                        text = { Text(stringResource(R.string.automation_all_fleet_hosts)) },
                                         onClick = {
-                                            group = candidate
+                                            group = ""
                                             pickingGroup = false
                                         },
                                     )
+                                    val targetGroups = (
+                                        hosts.mapNotNull { it.groupName?.takeIf { candidate -> candidate.isNotBlank() } } +
+                                            listOfNotNull(group.takeIf { it.isNotBlank() })
+                                        ).distinct().sorted()
+                                    targetGroups.forEach { candidate ->
+                                        DropdownMenuItem(
+                                            text = { Text(candidate) },
+                                            onClick = {
+                                                group = candidate
+                                                pickingGroup = false
+                                            },
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        Text(
-                            stringResource(R.string.automation_target_group_hint),
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        CheckboxRow(
-                            checked = become,
-                            onCheckedChange = { become = it },
-                            label = stringResource(R.string.automation_become),
-                            fontSize = 13.sp,
-                        )
-                        if (become) {
-                            OutlinedTextField(
-                                value = becomeUser,
-                                onValueChange = { becomeUser = it },
-                                label = { Text(stringResource(R.string.automation_become_user)) },
-                                singleLine = true,
-                                isError = saveAttempted && becomeUser.isBlank(),
-                                supportingText = if (saveAttempted && becomeUser.isBlank()) {
-                                    ({ Text(becomeUserRequiredText) })
-                                } else {
-                                    null
-                                },
-                                modifier = Modifier.fillMaxWidth().testTag("automation.playbook.becomeUser"),
-                            )
-                        }
-                    } else {
-                        Text(stringResource(R.string.automation_tasks), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        OutlinedButton(
-                            onClick = {
-                                tasks += AnsibleTask.Shell("", "")
-                                expandedTasks += true
-                                focusNewTaskIndex = tasks.lastIndex
-                            },
-                            modifier = Modifier.testTag("automation.playbook.addTask"),
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null)
-                            Text(stringResource(R.string.automation_add_task))
-                        }
-                        if (tasks.isEmpty()) {
                             Text(
-                                noTasksText,
-                                fontSize = 12.sp,
+                                stringResource(R.string.automation_target_group_hint),
+                                fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        }
-                        tasks.forEachIndexed { index, task ->
-                            TaskEditorRow(
-                                task = task,
-                                index = index,
-                                expanded = expandedTasks.getOrElse(index) { false },
-                                onExpandedChange = { value ->
-                                    if (index in expandedTasks.indices) expandedTasks[index] = value
-                                },
-                                onChange = { tasks[index] = it },
-                                onRemove = {
-                                    tasks.removeAt(index)
-                                    if (index in expandedTasks.indices) expandedTasks.removeAt(index)
-                                    focusNewTaskIndex = -1
-                                },
-                                onMoveUp = if (index > 0) ({ moveTask(index, index - 1) }) else null,
-                                onMoveDown = if (index < tasks.lastIndex) ({ moveTask(index, index + 1) }) else null,
-                                confirm = moduleConfirm,
-                                testTagPrefix = "automation.playbook.task.$index",
-                                problems = allTaskProblems[index],
-                                showProblems = saveAttempted,
-                                bringIntoViewRequester = if (index == focusNewTaskIndex) newTaskBringIntoView else null,
+                            CheckboxRow(
+                                checked = become,
+                                onCheckedChange = { become = it },
+                                label = stringResource(R.string.automation_become),
+                                fontSize = 13.sp,
                             )
+                            if (become) {
+                                OutlinedTextField(
+                                    value = becomeUser,
+                                    onValueChange = { becomeUser = it },
+                                    label = { Text(stringResource(R.string.automation_become_user)) },
+                                    singleLine = true,
+                                    isError = saveAttempted && becomeUser.isBlank(),
+                                    supportingText = if (saveAttempted && becomeUser.isBlank()) {
+                                        ({ Text(becomeUserRequiredText) })
+                                    } else {
+                                        null
+                                    },
+                                    modifier = Modifier.fillMaxWidth().testTag("automation.playbook.becomeUser"),
+                                )
+                            }
+                        } else {
+                            Text(stringResource(R.string.automation_tasks), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            OutlinedButton(
+                                onClick = {
+                                    tasks += AnsibleTask.Shell("", "")
+                                    expandedTasks += true
+                                    focusNewTaskIndex = tasks.lastIndex
+                                },
+                                modifier = Modifier.testTag("automation.playbook.addTask"),
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null)
+                                Text(stringResource(R.string.automation_add_task))
+                            }
+                            if (tasks.isEmpty()) {
+                                Text(
+                                    noTasksText,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            tasks.forEachIndexed { index, task ->
+                                TaskEditorRow(
+                                    task = task,
+                                    index = index,
+                                    expanded = expandedTasks.getOrElse(index) { false },
+                                    onExpandedChange = { value ->
+                                        if (index in expandedTasks.indices) expandedTasks[index] = value
+                                    },
+                                    onChange = { tasks[index] = it },
+                                    onRemove = {
+                                        tasks.removeAt(index)
+                                        if (index in expandedTasks.indices) expandedTasks.removeAt(index)
+                                        focusNewTaskIndex = -1
+                                    },
+                                    onMoveUp = if (index > 0) ({ moveTask(index, index - 1) }) else null,
+                                    onMoveDown = if (index < tasks.lastIndex) ({ moveTask(index, index + 1) }) else null,
+                                    confirm = moduleConfirm,
+                                    testTagPrefix = "automation.playbook.task.$index",
+                                    problems = allTaskProblems[index],
+                                    showProblems = saveAttempted,
+                                    bringIntoViewRequester = if (index == focusNewTaskIndex) newTaskBringIntoView else null,
+                                )
+                            }
                         }
                     }
                 }
@@ -1509,15 +1511,15 @@ private fun TerraformConfigEditorDialog(
                         modifier = Modifier.testTag("automation.terraform.problems"),
                     )
                 }
+                val pages = rememberEditorPages(activeTab, 3) { activeTab = it }
                 EditorTabRow(
+                    pages,
                     labels = listOf(
                         stringResource(R.string.automation_config),
                         stringResource(R.string.automation_main_tf),
                         "${stringResource(R.string.automation_variables)} (${variables.size})",
                     ),
-                    selected = activeTab,
                     flagged = flaggedTabs,
-                    onSelect = { activeTab = it },
                     tags = listOf(
                         "automation.terraform.tab.config",
                         "automation.terraform.tab.mainTf",
@@ -1525,135 +1527,137 @@ private fun TerraformConfigEditorDialog(
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                when (activeTab) {
-                    0 -> {
-                        AutomationNameAndControlFields(
-                            name = name, onNameChange = { name = it }, nameEnabled = true,
-                            controlHostId = controlHostId, onControlPick = { controlHostId = it.id },
-                            hosts = hosts, profiles = profiles, testTagPrefix = "automation.terraform",
-                            saveAttempted = saveAttempted,
-                            nameRequiredText = nameRequiredText, controlRequiredText = controlRequiredText,
-                        )
-                        if (hostChanged) {
-                            Text(
-                                stringResource(R.string.automation_tf_host_change_warning),
-                                fontSize = 12.sp,
-                                color = OmniTheme.status.warn,
-                                modifier = Modifier.testTag("automation.terraform.hostChangeWarning"),
+                EditorPager(pages, spacing = 10.dp) { tab ->
+                    when (tab) {
+                        0 -> {
+                            AutomationNameAndControlFields(
+                                name = name, onNameChange = { name = it }, nameEnabled = true,
+                                controlHostId = controlHostId, onControlPick = { controlHostId = it.id },
+                                hosts = hosts, profiles = profiles, testTagPrefix = "automation.terraform",
+                                saveAttempted = saveAttempted,
+                                nameRequiredText = nameRequiredText, controlRequiredText = controlRequiredText,
                             )
-                        }
-                    }
-                    1 -> {
-                        Text(stringResource(R.string.automation_main_tf), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Text(
-                            stringResource(R.string.automation_main_tf_hint),
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        AutomationCodeEditorArea(
-                            value = mainTf,
-                            onValueChange = { mainTf = it },
-                            language = CodeLanguage.NONE,
-                            testTag = "automation.terraform.mainTf",
-                            fullscreenTestTag = "automation.terraform.mainTf.fullscreen",
-                            onFullScreen = {
-                                mainTfFullScreen = true
-                                showAutomationFullScreenEditor(
-                                    fullScreenEditorHost, mainTfTitle, CodeLanguage.NONE,
-                                    getValue = { mainTf }, onValueChange = { mainTf = it },
-                                    onClosed = { mainTfFullScreen = false },
-                                )
-                            },
-                        )
-                        if (saveAttempted && mainTf.isBlank()) {
-                            Text(
-                                mainTfRequiredText,
-                                fontSize = 12.sp,
-                                color = OmniTheme.status.error,
-                                modifier = Modifier.testTag("automation.terraform.mainTf.problem"),
-                            )
-                        }
-                        if (undefinedVarNames.isNotEmpty()) {
-                            Text(
-                                pluralStringResource(
-                                    R.plurals.automation_tf_undefined_vars,
-                                    undefinedVarNames.size,
-                                    undefinedVarNames.joinToString(", ") { "var.$it" },
-                                ),
-                                fontSize = 12.sp,
-                                color = OmniTheme.status.warn,
-                                modifier = Modifier.testTag("automation.terraform.mainTf.undefinedVars"),
-                            )
-                        }
-                    }
-                    else -> {
-                        Text(stringResource(R.string.automation_variables), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        if (saveAttempted) {
-                            varSummaryText?.let {
+                            if (hostChanged) {
                                 Text(
-                                    it,
+                                    stringResource(R.string.automation_tf_host_change_warning),
                                     fontSize = 12.sp,
-                                    color = OmniTheme.status.error,
-                                    modifier = Modifier.testTag("automation.terraform.variables.problem"),
+                                    color = OmniTheme.status.warn,
+                                    modifier = Modifier.testTag("automation.terraform.hostChangeWarning"),
                                 )
                             }
                         }
-                        OutlinedButton(
-                            onClick = { variables += TfVariable("", "") },
-                            modifier = Modifier.testTag("automation.terraform.addVariable"),
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null)
-                            Text(stringResource(R.string.automation_add_variable))
-                        }
-                        variables.forEachIndexed { index, variable ->
-                            val duplicate = duplicateVarRows[index]
-                            val blankName = blankNameVarRows[index]
-                            val invalidName = invalidVarNameRows[index]
-                            OmniCard(Modifier.fillMaxWidth()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        stringResource(R.string.automation_variable_n, index + 1),
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
-                                        modifier = Modifier.weight(1f),
+                        1 -> {
+                            Text(stringResource(R.string.automation_main_tf), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text(
+                                stringResource(R.string.automation_main_tf_hint),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            AutomationCodeEditorArea(
+                                value = mainTf,
+                                onValueChange = { mainTf = it },
+                                language = CodeLanguage.NONE,
+                                testTag = "automation.terraform.mainTf",
+                                fullscreenTestTag = "automation.terraform.mainTf.fullscreen",
+                                onFullScreen = {
+                                    mainTfFullScreen = true
+                                    showAutomationFullScreenEditor(
+                                        fullScreenEditorHost, mainTfTitle, CodeLanguage.NONE,
+                                        getValue = { mainTf }, onValueChange = { mainTf = it },
+                                        onClosed = { mainTfFullScreen = false },
                                     )
-                                    IconButton(onClick = { variables.removeAt(index) }) {
-                                        Icon(
-                                            Icons.Filled.Close,
-                                            contentDescription = stringResource(R.string.automation_delete_variable, index + 1),
-                                        )
-                                    }
-                                }
-                                OutlinedTextField(
-                                    value = variable.name,
-                                    onValueChange = { variables[index] = variable.copy(name = it) },
-                                    label = { Text(stringResource(R.string.automation_var_name)) },
-                                    placeholder = { Text(stringResource(R.string.automation_var_name)) },
-                                    singleLine = true,
-                                    isError = saveAttempted && (duplicate || blankName || invalidName),
-                                    supportingText = when {
-                                        saveAttempted && duplicate -> ({ Text(duplicateVarText) })
-                                        saveAttempted && blankName -> ({ Text(blankVarNameText) })
-                                        saveAttempted && invalidName -> ({ Text(invalidVarNameText) })
-                                        else -> null
-                                    },
-                                    modifier = Modifier.fillMaxWidth().testTag("automation.terraform.var.$index.name"),
-                                )
-                                OutlinedTextField(
-                                    value = variable.defaultValue,
-                                    onValueChange = { variables[index] = variable.copy(defaultValue = it) },
-                                    label = { Text(stringResource(R.string.automation_var_value)) },
-                                    placeholder = { Text(stringResource(R.string.automation_var_value)) },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth().testTag("automation.terraform.var.$index.value"),
-                                )
-                                CheckboxRow(
-                                    checked = variable.sensitive,
-                                    onCheckedChange = { variables[index] = variable.copy(sensitive = it) },
-                                    label = stringResource(R.string.automation_var_sensitive),
-                                    detail = stringResource(R.string.automation_var_sensitive_detail),
+                                },
+                            )
+                            if (saveAttempted && mainTf.isBlank()) {
+                                Text(
+                                    mainTfRequiredText,
                                     fontSize = 12.sp,
+                                    color = OmniTheme.status.error,
+                                    modifier = Modifier.testTag("automation.terraform.mainTf.problem"),
                                 )
+                            }
+                            if (undefinedVarNames.isNotEmpty()) {
+                                Text(
+                                    pluralStringResource(
+                                        R.plurals.automation_tf_undefined_vars,
+                                        undefinedVarNames.size,
+                                        undefinedVarNames.joinToString(", ") { "var.$it" },
+                                    ),
+                                    fontSize = 12.sp,
+                                    color = OmniTheme.status.warn,
+                                    modifier = Modifier.testTag("automation.terraform.mainTf.undefinedVars"),
+                                )
+                            }
+                        }
+                        else -> {
+                            Text(stringResource(R.string.automation_variables), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            if (saveAttempted) {
+                                varSummaryText?.let {
+                                    Text(
+                                        it,
+                                        fontSize = 12.sp,
+                                        color = OmniTheme.status.error,
+                                        modifier = Modifier.testTag("automation.terraform.variables.problem"),
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { variables += TfVariable("", "") },
+                                modifier = Modifier.testTag("automation.terraform.addVariable"),
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null)
+                                Text(stringResource(R.string.automation_add_variable))
+                            }
+                            variables.forEachIndexed { index, variable ->
+                                val duplicate = duplicateVarRows[index]
+                                val blankName = blankNameVarRows[index]
+                                val invalidName = invalidVarNameRows[index]
+                                OmniCard(Modifier.fillMaxWidth()) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            stringResource(R.string.automation_variable_n, index + 1),
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        IconButton(onClick = { variables.removeAt(index) }) {
+                                            Icon(
+                                                Icons.Filled.Close,
+                                                contentDescription = stringResource(R.string.automation_delete_variable, index + 1),
+                                            )
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        value = variable.name,
+                                        onValueChange = { variables[index] = variable.copy(name = it) },
+                                        label = { Text(stringResource(R.string.automation_var_name)) },
+                                        placeholder = { Text(stringResource(R.string.automation_var_name)) },
+                                        singleLine = true,
+                                        isError = saveAttempted && (duplicate || blankName || invalidName),
+                                        supportingText = when {
+                                            saveAttempted && duplicate -> ({ Text(duplicateVarText) })
+                                            saveAttempted && blankName -> ({ Text(blankVarNameText) })
+                                            saveAttempted && invalidName -> ({ Text(invalidVarNameText) })
+                                            else -> null
+                                        },
+                                        modifier = Modifier.fillMaxWidth().testTag("automation.terraform.var.$index.name"),
+                                    )
+                                    OutlinedTextField(
+                                        value = variable.defaultValue,
+                                        onValueChange = { variables[index] = variable.copy(defaultValue = it) },
+                                        label = { Text(stringResource(R.string.automation_var_value)) },
+                                        placeholder = { Text(stringResource(R.string.automation_var_value)) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth().testTag("automation.terraform.var.$index.value"),
+                                    )
+                                    CheckboxRow(
+                                        checked = variable.sensitive,
+                                        onCheckedChange = { variables[index] = variable.copy(sensitive = it) },
+                                        label = stringResource(R.string.automation_var_sensitive),
+                                        detail = stringResource(R.string.automation_var_sensitive_detail),
+                                        fontSize = 12.sp,
+                                    )
+                                }
                             }
                         }
                     }

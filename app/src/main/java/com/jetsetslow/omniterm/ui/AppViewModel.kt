@@ -20,6 +20,7 @@ import com.jetsetslow.omniterm.LongOperationNotifications
 import com.jetsetslow.omniterm.SessionService
 import com.jetsetslow.omniterm.keepAwakeSetting
 import com.jetsetslow.omniterm.R
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -3360,7 +3361,8 @@ class AppViewModel @JvmOverloads constructor(
     var broadcastPreset by mutableStateOf<QuickScriptEntity?>(null)
     var isBroadcastExecuting by mutableStateOf(false)
     val broadcastResults = mutableStateListOf<BroadcastResultItem>()
-    private var broadcastJob: Job? = null
+    /** The broadcast, and each retry started beside it while its other hosts still ran. */
+    private val broadcastJobs = mutableSetOf<Job>()
 
     // SFTP SCREEN FILE BROWSER
     var activeSftpTab by mutableStateOf(0) // 0: Bookmarks, 1: SFTP files, 2: Shares, 3: Transfers
@@ -4368,7 +4370,18 @@ class AppViewModel @JvmOverloads constructor(
         showSftpHidden = !showSftpHidden
         // Hiding a selected dotfile would leave it selected but out of sight, so a later bulk
         // delete or move would act on something the user cannot see.
-        if (!showSftpHidden) sftpSelected.removeAll { it.startsWith(".") }
+        if (!showSftpHidden) {
+            val hidden = sftpEntries.filter { it.name.startsWith(".") }.mapTo(HashSet(), sftpPicks::keyOf)
+            sftpSelected.removeAll { it in hidden }
+        }
+    }
+
+    /** The keys [sftpSelected] holds, for every entry of the listing. */
+    internal val sftpPicks by derivedStateOf { FilePicks(sftpEntries, sftpPath) }
+
+    /** What to say when an action that changes files can't tell two same-named [files] apart; else null. */
+    private fun FilePicks.sameNameProblem(files: List<SftpFile>): String? = firstSharingItsPath(files)?.let {
+        getApplication<Application>().getString(R.string.files_same_name_refused, it.name)
     }
 
     /** The rows the listing shows: [sftpEntries] without dotfiles when they are hidden. */
@@ -14159,12 +14172,6 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Input typed after control-mode init failed used to vanish with no sign: it was neither
-     * queued (init is over) nor sent. Re-post the init-failure red line — the same line
-     * [initControlModeSession] feeds when init fails — once per failure episode, so the first
-     * keystroke tells the user typing is disabled instead of swallowing it silently.
-     */
-    /**
      * Input typed while control mode was marked ready but had no active pane used to vanish
      * silently. It is queued for the next flush now; post one red line per episode so the user
      * knows typing is being held, not lost.
@@ -14180,6 +14187,12 @@ class AppViewModel @JvmOverloads constructor(
         TerminalSessionManager.publishTerminalSnapshot(session)
     }
 
+    /**
+     * Input typed after control-mode init failed used to vanish with no sign: it was neither
+     * queued (init is over) nor sent. Re-post the init-failure red line — the same line
+     * [initControlModeSession] feeds when init fails — once per failure episode, so the first
+     * keystroke tells the user typing is disabled instead of swallowing it silently.
+     */
     private fun warnControlInitFailedInput(session: ShellSession) {
         if (session.controlInitFailureWarned) return
         session.controlInitFailureWarned = true
@@ -22107,12 +22120,14 @@ class AppViewModel @JvmOverloads constructor(
         // Defense in depth behind the dialog's inline error: a path separator or dot-segment
         // must never reach the protocol rename (WebDAV MOVE / SFTP rename would act on it).
         entryNameError(trimmed)?.let { shareError = it; return }
+        sharePicks.sameNameProblem(listOf(file))?.let { shareError = it; return }
         shareMutate("Renamed to \"$trimmed\"") {
             it.rename(shareEntryPath(file), joinPath(sharePath, plainSegmentFor(it, trimmed)), file.isDirectory)
         }
     }
 
     fun shareDelete(file: SftpFile) {
+        sharePicks.sameNameProblem(listOf(file))?.let { shareError = it; return }
         // Folders go through the recursive tree delete (their rmdir refuses non-empty folders
         // on SMB/FTP/SFTP); a symbolic link is unlinked only, whatever it points at.
         shareMutate("Deleted \"${file.name}\"") { client ->
@@ -22253,15 +22268,16 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // ── Share browser: multi-select + batch actions ──
-    /** Names within [sharePath] selected for a bulk action; non-empty ⇒ selection mode. */
+    /** [sharePicks] keys of the rows selected for a bulk action; non-empty ⇒ selection mode. */
     val shareSelected = mutableStateListOf<String>()
+    internal val sharePicks by derivedStateOf { FilePicks(shareEntries, sharePath) }
     val shareSelectionMode: Boolean get() = shareSelected.isNotEmpty()
-    fun shareToggleSelect(name: String) {
-        if (name in shareSelected) shareSelected.remove(name) else shareSelected.add(name)
+    fun shareToggleSelect(key: String) {
+        if (key in shareSelected) shareSelected.remove(key) else shareSelected.add(key)
     }
     fun shareSelectAll() {
         shareSelected.clear()
-        shareSelected.addAll(shareEntries.map { it.name })
+        shareSelected.addAll(sharePicks.all)
     }
     fun shareClearSelection() = shareSelected.clear()
 
@@ -22269,21 +22285,9 @@ class AppViewModel @JvmOverloads constructor(
     fun shareClipSelection(move: Boolean) {
         val share = browsingShare ?: return
         if (shareSelected.isEmpty()) return
-        val byName = shareEntries.associateBy { it.name }
-        val refs = shareSelected.mapNotNull { name ->
-            byName[name]?.let { f ->
-                RemoteFileRef(
-                    shareId = share.id,
-                    sourceLabel = shareEndpointLabel(share),
-                    dir = sharePath.ifBlank { "/" },
-                    name = f.name,
-                    encodedName = f.encodedName,
-                    isDirectory = f.isDirectory,
-                    size = f.size,
-                    isSymbolicLink = f.isSymbolicLink,
-                )
-            }
-        }
+        val selected = sharePicks.entriesOf(shareSelected)
+        if (move) sharePicks.sameNameProblem(selected)?.let { shareError = it; return }
+        val refs = selected.map { shareRef(share, it) }
         stageCrossRefs(refs, move)
         clearLocalSftpClipboard()
         val verb = if (move) "Cut" else "Copied"
@@ -22295,8 +22299,8 @@ class AppViewModel @JvmOverloads constructor(
     fun shareDeleteSelected() {
         val share = browsingShare ?: return
         if (shareSelected.isEmpty() || shareOpRunning) return
-        val byName = shareEntries.associateBy { it.name }
-        val targets = shareSelected.mapNotNull { byName[it] }
+        val targets = sharePicks.entriesOf(shareSelected)
+        sharePicks.sameNameProblem(targets)?.let { shareError = it; return }
         safeScope.launch {
             shareOpRunning = true
             var ok = 0
@@ -22330,10 +22334,9 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Download every selected file into a SAF-picked destination folder (folders are skipped). */
-    fun shareDownloadSelectedToFolder(names: List<String>, treeUri: android.net.Uri, context: android.content.Context) {
+    fun shareDownloadSelectedToFolder(keys: List<String>, treeUri: android.net.Uri, context: android.content.Context) {
         val share = browsingShare ?: return
-        val byName = shareEntries.associateBy { it.name }
-        val files = names.mapNotNull { byName[it] }.filter { !it.isDirectory }
+        val files = sharePicks.entriesOf(keys).filter { !it.isDirectory }
         if (files.isEmpty()) return
         safeScope.launch {
             shareTransferRunning = true
@@ -22920,20 +22923,22 @@ class AppViewModel @JvmOverloads constructor(
 
     // ── Cross-endpoint copy/paste ──
 
+    private fun shareRef(share: NetworkShareEntity, file: SftpFile) = RemoteFileRef(
+        shareId = share.id,
+        sourceLabel = shareEndpointLabel(share),
+        dir = sharePath.ifBlank { "/" },
+        name = file.name,
+        encodedName = file.encodedName,
+        isDirectory = file.isDirectory,
+        size = file.size,
+        isSymbolicLink = file.isSymbolicLink,
+    )
+
     /** Stage one browsed-share entry on the cross-endpoint clipboard (appends while staging). */
     fun shareClipFile(file: SftpFile, move: Boolean) {
         val share = browsingShare ?: return
-        val ref = RemoteFileRef(
-            shareId = share.id,
-            sourceLabel = shareEndpointLabel(share),
-            dir = sharePath.ifBlank { "/" },
-            name = file.name,
-            isDirectory = file.isDirectory,
-            size = file.size,
-            isSymbolicLink = file.isSymbolicLink,
-            encodedName = file.encodedName,
-        )
-        stageCrossRefs(listOf(ref), move)
+        if (move) sharePicks.sameNameProblem(listOf(file))?.let { shareError = it; return }
+        stageCrossRefs(listOf(shareRef(share, file)), move)
         // A share staging replaces any same-server SFTP staging (the two would be ambiguous).
         clearLocalSftpClipboard()
         shareStatus = "${if (move) "Cut" else "Copied"} \"${file.name}\" — paste in a folder here, another share, or the SFTP tab"
@@ -22941,7 +22946,7 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun stageCrossRefs(refs: List<RemoteFileRef>, move: Boolean) {
         crossClipboard = if (crossClipboardIsMove != move) refs else {
-            (crossClipboard + refs).distinctBy { "${it.serverId}|${it.shareId}|${it.dir}|${it.name}" }
+            (crossClipboard + refs).distinctBy { "${it.serverId}|${it.shareId}|${it.dir}|${it.encodedName ?: it.name}" }
         }
         crossClipboardIsMove = move
         crossClipboardGeneration++
@@ -24051,8 +24056,8 @@ class AppViewModel @JvmOverloads constructor(
                 sftpLoadedServerId = srv.id
                 sftpSessionPaths[srv.id] = target
                 // Drop any selection that no longer refers to entries in the new listing.
-                val names = knownSwept.mapTo(HashSet()) { it.name }
-                sftpSelected.retainAll { it in names }
+                val validKeys = sftpPicks.all.toHashSet()
+                sftpSelected.retainAll { it in validKeys }
                 // Janitor: staging files a dead process left here are swept in the background.
                 sweepStaleStagedFilesAsync(client, target, listing) { selectedServerId == targetServerId }
                 if (showSftpFolderSizes) measureSftpFolderSizes(srv, knownSwept)
@@ -24652,10 +24657,10 @@ class AppViewModel @JvmOverloads constructor(
      * selections), which can never collide.
      */
     fun plannedArchiveName(format: String, only: SftpFile? = null): String? {
-        val names = if (only != null) listOf(only.name) else sftpSelected.toList()
-        if (names.size != 1) return null
+        val entries = if (only != null) listOf(only) else sftpPicks.entriesOf(sftpSelected)
+        val name = entries.map { it.name }.distinct().singleOrNull() ?: return null
         val ext = when (format) { "zip" -> "zip"; "tar" -> "tar"; "7z" -> "7z"; else -> "tar.gz" }
-        return "${names.first().substringBeforeLast('.', names.first())}.$ext"
+        return "${name.substringBeforeLast('.', name)}.$ext"
     }
 
     /**
@@ -24665,7 +24670,8 @@ class AppViewModel @JvmOverloads constructor(
     fun sftpArchiveSelection(format: String, only: SftpFile? = null) {
         if (sftpOpRunning) return
         val srv = selectedServer ?: return
-        val names = if (only != null) listOf(only.name) else sftpSelected.toList()
+        val entries = if (only != null) listOf(only) else sftpPicks.entriesOf(sftpSelected)
+        val names = entries.map { it.name }.distinct()
         if (names.isEmpty()) return
         val ext = when (format) { "zip" -> "zip"; "tar" -> "tar"; "7z" -> "7z"; else -> "tar.gz" }
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(java.util.Date())
@@ -24813,6 +24819,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun sftpDelete(file: SftpFile) {
         if (sftpOpRunning) return
+        sftpPicks.sameNameProblem(listOf(file))?.let { sftpError = it; return }
         val srv = selectedServer
         safeScope.launch {
             sftpOpRunning = true
@@ -24838,6 +24845,7 @@ class AppViewModel @JvmOverloads constructor(
         val trimmed = newName.trim()
         if (trimmed.isBlank() || trimmed == file.name) return
         if (sftpOpRunning) return
+        sftpPicks.sameNameProblem(listOf(file))?.let { sftpError = it; return }
         val srv = selectedServer
         safeScope.launch {
             sftpOpRunning = true
@@ -24934,45 +24942,49 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // ── Multi-select + copy / cut / move ──
-    fun sftpToggleSelect(name: String) {
-        if (name in sftpSelected) sftpSelected.remove(name) else sftpSelected.add(name)
+    fun sftpToggleSelect(key: String) {
+        if (key in sftpSelected) sftpSelected.remove(key) else sftpSelected.add(key)
     }
 
     fun sftpSelectAll() {
         sftpSelected.clear()
         // Visible rows only: with dotfiles hidden, selecting rows the user cannot see would let a
         // bulk delete or move act on them unseen.
-        sftpSelected.addAll(sftpVisibleEntries.map { it.name })
+        sftpSelected.addAll(sftpVisibleEntries.map(sftpPicks::keyOf))
     }
 
     fun sftpClearSelection() = sftpSelected.clear()
 
     /** Stage the current selection on the clipboard. [move] = cut (the originals are removed on paste). */
-    fun sftpClipSelection(move: Boolean) {
-        if (sftpSelected.isEmpty()) return
+    fun sftpClipSelection(move: Boolean) = sftpClip(sftpPicks.entriesOf(sftpSelected), move)
+
+    /** Stage [files] of the open folder on the clipboard and end the selection. */
+    fun sftpClip(files: List<SftpFile>, move: Boolean) {
+        val picks = sftpPicks
+        // Two entries with one path are one copy: pasting it twice would clash with itself.
+        val selected = files.distinctBy(picks::pathOf)
+        if (selected.isEmpty()) return
+        if (move) picks.sameNameProblem(selected)?.let { sftpError = it; return }
         val srv = selectedServer
         sftpClipboardGeneration++
-        sftpClipboard = sftpSelected.map { joinPath(sftpPath, it) }
+        sftpClipboard = selected.map(picks::pathOf)
         sftpClipboardIsMove = move
         sftpClipboardServerId = srv?.id
         clearPendingSftpPaste()
         // Mirror the staging onto the cross-endpoint clipboard so the same copy/cut can be pasted
         // into a network share's browser or onto a different host, not just back on this server.
         if (srv != null) {
-            val byName = sftpEntries.associateBy { it.name }
-            crossClipboard = sftpSelected.mapNotNull { name ->
-                byName[name]?.let { f ->
-                    RemoteFileRef(
-                        serverId = srv.id,
-                        sourceLabel = srv.name,
-                        dir = sftpPath.ifBlank { "/" },
-                        name = f.name,
-                        encodedName = f.encodedName,
-                        isDirectory = f.isDirectory,
-                        size = f.size,
-                        isSymbolicLink = f.isSymbolicLink,
-                    )
-                }
+            crossClipboard = selected.map { f ->
+                RemoteFileRef(
+                    serverId = srv.id,
+                    sourceLabel = srv.name,
+                    dir = sftpPath.ifBlank { "/" },
+                    name = f.name,
+                    encodedName = f.encodedName,
+                    isDirectory = f.isDirectory,
+                    size = f.size,
+                    isSymbolicLink = f.isSymbolicLink,
+                )
             }
             crossClipboardIsMove = move
             crossClipboardGeneration++
@@ -25246,7 +25258,8 @@ class AppViewModel @JvmOverloads constructor(
     fun sftpDeleteSelected() {
         if (sftpSelected.isEmpty() || sftpOpRunning) return
         val srv = selectedServer
-        val targets = sftpEntries.filter { it.name in sftpSelected }
+        val targets = sftpPicks.entriesOf(sftpSelected)
+        sftpPicks.sameNameProblem(targets)?.let { sftpError = it; return }
         // Capture the directory (and sudo mode) the selection was made in. The loop suspends on
         // each delete; re-reading the live sftpPath per iteration would delete same-named files
         // in whatever folder the user navigated to meanwhile.
@@ -25353,27 +25366,29 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Download multiple remote files into a user-picked SAF folder, one file per transfer row. */
     fun sftpDownloadFilesToFolder(
-        remoteNames: List<String>,
+        remoteKeys: List<String>,
         folderUri: android.net.Uri,
         context: android.content.Context,
     ) {
-        val names = remoteNames.distinct().filter { it.isNotBlank() }
-        if (names.isEmpty()) return
+        if (remoteKeys.isEmpty()) return
         safeScope.launch {
             val srv = selectedServer ?: return@launch
             val client = sftpClientFor(srv)
             val remoteDir = sftpPath
+            val items = sftpPicks.entriesOf(remoteKeys.distinct())
+            if (items.isEmpty()) return@launch
             var ok = 0
             var firstErr: String? = null
             sftpError = null
-            val batchId = beginTransferBatch(names.size, endpointId = srv.id)
+            val batchId = beginTransferBatch(items.size, endpointId = srv.id)
             try {
-                for (name in names) {
+                for (entry in items) {
                     if (isTransferBatchCancelled(batchId)) {
                         if (firstErr == null) firstErr = "Cancelled"
                         break
                     }
-                    val remotePath = joinPath(remoteDir, name)
+                    val name = entry.name
+                    val remotePath = joinPath(remoteDir, entry.encodedName ?: entry.name)
                     val transferId = addSftpTransfer(srv, "Download", name, remotePath)
                     activeTransferAborters[transferId] = { client.cancelActiveTransfers() }
                     var destUri: android.net.Uri? = null
@@ -25381,7 +25396,7 @@ class AppViewModel @JvmOverloads constructor(
                         destUri = createDocumentInTree(context, folderUri, name)
                         // Known listing size (when the listing reported one) holds the copy to
                         // account; the checked download also refuses a short-on-cancel return.
-                        val expectedSize = sftpEntries.firstOrNull { it.name == name }?.size ?: 0L
+                        val expectedSize = entry.size
                         val copied = withContext(Dispatchers.IO) {
                             context.contentResolver.openOutputStream(destUri, "wt").use { output ->
                                 output ?: throw java.io.IOException("Could not open destination for $name.")
@@ -25407,9 +25422,9 @@ class AppViewModel @JvmOverloads constructor(
                 endTransferBatch(batchId)
                 withContext(NonCancellable + Dispatchers.IO) { runCatching { client.close() } }
             }
-            sftpSelected.removeAll(names.toSet())
+            sftpSelected.removeAll(remoteKeys.toSet())
             sftpError = firstErr
-            sftpStatus = if (firstErr == null) "Downloaded " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, ok, ok) else "Downloaded $ok of " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, names.size, names.size) + " — see error"
+            sftpStatus = if (firstErr == null) "Downloaded " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, ok, ok) else "Downloaded $ok of " + getApplication<Application>().resources.getQuantityString(R.plurals.count_files, items.size, items.size) + " — see error"
         }
     }
 
@@ -26230,15 +26245,22 @@ class AppViewModel @JvmOverloads constructor(
         get() = broadcastResults.filter { it.didNotSucceed }.map { it.serverId }
 
     /**
+     * Whether a host that did not succeed can be retried now: also while the run's other hosts
+     * still go (owner, 2026-12-29), but not while Stop is ending them.
+     */
+    val canRetryBroadcastHosts: Boolean
+        get() = !(isBroadcastExecuting && broadcastStopRequested)
+
+    /**
      * Runs the cards' run again on [ids] (hosts that did not succeed, as the confirmation listed
      * them: one card's, or every one that failed) as the run's next attempt on each: the same
      * command with the same values, or the same file, and as the run ran ([FleetRunOptions]),
      * whatever Broadcast's switches say now (owner, 2026-12-04). A run with sudo asks again. It
      * stays the same run in the history, which keeps each host's earlier attempts; the other cards
-     * keep their results.
+     * keep their results, and hosts the run still goes on keep going.
      */
     fun retryFailedBroadcastHosts(ids: List<Int> = broadcastRetryableIds) {
-        if (ids.isEmpty() || isBroadcastExecuting || lastBroadcastCommand.isBlank()) return
+        if (ids.isEmpty() || !canRetryBroadcastHosts || lastBroadcastCommand.isBlank()) return
         val cards = broadcastResults.filter { it.serverId in ids && it.didNotSucceed }
         val run = cards.firstNotNullOfOrNull { card -> broadcastCardRun[card.serverId]?.let(historyRuns::get) } ?: return
         // Hosts are named by id: one with auto refresh off, or offline now, is tried as the user asked.
@@ -26259,12 +26281,13 @@ class AppViewModel @JvmOverloads constructor(
      * ([FleetRetry.problem]) is not.
      */
     fun retryFleetRunHosts(run: FleetRunEntity, serverIds: List<Int>) {
-        if (isBroadcastExecuting || serverIds.isEmpty()) return
+        if (serverIds.isEmpty()) return
         // On the cards still: the run's own values and file are known.
         if (isOnBroadcastCards(run.runKey)) {
             retryFailedBroadcastHosts(serverIds)
             return
         }
+        if (isBroadcastExecuting) return
         if (FleetRetry.problem(run) != null) return
         safeScope.launch {
             val results = FleetRetry.latest(fleetRunResults(run.id))
@@ -26304,22 +26327,60 @@ class AppViewModel @JvmOverloads constructor(
         )
     }
 
-    /** [run]'s next attempt on each host in [attempts] (by id, the attempt it is), as [run] ran. */
+    /**
+     * [run]'s next attempt on each host in [attempts] (by id, the attempt it is), as [run] ran. It
+     * goes beside whatever of the run is still going. The cards are taken over at once, so a second
+     * tap finds nothing left to retry, and each earlier attempt is saved with the start of the new
+     * one: its card is gone by the time the run ends.
+     */
     private fun startFleetRetry(run: PendingFleetRun, attempts: Map<Int, Int>) {
-        if (isBroadcastExecuting || historyRuns[run.runKey] !== run) return
+        if (!canRetryBroadcastHosts || historyRuns[run.runKey] !== run) return
+        flushBroadcastOutputs()
+        // In the cards' order, which a rolling retry's batches follow.
+        val cards = broadcastResults.filter {
+            it.didNotSucceed && attempts[it.serverId] == it.attempt + 1 && broadcastCardRun[it.serverId] == run.runKey
+        }
+        if (cards.isEmpty()) return
+        val ids = cards.map { it.serverId }
+        val earlier = cards.map(::savedFleetHost)
         broadcastStopRequested = false
-        isBroadcastExecuting = true
         run.dirty = true
         val push = lastBroadcastPush
-        broadcastJob = safeScope.launch {
-            val byId = repository.getAllServers().associateBy { it.id }
-            // In the cards' order, which a rolling retry's batches follow.
-            val selected = broadcastResults.map { it.serverId }.filter { it in attempts }.mapNotNull(byId::get)
-            if (selected.isEmpty()) {
-                isBroadcastExecuting = false
-                return@launch
+        cards.forEach { card ->
+            broadcastCardOperation.remove(card.serverId)
+            resetBroadcastBuilder(card.serverId)
+            updateBroadcastResult(card.serverId) {
+                BroadcastResultItem(card.serverId, card.serverName, status = BroadcastStatus.Running, attempt = card.attempt + 1)
             }
-            runFleetHosts(run, selected, push, attempts)
+        }
+        launchFleetJob {
+            val byId = try {
+                repository.getAllServers().associateBy { it.id }
+            } catch (e: CancellationException) {
+                markRunningBroadcastsFailed(getApplication<Application>().getString(R.string.broadcast_stopped), ids)
+                throw e
+            }
+            // One deleted since the confirmation says so on its card.
+            val missing = cards.filter { it.serverId !in byId }.map { it.serverId to it.serverName }
+            runFleetHosts(run, ids.mapNotNull(byId::get), push, attempts, missing, earlier)
+        }
+    }
+
+    /**
+     * Runs [block], a broadcast or a retry, as one of [broadcastJobs]. It is one of them before it
+     * can end or be stopped, and whichever ends last saves the history.
+     */
+    private fun launchFleetJob(block: suspend () -> Unit) {
+        isBroadcastExecuting = true
+        safeScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val job = coroutineContext.job
+            broadcastJobs += job
+            try {
+                block()
+            } finally {
+                broadcastJobs -= job
+                updateBroadcastExecuting()
+            }
         }
     }
 
@@ -26423,12 +26484,7 @@ class AppViewModel @JvmOverloads constructor(
             val updated = hosts.map { host ->
                 if ((host.serverId to host.attempt) in stale) host.copy(status = BroadcastStatus.Failure.name, note = note) else host
             }
-            try {
-                repository.recordFleetRun(run.copy(finishedAt = now), updated)
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                android.util.Log.w("OmniTermFleet", "Ending an interrupted fleet run failed", e)
-            }
+            recordFleetRunOrLog(run.copy(finishedAt = now), updated, "Ending an interrupted fleet run failed")
         }
     }
 
@@ -26710,13 +26766,18 @@ class AppViewModel @JvmOverloads constructor(
     /** Hosts the app runs or follows again on their own, after the broadcast itself ended. */
     private val broadcastHostJobs = mutableMapOf<Int, Job>()
     /** Set by Stop, so cancelling ends the tmux runs on the hosts; leaving the app does not. */
-    private var broadcastStopRequested = false
+    private var broadcastStopRequested by mutableStateOf(false)
+    /**
+     * The broadcast or retry each card is part of. One that is stopped, times out or stops on a
+     * failure marks its own cards only, never a host retried beside it.
+     */
+    private val broadcastCardOperation = mutableMapOf<Int, String>()
     /** "Reconnect now" for a host waiting between automatic reconnects. */
     private val broadcastReconnectNow = java.util.concurrent.ConcurrentHashMap<Int, CompletableDeferred<Unit>>()
 
     private fun updateBroadcastExecuting() {
         val was = isBroadcastExecuting
-        isBroadcastExecuting = broadcastJob?.isActive == true || broadcastHostJobs.values.any { it.isActive }
+        isBroadcastExecuting = broadcastJobs.isNotEmpty() || broadcastHostJobs.values.any { it.isActive }
         if (was && !isBroadcastExecuting) saveFleetRunHistory()
     }
 
@@ -26733,9 +26794,7 @@ class AppViewModel @JvmOverloads constructor(
         val saves = historyRuns.values.filter { it.dirty }.map { run ->
             run.dirty = false
             // Each card is its host's last attempt; the earlier ones are saved already, and stay.
-            val hosts = broadcastResults.filter { broadcastCardRun[it.serverId] == run.runKey }.map { item ->
-                FleetRunHistory.host(item.serverId, item.serverName, item.status.name, item.note, item.output, item.truncated, item.attempt)
-            }
+            val hosts = broadcastResults.filter { broadcastCardRun[it.serverId] == run.runKey }.map(::savedFleetHost)
             pendingFleetRunEntity(run, now) to hosts
         }
         // A run a retry took every card from is saved already and is done with.
@@ -26743,16 +26802,36 @@ class AppViewModel @JvmOverloads constructor(
         if (saves.isEmpty()) return
         val scope = if (safeScope.isActive) safeScope else TerminalSessionManager.scope
         scope.launch {
-            for ((run, hosts) in saves) {
-                try {
-                    repository.recordFleetRun(run, hosts)
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    android.util.Log.w("OmniTermFleet", "Saving a run to the history failed", e)
-                }
-            }
+            for ((run, hosts) in saves) recordFleetRunOrLog(run, hosts, "Saving a run to the history failed")
         }
     }
+
+    /** Saves [run] with [hosts]; a save that fails is logged as [failure] and never ends the run itself. */
+    private suspend fun recordFleetRunOrLog(run: FleetRunEntity, hosts: List<FleetRunHostEntity>, failure: String) {
+        try {
+            repository.recordFleetRun(run, hosts)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            android.util.Log.w("OmniTermFleet", failure, e)
+        }
+    }
+
+    /**
+     * Saves [serverId]'s result as it ends while others of its run still go, as automation's runs do: the run
+     * opened from the history then says what the cards say, and a process that dies keeps what had finished.
+     * The run's last host is left to [saveFleetRunHistory], which knows when the run ended.
+     */
+    private suspend fun saveFinishedFleetHost(serverId: Int) {
+        val run = broadcastCardRun[serverId]?.let(historyRuns::get) ?: return
+        fun going(item: BroadcastResultItem) = item.status == BroadcastStatus.Running || item.status == BroadcastStatus.Waiting
+        val card = broadcastResults.firstOrNull { it.serverId == serverId }?.takeUnless(::going) ?: return
+        if (broadcastResults.none { broadcastCardRun[it.serverId] == run.runKey && going(it) }) return
+        recordFleetRunOrLog(pendingFleetRunEntity(run, run.startedAt), listOf(savedFleetHost(card)), "Saving a finished host to the history failed")
+    }
+
+    /** [item], a host's attempt, as its history row. */
+    private fun savedFleetHost(item: BroadcastResultItem): FleetRunHostEntity =
+        FleetRunHistory.host(item.serverId, item.serverName, item.status.name, item.note, item.output, item.truncated, item.attempt)
 
     /** [run] as its history row, finished at [finishedAt] (its start while still running). */
     private fun pendingFleetRunEntity(run: PendingFleetRun, finishedAt: Long) = FleetRunEntity(
@@ -26773,7 +26852,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /**
      * Saves [run] in the history as it starts, its hosts running (its [missing] hosts not run,
-     * with why), as automation's runs are saved: if this process dies mid-run, the history
+     * with why) and, for a retry, each host's [earlier] attempt, as automation's runs are saved: if this process dies mid-run, the history
      * still shows the run, and [reconcileInterruptedFleetRuns] ends its hosts at the next
      * start. A failed save never ends the run itself.
      */
@@ -26782,6 +26861,7 @@ class AppViewModel @JvmOverloads constructor(
         selected: List<ServerEntity>,
         attempts: Map<Int, Int>,
         missing: List<Pair<Int, String>>,
+        earlier: List<FleetRunHostEntity>,
     ) {
         val removed = getApplication<Application>().getString(R.string.broadcast_host_removed)
         val hosts = selected.map { srv ->
@@ -26789,12 +26869,7 @@ class AppViewModel @JvmOverloads constructor(
         } + missing.map { (id, name) ->
             FleetRunHistory.host(id, name, BroadcastStatus.NotRun.name, removed, "", truncated = false, attempt = attempts[id] ?: 1)
         }
-        try {
-            repository.recordFleetRun(pendingFleetRunEntity(run, run.startedAt), hosts)
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            android.util.Log.w("OmniTermFleet", "Saving a started run to the history failed", e)
-        }
+        recordFleetRunOrLog(pendingFleetRunEntity(run, run.startedAt), earlier + hosts, "Saving a started run to the history failed")
     }
 
     /**
@@ -26861,13 +26936,12 @@ class AppViewModel @JvmOverloads constructor(
         lastBroadcastPush = push
         lastBroadcastOptions = options
         broadcastStopRequested = false
-        isBroadcastExecuting = true
         broadcastResults.clear()
         clearBroadcastBuilders()
         broadcastCardRun.clear()
         historyRuns.clear()
 
-        broadcastJob = safeScope.launch {
+        launchFleetJob {
             val allServers = repository.getAllServers()
             val selected = when {
                 // The confirmation dialog already resolved the exact target set. Cached reachability
@@ -26888,10 +26962,7 @@ class AppViewModel @JvmOverloads constructor(
             val missing = resolvedIds?.distinct().orEmpty()
                 .filter { it !in selectedIds }
                 .mapNotNull { id -> frozenNames[id]?.let { id to it } }
-            if (selected.isEmpty() && missing.isEmpty()) {
-                isBroadcastExecuting = false
-                return@launch
-            }
+            if (selected.isEmpty() && missing.isEmpty()) return@launchFleetJob
             val run = PendingFleetRun(runId, System.currentTimeMillis(), cmd, scriptName, source, pushedFile = push?.fileName, options = options)
             historyRuns[runId] = run
             runFleetHosts(run, selected, push, attempts = emptyMap(), missing = missing)
@@ -26902,7 +26973,8 @@ class AppViewModel @JvmOverloads constructor(
      * Runs [run]'s command, or pushes [push], on [selected] as [run]'s options say, each host's
      * card becoming its attempt in [attempts] (1 for a host not in it; a retry's are the next):
      * every host at once, or a rolling run's batches, stopping as its failure limit says, each
-     * batch within the run's time limit unless it runs in tmux. Runs in the Broadcast job.
+     * batch within the run's time limit unless it runs in tmux. Runs in a job of its own
+     * ([launchFleetJob]). [earlier] is what a retry's hosts did before, for the history.
      */
     private suspend fun runFleetHosts(
         run: PendingFleetRun,
@@ -26912,11 +26984,14 @@ class AppViewModel @JvmOverloads constructor(
         // Confirmed hosts gone by execution time (id to the name the confirmation listed):
         // each gets a not-run card with why, never a silent drop.
         missing: List<Pair<Int, String>> = emptyList(),
+        earlier: List<FleetRunHostEntity> = emptyList(),
     ) {
         val options = run.options
         val cmd = run.command
         selected.forEach { broadcastCardRun[it.id] = run.runKey }
         val operationId = "fleet-broadcast-${UUID.randomUUID()}"
+        selected.forEach { broadcastCardOperation[it.id] = operationId }
+        fun ownCards() = selected.map { it.id }.filter { broadcastCardOperation[it] == operationId }
         LongOperationNotifications.start(
             getApplication(),
             operationId,
@@ -26966,13 +27041,14 @@ class AppViewModel @JvmOverloads constructor(
                             else -> broadcastHostPlain(srv, cmd, options.sudo)
                         }
                     }
+                    saveFinishedFleetHost(srv.id)
                 }
             }.awaitAll()
         }
         try {
             // In the history from the start, running: a died process leaves this row behind
             // for the next start's reconcile instead of nothing at all.
-            persistFleetRunStart(run, selected, attempts, missing)
+            persistFleetRunStart(run, selected, attempts, missing, earlier)
             var failedSoFar = 0
             for ((index, batch) in batches.withIndex()) {
                 // A tmux run outlives a dropped connection, so it is not cut off at the plain
@@ -26988,22 +27064,21 @@ class AppViewModel @JvmOverloads constructor(
                         } else {
                             app.getString(R.string.broadcast_not_run_over_threshold, failedSoFar, selected.size, options.failurePercent)
                         },
+                        ownCards(),
                     )
                     break
                 }
             }
             succeeded = missing.isEmpty() && selected.all { host -> broadcastResults.firstOrNull { it.serverId == host.id }?.status == BroadcastStatus.Success }
         } catch (e: TimeoutCancellationException) {
-            markRunningBroadcastsFailed(app.getString(R.string.broadcast_timed_out, (timeoutMs / 60_000).coerceAtLeast(1L)))
-            markWaitingBroadcastsNotRun(app.getString(R.string.broadcast_not_run_timed_out))
+            markRunningBroadcastsFailed(app.getString(R.string.broadcast_timed_out, (timeoutMs / 60_000).coerceAtLeast(1L)), ownCards())
+            markWaitingBroadcastsNotRun(app.getString(R.string.broadcast_not_run_timed_out), ownCards())
         } catch (e: CancellationException) {
             cancelled = true
-            if (options.inTmux && broadcastStopRequested) stopBroadcastTmuxRuns(selected.map { it.id })
-            markRunningBroadcastsFailed(app.getString(R.string.broadcast_stopped))
-            markWaitingBroadcastsNotRun(app.getString(R.string.broadcast_not_run_stopped))
+            if (options.inTmux && broadcastStopRequested) stopBroadcastTmuxRuns(ownCards())
+            markRunningBroadcastsFailed(app.getString(R.string.broadcast_stopped), ownCards())
+            markWaitingBroadcastsNotRun(app.getString(R.string.broadcast_not_run_stopped), ownCards())
         } finally {
-            broadcastJob = null
-            updateBroadcastExecuting()
             LongOperationNotifications.finish(
                 getApplication(),
                 operationId,
@@ -27015,7 +27090,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun stopFleetBroadcast() {
         broadcastStopRequested = true
-        broadcastJob?.cancel()
+        broadcastJobs.toList().forEach { it.cancel() }
         broadcastHostJobs.values.toList().forEach { it.cancel() }
     }
 
@@ -27313,6 +27388,7 @@ class AppViewModel @JvmOverloads constructor(
         if (broadcastHostJobs[serverId]?.isActive == true) return
         if (broadcastResults.none { it.serverId == serverId }) return
         broadcastStopRequested = false
+        broadcastCardOperation.remove(serverId)
         broadcastCardRun[serverId]?.let { historyRuns[it]?.dirty = true }
         resetBroadcastBuilder(serverId)
         updateBroadcastResult(serverId) { it.copy(output = "", truncated = false, status = BroadcastStatus.Running, note = null) }
@@ -27327,6 +27403,7 @@ class AppViewModel @JvmOverloads constructor(
                     return@launch
                 }
                 block(srv)
+                saveFinishedFleetHost(serverId)
             } catch (e: CancellationException) {
                 // A superseded job (stopped, then relaunched for the same host) must not mark
                 // the replacement job's card failed or unregister it.
@@ -27469,22 +27546,22 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Hosts of a rolling run still waiting for their batch: they will not run now. */
-    private fun markWaitingBroadcastsNotRun(message: String) {
+    private fun markWaitingBroadcastsNotRun(message: String, serverIds: List<Int>) {
         for (i in broadcastResults.indices) {
             val current = broadcastResults[i]
-            if (current.status == BroadcastStatus.Waiting) broadcastResults[i] = current.copy(status = BroadcastStatus.NotRun, note = message)
+            if (current.serverId in serverIds && current.status == BroadcastStatus.Waiting) broadcastResults[i] = current.copy(status = BroadcastStatus.NotRun, note = message)
         }
     }
 
-    private fun markRunningBroadcastsFailed(message: String, serverIds: List<Int>? = null) {
+    private fun markRunningBroadcastsFailed(message: String, serverIds: List<Int>) {
         // A stopped or timed-out host keeps what it streamed, buffered chunks included.
         broadcastResults.filter { current ->
-            (serverIds == null || current.serverId in serverIds) &&
+            current.serverId in serverIds &&
                 current.status in listOf(BroadcastStatus.Running, BroadcastStatus.Reconnecting, BroadcastStatus.Detached)
         }.forEach { flushBroadcastOutput(it.serverId) }
         for (i in broadcastResults.indices) {
             val current = broadcastResults[i]
-            if (serverIds != null && current.serverId !in serverIds) continue
+            if (current.serverId !in serverIds) continue
             if (current.status in listOf(BroadcastStatus.Running, BroadcastStatus.Reconnecting, BroadcastStatus.Detached)) {
                 broadcastResults[i] = current.copy(status = BroadcastStatus.Failure, note = message)
             }

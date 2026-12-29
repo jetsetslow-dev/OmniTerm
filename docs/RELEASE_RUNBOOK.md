@@ -15,7 +15,7 @@ The public Git history was intentionally reset after `v0.9.239` to remove creden
 
 1. Merge or push a tested commit to `main`. The aggregate CodeQL workflow analyzes the code and makes sure both flavors were tested and linted: it reuses the pull request's result when main holds exactly the same files (`scripts/pr-already-tested.sh`) and runs the tests itself otherwise. Signed files are always built from main, never taken from a pull request. Only its successful completion starts the automatic prerelease. Its tag is deterministic for that SHA (for example `v1.2.3-main.1`), so rerunning the workflow does not allocate a new version.
 
-   A commit that leaves the app as it was in the newest published release (documents, tests, checks) publishes nothing: the run ends green after its first job, **Look for changes to the app**, which prints the reason (`scripts/app-changed.py`). It compares with the newest published release, so an app change whose own release failed goes out with the next merge.
+   A commit that leaves the app as it was in the newest published release (documents, tests, checks, the release workflow itself) publishes nothing: the run ends green after its first job, **Look for changes to the app**, which prints the reason (`scripts/app-changed.py`). It compares with the newest published release, so an app change whose own release failed goes out with the next merge.
 2. Confirm the Android build/tests, provenance attestation, internal Play upload, and GitHub prerelease all succeeded.
 3. From a clean local `main` exactly equal to `origin/main`, run:
 

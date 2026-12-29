@@ -351,7 +351,7 @@ class FilesStatesUiRobolectricTest {
 
         setFilesContent { SftpFilesTab(model) }
 
-        runBlocking { withContext(main) { model.sftpSelected.add("a.txt") } }
+        runBlocking { withContext(main) { model.sftpSelectAll() } }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithContentDescription("Download selected files").assertIsEnabled()
         val item = SftpTransferItem(

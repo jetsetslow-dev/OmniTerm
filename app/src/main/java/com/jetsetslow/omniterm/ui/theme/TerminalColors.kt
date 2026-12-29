@@ -28,6 +28,11 @@ val TERMINAL_SCHEMES: List<TerminalScheme> = listOf(
     TerminalScheme("system", "App theme"),
     TerminalScheme("omni_dark", "Omni Dark"),
     TerminalScheme("solarized_dark", "Solarized"),
+    TerminalScheme("solarized_light", "Solarized Light"),
+    TerminalScheme("gruvbox_dark", "Gruvbox"),
+    TerminalScheme("nord", "Nord"),
+    TerminalScheme("dracula", "Dracula"),
+    TerminalScheme("catppuccin_mocha", "Catppuccin"),
     TerminalScheme("matrix", "Matrix"),
     TerminalScheme("light", "Light"),
 )
@@ -126,6 +131,117 @@ internal val SOLARIZED_ANSI = intArrayOf(
     0xFFFDF6E3.toInt(), // 15 bright white: base3
 )
 
+/** These colours with some replaced: a scheme's own set, with the ones too dim for text lifted. */
+private fun IntArray.with(vararg lifted: Pair<Int, Int>): IntArray =
+    copyOf().also { colours -> lifted.forEach { (index, colour) -> colours[index] = colour } }
+
+// The schemes below paint coloured backgrounds in their published colours and text in the same set
+// with the dim ones lifted toward white to clear 4.5:1 on the scheme's background.
+
+// Gruvbox Dark (Pavel Pertsev / morhetz, MIT licence, https://github.com/morhetz/gruvbox).
+internal val GRUVBOX_DARK_ANSI = intArrayOf(
+    0xFF282828.toInt(), // 0 black
+    0xFFCC241D.toInt(), // 1 red
+    0xFF98971A.toInt(), // 2 green
+    0xFFD79921.toInt(), // 3 yellow
+    0xFF458588.toInt(), // 4 blue
+    0xFFB16286.toInt(), // 5 purple
+    0xFF689D6A.toInt(), // 6 aqua
+    0xFFA89984.toInt(), // 7 light gray
+    0xFF928374.toInt(), // 8 bright black
+    0xFFFB4934.toInt(), // 9 bright red
+    0xFFB8BB26.toInt(), // 10 bright green
+    0xFFFABD2F.toInt(), // 11 bright yellow
+    0xFF83A598.toInt(), // 12 bright blue
+    0xFFD3869B.toInt(), // 13 bright purple
+    0xFF8EC07C.toInt(), // 14 bright aqua
+    0xFFEBDBB2.toInt(), // 15 fg
+)
+
+internal val GRUVBOX_DARK_ANSI_FG = GRUVBOX_DARK_ANSI.with(
+    1 to 0xFFDD6C67.toInt(),
+    4 to 0xFF61989A.toInt(),
+    5 to 0xFFBD7B99.toInt(),
+    8 to 0xFF9A8C7E.toInt(),
+    9 to 0xFFFB533F.toInt(),
+)
+
+// Nord (Arctic Ice Studio / Sven Greb, MIT licence, https://www.nordtheme.com).
+internal val NORD_ANSI = intArrayOf(
+    0xFF3B4252.toInt(), // 0 nord1
+    0xFFBF616A.toInt(), // 1 nord11 red
+    0xFFA3BE8C.toInt(), // 2 nord14 green
+    0xFFEBCB8B.toInt(), // 3 nord13 yellow
+    0xFF81A1C1.toInt(), // 4 nord9 blue
+    0xFFB48EAD.toInt(), // 5 nord15 purple
+    0xFF88C0D0.toInt(), // 6 nord8 cyan
+    0xFFE5E9F0.toInt(), // 7 nord5
+    0xFF4C566A.toInt(), // 8 nord3 bright black
+    0xFFBF616A.toInt(), // 9 bright red
+    0xFFA3BE8C.toInt(), // 10 bright green
+    0xFFEBCB8B.toInt(), // 11 bright yellow
+    0xFF81A1C1.toInt(), // 12 bright blue
+    0xFFB48EAD.toInt(), // 13 bright purple
+    0xFF8FBCBB.toInt(), // 14 nord7
+    0xFFECEFF4.toInt(), // 15 nord6
+)
+
+internal val NORD_ANSI_FG = NORD_ANSI.with(
+    1 to 0xFFCF888F.toInt(),
+    5 to 0xFFB590AF.toInt(),
+    8 to 0xFF969CA7.toInt(),
+    9 to 0xFFCF888F.toInt(),
+    13 to 0xFFB590AF.toInt(),
+)
+
+// Dracula (Zeno Rocha / Dracula Theme, MIT licence, https://draculatheme.com).
+internal val DRACULA_ANSI = intArrayOf(
+    0xFF21222C.toInt(), // 0 black
+    0xFFFF5555.toInt(), // 1 red
+    0xFF50FA7B.toInt(), // 2 green
+    0xFFF1FA8C.toInt(), // 3 yellow
+    0xFFBD93F9.toInt(), // 4 purple
+    0xFFFF79C6.toInt(), // 5 pink
+    0xFF8BE9FD.toInt(), // 6 cyan
+    0xFFF8F8F2.toInt(), // 7 foreground
+    0xFF6272A4.toInt(), // 8 bright black (comment)
+    0xFFFF6E6E.toInt(), // 9 bright red
+    0xFF69FF94.toInt(), // 10 bright green
+    0xFFFFFFA5.toInt(), // 11 bright yellow
+    0xFFD6ACFF.toInt(), // 12 bright purple
+    0xFFFF92DF.toInt(), // 13 bright pink
+    0xFFA4FFFF.toInt(), // 14 bright cyan
+    0xFFFFFFFF.toInt(), // 15 bright white
+)
+
+internal val DRACULA_ANSI_FG = DRACULA_ANSI.with(
+    8 to 0xFF8390B7.toInt(),
+)
+
+// Catppuccin Mocha (Catppuccin, MIT licence, https://github.com/catppuccin/catppuccin).
+internal val CATPPUCCIN_MOCHA_ANSI = intArrayOf(
+    0xFF45475A.toInt(), // 0 surface1
+    0xFFF38BA8.toInt(), // 1 red
+    0xFFA6E3A1.toInt(), // 2 green
+    0xFFF9E2AF.toInt(), // 3 yellow
+    0xFF89B4FA.toInt(), // 4 blue
+    0xFFF5C2E7.toInt(), // 5 pink
+    0xFF94E2D5.toInt(), // 6 teal
+    0xFFBAC2DE.toInt(), // 7 subtext1
+    0xFF585B70.toInt(), // 8 bright black (surface2)
+    0xFFF38BA8.toInt(), // 9 bright red
+    0xFFA6E3A1.toInt(), // 10 bright green
+    0xFFF9E2AF.toInt(), // 11 bright yellow
+    0xFF89B4FA.toInt(), // 12 bright blue
+    0xFFF5C2E7.toInt(), // 13 bright pink
+    0xFF94E2D5.toInt(), // 14 bright teal
+    0xFFA6ADC8.toInt(), // 15 subtext0
+)
+
+internal val CATPPUCCIN_MOCHA_ANSI_FG = CATPPUCCIN_MOCHA_ANSI.with(
+    8 to 0xFF838695.toInt(),
+)
+
 // High Contrast Dark: every ANSI text colour 7:1 or more on black (xterm's dark red was 3.6:1,
 // its bright black 2.5:1). Same hues, lifted.
 internal val HIGH_CONTRAST_DARK_ANSI_FG = intArrayOf(
@@ -158,6 +274,11 @@ internal val CONSOLE_TERMINAL_LIGHT_TEXT = Color(0xFF151A1E)
  */
 fun terminalPalette(key: String, kind: OmniThemeKind, scheme: ColorScheme): TerminalPalette = when (key) {
     "solarized_dark" -> TerminalPalette(Color(0xFF002B36), Color(0xFFEEE8D5), Color(0xFFB58900), SOLARIZED_ANSI, SOLARIZED_ANSI)
+    "solarized_light" -> TerminalPalette(Color(0xFFFDF6E3), Color(0xFF073642), Color(0xFF586E75), SOLARIZED_ANSI, SOLARIZED_ANSI)
+    "gruvbox_dark" -> TerminalPalette(Color(0xFF282828), Color(0xFFFBF1C7), Color(0xFFFBF1C7), GRUVBOX_DARK_ANSI_FG, GRUVBOX_DARK_ANSI)
+    "nord" -> TerminalPalette(Color(0xFF2E3440), Color(0xFFF1F3F7), Color(0xFF88C0D0), NORD_ANSI_FG, NORD_ANSI)
+    "dracula" -> TerminalPalette(Color(0xFF282A36), Color(0xFFF8F8F2), Color(0xFFF8F8F2), DRACULA_ANSI_FG, DRACULA_ANSI)
+    "catppuccin_mocha" -> TerminalPalette(Color(0xFF1E1E2E), Color(0xFFD8DFF7), Color(0xFFF5E0DC), CATPPUCCIN_MOCHA_ANSI_FG, CATPPUCCIN_MOCHA_ANSI)
     "matrix" -> TerminalPalette(Color(0xFF050805), Color(0xFF8CFF9A), Color(0xFF00FF41), CONSOLE_DARK_ANSI_FG)
     // The original OmniTerm look, kept as a scheme of its own: black, pale blue-grey text, a cyan cursor.
     "omni_dark" -> TerminalPalette(Color.Black, Color(0xFFC8D4E8), Color(0xFF00E5FF), CONSOLE_DARK_ANSI_FG)

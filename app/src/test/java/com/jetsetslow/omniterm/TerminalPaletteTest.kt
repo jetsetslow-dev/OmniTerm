@@ -58,7 +58,7 @@ class TerminalPaletteTest {
 
     /** The minimum a scheme promises for ANSI text 1 to 15 (0 is black, drawn on coloured cells). */
     private fun ansiMinimum(key: String, kind: OmniThemeKind): Float? = when {
-        key == "solarized_dark" -> null // canonical colours, traded for low glare by design (below)
+        key == "solarized_dark" || key == "solarized_light" -> null // canonical colours, traded for low glare by design (below)
         key == "system" && (kind == OmniThemeKind.HighContrastLight || kind == OmniThemeKind.HighContrastDark) -> 7f
         else -> 4.5f
     }
@@ -95,9 +95,26 @@ class TerminalPaletteTest {
     @Test
     fun solarizedKeepsItsCanonicalColoursForTextAndBackgrounds() {
         for (kind in OmniThemeKind.entries) {
-            val p = palette("solarized_dark", kind)
-            assertArrayEquals("$kind text", solarized, p.ansiFgOverride)
-            assertArrayEquals("$kind backgrounds", solarized, p.ansiBgOverride)
+            for (key in listOf("solarized_dark", "solarized_light")) {
+                val p = palette(key, kind)
+                assertArrayEquals("$key $kind text", solarized, p.ansiFgOverride)
+                assertArrayEquals("$key $kind backgrounds", solarized, p.ansiBgOverride)
+            }
+        }
+    }
+
+    /** A coloured block (htop, tmux, a Powerline prompt) belongs to the scheme: not xterm's red on Nord. */
+    @Test
+    fun communitySchemesPaintColouredBackgroundsInTheirPublishedColours() {
+        val published = mapOf( // red, green, blue and bright black, as each project publishes them
+            "gruvbox_dark" to listOf(0xFFCC241D, 0xFF98971A, 0xFF458588, 0xFF928374),
+            "nord" to listOf(0xFFBF616A, 0xFFA3BE8C, 0xFF81A1C1, 0xFF4C566A),
+            "dracula" to listOf(0xFFFF5555, 0xFF50FA7B, 0xFFBD93F9, 0xFF6272A4),
+            "catppuccin_mocha" to listOf(0xFFF38BA8, 0xFFA6E3A1, 0xFF89B4FA, 0xFF585B70),
+        )
+        for ((key, colours) in published) {
+            val p = palette(key, OmniThemeKind.Dark)
+            assertEquals(key, colours.map { it.toInt() }, listOf(1, 2, 4, 8).map { p.effectiveAnsiBg(it) })
         }
     }
 
@@ -124,7 +141,7 @@ class TerminalPaletteTest {
     }
 
     /**
-     * The D1 regression invariant over all 25 app-theme × terminal-scheme palettes: a palette
+     * The D1 regression invariant over every app-theme × terminal-scheme palette: a palette
      * whose background is light must carry a non-null ANSI background override made of dark
      * colours, so coloured cells are re-themed instead of leaking raw xterm. Dark-background
      * palettes may pass the raw xterm entries through.
@@ -142,7 +159,9 @@ class TerminalPaletteTest {
                     if (override == null) {
                         listOf("$label: light background without an ansiBgOverride")
                     } else {
-                        override.indices.mapNotNull { i ->
+                        // Solarized's white and bright white are its light base tones, by design.
+                        val lightByDesign = if (scheme.key == "solarized_light") setOf(7, 15) else emptySet()
+                        (override.indices - lightByDesign).mapNotNull { i ->
                             Color(override[i]).luminance().takeIf { it > 0.5f }
                                 ?.let { "$label: ANSI bg $i is light (%.2f) on a light background".format(it) }
                         }
@@ -154,7 +173,7 @@ class TerminalPaletteTest {
     }
 
     /**
-     * Every one of the 25 palettes, as drawn: the renderer passes each foreground through
+     * Every palette (each scheme in each app theme), as drawn: the renderer passes each foreground through
      * [ensureLegibleOnBackground] (minimum [MIN_TERMINAL_TEXT_CONTRAST] = 2.5:1), so default
      * text on the default background and on every effective ANSI background, every ANSI
      * foreground 0-15 on the default background, and each ANSI foreground on its paired
@@ -203,6 +222,9 @@ class TerminalPaletteTest {
      *   override without recolouring the blocks themselves, so raw is asserted for the dark
      *   entries (0 black, 1 red, 8 bright black) that status lines actually pair with
      *   default text; the guard covers the rest. Solarized passes those three raw as well.
+     * - Published colours kept as they are: Solarized Light's text is its own ANSI black (0) and
+     *   close to its bright black and bright green (8 at 1.15:1, 10 at 2.42:1); Catppuccin's red (1)
+     *   is a pastel, 1.74:1 under its pale text.
      */
     @Test
     fun rawDefaultTextClearsAnsiBackgroundsWhereThePaletteCanCarryIt() {
@@ -210,10 +232,11 @@ class TerminalPaletteTest {
             OmniThemeKind.entries.flatMap { kind ->
                 val p = palette(scheme.key, kind)
                 val label = "${scheme.label} in $kind"
-                val indices = if (p.background.luminance() > 0.5f) {
-                    (0..15).filter { i -> i != 0 && i != 15 && !(i == 4 && p.foreground != Color.Black) }
-                } else {
-                    listOf(0, 1, 8)
+                val indices = when {
+                    scheme.key == "solarized_light" -> (0..15) - setOf(0, 8, 10)
+                    scheme.key == "catppuccin_mocha" -> listOf(0, 8)
+                    p.background.luminance() > 0.5f -> (0..15).filter { i -> i != 0 && i != 15 && !(i == 4 && p.foreground != Color.Black) }
+                    else -> listOf(0, 1, 8)
                 }
                 indices.mapNotNull { i ->
                     contrastRatio(p.foreground, Color(p.effectiveAnsiBg(i)))
@@ -257,7 +280,7 @@ class TerminalPaletteTest {
     @Test
     fun anUnknownSchemeFallsBackToTheAppTheme() {
         assertEquals("system", knownTerminalScheme(null))
-        assertEquals("system", knownTerminalScheme("dracula"))
+        assertEquals("system", knownTerminalScheme("not_a_scheme"))
         for (scheme in TERMINAL_SCHEMES) assertEquals(scheme.key, knownTerminalScheme(scheme.key))
     }
 }

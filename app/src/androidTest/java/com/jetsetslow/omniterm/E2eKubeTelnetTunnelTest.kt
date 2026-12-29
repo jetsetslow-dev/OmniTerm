@@ -17,7 +17,9 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.KubeContextConfig
+import com.jetsetslow.omniterm.data.ProxmoxServerEntity
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.SnmpDeviceEntity
 import com.jetsetslow.omniterm.data.TelnetHostEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
@@ -155,6 +157,7 @@ class E2eKubeTelnetTunnelTest {
                 composeRule.waitUntil(5_000) { vm.isDarkModeEnabled == (theme == "dark") }
                 telnetScreens(telnetId, theme)
                 kubernetesScreens(hostId, clusterId, theme)
+                deviceForms(theme)
                 tunnelScreens(telnetId, clusterId, theme)
             }
         } finally {
@@ -175,6 +178,7 @@ class E2eKubeTelnetTunnelTest {
         fillNewTelnetForm()
         composeRule.saveScreen("kube-telnet-telnet-new-$theme")
         composeRule.closeKeyboard(hasTestTag("telnet.host"))
+        manageTunnelsKeepsTheForm("telnet.new", "telnet.host", INSIDE, "kube-telnet-telnet-manage-$theme")
         composeRule.onNodeWithTag("telnet.edit.$id").performScrollTo().performClick()
         editorShowsTheTunnel("telnet.edit", "kube-telnet-telnet-edit-$theme")
         composeRule.onNodeWithTag("telnet.saved.$id.delete").performScrollTo().performClick()
@@ -191,6 +195,7 @@ class E2eKubeTelnetTunnelTest {
         openKubernetesTab(hostId, clusterId)
         openImport(hostId)
         composeRule.saveScreen("kube-telnet-kube-import-$theme")
+        manageTunnelsKeepsTheForm("kube.import", "kube.import.address.$CLUSTER", INSIDE, null)
         composeRule.runOnUiThread { vm.clearKubeImport(hostId) }
         awaitGone("kube.import.save")
         composeRule.onNodeWithTag("kube.source").performClick()
@@ -220,6 +225,39 @@ class E2eKubeTelnetTunnelTest {
         editorShowsTheTunnel("telnet.edit", null)
         composeRule.onNodeWithTag("usage.close").performClick()
         awaitGone("usage.close")
+    }
+
+    /** The SNMP and Proxmox forms offer the tunnels too, each with something typed and nothing saved. */
+    private fun deviceForms(theme: String) {
+        composeRule.runOnUiThread { vm.navigateTo(Screen.Snmp); vm.openSnmpDeviceEditor(SnmpDeviceEntity(name = "", host = "")) }
+        typedThenManaged("snmp", theme)
+        composeRule.runOnUiThread { vm.snmpDeviceDrafts.current?.let(vm::closeSnmpDeviceEditor) }
+        awaitGone("snmp.save")
+        composeRule.runOnUiThread { vm.navigateTo(Screen.Proxmox); vm.openProxmoxServerEditor(ProxmoxServerEntity(name = "", host = "")) }
+        typedThenManaged("proxmox", theme)
+        composeRule.runOnUiThread { vm.proxmoxServerDrafts.current?.let(vm::closeProxmoxServerEditor) }
+        awaitGone("proxmox.save")
+    }
+
+    private fun typedThenManaged(prefix: String, theme: String) {
+        val field = "$prefix.field.name"
+        awaitTag(field)
+        composeRule.onNodeWithTag(field).performScrollTo().performTextReplacement("typed")
+        composeRule.closeKeyboard(hasTestTag(field))
+        composeRule.onNodeWithTag("$prefix.tunnel.manage").performScrollTo()
+        composeRule.saveScreen("kube-telnet-$prefix-form-$theme")
+        manageTunnelsKeepsTheForm(prefix, field, "typed", null)
+    }
+
+    /** Manage tunnels in the form tagged [prefix] opens them over it; Back returns to it, [typed] still in [field]. */
+    private fun manageTunnelsKeepsTheForm(prefix: String, field: String, typed: String, picture: String?) {
+        composeRule.onNodeWithTag("$prefix.tunnel.manage").performScrollTo().performClick()
+        awaitTag("vpn.popup")
+        composeRule.awaitWindowFocus(hasTestTag("vpn.popup"))
+        picture?.let { composeRule.saveScreen(it) }
+        Espresso.pressBack()
+        awaitGone("vpn.popup")
+        composeRule.onNodeWithTag(field).performScrollTo().assertTextContains(typed, substring = true)
     }
 
     /** The open editor tagged [prefix] has the tunnel chosen; Back closes it, as nothing was changed. */
