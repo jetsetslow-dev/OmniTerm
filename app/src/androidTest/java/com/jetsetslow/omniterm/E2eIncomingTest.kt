@@ -15,6 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.HostCredentials
+import com.jetsetslow.omniterm.data.build
 import com.jetsetslow.omniterm.data.ssh.JschSshTransport
 import com.jetsetslow.omniterm.incoming.IncomingActivity
 import com.jetsetslow.omniterm.ui.AppViewModel

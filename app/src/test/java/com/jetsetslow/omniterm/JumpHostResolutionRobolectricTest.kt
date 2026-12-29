@@ -8,6 +8,7 @@ import com.jetsetslow.omniterm.data.HostCredentials
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
+import com.jetsetslow.omniterm.data.build
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.tunnel.TunnelCannotCarry
 import com.jetsetslow.omniterm.data.tunnel.TunnelRules

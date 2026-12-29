@@ -19,6 +19,7 @@ import com.jetsetslow.omniterm.data.HostCredentials
 import com.jetsetslow.omniterm.data.RunNotify
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.UseOutcome
+import com.jetsetslow.omniterm.data.build
 import com.jetsetslow.omniterm.data.mcp.Mcp
 import com.jetsetslow.omniterm.data.mcp.McpSettings
 import com.jetsetslow.omniterm.data.ssh.JschSshTransport
