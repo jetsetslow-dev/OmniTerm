@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,8 +41,12 @@ import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.mcp.McpHttpServer
 import com.jetsetslow.omniterm.data.mcp.McpSettings
 import com.jetsetslow.omniterm.mcp.McpConfig
+import com.jetsetslow.omniterm.mcp.McpOptions
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
+
+/** The draft of "reached from this phone only", where a draft of null means not changed. */
+private const val PHONE_ONLY = -1
 
 /**
  * Tools → AI assistants: the opt-in MCP server. Off until the user turns it on, which needs a
@@ -60,164 +65,209 @@ fun McpToolView(viewModel: AppViewModel) {
     var makingToken by remember { mutableStateOf(false) }
     var revoking by remember { mutableStateOf(false) }
 
+    // What the user changed and has not saved, each null while it is as saved.
+    val saved = config.options
+    var draftHosts by rememberSaveable { mutableStateOf<List<Int>?>(null) }
+    var draftAnyCommand by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var draftNotify by rememberSaveable { mutableStateOf<String?>(null) }
+    var draftReach by rememberSaveable { mutableStateOf<Int?>(null) } // PHONE_ONLY for no host
+    var draftPort by rememberSaveable { mutableStateOf<String?>(null) }
+    var draftTunnelPort by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun edited(from: McpOptions) = from.copy(
+        hostIds = draftHosts?.toSet() ?: from.hostIds,
+        anyCommand = draftAnyCommand ?: from.anyCommand,
+        notify = draftNotify ?: from.notify,
+        tunnelHostId = if (draftReach == null) from.tunnelHostId else draftReach.takeIf { it != PHONE_ONLY },
+        port = McpSettings.port(draftPort) ?: from.port,
+        tunnelPort = McpSettings.port(draftTunnelPort) ?: from.tunnelPort,
+    )
+    fun resetDrafts() {
+        draftHosts = null
+        draftAnyCommand = null
+        draftNotify = null
+        draftReach = null
+        draftPort = null
+        draftTunnelPort = null
+    }
+
+    val shown = edited(saved)
+    // The host's port is only on screen, and only used, while a host is picked.
+    val portsValid = listOfNotNull(draftPort, draftTunnelPort.takeIf { shown.tunnelHostId != null }).all { McpSettings.port(it) != null }
+    val dirty = shown != saved || !portsValid
+    SafeLaunchedEffect(dirty) {
+        viewModel.settingsDirty = dirty
+        // Saved, or put back by hand: later changes made elsewhere (a host's own menu) must show here.
+        if (!dirty) resetDrafts()
+    }
+    UnsavedChangesDialog(viewModel, onDiscard = { resetDrafts() })
+
     ToolScaffold(viewModel, stringResource(R.string.tools_ai_assistants)) {
-        ToolCardColumn {
-            viewModel.mcpScopeNotice?.let { notice ->
-                OmniCard(modifier = Modifier.fillMaxWidth().testTag("mcp.scope.notice")) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        Text(
-                            notice,
-                            modifier = Modifier.weight(1f),
-                            fontSize = 12.sp,
-                            color = OmniTheme.status.error,
-                        )
-                        TextButton(onClick = viewModel::dismissMcpScopeNotice) {
-                            Text(stringResource(R.string.dismiss))
+        Column {
+            ToolCardColumn(Modifier.weight(1f)) {
+                viewModel.mcpScopeNotice?.let { notice ->
+                    OmniCard(modifier = Modifier.fillMaxWidth().testTag("mcp.scope.notice")) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            Text(
+                                notice,
+                                modifier = Modifier.weight(1f),
+                                fontSize = 12.sp,
+                                color = OmniTheme.status.error,
+                            )
+                            TextButton(onClick = viewModel::dismissMcpScopeNotice) {
+                                Text(stringResource(R.string.dismiss))
+                            }
                         }
                     }
                 }
-            }
 
-            ToolSwitchCard(
-                title = stringResource(R.string.mcp_switch),
-                help = stringResource(R.string.mcp_switch_help),
-                checked = config.enabled,
-                onCheckedChange = { on -> if (on) turningOn = true else viewModel.saveMcpEnabled(false) },
-                switchTag = "mcp.enabled",
-            ) {
-                Text(stringResource(R.string.mcp_privacy), fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("mcp.privacy"))
-                if (config.enabled) {
-                    Text(mcpStatusText(state), fontSize = 12.sp, modifier = Modifier.testTag("mcp.status"))
-                }
-            }
-
-            SettingsCardHeader(stringResource(R.string.mcp_token_header), "", OmniTheme.status.info)
-            OmniCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        stringResource(if (config.tokenHash != null) R.string.mcp_token_set else R.string.mcp_token_none),
-                        fontSize = 13.sp,
-                        modifier = Modifier.testTag("mcp.token.state"),
-                    )
-                    if (config.tokenHash != null) {
-                        // The scope is editable below at any time (hosts, any-command); say
-                        // what it currently is here, where the token itself is.
-                        Text(
-                            pluralStringResource(
-                                R.plurals.mcp_token_scope,
-                                config.hostIds.size,
-                                config.hostIds.size,
-                                stringResource(if (config.anyCommand) R.string.mcp_token_scope_any else R.string.mcp_token_scope_saved),
-                            ),
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("mcp.token.scope"),
-                        )
+                ToolSwitchCard(
+                    title = stringResource(R.string.mcp_switch),
+                    help = stringResource(R.string.mcp_switch_help),
+                    checked = config.enabled,
+                    onCheckedChange = { on -> if (on) turningOn = true else viewModel.saveMcpEnabled(false) },
+                    switchTag = "mcp.enabled",
+                ) {
+                    Text(stringResource(R.string.mcp_privacy), fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("mcp.privacy"))
+                    if (config.enabled) {
+                        Text(mcpStatusText(state), fontSize = 12.sp, modifier = Modifier.testTag("mcp.status"))
                     }
-                    Row {
-                        TextButton(onClick = { makingToken = true }, modifier = Modifier.testTag("mcp.token.make")) {
-                            Text(stringResource(if (config.tokenHash != null) R.string.mcp_token_replace else R.string.mcp_token_make))
-                        }
+                }
+
+                SettingsCardHeader(stringResource(R.string.mcp_token_header), "", OmniTheme.status.info)
+                OmniCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            stringResource(if (config.tokenHash != null) R.string.mcp_token_set else R.string.mcp_token_none),
+                            fontSize = 13.sp,
+                            modifier = Modifier.testTag("mcp.token.state"),
+                        )
                         if (config.tokenHash != null) {
-                            TextButton(onClick = { revoking = true }, modifier = Modifier.testTag("mcp.token.revoke")) {
-                                Text(stringResource(R.string.automation_revoke), color = MaterialTheme.colorScheme.error)
+                            // The scope is editable below at any time (hosts, any-command); say
+                            // what it currently is here, where the token itself is.
+                            Text(
+                                pluralStringResource(
+                                    R.plurals.mcp_token_scope,
+                                    config.hostIds.size,
+                                    config.hostIds.size,
+                                    stringResource(if (config.anyCommand) R.string.mcp_token_scope_any else R.string.mcp_token_scope_saved),
+                                ),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("mcp.token.scope"),
+                            )
+                        }
+                        Row {
+                            TextButton(onClick = { makingToken = true }, modifier = Modifier.testTag("mcp.token.make")) {
+                                Text(stringResource(if (config.tokenHash != null) R.string.mcp_token_replace else R.string.mcp_token_make))
+                            }
+                            if (config.tokenHash != null) {
+                                TextButton(onClick = { revoking = true }, modifier = Modifier.testTag("mcp.token.revoke")) {
+                                    Text(stringResource(R.string.automation_revoke), color = MaterialTheme.colorScheme.error)
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            SettingsCardHeader(stringResource(R.string.mcp_hosts_header), stringResource(R.string.mcp_hosts_help), OmniTheme.status.info)
-            OmniCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    if (servers.isEmpty()) {
-                        Text(stringResource(R.string.mcp_no_hosts_saved), fontSize = 13.sp)
-                    } else {
-                        HostPickerField(
-                            label = stringResource(R.string.mcp_hosts_header),
-                            servers = servers,
-                            profiles = profiles,
-                            selectedIds = config.hostIds,
-                            onToggle = { id ->
-                                viewModel.setMcpHostAccess(id, id !in config.hostIds)
-                            },
-                            modifier = Modifier.testTag("mcp.hosts"),
-                        )
+                SettingsCardHeader(stringResource(R.string.mcp_hosts_header), stringResource(R.string.mcp_hosts_help), OmniTheme.status.info)
+                OmniCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        if (servers.isEmpty()) {
+                            Text(stringResource(R.string.mcp_no_hosts_saved), fontSize = 13.sp)
+                        } else {
+                            HostPickerField(
+                                label = stringResource(R.string.mcp_hosts_header),
+                                servers = servers,
+                                profiles = profiles,
+                                selectedIds = shown.hostIds,
+                                onToggle = { id ->
+                                    draftHosts = (if (id in shown.hostIds) shown.hostIds - id else shown.hostIds + id).toList()
+                                },
+                                modifier = Modifier.testTag("mcp.hosts"),
+                            )
+                        }
                     }
                 }
-            }
 
-            OmniCard(modifier = Modifier.fillMaxWidth()) {
-                Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.mcp_any_command), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text(stringResource(R.string.mcp_any_command_help), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OmniCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.mcp_any_command), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(stringResource(R.string.mcp_any_command_help), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = shown.anyCommand, onCheckedChange = { draftAnyCommand = it }, modifier = Modifier.testTag("mcp.any_command"))
                     }
-                    Switch(checked = config.anyCommand, onCheckedChange = viewModel::saveMcpAnyCommand, modifier = Modifier.testTag("mcp.any_command"))
                 }
-            }
 
-            OmniCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(4.dp)) {
-                    RunNotifyPicker(config.notify, viewModel::saveMcpNotify, tag = "mcp.notify")
+                OmniCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(4.dp)) {
+                        RunNotifyPicker(shown.notify, { draftNotify = it }, tag = "mcp.notify")
+                    }
                 }
-            }
 
-            SettingsCardHeader(stringResource(R.string.mcp_reach_header), stringResource(R.string.mcp_reach_help), OmniTheme.status.info)
-            OmniCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                    ReachRow(stringResource(R.string.mcp_reach_phone_only), config.tunnelHostId == null, "mcp.reach.none") {
-                        viewModel.saveMcpTunnel(null, config.tunnelPort)
-                    }
-                    servers.forEach { srv ->
-                        ReachRow(srv.name, config.tunnelHostId == srv.id, "mcp.reach.${srv.id}") { viewModel.saveMcpTunnel(srv.id, config.tunnelPort) }
-                    }
-                    Row(modifier = Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PortField(stringResource(R.string.mcp_phone_port), config.port, "mcp.port", Modifier.weight(1f), viewModel::saveMcpPort)
-                        if (config.tunnelHostId != null) {
-                            PortField(stringResource(R.string.mcp_host_port), config.tunnelPort, "mcp.tunnel_port", Modifier.weight(1f)) {
-                                viewModel.saveMcpTunnel(config.tunnelHostId, it)
+                SettingsCardHeader(stringResource(R.string.mcp_reach_header), stringResource(R.string.mcp_reach_help), OmniTheme.status.info)
+                OmniCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                        ReachRow(stringResource(R.string.mcp_reach_phone_only), shown.tunnelHostId == null, "mcp.reach.none") { draftReach = PHONE_ONLY }
+                        servers.forEach { srv ->
+                            ReachRow(srv.name, shown.tunnelHostId == srv.id, "mcp.reach.${srv.id}") { draftReach = srv.id }
+                        }
+                        Row(modifier = Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PortField(stringResource(R.string.mcp_phone_port), draftPort ?: saved.port.toString(), "mcp.port", Modifier.weight(1f)) { draftPort = it }
+                            if (shown.tunnelHostId != null) {
+                                PortField(stringResource(R.string.mcp_host_port), draftTunnelPort ?: saved.tunnelPort.toString(), "mcp.tunnel_port", Modifier.weight(1f)) {
+                                    draftTunnelPort = it
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            OmniCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.mcp_setup_title), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    val port = if (config.tunnelHostId != null) config.tunnelPort else config.port
-                    val url = "http://127.0.0.1:$port${McpHttpServer.PATH}"
-                    Text(stringResource(R.string.mcp_setup_where, servers.find { it.id == config.tunnelHostId }?.name ?: stringResource(R.string.mcp_setup_this_phone)), fontSize = 12.sp)
-                    SelectionContainer {
-                        Text(
-                            stringResource(R.string.mcp_setup_commands, url),
-                            fontFamily = OmniFonts.mono,
-                            fontSize = 11.sp,
-                            modifier = Modifier.testTag("mcp.setup"),
-                        )
+                OmniCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.mcp_setup_title), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        val port = if (config.tunnelHostId != null) config.tunnelPort else config.port
+                        val url = "http://127.0.0.1:$port${McpHttpServer.PATH}"
+                        Text(stringResource(R.string.mcp_setup_where, servers.find { it.id == config.tunnelHostId }?.name ?: stringResource(R.string.mcp_setup_this_phone)), fontSize = 12.sp)
+                        SelectionContainer {
+                            Text(
+                                stringResource(R.string.mcp_setup_commands, url),
+                                fontFamily = OmniFonts.mono,
+                                fontSize = 11.sp,
+                                modifier = Modifier.testTag("mcp.setup"),
+                            )
+                        }
                     }
                 }
-            }
 
-            SettingsCardHeader(stringResource(R.string.mcp_calls_header), stringResource(R.string.mcp_calls_help), OmniTheme.status.info)
-            if (calls.isEmpty()) {
-                Text(stringResource(R.string.mcp_no_calls), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("mcp.calls.empty"))
-            } else {
-                calls.take(50).forEach { call ->
-                    TokenUseRow(
-                        at = call.at,
-                        outcome = call.outcome,
-                        detail = call.detail,
-                        runKey = call.runKey,
-                        onOpenRun = viewModel::openFleetRun,
-                        tag = "mcp.call.${call.id}",
-                        title = call.tool,
-                        by = call.client,
-                    )
+                SettingsCardHeader(stringResource(R.string.mcp_calls_header), stringResource(R.string.mcp_calls_help), OmniTheme.status.info)
+                if (calls.isEmpty()) {
+                    Text(stringResource(R.string.mcp_no_calls), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("mcp.calls.empty"))
+                } else {
+                    calls.take(50).forEach { call ->
+                        TokenUseRow(
+                            at = call.at,
+                            outcome = call.outcome,
+                            detail = call.detail,
+                            runKey = call.runKey,
+                            onOpenRun = viewModel::openFleetRun,
+                            tag = "mcp.call.${call.id}",
+                            title = call.tool,
+                            by = call.client,
+                        )
+                    }
+                    TextButton(onClick = viewModel::clearMcpCalls, modifier = Modifier.testTag("mcp.calls.clear")) { Text(stringResource(R.string.mcp_calls_clear)) }
                 }
-                TextButton(onClick = viewModel::clearMcpCalls, modifier = Modifier.testTag("mcp.calls.clear")) { Text(stringResource(R.string.mcp_calls_clear)) }
             }
+            // A save that lets assistants see or do more asks for the lock first ([McpScopeDialog]);
+            // the drafts stay until it is stored.
+            SaveCancelBar(
+                dirty = dirty,
+                canSave = portsValid,
+                onCancel = { resetDrafts() },
+                onSave = { viewModel.changeMcpOptions(::edited) },
+            )
         }
     }
 
@@ -269,16 +319,11 @@ internal fun McpScopeDialog(viewModel: AppViewModel) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     viewModel.pendingMcpScope?.let { pending ->
         val question = buildList {
-            pending.hosts?.let { hosts ->
-                add(
-                    stringResource(
-                        R.string.mcp_widen_question_hosts,
-                        servers.filter { it.id in hosts && it.id !in pending.storedHosts }.joinToString(", ") { it.name },
-                    ),
-                )
+            pending.options.newHosts(pending.stored).takeIf { it.isNotEmpty() }?.let { hosts ->
+                add(stringResource(R.string.mcp_widen_question_hosts, servers.filter { it.id in hosts }.joinToString(", ") { it.name }))
             }
-            if (pending.anyCommand == true) add(stringResource(R.string.mcp_widen_question_any_command))
-            pending.tunnelHostId?.let { id ->
+            if (pending.options.allowsAnyCommand(pending.stored)) add(stringResource(R.string.mcp_widen_question_any_command))
+            pending.options.newReachHost(pending.stored)?.let { id ->
                 servers.find { it.id == id }?.let { srv ->
                     add(stringResource(R.string.mcp_widen_question_reach, srv.name))
                 }
@@ -342,17 +387,13 @@ private fun ReachRow(label: String, selected: Boolean, tag: String, onPick: () -
     }
 }
 
-/** A port typed in full and saved when it is one a phone app may use; anything else is shown as wrong. */
+/** A port as typed ([text]): one a phone app may not use is shown as wrong. */
 @Composable
-private fun PortField(label: String, port: Int, tag: String, modifier: Modifier, onSave: (Int) -> Unit) {
-    var text by remember(port) { mutableStateOf(port.toString()) }
+private fun PortField(label: String, text: String, tag: String, modifier: Modifier, onText: (String) -> Unit) {
     val valid = McpSettings.port(text) != null
     OutlinedTextField(
         value = text,
-        onValueChange = { next ->
-            text = next.filter(Char::isDigit).take(5)
-            McpSettings.port(text)?.takeIf { it != port }?.let(onSave)
-        },
+        onValueChange = { next -> onText(next.filter(Char::isDigit).take(5)) },
         label = { Text(label) },
         isError = !valid,
         supportingText = if (valid) null else ({ Text(stringResource(R.string.mcp_port_range)) }),

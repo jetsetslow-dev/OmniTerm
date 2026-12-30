@@ -37,7 +37,6 @@ import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
-import com.jetsetslow.omniterm.data.RunNotify
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
@@ -227,21 +226,15 @@ private fun GrantCard(
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Text(
+                stringResource(R.string.automation_grant_notify, runNotifyLabel(grant.notify)),
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("automation.grant.${grant.id}.notify"),
+            )
+            RunNotifyBlockedNote(grant.notify, rememberRunNotifyPermission(), "automation.grant.${grant.id}.notify")
         }
         Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val permission = rememberRunNotifyPermission()
-            ChoiceRow(
-                label = stringResource(R.string.run_notify_title),
-                current = runNotifyLabel(grant.notify),
-                groups = listOf(MenuGroup(null, RunNotify.ALL.map { choice ->
-                    MenuAction(runNotifyLabel(choice), "automation.grant.${grant.id}.notify.$choice", selected = choice == RunNotify.of(grant.notify)) {
-                        viewModel.saveAutomationNotify(grant.id, choice)
-                        permission.askFor(choice)
-                    }
-                })),
-                testTag = "automation.grant.${grant.id}.notify",
-            )
-            RunNotifyBlockedNote(grant.notify, permission, "automation.grant.${grant.id}.notify")
             FlowRow {
                 TextButton(
                     onClick = { showUses = !showUses },
@@ -351,6 +344,7 @@ private fun EditTokenDialog(
                 if (hostIds.isEmpty()) {
                     Text(stringResource(R.string.automation_pick_hosts), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                RunNotifyPicker(draft.notify, { draft.notify = it }, "automation.edit.notify")
             }
         },
         confirmButton = {
@@ -371,7 +365,7 @@ private fun EditTokenDialog(
                         // the outcome: applied or staged-for-reauthentication drops
                         // this draft (the re-authentication prompt then takes over,
                         // as before); a refusal leaves the reason showing here.
-                        viewModel.updateAutomationGrantScope(grant.id, hostIds.toList(), label)
+                        viewModel.updateAutomationGrantScope(grant.id, hostIds.toList(), label, draft.notify)
                     },
                     enabled = canSave,
                     modifier = Modifier.testTag("automation.edit.save"),

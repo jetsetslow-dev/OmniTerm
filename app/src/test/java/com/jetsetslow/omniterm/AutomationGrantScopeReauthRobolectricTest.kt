@@ -8,6 +8,7 @@ import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.AutomationGrantScopeSave
+import com.jetsetslow.omniterm.data.RunNotify
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.automationGrantScopeWidens
 import com.jetsetslow.omniterm.ui.AppViewModel
@@ -202,6 +203,24 @@ class AutomationGrantScopeReauthRobolectricTest {
         awaitCleared { f.model.pendingAutomationGrantScope != null }
         assertNull("no re-authentication prompt for equal hosts / a label-only change", f.model.pendingAutomationGrantScope)
         assertNull(f.model.automationGrantScopeNotice)
+    }
+
+    /** The notification choice is saved with the hosts and the name, so it waits for the same check. */
+    @Test
+    fun theNotificationChoiceIsStoredWithTheRestOfTheEdit() = withFixture { f ->
+        val grantId = f.newGrant(listOf(f.a))
+        onMain { f.model.updateAutomationGrantScope(grantId, listOf(f.a), "Old fixture", RunNotify.OFF) }
+        awaitNotify(f, grantId, RunNotify.OFF)
+
+        onMain { f.model.updateAutomationGrantScope(grantId, listOf(f.a, f.b), "Old fixture", RunNotify.ALWAYS) }
+        waitWhileOnMain(main, 10_000) { f.model.pendingAutomationGrantScope == null }
+        assertEquals("not before the check", RunNotify.OFF, f.repository.automationGrantById(grantId)?.notify)
+        onMain { f.model.confirmPendingAutomationGrantScope() }
+        awaitNotify(f, grantId, RunNotify.ALWAYS)
+    }
+
+    private suspend fun awaitNotify(f: Fixture, grantId: Int, notify: String) = withTimeout(10_000) {
+        while (f.repository.automationGrantById(grantId)?.notify != notify) delay(20)
     }
 
     @Test

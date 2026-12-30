@@ -168,8 +168,11 @@ class BackupCoverageTest {
                 ?: error("$arg in $file.kt names several constants: $found")
         }
         val uses = Regex("""(?:insertSetting|getSetting|saveSetting|persistSettingNow)\(\s*([\w."]+)\s*[,)]|\bit\.key == ([\w."]+)""")
+        // Settings saved together, as `McpOptions.toSettings()`: each entry of its map is one.
+        val savedTogether = Regex("""fun toSettings\(\): Map<String, String> = mapOf\((.*?)\n    \)""", RegexOption.DOT_MATCHES_ALL)
+        val entry = Regex("""(?m)^\s*([\w."]+) to ()""")
         return sources.flatMap { (file, text) ->
-            uses.findAll(text).mapNotNull { m ->
+            (uses.findAll(text) + savedTogether.findAll(text).flatMap { entry.findAll(it.groupValues[1]) }).mapNotNull { m ->
                 val arg = m.groupValues[1].ifEmpty { m.groupValues[2] }
                 when {
                     arg.startsWith("\"") -> arg.trim('"')

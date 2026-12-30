@@ -70,6 +70,9 @@ data class McpConfig(
     /** Whether a run an assistant starts shows a notification ([RunNotify]). */
     val notify: String = RunNotify.FAILURES,
 ) {
+    /** The part the AI assistants screen edits and saves together. */
+    val options get() = McpOptions(hostIds, anyCommand, port, tunnelHostId, tunnelPort, notify)
+
     companion object {
         fun from(settings: Map<String, String>) = McpConfig(
             enabled = settings[McpSettings.ENABLED] == "true",
@@ -82,6 +85,36 @@ data class McpConfig(
             notify = RunNotify.of(settings[McpSettings.NOTIFY]),
         )
     }
+}
+
+/** What assistants may see and do, and where they reach the server: everything but the switch and the token. */
+data class McpOptions(
+    val hostIds: Set<Int>,
+    val anyCommand: Boolean,
+    val port: Int,
+    val tunnelHostId: Int?,
+    val tunnelPort: Int,
+    val notify: String,
+) {
+    /** The rows of the settings table that hold these options. */
+    fun toSettings(): Map<String, String> = mapOf(
+        McpSettings.HOSTS to Automation.joinServerIds(hostIds),
+        McpSettings.ANY_COMMAND to anyCommand.toString(),
+        McpSettings.PORT to port.toString(),
+        McpSettings.TUNNEL_HOST to tunnelHostId?.toString().orEmpty(),
+        McpSettings.TUNNEL_PORT to tunnelPort.toString(),
+        McpSettings.NOTIFY to RunNotify.of(notify),
+    )
+
+    /** Whether these let assistants see or do more than [stored] does: another host, any command, or a new way in. */
+    fun widens(stored: McpOptions): Boolean =
+        newHosts(stored).isNotEmpty() || allowsAnyCommand(stored) || newReachHost(stored) != null
+
+    fun newHosts(stored: McpOptions): Set<Int> = hostIds - stored.hostIds
+
+    fun allowsAnyCommand(stored: McpOptions): Boolean = anyCommand && !stored.anyCommand
+
+    fun newReachHost(stored: McpOptions): Int? = tunnelHostId?.takeIf { it != stored.tunnelHostId }
 }
 
 /**

@@ -849,6 +849,9 @@ suites = ["backup-cancellation-feedback", "backup-checks", "backup-selection-fee
 [area.editor]
 suites = ["code-editor-cursor-visibility", "code-editor-gutter", "markdown-preview", "crash-smoke"]
 
+[area.settings]
+suites = ["settings-state-stress", "app-surfaces", "crash-smoke"]
+
 [area.screenshots]
 suites = ["docs-screenshots", "play-store-screenshot-fixture", "crash-smoke"]
 
@@ -1144,6 +1147,15 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/KubeApi.kt",
 ]
 areas = ["kubernetes"]
+
+[[rule]]
+# The Settings screen: its drafts, its Save and Cancel, and how a setting is stored.
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/ui/ToolsScreen.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/SettingsDraft.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/SettingWrites.kt",
+]
+areas = ["settings", "smoke"]
 
 [[rule]]
 paths = [

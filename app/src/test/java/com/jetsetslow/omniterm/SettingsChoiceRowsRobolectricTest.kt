@@ -114,7 +114,9 @@ class SettingsChoiceRowsRobolectricTest {
             composeRule.waitUntil(5_000) { composeRule.onAllNodes(hasTestTag("settings.hostDensity.compact")).fetchSemanticsNodes().isNotEmpty() }
             composeRule.onNodeWithTag("settings.hostDensity.compact").performSemanticsAction(SemanticsActions.OnClick)
             composeRule.onNodeWithTag("settings.hostDensity").assertTextEquals("Compact")
-            check(model.hostDensity == HostListDensity.Compact) { "the density choice did not apply" }
+            check(model.hostDensity == HostListDensity.Comfortable) { "the density choice applied before Save" }
+            composeRule.onNodeWithTag("settings.save").performSemanticsAction(SemanticsActions.OnClick)
+            composeRule.waitUntil(5_000) { model.hostDensity == HostListDensity.Compact }
         } finally {
             runBlocking {
                 try {
