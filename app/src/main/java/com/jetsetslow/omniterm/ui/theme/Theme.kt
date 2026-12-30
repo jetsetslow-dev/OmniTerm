@@ -2,23 +2,15 @@ package com.jetsetslow.omniterm.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Density
 
 /**
- * The Material colour scheme of [kind], from its [OmniPalette]. The platform-neutral tokens live in
- * OmniPalette.kt, Type.kt, Shape.kt and OmniMotion.kt; this file is the Android entry point (dynamic
- * colour, fonts from resources), so it may use Android APIs (ThemePortabilityTest allows it).
+ * Android's entry point to [OmniMaterialTheme]: dynamic colour and the fonts from resources. The
+ * tokens and the theme itself are shared code (`shared/.../ui/theme`).
  */
-fun omniColorScheme(kind: OmniThemeKind): ColorScheme = omniPalette(kind).toColorScheme()
-
 @Composable
 fun MyApplicationTheme(
   darkTheme: Boolean = isSystemInDarkTheme(),
@@ -41,18 +33,5 @@ fun MyApplicationTheme(
     } else {
       omniColorScheme(kind)
     }
-
-  // Override the density's fontScale so every `.sp` (including each screen's explicit sizes)
-  // scales uniformly with the user's choice.
-  val base = LocalDensity.current
-  val scaled = Density(base.density, base.fontScale * fontScale)
-  val type = OmniFonts.type
-  CompositionLocalProvider(
-    LocalDensity provides scaled,
-    LocalOmniStatusColors provides omniStatusColors(kind),
-    LocalOmniThemeKind provides kind,
-    LocalOmniType provides type,
-  ) {
-    MaterialTheme(colorScheme = colorScheme, typography = type.material, shapes = OmniShapes.material, content = content)
-  }
+  OmniMaterialTheme(kind, OmniFonts.type, colorScheme, fontScale, content)
 }

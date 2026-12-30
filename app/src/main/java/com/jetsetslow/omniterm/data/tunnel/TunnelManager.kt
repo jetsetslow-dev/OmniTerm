@@ -70,24 +70,16 @@ object TunnelManager {
      * when it stops, so two saved tunnels with one Nebula address never run at once.
      */
     private val holders = ConcurrentHashMap<String, Holder>()
-    private val _statuses = MutableStateFlow<Map<Int, TunnelStatus>>(emptyMap())
     private val _problems = MutableStateFlow<Map<Int, String>>(emptyMap())
 
     /** The tunnels that are up, by id. */
-    val statuses: StateFlow<Map<Int, TunnelStatus>> = _statuses.asStateFlow()
+    val statuses: StateFlow<Map<Int, TunnelStatus>> get() = TunnelsNow.statuses
 
     /** Why each tunnel that last failed to start did, by id, until it starts or is stopped. */
     val problems: StateFlow<Map<Int, String>> = _problems.asStateFlow()
 
-    private val _names = MutableStateFlow<Map<Int, String>>(emptyMap())
-
-    /**
-     * The saved tunnels' names by id, as they are now. Everything that names a tunnel a connection
-     * goes through ([LiveRoutes.route]) looks its name up here by id when it shows, so a tunnel
-     * renamed while it runs shows its new name at once; the running tunnel keeps no name of its own
-     * for that (it kept the one it started with, owner's report of 2026-12-01).
-     */
-    val names: StateFlow<Map<Int, String>> = _names.asStateFlow()
+    /** The saved tunnels' names by id, as they are now ([TunnelsNow.names]). */
+    val names: StateFlow<Map<Int, String>> get() = TunnelsNow.names
 
     /** Follows the repository's saved tunnels into [names]; the one it follows. */
     private var namesJob: Job? = null
@@ -129,7 +121,7 @@ object TunnelManager {
             namesJob?.cancel()
             namesFrom = repository
             namesJob = scope.launch {
-                repository.tunnelsFlow.collect { tunnels -> _names.value = tunnels.associate { it.id to it.name } }
+                repository.tunnelsFlow.collect { tunnels -> TunnelsNow.saved(tunnels.associate { it.id to it.name }) }
             }
         }
         if (watcher?.isActive == true) return
@@ -151,12 +143,7 @@ object TunnelManager {
         namesJob?.cancel()
         namesJob = null
         namesFrom = null
-        _names.value = emptyMap()
-    }
-
-    /** Tunnel [id]'s [name], as it is saved now, for everything that names it by id ([names]). */
-    private fun named(id: Int, name: String) {
-        if (_names.value[id] != name) _names.value = _names.value + (id to name)
+        TunnelsNow.saved(emptyMap())
     }
 
     /** What is wrong with [config], or null when it can be used. */
@@ -225,7 +212,7 @@ object TunnelManager {
         running.entries.firstOrNull { it.value.fingerprint == fingerprint }?.let { return it.key }
         if (node.isEmpty()) return null
         holders[node]?.let {
-            throw IOException("Tunnel \"${_names.value[it.id] ?: it.name}\" is running with this certificate's Nebula address. Testing these settings as well would drop that tunnel's connections: stop it under Tools, VPN tunnels, first, or save them and use the tunnel.")
+            throw IOException("Tunnel \"${names.value[it.id] ?: it.name}\" is running with this certificate's Nebula address. Testing these settings as well would drop that tunnel's connections: stop it under Tools, VPN tunnels, first, or save them and use the tunnel.")
         }
         return null
     }
@@ -302,7 +289,7 @@ object TunnelManager {
     private fun runningFor(id: Int, owner: TunnelOwner = TunnelOwner.HOST, claimFlight: Boolean = false): Running = synchronized(lockFor(id)) {
         val entity = runBlocking(Dispatchers.IO) { source(id) }
             ?: throw IOException(owner.gone)
-        named(id, entity.name)
+        TunnelsNow.named(id, entity.name)
         val fingerprint = fingerprint(entity.kind, entity.config)
         running[id]?.let { current ->
             if (current.fingerprint == fingerprint) {
@@ -330,7 +317,7 @@ object TunnelManager {
             throw IOException(message, e)
         }
         claim(identity, id, entity.name)?.let { holder ->
-            val held = _names.value[holder.id] ?: holder.name
+            val held = names.value[holder.id] ?: holder.name
             val message = "Tunnel \"${entity.name}\" could not start: tunnel \"$held\" is running with this certificate's Nebula address. Running both would drop each other's connections: stop \"$held\" under Tools, VPN tunnels, first."
             _problems.value = _problems.value + (id to message)
             throw IOException(message)
@@ -400,7 +387,7 @@ object TunnelManager {
     }
 
     internal fun refresh() {
-        _statuses.value = running.mapValues { (_, run) -> status(run) }
+        TunnelsNow.running(running.mapValues { (_, run) -> status(run) })
         runningCount.value = running.size
     }
 

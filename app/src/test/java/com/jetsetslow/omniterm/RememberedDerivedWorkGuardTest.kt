@@ -3,7 +3,6 @@ package com.jetsetslow.omniterm
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 /**
  * UI-17: the scroll-indicator labels were re-measured on every recomposition of every scroller,
@@ -13,11 +12,6 @@ import java.io.File
  * expensive derived work must sit inside a `remember` block.
  */
 class RememberedDerivedWorkGuardTest {
-
-    private val root: File = generateSequence(File("").absoluteFile) { it.parentFile }
-        .map { File(it, "app/src/main/java/com/jetsetslow/omniterm") }
-        .firstOrNull { it.isDirectory }
-        ?: error("the app's sources were not found")
 
     /** For each file, the composition-time work that must be remembered. */
     private val guarded = mapOf(
@@ -29,7 +23,7 @@ class RememberedDerivedWorkGuardTest {
     @Test
     fun expensiveDerivedWorkIsRemembered() {
         val found = guarded.flatMap { (file, markers) ->
-            val text = stripComments(File(root, file).readText())
+            val text = stripComments(kotlinSource(file))
             violations(text, markers).map { "$file: $it" }
         }
         assertTrue(

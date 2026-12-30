@@ -33,7 +33,6 @@ import java.util.concurrent.atomic.AtomicReference
 @Config(sdk = [35])
 class CrashGuardRobolectricTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
-    private val wasLoud = CrashGuard.loud
 
     @Before
     fun setUp() {
@@ -44,13 +43,13 @@ class CrashGuardRobolectricTest {
 
     @After
     fun tearDown() {
-        CrashGuard.loud = wasLoud
+        KeptRunning.install()
         CrashLog.clear(context)
     }
 
     @Test
     fun aReleaseBuildRecordsTheErrorAndKeepsRunning() {
-        CrashGuard.loud = false
+        KeptRunning.install(loud = false)
         val scope = CrashGuard.scope("Test work", Dispatchers.Default)
         runBlocking {
             scope.launch { error("the host sent something unexpected") }.join()
@@ -83,7 +82,7 @@ class CrashGuardRobolectricTest {
 
     @Test
     fun cancellationIsNeverRecorded() {
-        CrashGuard.loud = false
+        KeptRunning.install(loud = false)
         val scope = CrashGuard.scope("Cancelled work", Dispatchers.Default)
         runBlocking {
             scope.launch { throw CancellationException("stopped") }.join()
@@ -96,7 +95,7 @@ class CrashGuardRobolectricTest {
 
     @Test
     fun debugBuildsAndTestsStillCrash() {
-        assertTrue("tests run loud by default", wasLoud)
+        KeptRunning.install()
         val seen = AtomicReference<Throwable>()
         val crashed = CountDownLatch(1)
         val executor = Executors.newSingleThreadExecutor { work ->
@@ -116,7 +115,7 @@ class CrashGuardRobolectricTest {
 
     @Test
     fun fatalErrorsReachTheUncaughtHandler() {
-        CrashGuard.loud = false
+        KeptRunning.install(loud = false)
         for (fatal in listOf(OutOfMemoryError("test out of memory"), ThreadDeath())) {
             val seen = AtomicReference<Throwable>()
             val crashed = CountDownLatch(1)
@@ -139,10 +138,10 @@ class CrashGuardRobolectricTest {
     fun theMessageSaysWhatHappenedAndWhereTheDetailsAre() {
         assertEquals(
             "Something went wrong: Connection reset. OmniTerm kept running; the details are in About OmniTerm → Crash history.",
-            CrashGuard.message(context, java.io.IOException("Connection reset\n\tmore detail")),
+            KeptRunning.message(context, java.io.IOException("Connection reset\n\tmore detail")),
         )
-        assertTrue(CrashGuard.message(context, NullPointerException()).contains("NullPointerException"))
+        assertTrue(KeptRunning.message(context, NullPointerException()).contains("NullPointerException"))
         // The message goes through the same redaction as the report.
-        assertTrue(CrashGuard.message(context, IllegalStateException("password=hunter2")).contains("password=<redacted>"))
+        assertTrue(KeptRunning.message(context, IllegalStateException("password=hunter2")).contains("password=<redacted>"))
     }
 }

@@ -2,7 +2,6 @@ package com.jetsetslow.omniterm
 
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 /**
  * Every list and every popup that scrolls shows that more lies above or below
@@ -14,11 +13,6 @@ import java.io.File
  * list looked complete when it was cut off.
  */
 class ScrollIndicatorGuardTest {
-
-    private val root: File = generateSequence(File("").absoluteFile) { it.parentFile }
-        .map { File(it, "app/src/main/java/com/jetsetslow/omniterm") }
-        .firstOrNull { it.isDirectory }
-        ?: error("the app's sources were not found")
 
     /** The helpers' own file is where the plain scrollers belong. */
     private val helpers = "ui/ScrollOverflowIndicators.kt"
@@ -72,9 +66,8 @@ class ScrollIndicatorGuardTest {
 
     @Test
     fun everyScrollerShowsWhatLiesBeyondIt() {
-        val sources = root.walkTopDown()
-            .filter { it.isFile && it.extension == "kt" && it.relativeTo(root).path != helpers }
-            .associate { it.relativeTo(root).path to stripComments(it.readText()).replace(Regex("^import .*$", RegexOption.MULTILINE), "") }
+        val sources = allKotlinSources().filterKeys { it != helpers }
+            .mapValues { stripComments(it.value).replace(Regex("^import .*$", RegexOption.MULTILINE), "") }
         val found = plainScrollers(sources)
         assertTrue(
             "${found.size} scrollers without indicators; use verticalScrollWithIndicators, horizontalScrollWithIndicators, OverflowLazyColumn, OverflowLazyRow, OverflowLazyVerticalGrid or OverflowLazyHorizontalGrid:\n" + found.joinToString("\n"),

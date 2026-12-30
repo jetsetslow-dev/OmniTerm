@@ -321,11 +321,12 @@ flows shaped by many rounds of use.
 
 ### 4.6 As built: tokens and the terminal audit (phase 1)
 
-The tokens live in `ui/theme`: `OmniPalette.kt` (one palette per theme, mapped onto Material's roles
-and the status colours), `Type.kt` (the scale above, built from two font families), `Shape.kt`
-(radii and the spacing steps), `OmniMotion.kt` (section 4.1) and `TerminalColors.kt`. Only `Theme.kt`
-(dynamic colour) and `Fonts.kt` (fonts from resources) touch Android; `ThemePortabilityTest` keeps the
-rest free of Android- and JVM-only calls so it moves to the iOS app unchanged. `ThemeContrastTest`
+The tokens live in `ui/theme` of the shared code: `OmniPalette.kt` (one palette per theme, mapped
+onto Material's roles and the status colours), `Type.kt` (the scale above, built from two font
+families), `Shape.kt`
+(radii and the spacing steps), `OmniMotion.kt` (section 4.1), `TerminalColors.kt` and
+`OmniMaterialTheme.kt`, which puts them on a screen, and `Fonts.kt` (Android loads the font files from
+resources, iOS the same files from its bundle). The Android app adds `Theme.kt` (dynamic colour). `ThemeContrastTest`
 checks every role pair of every theme.
 
 Changes from the table in 4.2, found by checking text on all four surfaces (the table measured three):

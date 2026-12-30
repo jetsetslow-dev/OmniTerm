@@ -276,21 +276,6 @@ internal fun RemoteErrorPanel(
     }
 }
 
-/**
- * DOCKER/PODMAN badge. A host running both lists each runtime's resources side by side — the same
- * `repo:tag` pulled into each, a `bridge` network per runtime — and nothing else on those rows says
- * which one owns the entry. Stacks already carried this badge; images, volumes and networks now
- * render the identical one.
- */
-@Composable
-internal fun RuntimeTag(runtime: String) {
-    if (runtime.isBlank()) return
-    OmniBadge(
-        runtime.uppercase(),
-        color = if (runtime == "podman") OmniTheme.status.accent else OmniTheme.status.info,
-    )
-}
-
 /** Runs [action] on [stack], loaded from [host], after the question that action asks. */
 internal fun runStackAction(viewModel: AppViewModel, confirm: ConfirmController, stack: StackSummary, action: String, host: Int?) {
     stack.down?.let { downed ->

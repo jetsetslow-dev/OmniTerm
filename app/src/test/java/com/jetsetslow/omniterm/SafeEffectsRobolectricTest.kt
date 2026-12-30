@@ -34,18 +34,17 @@ import org.robolectric.annotation.GraphicsMode
 class SafeEffectsRobolectricTest {
     @get:Rule val rule = createComposeRule()
     private val context: Context = ApplicationProvider.getApplicationContext()
-    private val wasLoud = CrashGuard.loud
 
     @Before
     fun setUp() {
         CrashRecorder.install(context)
         CrashLog.clear(context)
-        CrashGuard.loud = false
+        KeptRunning.install(loud = false)
     }
 
     @After
     fun tearDown() {
-        CrashGuard.loud = wasLoud
+        KeptRunning.install()
         CrashLog.clear(context)
     }
 

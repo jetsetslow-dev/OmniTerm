@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import android.content.res.Resources
+import com.jetsetslow.omniterm.text.ResourceTexts
 import com.jetsetslow.omniterm.ui.ConfirmController
 import io.mockk.every
 import io.mockk.mockk
@@ -62,7 +63,7 @@ class ConfirmControllerTest {
         val controller = ConfirmController()
         val resources = mockk<Resources>()
         every { resources.getString(42, "notes.txt") } returns "Delete notes.txt?"
-        controller.resources = resources
+        controller.texts = ResourceTexts(resources)
         assertEquals("Delete notes.txt?", controller.str(42, "notes.txt"))
     }
 

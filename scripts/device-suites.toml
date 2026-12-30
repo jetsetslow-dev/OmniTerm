@@ -919,7 +919,7 @@ areas = ["snmp", "proxmox"]
 
 [[rule]]
 # The "Use a saved host" fields those forms and the share editor have.
-paths = ["app/src/main/java/com/jetsetslow/omniterm/ui/HostLinkFields.kt"]
+paths = ["shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/HostLinkFields.kt"]
 areas = ["snmp", "proxmox", "shares"]
 
 [[rule]]
@@ -948,6 +948,7 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/term/**",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/term/TerminalEmulator.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/Terminal*.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/Terminal*.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/Shell*.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/MultiSshLayout.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/AttachTmuxDialog.kt",
@@ -990,7 +991,8 @@ areas = ["applock"]
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/theme/**",
-  "app/src/main/java/com/jetsetslow/omniterm/ui/HostColorPicker.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/theme/**",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/HostColorPicker.kt",
 ]
 areas = ["theme", "screenshots"]
 
@@ -1005,6 +1007,7 @@ areas = ["screenshots"]
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/Fleet*.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/Fleet*.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/HostTags.kt",
   "app/src/main/java/com/jetsetslow/omniterm/mcp/**",
   "app/src/main/java/com/jetsetslow/omniterm/data/mcp/**",
@@ -1067,7 +1070,7 @@ paths = [
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/SudoPasswordOf.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/PartialReads.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/SystemSpecs.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/ui/PartialNote.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/PartialNote.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/SystemSpecsView.kt",
 ]
 areas = ["monitor"]
@@ -1134,8 +1137,8 @@ areas = ["containers", "shares"]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/InfraScreen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/ImageUpdateList.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/ui/StackActions.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/ui/StackCards.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/StackActions.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/StackCards.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/StackModel.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreens.kt",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/AutomationGen.kt",
@@ -1166,7 +1169,6 @@ areas = ["kubernetes"]
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/CodeEditor.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/ui/markdown/**",
   "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/ui/markdown/**",
 ]
 areas = ["editor"]

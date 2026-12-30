@@ -2,7 +2,6 @@ package com.jetsetslow.omniterm
 
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 /**
  * No text is smaller than the type scale's floor: `OmniTypeScale.FLOOR` is 11 sp
@@ -18,11 +17,6 @@ import java.io.File
  * that hides a new small size.
  */
 class FontSizeFloorGuardTest {
-
-    private val root: File = generateSequence(File("").absoluteFile) { it.parentFile }
-        .map { File(it, "app/src/main/java/com/jetsetslow/omniterm") }
-        .firstOrNull { it.isDirectory }
-        ?: error("the app's sources were not found")
 
     /** Sub-floor literal sizes already in the tree, per file, when this guard was added. */
     private val baseline = mapOf(
@@ -61,9 +55,7 @@ class FontSizeFloorGuardTest {
 
     @Test
     fun noNewTextSizeBelowTheFloor() {
-        val sources = root.walkTopDown()
-            .filter { it.isFile && it.extension == "kt" }
-            .associate { it.relativeTo(root).path to stripComments(it.readText()) }
+        val sources = allKotlinSources().mapValues { stripComments(it.value) }
         val found = belowFloor(sources)
         val counts = found.groupingBy { it.substringBefore(':') }.eachCount()
         val drift = (counts.keys + baseline.keys).sorted()

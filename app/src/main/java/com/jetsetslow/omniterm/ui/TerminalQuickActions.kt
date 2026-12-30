@@ -25,6 +25,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.OpenAlerts
+import com.jetsetslow.omniterm.data.wallClockMs
 import com.jetsetslow.omniterm.ui.theme.OmniSpace
 
 /**
@@ -47,7 +48,7 @@ internal fun TerminalQuickActions(
     val readOnly = viewModel.terminalReadOnly
     val keepOn = viewModel.isKeepScreenOnEnabled
     val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
-    val now = System.currentTimeMillis()
+    val now = wallClockMs()
     val alertCount = if (viewModel.alertsEnabled) alerts.count { OpenAlerts.isFiring(it, now) } else 0
 
     val actions = buildList {

@@ -10,13 +10,8 @@ import org.junit.Test
  */
 class HardcodedUiStringsTest {
 
-    private val root: File = generateSequence(File("").absoluteFile) { it.parentFile }
-        .map { File(it, "app/src/main/java/com/jetsetslow/omniterm") }
-        .firstOrNull { it.isDirectory }
-        ?: error("the app's sources were not found")
-
     private fun code(path: String): String =
-        File(root, path).readText()
+        kotlinSource(path)
             .replace(Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL)) { "\n".repeat(it.value.count { c -> c == '\n' }) }
             .replace(Regex("//[^\n]*"), "")
 

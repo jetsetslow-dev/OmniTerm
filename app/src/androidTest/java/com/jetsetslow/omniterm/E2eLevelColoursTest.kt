@@ -18,8 +18,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.MEMORY_GAUGE_TAG
 import com.jetsetslow.omniterm.ui.Screen
-import com.jetsetslow.omniterm.ui.theme.ConsoleLight
-import com.jetsetslow.omniterm.ui.theme.LightStatusColors
+import com.jetsetslow.omniterm.ui.theme.OmniThemeKind
+import com.jetsetslow.omniterm.ui.theme.omniPalette
+import com.jetsetslow.omniterm.ui.theme.omniStatusColors
 import com.jetsetslow.omniterm.ui.usageLevelColor
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -79,12 +80,13 @@ class E2eLevelColoursTest {
             composeRule.waitUntil(10_000) { has(hasTestTag(MEMORY_GAUGE_TAG)) }
             composeRule.waitForIdle()
             val percent = vm.hostMetrics.memPercent
-            val want = usageLevelColor(percent, LightStatusColors)
+            val status = omniStatusColors(OmniThemeKind.Light)
+            val want = usageLevelColor(percent, status)
             val gauge = composeRule.onNodeWithTag(MEMORY_GAUGE_TAG).captureToImage().toPixelMap()
             val fill = gauge[(gauge.width * percent / 200f).toInt().coerceIn(1, gauge.width - 1), gauge.height / 2]
             composeRule.saveScreen("colours-monitor-memory-light")
             assertTrue("memory at ${percent.toInt()} %: gauge $fill, its level's colour $want", near(fill, want))
-            if (want != LightStatusColors.warn) assertTrue("not the warning amber below 70 %", !near(fill, LightStatusColors.warn))
+            if (want != status.warn) assertTrue("not the warning amber below 70 %", !near(fill, status.warn))
 
             // A selected chip: Light's own light cyan.
             composeRule.runOnUiThread { vm.navigateTo(Screen.Snmp) }
@@ -94,12 +96,13 @@ class E2eLevelColoursTest {
             val chip = composeRule.onNodeWithTag("snmp.version.2").captureToImage().toPixelMap()
             val chipFill = chip[chip.width / 2, chip.height / 6]
             composeRule.saveScreen("colours-selected-chip-light")
-            // The token, not a magic hex: ConsoleLight's selectedContainer is what the scheme
+            // The token, not a magic hex: the Light palette's selectedContainer is what the scheme
             // exposes as secondaryContainer (what a selected chip paints). The old hex was the
             // pre-Console Light secondary container, replaced by the Console rehaul (#196).
+            val selected = omniPalette(OmniThemeKind.Light).selectedContainer
             assertTrue(
-                "selected chip $chipFill is ConsoleLight.selectedContainer ${ConsoleLight.selectedContainer}",
-                near(chipFill, ConsoleLight.selectedContainer),
+                "selected chip $chipFill is the Light palette's selectedContainer $selected",
+                near(chipFill, selected),
             )
             composeRule.onNodeWithText("Cancel").performClick()
 

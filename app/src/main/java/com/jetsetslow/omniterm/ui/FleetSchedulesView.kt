@@ -28,8 +28,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -46,15 +46,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.automation.FleetSchedules
 import com.jetsetslow.omniterm.data.FleetScheduleEntity
-import com.jetsetslow.omniterm.data.commandDangerHits
-import com.jetsetslow.omniterm.data.HostTags
 import com.jetsetslow.omniterm.data.FleetScheduleTiming
+import com.jetsetslow.omniterm.data.HostTags
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.UnattendedScripts
+import com.jetsetslow.omniterm.data.commandDangerHits
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
-import java.text.DateFormatSymbols
-import java.util.Locale
 
 /**
  * Fleet's Schedules tab: each schedule with when it runs next and how its last run went, a switch
@@ -229,15 +227,9 @@ internal fun scheduleTiming(schedule: FleetScheduleEntity): String {
             if (minutes % 60 == 0) pluralStringResource(R.plurals.fleet_schedule_every_hours, minutes / 60, minutes / 60)
             else pluralStringResource(R.plurals.fleet_schedule_every_minutes, minutes, minutes)
         }
-        FleetScheduleTiming.WEEKLY -> stringResource(R.string.fleet_schedule_weekly_at, dayName(schedule.dayOfWeek, short = false), time)
+        FleetScheduleTiming.WEEKLY -> stringResource(R.string.fleet_schedule_weekly_at, weekdayName(schedule.dayOfWeek, short = false), time)
         else -> stringResource(R.string.fleet_schedule_daily_at, time)
     }
-}
-
-/** Day [day], 1 Monday to 7 Sunday, in the phone's language. DateFormatSymbols counts from Sunday, 1. */
-private fun dayName(day: Int, short: Boolean): String {
-    val symbols = DateFormatSymbols.getInstance(Locale.getDefault())
-    return (if (short) symbols.shortWeekdays else symbols.weekdays)[day.coerceIn(1, 7) % 7 + 1]
 }
 
 /**
@@ -441,7 +433,7 @@ private fun FleetScheduleEditor(
                                 FilterChip(
                                     selected = dayOfWeek == day,
                                     onClick = { dayOfWeek = day },
-                                    label = { Text(dayName(day, short = true), fontSize = 12.sp) },
+                                    label = { Text(weekdayName(day, short = true), fontSize = 12.sp) },
                                     modifier = Modifier.testTag("fleet.schedule.day.$day").heightIn(min = 48.dp),
                                 )
                             }

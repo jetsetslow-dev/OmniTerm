@@ -1,7 +1,6 @@
 package com.jetsetslow.omniterm
 
 import com.google.common.truth.Truth.assertWithMessage
-import java.io.File
 import org.junit.Test
 
 /**
@@ -20,18 +19,14 @@ class IconButtonLabelsTest {
 
     @Test
     fun noIconOnlyButtonShipsWithoutAnAccessibleName() {
-        val sources = generateSequence(File("").absoluteFile) { it.parentFile }
-            .map { File(it, "app/src/main/java").takeIf(File::isDirectory) ?: File(it, "src/main/java") }
-            .first { it.isDirectory }
-        val offenders = sources.walkTopDown().filter { it.extension == "kt" }.flatMap { file ->
-            val source = file.readText()
+        val offenders = allKotlinSources().flatMap { (file, source) ->
             Regex("""\bIconButton\s*\(""").findAll(source).mapNotNull { match ->
                 val content = contentLambda(source, match.range.last + 1) ?: return@mapNotNull null
                 if (content.contains("Text(") || !unnamedIcon.containsMatchIn(content)) return@mapNotNull null
                 val line = source.substring(0, match.range.first).count { it == '\n' } + 1
-                "${file.relativeTo(sources)}:$line"
+                "$file:$line"
             }.toList()
-        }.toList()
+        }
 
         assertWithMessage(
             "These icon buttons announce as \"button\" with no name. Give each Icon a contentDescription:\n  " +

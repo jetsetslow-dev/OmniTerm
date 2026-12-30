@@ -37,8 +37,6 @@ import com.jetsetslow.omniterm.data.AlertForwarding
 import com.jetsetslow.omniterm.data.AlertForwardingDelivery
 import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
-import java.text.DateFormat
-import java.util.Date
 
 /** The Alerts screen's forwarding line: where alerts go besides this phone, and how the last one went. */
 @Composable
@@ -58,7 +56,7 @@ internal fun AlertForwardingRow(viewModel: AppViewModel) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             viewModel.alertForwardStatus?.takeIf { config.enabled }?.let { (at, outcome) ->
-                val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(at))
+                val time = formatTimeOfDay(at)
                 Text(
                     if (outcome.ok) {
                         stringResource(R.string.alert_forwarding_last_ok, time)

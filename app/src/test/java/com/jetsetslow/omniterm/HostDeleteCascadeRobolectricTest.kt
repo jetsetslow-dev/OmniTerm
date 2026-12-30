@@ -9,19 +9,21 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.AppSettingDao
 import com.jetsetslow.omniterm.data.AppSettingEntity
-import com.jetsetslow.omniterm.data.TerraformConfigEntity
 import com.jetsetslow.omniterm.data.HostDependentCounts
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
-import com.jetsetslow.omniterm.data.decodeBookmarkPaths
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.PortForwardEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.StackRegistryEntity
+import com.jetsetslow.omniterm.data.TerraformConfigEntity
+import com.jetsetslow.omniterm.data.decodeBookmarkPaths
+import com.jetsetslow.omniterm.text.ResourceTexts
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ConfirmController
 import com.jetsetslow.omniterm.ui.hostDeleteMessage
 import io.mockk.every
 import io.mockk.spyk
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
@@ -41,7 +43,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.util.concurrent.Executors
 
 /**
  * Deleting a host deletes everything stored for it, and the dialog says what that is.
@@ -131,7 +132,7 @@ class HostDeleteCascadeRobolectricTest {
 
         val counts = model.hostDeletionCounts(setOf(doomed))
         assertEquals(HostDependentCounts(bookmarks = 2, tunnels = 1, alertRules = 1, savedTmuxSessions = 1, composeStacks = 1), counts)
-        val confirm = ConfirmController().apply { resources = ApplicationProvider.getApplicationContext<Application>().resources }
+        val confirm = ConfirmController().apply { texts = ResourceTexts(ApplicationProvider.getApplicationContext<Application>().resources) }
         assertEquals(
             "Lead.\n\nAlso deleted from OmniTerm:\n" +
                 "• 2 Files bookmarks\n• 1 port forward\n• 1 alert rule\n• 1 saved tmux session\n" +
@@ -190,7 +191,7 @@ class HostDeleteCascadeRobolectricTest {
         val counts = model.hostDeletionCounts(setOf(doomed))
         assertEquals(1, counts.ansiblePlaybooks)
         assertEquals(1, counts.terraformConfigs)
-        val confirm = ConfirmController().apply { resources = ApplicationProvider.getApplicationContext<Application>().resources }
+        val confirm = ConfirmController().apply { texts = ResourceTexts(ApplicationProvider.getApplicationContext<Application>().resources) }
         val message = hostDeleteMessage(confirm, "Lead.", counts)
         assertTrue(message, "• 1 Ansible playbook" in message)
         assertTrue(message, "• 1 Terraform config" in message)
@@ -208,7 +209,7 @@ class HostDeleteCascadeRobolectricTest {
 
     @Test
     fun aJumpHostsDeleteDialogNamesTheHostsBehindItAndWarnsAboutItsTunnelAddress() = withHosts { model, repository, _, _ ->
-        val confirm = ConfirmController().apply { resources = ApplicationProvider.getApplicationContext<Application>().resources }
+        val confirm = ConfirmController().apply { texts = ResourceTexts(ApplicationProvider.getApplicationContext<Application>().resources) }
         suspend fun messageFor(vararg dependents: String): String {
             val host = "bastion-${dependents.size}.invalid"
             val jump = repository.insertServer(ServerEntity(name = "Bastion ${dependents.size}", host = host, username = "fixture")).toInt()

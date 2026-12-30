@@ -20,7 +20,7 @@ class TerminalFontWidthTest {
     private val context = FontRenderContext(AffineTransform(), true, true)
 
     private fun font(name: String): Font {
-        val file = listOf(File("src/main/res/font/$name"), File("app/src/main/res/font/$name")).first { it.isFile }
+        val file = listOf(File("../shared/src/androidMain/res/font/$name"), File("shared/src/androidMain/res/font/$name")).first { it.isFile }
         return Font.createFont(Font.TRUETYPE_FONT, file).deriveFont(1000f)
     }
 

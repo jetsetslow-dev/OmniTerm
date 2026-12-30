@@ -2,7 +2,6 @@ package com.jetsetslow.omniterm
 
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 /**
  * Screens paint a status colour only through the theme's tokens (`OmniTheme.status`), so it stays
@@ -13,15 +12,10 @@ import java.io.File
  */
 class StatusColorGuardTest {
 
-    private val root: File = generateSequence(File("").absoluteFile) { it.parentFile }
-        .map { File(it, "app/src/main/java/com/jetsetslow/omniterm") }
-        .firstOrNull { it.isDirectory }
-        ?: error("the app's sources were not found")
-
     /** Each source outside `ui/theme/`, with its comments removed. */
-    private val sources: Map<String, String> = root.walkTopDown()
-        .filter { it.isFile && it.extension == "kt" && !it.path.contains("/ui/theme/") }
-        .associate { it.relativeTo(root).path to stripComments(it.readText()) }
+    private val sources: Map<String, String> = allKotlinSources()
+        .filterKeys { "ui/theme/" !in it }
+        .mapValues { stripComments(it.value) }
 
     /** Comments go, their line breaks stay, so a hit's line number is the file's. */
     private fun stripComments(text: String): String =

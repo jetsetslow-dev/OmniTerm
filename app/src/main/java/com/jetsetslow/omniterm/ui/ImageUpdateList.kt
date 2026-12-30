@@ -63,19 +63,6 @@ internal fun imageSections(images: List<SimDockerImage>, report: ImageUpdates.Re
     return ImageSections(updates, report?.let(ImageUpdates::names).orEmpty().filter { it !in shown }, others)
 }
 
-/** [name] without its registry and folder, short enough for a stack's card: `ghcr.io/immich-app/immich-server:v2` is `immich-server:v2`. */
-internal fun shortImageName(name: String): String = name.substringBefore('@').substringAfterLast('/').ifEmpty { name }
-
-/** The first [max] of [names], then how many more there are. */
-@Composable
-internal fun someNames(names: List<String>, max: Int = MAX_NAMES): String {
-    val shown = names.take(max).joinToString(", ")
-    val more = names.size - max
-    return if (more > 0) stringResource(R.string.image_updates_names_more, shown, more) else shown
-}
-
-private const val MAX_NAMES = 3
-
 /** Stacks: how many images have an update and which, leading to the list of them. Nothing while none has. */
 @Composable
 internal fun ImageUpdatesBanner(report: ImageUpdates.Report, onClick: () -> Unit) {

@@ -1,7 +1,6 @@
 package com.jetsetslow.omniterm
 
 import com.google.common.truth.Truth.assertWithMessage
-import java.io.File
 import org.junit.Test
 
 /**
@@ -23,9 +22,7 @@ class SelectionRowSemanticsTest {
 
     @Test
     fun decorativeInnerTogglesAreClearedOfSemantics() {
-        val sources = mainSources()
-        val offenders = sources.walkTopDown().filter { it.extension == "kt" }.flatMap { file ->
-            val source = file.readText()
+        val offenders = allKotlinSources().flatMap { (file, source) ->
             toggleCall.findAll(source).mapNotNull { match ->
                 val call = callText(source, match.range.last) ?: return@mapNotNull null
                 val decorative = "onClick = null" in call || "onCheckedChange = null" in call
@@ -33,10 +30,10 @@ class SelectionRowSemanticsTest {
                     null
                 } else {
                     val line = source.substring(0, match.range.first).count { it == '\n' } + 1
-                    "${file.relativeTo(sources)}:$line"
+                    "$file:$line"
                 }
             }.toList()
-        }.toList()
+        }
 
         assertWithMessage(
             "These decorative inner toggles still announce their own stop. Clear them with " +
@@ -56,11 +53,8 @@ class SelectionRowSemanticsTest {
      */
     @Test
     fun clickableRowsDoNotHostLiveInnerToggles() {
-        val sources = mainSources()
         val offenders = mutableListOf<String>()
-        sources.walkTopDown().filter { it.extension == "kt" }.forEach { file ->
-            val source = file.readText()
-            val relative = file.relativeTo(sources).path
+        allKotlinSources().forEach { (relative, source) ->
             containerCall.findAll(source).forEach { container ->
                 val call = callText(source, container.range.last) ?: return@forEach
                 if (!clickableModifier.containsMatchIn(call)) return@forEach
@@ -96,7 +90,7 @@ class SelectionRowSemanticsTest {
      */
     @Test
     fun fleetTextActionsCarryButtonRoleAndLabel() {
-        val fleet = File(mainSources(), "com/jetsetslow/omniterm/ui/FleetScreen.kt").readText()
+        val fleet = kotlinSource("ui/FleetScreen.kt")
         val offenders = Regex("""\bText\s*\(""").findAll(fleet).mapNotNull { match ->
             val call = callText(fleet, match.range.last) ?: return@mapNotNull null
             if (".clickable" !in call) {
@@ -122,18 +116,18 @@ class SelectionRowSemanticsTest {
      */
     @Test
     fun quickConnectControlsCarry48dpFloors() {
-        val shell = File(mainSources(), "com/jetsetslow/omniterm/ui/ShellScreen.kt").readText()
+        val shell = kotlinSource("ui/ShellScreen.kt")
         val start = shell.indexOf("private fun QuickConnectSheet")
         val end = shell.indexOf("private fun ConnectingView", start)
         assertWithMessage("QuickConnectSheet region not found in ShellScreen.kt")
             .that(start >= 0 && end > start).isTrue()
-        val picker = File(mainSources(), "com/jetsetslow/omniterm/ui/JumpHostPicker.kt").readText()
+        val picker = kotlinSource("ui/JumpHostPicker.kt")
         val offenders = controlsWithoutFloor("ui/ShellScreen.kt", shell, start, end) +
             controlsWithoutFloor("ui/JumpHostPicker.kt", picker, 0, picker.length)
         assertWithMessage(
             "QuickConnect controls without a 48dp floor:\n  " + offenders.joinToString("\n  "),
         ).that(offenders).isEmpty()
-        val components = File(mainSources(), "com/jetsetslow/omniterm/ui/OmniComponents.kt").readText()
+        val components = kotlinSource("ui/OmniComponents.kt")
         val pickerRow = components.substringAfter("private fun HostPickerRow(").substringBefore("HostStatusMark(")
         assertWithMessage("the jump-host picker rows carry a 48dp floor")
             .that(pickerRow).contains(".heightIn(min = 48.dp)")
@@ -160,8 +154,8 @@ class SelectionRowSemanticsTest {
      */
     @Test
     fun sensitiveActionDialogQuestionsAreCappedAndScrollable() {
-        val appUi = File(mainSources(), "com/jetsetslow/omniterm/ui/AppUi.kt").readText()
-        val appLockScreen = File(mainSources(), "com/jetsetslow/omniterm/ui/AppLockScreen.kt").readText()
+        val appUi = kotlinSource("ui/AppUi.kt")
+        val appLockScreen = kotlinSource("ui/AppLockScreen.kt")
         val capped = "heightIn(max = 360.dp).verticalScrollWithIndicators(rememberScrollState())"
         fun region(source: String, from: String, until: String): String {
             val start = source.indexOf(from)
@@ -181,10 +175,6 @@ class SelectionRowSemanticsTest {
         assertWithMessage("SensitiveActionDialog must cap its question in both branches")
             .that(sensitive.split(capped).size - 1).isAtLeast(2)
     }
-
-    private fun mainSources(): File = generateSequence(File("").absoluteFile) { it.parentFile }
-        .map { File(it, "app/src/main/java").takeIf(File::isDirectory) ?: File(it, "src/main/java") }
-        .first { it.isDirectory }
 
     /** The call text from the `(` at [openParen] to its matching `)`, or null if unbalanced. */
     private fun callText(source: String, openParen: Int): String? {

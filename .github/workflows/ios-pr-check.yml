@@ -22,6 +22,7 @@ on:
     paths:
       - "shared/**"
       - "iosApp/**"
+      - "app/src/main/res/values/strings.xml"
       - "tunnel/**"
       - "scripts/build-tunnel-ios.sh"
       - "scripts/test-tunnel.sh"

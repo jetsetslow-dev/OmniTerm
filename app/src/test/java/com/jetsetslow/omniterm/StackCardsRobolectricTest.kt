@@ -24,6 +24,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.ImageUpdates
 import com.jetsetslow.omniterm.data.SimContainer
 import com.jetsetslow.omniterm.data.StackRegistryEntity
+import com.jetsetslow.omniterm.text.ResourceTexts
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ConfirmController
 import com.jetsetslow.omniterm.ui.ContainerAction
@@ -206,7 +207,7 @@ class StackCardsRobolectricTest {
         val store = ViewModelStore()
         val model = AppViewModel(application).also { store.put("test", it) }
         try {
-            fun controller() = ConfirmController().also { it.resources = application.resources }
+            fun controller() = ConfirmController().also { it.texts = ResourceTexts(application.resources) }
             val confirm = controller()
             val containerConfirm = controller()
             fun asks(what: String, controller: ConfirmController, run: () -> Unit) {
